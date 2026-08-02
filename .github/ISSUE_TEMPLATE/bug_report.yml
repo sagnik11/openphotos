@@ -1,0 +1,17 @@
+name: Bug report
+description: Tell us about a reproducible problem
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: Include clear reproduction steps and what you expected.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Browser and operating system
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Additional context
