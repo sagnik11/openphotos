@@ -64,6 +64,22 @@ services:
       db:
         condition: service_healthy
 
+  worker:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    # Waits in key setup mode and exits with code 3 on a key error (see server/README.md).
+    command: ["worker"]
+    environment:
+      OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@db:5432/openphotos
+      OPENPHOTOS_LOG_FORMAT: console
+    stop_grace_period: 45s # a little over OPENPHOTOS_WORKER_GRACE_SECONDS (30)
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_started
+
 volumes:
   db-data:
   seaweedfs-data:

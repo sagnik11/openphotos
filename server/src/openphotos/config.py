@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     backup_warn_hours: int = Field(default=48, ge=1)
     pg_dump_path: str = "pg_dump"
     pg_restore_path: str = "pg_restore"
+    # Job worker (OP-022). LISTEN/NOTIFY wakes the worker at once; polling is the fallback.
+    worker_poll_seconds: float = Field(default=5.0, gt=0)
+    worker_reclaim_seconds: float = Field(default=30.0, gt=0)  # how often expired leases are swept
+    worker_grace_seconds: float = Field(default=30.0, ge=0)  # running jobs get this long on SIGTERM
+    worker_max_concurrency: int | None = Field(default=None, ge=1)  # default: CPU cores - 1
 
 
 @lru_cache
