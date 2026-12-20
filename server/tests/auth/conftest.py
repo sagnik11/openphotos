@@ -1,22 +1,23 @@
-"""Fixtures for the accounts tests.
+"""Fixtures for the session tests that need Postgres.
 
-The API tests need Postgres and follow the skip/require pattern of ``database_url`` in the
-top-level conftest. Each test starts from a migrated, empty schema.
+They follow the skip/require pattern of ``database_url`` in the top-level conftest. Each test
+starts from a migrated, empty schema. Users and sessions are inserted directly, the way the
+auth service (Better Auth) writes them; the end-to-end path through the real auth service runs
+in CI (.github/workflows/auth.yml, job "integration").
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
-from authkit import TEST_SETUP_TOKEN, ClientFactory
 from fastapi import FastAPI
 from pydantic import SecretStr
+from sessionkit import SECRET, Seeder
 
 from openphotos.api.main import create_app
-from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.config import Settings
 from openphotos.db.models import Base
 
@@ -40,13 +41,24 @@ def migrated_url(alembic_config: Config, database_url: str) -> str:
 
 
 @pytest.fixture
+def engine(migrated_url: str) -> Iterator[sa.Engine]:
+    eng = sa.create_engine(migrated_url)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def seed(engine: sa.Engine) -> Seeder:
+    return Seeder(engine)
+
+
+@pytest.fixture
 def settings(migrated_url: str) -> Settings:
     return Settings(
         database_url=migrated_url,
         log_format="console",
         environment="test",
-        setup_token=SecretStr(TEST_SETUP_TOKEN),
-        public_url="https://photos.example.test",
+        auth_secret=SecretStr(SECRET),
     )
 
 
@@ -58,24 +70,8 @@ async def app(settings: Settings) -> AsyncIterator[FastAPI]:
 
 
 @pytest.fixture
-async def clients(app: FastAPI) -> AsyncIterator[ClientFactory]:
-    """Factory for clients with their own cookie jar; ``csrf=False`` omits the CSRF header."""
-    opened: list[httpx.AsyncClient] = []
-
-    def make(ip: str = "203.0.113.10", csrf: bool = True) -> httpx.AsyncClient:
-        client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=(ip, 50000)),
-            base_url="https://testserver",
-            headers={CSRF_HEADER: "1"} if csrf else {},
-        )
-        opened.append(client)
-        return client
-
-    yield make
-    for client in opened:
-        await client.aclose()
-
-
-@pytest.fixture
-def api(clients: ClientFactory) -> httpx.AsyncClient:
-    return clients()
+async def api(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as client:
+        yield client

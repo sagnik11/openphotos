@@ -332,15 +332,3 @@ async def acknowledge(
         keyring, repo, actor_id=actor_id, value=body.disk_encryption
     )
     return await _status(keyring, repo, settings)
-
-
-async def on_library_created(
-    request: Request, db: Db, library_id: uuid.UUID, *, actor_id: uuid.UUID | None
-) -> None:
-    """For the account flows (setup, invite accept): give a new library its key in the same
-    transaction once key setup is complete. Before that, kit confirmation creates it."""
-    keyring: Keyring | None = getattr(request.app.state, "keyring", None)
-    if keyring is not None:
-        await lifecycle.on_library_created(
-            keyring, SqlKeyRepository(db), library_id, actor_id=actor_id
-        )

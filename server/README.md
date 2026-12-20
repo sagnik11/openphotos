@@ -5,10 +5,10 @@ FastAPI + SQLAlchemy 2 (async, psycopg 3) + Alembic on Postgres. One package, tw
 Design: `docs/product-plan/03-architecture.md` sections 3.2 and 8.
 
 Status: skeleton, schema v1 (OP-010), the storage interface (OP-013) with the S3 and GCS adapters
-(OP-014, OP-015),
-accounts (OP-011: owner setup, password sign-in, sessions, invites, roles), the envelope encryption
-library (OP-018) and the key lifecycle with encrypted database backups (OP-019). There are no
-passkeys and no upload or media routes yet.
+(OP-014, OP-015), the envelope encryption library (OP-018) and the key lifecycle with encrypted
+database backups (OP-019). Accounts (sign-in, sessions, invites, roles) are the auth service in
+`auth/` (Better Auth); this server validates its session cookie and creates each user's library.
+There are no upload or media routes yet.
 
 ## Layout
 
@@ -18,7 +18,7 @@ server/
   alembic.ini, migrations/     Alembic environment and versions
   src/openphotos/
     api/                       FastAPI app factory (main.py), routers, schemas, error bodies
-    auth/                      accounts: passwords, tokens, cookies, CSRF, sessions, throttle, audit
+    auth/                      session cookie validation, role checks, CSRF middleware, audit helper
     config.py                  pydantic-settings, env prefix OPENPHOTOS_
     logging.py                 JSON (or console) structured logging
     ids.py                     UUIDv7 generator
@@ -57,8 +57,9 @@ uv run alembic upgrade head
 
 Settings (all optional): `OPENPHOTOS_DATABASE_URL`, `OPENPHOTOS_HOST`, `OPENPHOTOS_PORT`,
 `OPENPHOTOS_LOG_LEVEL`, `OPENPHOTOS_LOG_FORMAT` (`json` or `console`). A `.env` file in `server/`
-is read too. Account settings are listed under [Accounts and sign-in](#accounts-and-sign-in); for
-local development over plain http set `OPENPHOTOS_COOKIE_SECURE=false`.
+is read too. Session settings (`BETTER_AUTH_SECRET`, shared with the auth service) are listed under
+[Accounts and sign-in](#accounts-and-sign-in); for local development over plain http set
+`OPENPHOTOS_COOKIE_SECURE=false` in both services.
 
 ## Run with compose
 
@@ -69,8 +70,9 @@ docker compose -f compose.dev.yml up --build
 curl http://localhost:8080/api/health
 ```
 
-This starts Postgres (pgvector image), SeaweedFS (S3 API on 8333; dev credentials `openphotos` / `openphotos-dev-only` from `dev/seaweedfs-s3.json`) and the API, which
-applies migrations on start. Only Postgres needs to be up to run the server tests; start just it with
+This starts Postgres (pgvector image), SeaweedFS (S3 API on 8333; dev credentials `openphotos` / `openphotos-dev-only` from `dev/seaweedfs-s3.json`), a one-shot
+`migrate` service (`alembic upgrade head`), the API on 8080 and the auth service on 8081. The auth
+service prints the first-run setup token: `docker compose -f compose.dev.yml logs auth`. Only Postgres needs to be up to run the server tests; start just it with
 `docker compose -f compose.dev.yml up -d db`. The image tags in the compose file are pinned but
 unverified: check they exist before relying on them.
 
@@ -83,9 +85,10 @@ uv run pyright
 uv run pytest
 ```
 
-The database tests (`tests/test_migrations.py` and the API tests in `tests/auth/`) run an upgrade,
-downgrade, upgrade round trip, check that the models match the migration, and exercise every
-accounts flow against a real database (each test starts from a truncated schema). They need a Postgres database and are skipped, with a
+The database tests (`tests/test_migrations.py`, `tests/test_better_auth_migration.py` and
+`tests/auth/test_session_api.py`) run an upgrade, downgrade, upgrade round trip, check that the
+models match the migration, check revision 0007's data conversion and last-owner trigger, and
+check session validation against a real database (each test starts from a truncated schema). They need a Postgres database and are skipped, with a
 reason, when none is configured:
 
 ```sh
@@ -112,108 +115,75 @@ adds `embeddings` and `faces` must run `CREATE EXTENSION IF NOT EXISTS vector`.
 
 ## Schema v1
 
-Instance level: `users`, `sessions`, `invites`, `auth_throttle` (added in revision 0002 with the
-`admin` role and reset links), `storage_config`, `settings`, `audit_log`, `library_keys` and
-`system_keys` (revision 0003), `db_backups` (revision 0004).
+Instance level: `users`, `sessions`, `accounts`, `verifications`, `rate_limits`, `passkeys` (the
+auth service's Better Auth tables, revision 0007, which also dropped `auth_throttle`), `invites`
+(revision 0002 added the `admin` role and reset links), `storage_config`, `settings`, `audit_log`,
+`library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004). A trigger on
+`users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`. Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
 
-Design: `docs/product-plan/03-architecture.md` section 7. Code: `src/openphotos/auth/` and the
-routers `api/auth.py` and `api/users.py`. Each user has one private library (09 Q19 default).
+Sign-in, sessions, first-run setup, invites, roles and password resets live in the **auth
+service** (`auth/`, [Better Auth](https://better-auth.com/) on Node), which shares this server's
+Postgres. Its routes are `/api/auth/*`; see [`auth/README.md`](../auth/README.md) for the routes,
+configuration and security design. Decision: `docs/product-plan/11-decisions.md` Q19b. Design:
+`docs/product-plan/03-architecture.md` section 7. Each user has one private library (09 Q19
+default). The auth service creates users only; this server creates the library on the user's
+first request that needs it (`GET /api/me` today), in one transaction with its library key once
+keys are set up, because only this server holds the master key (`src/openphotos/auth/library.py`).
 
-### First-run setup
+This server does not sign anyone in. It validates the session cookie the auth service sets, in
+`src/openphotos/auth/session.py`, and keeps the CSRF middleware and role checks. Alembic remains
+the only owner of the schema, the auth service's tables included (revision 0007).
 
-While no user exists, `POST /api/auth/setup` creates the owner account and its library and signs
-the owner in. It needs the **setup token** that the API prints to its log at startup (a warning
-that starts "First-run setup is open"; `docker compose logs api` shows it), so someone who
-reaches a freshly started server before its operator cannot claim it. The design docs do not ask
-for this token. It was added because an instance is often reachable (on a LAN, a tailnet or the
-internet) before the operator opens the wizard. Setup runs under a Postgres advisory lock, so two
-concurrent requests cannot both create an owner, and once a user exists the endpoint answers 409
-`setup_complete` for good. `GET /api/auth/setup` tells the client whether setup is needed.
+### Session cookie contract
 
-### Endpoints
+FastAPI validates a request locally, against the shared database, without calling the auth service:
 
-All request and response fields are camelCase. Errors are `{"detail": {"code", "message"}}` with
-a stable `code` (request-shape errors stay FastAPI's standard 422).
+1. **Cookie**: `__Host-openphotos.session_token` (or `openphotos.session_token` when
+   `OPENPHOTOS_COOKIE_SECURE=false`; only the name for the current mode is read).
+2. **Signature**: the value is `encodeURIComponent(token + "." + signature)`, where `signature` is
+   standard base64 (44 characters, with padding) of HMAC-SHA256 over the token, keyed with
+   `BETTER_AUTH_SECRET`. This is how Better Auth signs its cookies (`better-call`
+   `serializeSignedCookie`). The signature is compared in constant time before any database access.
+   A cross-language test vector is checked on both sides (`tests/auth/test_session_units.py`,
+   `auth/test/unit/better-auth.test.ts`), and CI's integration job signs in through the real
+   auth service and calls this API with the cookie.
+3. **Session row**: `sessions.token` equals the token, `expires_at` is in the future, `created_at`
+   is less than `OPENPHOTOS_SESSION_MAX_DAYS` (90) days ago, and `impersonated_by` is null.
+4. **User**: not banned (disabled), or banned with a `ban_expires` in the past.
+
+Anything else is 401 `unauthenticated`. FastAPI never writes sessions: the 30-day sliding expiry
+moves forward when the client calls `GET /api/auth/get-session` (Better Auth refreshes it at most
+once a day). `require_role("owner", ...)` from `openphotos.auth.deps` checks the role and, for
+owner and admin routes, that the session is younger than `OPENPHOTOS_ELEVATED_SESSION_HOURS` (12);
+an older session gets 403 `reauth_required` and the client signs in again. Only one
+`BETTER_AUTH_SECRET` is supported here: Better Auth's secret rotation (`BETTER_AUTH_SECRETS`) is
+not, so rotating the secret signs everyone out.
+
+### Endpoints here
 
 | Route | Who | Purpose |
 |---|---|---|
-| `GET /api/auth/setup` | anyone | `needsSetup`, `setupTokenRequired` |
-| `POST /api/auth/setup` | anyone, until a user exists | create the owner and sign in |
-| `POST /api/auth/login` | anyone | email and password sign-in |
-| `POST /api/auth/logout` | anyone | end the current session, clear the cookie |
-| `POST /api/auth/logout-all` | signed in | end every session of the user |
-| `GET /api/auth/me` | signed in | the user and their `libraryId` |
-| `GET /api/auth/sessions`, `DELETE /api/auth/sessions/{id}` | signed in | list and revoke own sessions |
-| `POST /api/auth/password` | signed in | change password (needs the current one; ends other sessions) |
-| `POST /api/auth/invites/inspect` | link holder | what an invite or reset link is for |
-| `POST /api/auth/invites/accept` | link holder | create an account from an invite and sign in |
-| `POST /api/auth/reset` | link holder | set a new password from a reset link (ends all sessions) |
-| `GET /api/users` | owner, admin | list users |
-| `POST`, `GET /api/users/invites`, `DELETE /api/users/invites/{id}` | owner, admin | create, list and revoke invite links (admins: member invites only) |
-| `PUT /api/users/{id}/role` | owner | change another user's role |
-| `POST /api/users/{id}/disable`, `/enable` | owner | disable (ends their sessions, voids invites they created) or re-enable |
-| `POST /api/users/{id}/reset-link` | owner | issue a password reset link (no email is sent) |
+| `GET /api/me` | signed in | the user and their `libraryId` (creates the library on first use; 503 if keys are set up but the master key is unusable) |
+| `GET /api/admin/audit-log?limit=` | owner (fresh session) | newest audit entries (written by both services) |
 
-Roles: **owner** (everything; more than one is allowed; an owner cannot change their own role or
-disable themselves, and owner actions are serialized with a row lock, so one always remains), **admin** (lists users and manages member invites;
-cannot change roles, disable users or issue reset links), **member** (their own library only). The
-design docs name only owner and member; admin is a delegated user manager and should also be kept
-away from storage, keys and feature switches when those routes arrive. Routes check roles with
-`require_role(...)` from `openphotos.auth.deps`. Owner and admin routes also need a session younger
-than 12 hours ("12 hours for owner-only pages"); an older one gets 403 `reauth_required` and the
-client asks for the password again.
-
-Invite and reset links are returned once, as `token` and as `link`
-(`{OPENPHOTOS_PUBLIC_URL}/invite#<token>` or `/reset#<token>`; the token is in the fragment so it
-stays out of server logs and `Referer`). Clients send tokens in request bodies, never in URLs.
-Invites are single use and expire after 7 days. Reset links expire after 24 hours, and issuing a
-new one voids the previous one. Accepting an invite requires `acknowledgeOperatorAccess: true`:
-the join screen must say that the server operator can technically read the member's photos.
-
-### Security design
-
-| Topic | Choice |
-|---|---|
-| Password hashing | argon2id via `argon2-cffi`: m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte hash (the OWASP Password Storage Cheat Sheet minimum; verify against its current version). Hashes with older parameters are upgraded at the next sign-in. Hashing runs in worker threads, at most four at a time. |
-| Password policy | 12 to 1024 characters after NFKC normalization, no composition rules. Refused if common (small bundled list in `auth/common_passwords.py`), a keyboard or alphabet run, a short repeated pattern, a common word padded with digits, or the user's own name or email. |
-| Enumeration | An unknown email and a wrong password get the same 401 `invalid_credentials` after the same work: an unknown account is verified against a dummy argon2id hash with the same parameters, and both paths write the same throttle and audit rows. |
-| Lockout and backoff | Stored in Postgres (`auth_throttle`, keyed by a SHA-256 of the email or address). Per account 5 free failures, per address 20; then each failure locks the key for 30 s, doubling up to 15 minutes. Counters reset after 24 hours without failures. A locked key gets 429 with `Retry-After` before any password check. Invite, reset and setup tokens are limited per address (10 free failures), password change per user (5). Anyone can lock an account for up to 15 minutes at a time by guessing; that is the accepted trade-off. |
-| Session tokens | 256 bits from `secrets`, base64url. Only `SHA-256(token)` is stored (`sessions.token_hash`); a fast hash is enough for high-entropy tokens. Every sign-in issues a new token and revokes a session the browser already had (no fixation). |
-| Session lifetime | 30-day sliding expiry (use is recorded at most every 5 minutes), 90-day absolute lifetime, 12 hours for owner and admin routes. Disabling a user or using a reset link revokes all their sessions; a password change revokes the others. |
-| Cookie | `__Host-openphotos_session` with `HttpOnly; Secure; SameSite=Lax; Path=/` and no `Domain`. With `OPENPHOTOS_COOKIE_SECURE=false` (plain-http development only; refused when `OPENPHOTOS_ENVIRONMENT=production`) it is `openphotos_session` without `Secure`. |
-| CSRF | Every `POST`, `PUT`, `PATCH` and `DELETE` request must send `X-OpenPhotos-CSRF: 1`. It is a middleware with no path filter, so new routes are covered automatically. Another origin cannot add a custom header without a CORS preflight, which the server never grants. Requests whose `Sec-Fetch-Site` is `cross-site` or `same-site` are refused even with the header, and `SameSite=Lax` is a third layer. |
-| Audit log | Setup, sign-in success and failure, logout-all, invite create, revoke and accept, role change, disable, enable, password change, reset-link create and use. Details hold ids, roles, reasons and the client address; never passwords, tokens, hashes or the email typed at sign-in (a guard refuses such keys). |
-| Client address | `request.client` as uvicorn resolves it. Behind a reverse proxy, set `OPENPHOTOS_FORWARDED_ALLOW_IPS` to the proxy's address so `X-Forwarded-For` is trusted from it and from nobody else; otherwise every user shares the proxy's address for throttling. |
+Every `POST`, `PUT`, `PATCH` and `DELETE` must send `X-OpenPhotos-CSRF: 1` (a middleware with no
+path filter); requests whose `Sec-Fetch-Site` is `cross-site` or `same-site` are refused. The auth
+service applies the same rule to its routes.
 
 ### Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENPHOTOS_PUBLIC_URL` | unset | Public origin, e.g. `https://photos.example.com`; prefixes invite and reset links |
-| `OPENPHOTOS_COOKIE_SECURE` | `true` | `false` only for plain-http development |
-| `OPENPHOTOS_SESSION_IDLE_DAYS` | `30` | Sliding expiry |
-| `OPENPHOTOS_SESSION_MAX_DAYS` | `90` | Absolute session lifetime |
+| `BETTER_AUTH_SECRET` | unset | The auth service's cookie-signing secret (32+ characters). Required in production; without it every cookie is refused |
+| `OPENPHOTOS_COOKIE_SECURE` | `true` | `false` only for plain-http development (refused in production) |
+| `OPENPHOTOS_SESSION_MAX_DAYS` | `90` | Absolute session lifetime (also enforced by the auth service) |
 | `OPENPHOTOS_ELEVATED_SESSION_HOURS` | `12` | Maximum session age for owner and admin routes |
-| `OPENPHOTOS_INVITE_TTL_DAYS` | `7` | Invite link lifetime |
-| `OPENPHOTOS_RESET_LINK_TTL_HOURS` | `24` | Reset link lifetime |
-| `OPENPHOTOS_SETUP_TOKEN` | generated | Fixed setup token (16+ characters), e.g. for automation or several API processes |
-| `OPENPHOTOS_SETUP_TOKEN_REQUIRED` | `true` | `false` skips the setup token (only on a machine nobody else can reach) |
 | `OPENPHOTOS_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies trusted for `X-Forwarded-For` (passed to uvicorn) |
-
-### Limits and follow-ups
-
-- The generated setup token lives in the API process. With several API processes each prints its
-  own; set `OPENPHOTOS_SETUP_TOKEN` instead.
-- The common-password list is small and written for the project; a larger vetted list is a
-  follow-up.
-- No email is sent: the owner or admin passes invite and reset links on.
-- Passkeys (OP-012), `openphotos admin reset-owner` for a lost owner password, audit log pruning
-  (180 days) and pruning of expired sessions and used links are later issues.
 
 ## Object storage
 
@@ -457,7 +427,9 @@ First run (after the owner account exists):
    keys (dependency `require_keys_ready`) answer 409 `setup_incomplete`, library keys are not
    created and backups refuse.
 3. On confirmation every library gets its library key; libraries created later get one in the
-   same transaction (`on_library_created`, called from owner setup and invite accept). The key
+   same transaction (`openphotos.auth.library.ensure_library`, on the user's first request: it
+   takes the key-lifecycle lock and reads "set up" from the database, so it cannot slip past a
+   confirmation, and it writes nothing if the master key is unusable). The key
    envelopes (`keys/lib/<library>/v<n>.<mkid>.json`, `keys/sys/v<n>.<mkid>.json`) and
    `meta/instance.json` are written to the bucket when it is configured.
 

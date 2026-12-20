@@ -7,14 +7,12 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import admin_jobs, admin_storage, auth, health, keys, uploads, users
+from openphotos.api import admin, admin_jobs, admin_storage, health, keys, me, uploads
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
-from openphotos.auth.accounts import users_exist
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
-from openphotos.auth.tokens import new_token
+from openphotos.auth.session import SECURE_COOKIE_NAME
 from openphotos.config import Settings, get_settings
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys.keyring import Keyring
@@ -27,38 +25,17 @@ log = logging.getLogger("openphotos.api")
 DESCRIPTION = f"""
 OpenPhotos server API.
 
-Authentication is a session cookie (`__Host-openphotos_session`, or `openphotos_session` when
-`OPENPHOTOS_COOKIE_SECURE=false`) set by `/api/auth/setup`, `/api/auth/login`,
-`/api/auth/invites/accept` and `/api/auth/reset`.
+Sign-in, sessions, invites and user management are handled by the auth service under
+`/api/auth/*` (Better Auth; see `auth/README.md`). This API reads the session cookie it sets
+(`{SECURE_COOKIE_NAME}`, or `openphotos.session_token` when `OPENPHOTOS_COOKIE_SECURE=false`).
 
 Every `POST`, `PUT`, `PATCH` and `DELETE` request must send the header
 `{CSRF_HEADER}: 1`, or it is refused with 403 `csrf_failed`.
 """
 
 
-async def announce_setup(app: FastAPI) -> None:
-    """Log the first-run setup token while the instance has no users."""
-    settings: Settings = app.state.settings
-    if not settings.setup_token_required:
-        return
-    try:
-        async with app.state.sessionmaker() as db:
-            if await users_exist(db):
-                return
-    except (SQLAlchemyError, OSError):
-        log.warning("Could not check whether first-run setup is done", exc_info=True)
-    if settings.setup_token is not None:
-        log.warning("First-run setup is open. Use the token from OPENPHOTOS_SETUP_TOKEN.")
-    else:
-        log.warning(
-            "First-run setup is open. Setup token: %s (valid until the owner account exists)",
-            app.state.setup_token,
-        )
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    await announce_setup(app)
     # Encryption design 5.3: check the master key before serving anything that needs it. A
     # refusal puts the API in key-error mode (see openphotos.api.keygate); it does not crash.
     await run_key_checks(app)
@@ -81,8 +58,13 @@ async def validation_errors(_: Request, exc: RequestValidationError) -> JSONResp
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
-    if settings.environment == "production" and not settings.cookie_secure:
-        raise RuntimeError("OPENPHOTOS_COOKIE_SECURE=false is refused in production")
+    if settings.environment == "production":
+        if not settings.cookie_secure:
+            raise RuntimeError("OPENPHOTOS_COOKIE_SECURE=false is refused in production")
+        if settings.auth_secret is None:
+            raise RuntimeError("BETTER_AUTH_SECRET must be set in production")
+    elif settings.auth_secret is None:
+        log.warning("BETTER_AUTH_SECRET is not set: no session cookie will be accepted")
     app = FastAPI(
         title="OpenPhotos",
         version=__version__,
@@ -95,10 +77,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = create_sessionmaker(engine)
-    # One token per process. Several API processes need OPENPHOTOS_SETUP_TOKEN set explicitly.
-    app.state.setup_token = (
-        settings.setup_token.get_secret_value() if settings.setup_token else new_token()
-    )
     # Reads OPENPHOTOS_MASTER_KEY_FILE / OPENPHOTOS_MASTER_KEY from the environment when it
     # checks, never from Settings (so the key is not held in a settings object).
     app.state.keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
@@ -118,8 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.include_router(health.router, prefix="/api")
-    app.include_router(auth.router, prefix="/api")
-    app.include_router(users.router, prefix="/api")
+    app.include_router(me.router, prefix="/api")
+    app.include_router(admin.router, prefix="/api")
     app.include_router(keys.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")

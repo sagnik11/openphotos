@@ -1,14 +1,19 @@
 """Schema v1 (03-architecture.md section 8), the tables needed through Phase 2.
 
 Conventions:
-- Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``).
+- Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``) or by the auth service
+  (``auth/src/ids.ts``).
 - Columns are the snake_case form of the documented camelCase fields.
-- Every library-scoped table has ``library_id``. Instance-level tables (users, sessions,
-  invites, auth_throttle, storage_config, settings, audit_log, system_keys, db_backups) do not.
+- Every library-scoped table has ``library_id``. Instance-level tables (users and the other
+  Better Auth tables, invites, storage_config, settings, audit_log, system_keys, db_backups)
+  do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
+- The account tables (users, sessions, accounts, verifications, rate_limits, passkeys) are
+  written by the auth service (Better Auth, ``auth/``). Alembic still owns their schema; the
+  field mapping is ``auth/src/schema.ts``, and the two must change together.
 
-Deliberately not here yet (later issues add them in their own migrations): passkeys, albums,
+Deliberately not here yet (later issues add them in their own migrations): albums,
 tags, places, events, share links, graph edges, and the pgvector tables (``embeddings``,
 ``faces``, ``people``). The ``vector`` extension is therefore not enabled yet either.
 """
@@ -130,23 +135,44 @@ JOB_STATUSES = ("queued", "running", "succeeded", "dead", "cancelled")
 
 
 class User(Base):
+    """An account. The auth service (Better Auth, ``auth/``) reads and writes this table as its
+    ``user`` model; ``display_name`` is Better Auth's ``name``.
+
+    Emails are stored lowercase (Better Auth lowercases them on sign-in). ``banned`` is how the
+    admin plugin disables a user; the server treats a banned user as signed out unless
+    ``ban_expires`` has passed (as Better Auth does). A trigger from revision 0007 refuses any
+    change that would leave no active owner.
+    """
+
     __tablename__ = "users"
     __table_args__ = (
         _in("role", ROLES, "role"),
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
         Index("uq_users_email_lower", text("lower(email)"), unique=True),
     )
 
     id: Mapped[uuid.UUID] = _pk()
     email: Mapped[str] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(Text)
-    role: Mapped[str] = mapped_column(Text, default="member")
-    password_hash: Mapped[str | None] = mapped_column(Text)  # argon2id; null until set (invites)
+    role: Mapped[str] = mapped_column(Text, default="member", server_default="member")
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    image: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
-    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    banned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    ban_reason: Mapped[str | None] = mapped_column(Text)
+    ban_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Session(Base):
-    """Server-side session. Only the hash of the 256-bit cookie token is stored."""
+    """A Better Auth session. ``token`` is the value inside the signed session cookie.
+
+    The cookie carries ``token.signature`` (HMAC-SHA256 keyed with ``BETTER_AUTH_SECRET``), so a
+    token read from this table is not enough to sign in. FastAPI validates sessions against this
+    table (``openphotos.auth.session``).
+    """
 
     __tablename__ = "sessions"
 
@@ -154,14 +180,83 @@ class Session(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
-    device: Mapped[str | None] = mapped_column(Text)  # shown in Settings
-    created_at: Mapped[datetime] = _created_at()
-    last_used_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    token: Mapped[str] = mapped_column(Text, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ip_address: Mapped[str | None] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)  # shown in Settings
+    # Admin plugin column. Impersonation is disabled, so it stays null.
+    impersonated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class Account(Base):
+    """A Better Auth account. Password sign-in is the ``credential`` provider: ``account_id`` is
+    the user id and ``password`` the argon2id hash (PHC string). The token columns belong to
+    Better Auth's schema and stay empty: there are no social providers."""
+
+    __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint("provider_id", "account_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    account_id: Mapped[str] = mapped_column(Text)
+    provider_id: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    access_token: Mapped[str | None] = mapped_column(Text)
+    refresh_token: Mapped[str | None] = mapped_column(Text)
+    id_token: Mapped[str | None] = mapped_column(Text)
+    access_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refresh_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scope: Mapped[str | None] = mapped_column(Text)
+    password: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Verification(Base):
+    """Better Auth short-lived values, such as WebAuthn challenges."""
+
+    __tablename__ = "verifications"
+
+    id: Mapped[uuid.UUID] = _pk()
+    identifier: Mapped[str] = mapped_column(Text, index=True)
+    value: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RateLimit(Base):
+    """Better Auth rate-limit counters. ``key`` is the client address and the route."""
+
+    __tablename__ = "rate_limits"
+
+    id: Mapped[uuid.UUID] = _pk()
+    key: Mapped[str] = mapped_column(Text, unique=True)
+    count: Mapped[int] = mapped_column(Integer)
+    last_request: Mapped[int] = mapped_column(BigInteger)  # Unix milliseconds
+
+
+class Passkey(Base):
+    """A WebAuthn credential (Better Auth passkey plugin, OP-012)."""
+
+    __tablename__ = "passkeys"
+
+    id: Mapped[uuid.UUID] = _pk()
+    name: Mapped[str | None] = mapped_column(Text)
+    public_key: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    credential_id: Mapped[str] = mapped_column(Text, unique=True)
+    counter: Mapped[int] = mapped_column(BigInteger)  # WebAuthn signCount is unsigned 32-bit
+    device_type: Mapped[str] = mapped_column(Text)
+    backed_up: Mapped[bool] = mapped_column(Boolean)
+    transports: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    aaguid: Mapped[str | None] = mapped_column(Text)
 
 
 class Invite(Base):
@@ -169,7 +264,7 @@ class Invite(Base):
 
     ``purpose='invite'`` creates a new user with ``role`` (7-day expiry by default).
     ``purpose='reset'`` is an owner-issued password reset for ``user_id`` (24 hours by default).
-    Expiry and single use are enforced by the application.
+    Expiry and single use are enforced by the auth service (``auth/src/accounts.ts``).
     """
 
     __tablename__ = "invites"
@@ -195,20 +290,6 @@ class Invite(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-
-
-class AuthThrottle(Base):
-    """Failure counters for sign-in, invite and setup attempts (per account and per address).
-
-    ``key`` is a scope plus a SHA-256 of the account or address, never the raw value.
-    """
-
-    __tablename__ = "auth_throttle"
-
-    key: Mapped[str] = mapped_column(Text, primary_key=True)
-    failures: Mapped[int] = mapped_column(Integer)
-    last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StorageConfig(Base):

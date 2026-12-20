@@ -1,0 +1,171 @@
+name: Auth
+on:
+  push:
+    branches: [main]
+    paths:
+      - "auth/**"
+      - "server/**"
+      - ".github/workflows/auth.yml"
+  pull_request:
+    paths:
+      - "auth/**"
+      - "server/**"
+      - ".github/workflows/auth.yml"
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # Typecheck, lint, unit tests and the Postgres integration tests (required here: they fail
+    # rather than skip when the database is missing).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Verify tag, keep in step with compose.dev.yml and server.yml.
+        image: pgvector/pgvector:0.8.0-pg16
+        env:
+          POSTGRES_USER: openphotos
+          POSTGRES_PASSWORD: openphotos
+          POSTGRES_DB: openphotos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openphotos -d openphotos_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      OPENPHOTOS_REQUIRE_DB: "1"
+      OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: auth/package-lock.json
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install auth dependencies
+        working-directory: auth
+        run: npm ci
+      - name: Typecheck
+        working-directory: auth
+        run: npm run typecheck
+      - name: Lint
+        working-directory: auth
+        run: npm run lint
+      - name: Build
+        working-directory: auth
+        run: npm run build
+      - name: Apply Alembic migrations (Alembic owns the schema; Better Auth never migrates)
+        working-directory: server
+        run: |
+          uv sync --frozen
+          uv run alembic upgrade head
+        env:
+          OPENPHOTOS_DATABASE_URL: ${{ env.OPENPHOTOS_TEST_DATABASE_URL }}
+      - name: Unit and integration tests
+        working-directory: auth
+        run: npm test
+
+  integration:
+    # Both services as real processes on one Postgres: set up the owner through the auth
+    # service, then call FastAPI with the session cookie (test/e2e/stack.test.ts).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16
+        env:
+          POSTGRES_USER: openphotos
+          POSTGRES_PASSWORD: openphotos
+          POSTGRES_DB: openphotos_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openphotos -d openphotos_e2e"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_e2e
+      OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_e2e
+      OPENPHOTOS_ENVIRONMENT: test
+      OPENPHOTOS_PUBLIC_URL: http://localhost:5173
+      # Secure cookies (the __Host- name) even over local http: the test client sends the cookie
+      # header itself, so this exercises the production cookie name and flags.
+      OPENPHOTOS_COOKIE_SECURE: "true"
+      OPENPHOTOS_LOG_FORMAT: console
+      # Sign-in rate limiting is covered by the verify job; here it would only add flakiness.
+      OPENPHOTOS_RATE_LIMIT_ENABLED: "false"
+      OPENPHOTOS_E2E: "1"
+      OPENPHOTOS_E2E_AUTH_URL: http://127.0.0.1:8081
+      OPENPHOTOS_E2E_API_URL: http://127.0.0.1:8080
+      OPENPHOTOS_E2E_ORIGIN: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: auth/package-lock.json
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate the shared secret and setup token
+        run: |
+          secret="$(openssl rand -base64 32)"
+          token="$(openssl rand -hex 24)"
+          echo "::add-mask::$secret"
+          echo "::add-mask::$token"
+          echo "BETTER_AUTH_SECRET=$secret" >> "$GITHUB_ENV"
+          echo "OPENPHOTOS_SETUP_TOKEN=$token" >> "$GITHUB_ENV"
+          # Where key setup (run by the end-to-end test) writes the master key file.
+          install -d -m 700 "$RUNNER_TEMP/keys"
+          echo "OPENPHOTOS_MASTER_KEY_FILE=$RUNNER_TEMP/keys/master.key" >> "$GITHUB_ENV"
+      - name: Install
+        run: |
+          (cd auth && npm ci && npm run build)
+          (cd server && uv sync --frozen)
+      - name: Apply Alembic migrations
+        working-directory: server
+        run: uv run alembic upgrade head
+      - name: Start FastAPI
+        working-directory: server
+        run: nohup uv run api > "$RUNNER_TEMP/api.log" 2>&1 &
+      - name: Start the auth service
+        working-directory: auth
+        run: nohup node dist/main.js > "$RUNNER_TEMP/auth.log" 2>&1 &
+      - name: Wait for both services
+        run: |
+          for url in http://127.0.0.1:8080/api/health http://127.0.0.1:8081/api/auth/health; do
+            for i in $(seq 1 60); do
+              if curl -fsS "$url" > /dev/null; then echo "$url is up"; break; fi
+              if [ "$i" = 60 ]; then echo "$url did not come up"; exit 1; fi
+              sleep 1
+            done
+          done
+      - name: End-to-end tests
+        working-directory: auth
+        run: npx vitest run test/e2e
+      - name: Service logs
+        if: always()
+        run: |
+          echo "--- auth ---"; cat "$RUNNER_TEMP/auth.log" || true
+          echo "--- api ---"; cat "$RUNNER_TEMP/api.log" || true
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build auth image
+        run: docker build -t openphotos-auth:ci auth

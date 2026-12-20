@@ -1,0 +1,33 @@
+{
+  "name": "openphotos-auth",
+  "private": true,
+  "version": "0.1.0",
+  "description": "OpenPhotos auth service: Better Auth on Node, sharing the server's Postgres.",
+  "license": "AGPL-3.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/main.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint --deny-warnings src test",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "better-auth": "^1.7.31",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "oxlint": "^1.98.0",
+    "typescript": "~6.0.2",
+    "vitest": "^5.1.2"
+  }
+}

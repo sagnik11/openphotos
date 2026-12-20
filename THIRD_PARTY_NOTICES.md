@@ -23,7 +23,7 @@ The Open Font License 1.1 text is available at https://openfontlicense.org/. The
 
 ## Server (Python)
 
-Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. The `argon2-cffi` chain is listed in full because it was added for accounts (OP-011), and `cryptography` is listed with what its wheels bundle because it was added for encryption at rest (OP-018).
+Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. `cryptography` is listed with what its wheels bundle because it was added for encryption at rest (OP-018).
 
 | Package | License | Homepage |
 |---|---|---|
@@ -40,13 +40,24 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `pyjwt` (dependency of `gcloud-aio-auth`; signs the service-account token request) | MIT | https://github.com/jpadilla/pyjwt |
 | `tenacity` (dependency of `gcloud-aio-auth`; token refresh retries) | Apache-2.0 | https://github.com/jd/tenacity |
 | `chardet` (dependency of `gcloud-aio-auth`; version 7.7.0 declares the 0BSD licence in its metadata, verify on upgrade) | 0BSD | https://github.com/chardet/chardet |
-| `argon2-cffi` | MIT | https://argon2-cffi.readthedocs.io/ |
-| `argon2-cffi-bindings` (dependency of `argon2-cffi`; bundles the Argon2 reference implementation, CC0-1.0 or Apache-2.0, verify) | MIT | https://github.com/hynek/argon2-cffi-bindings |
 | `cryptography` (AES-256-GCM and HKDF for encryption at rest; its binary wheels statically link OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause | https://cryptography.io/ |
-| `cffi` (dependency of `argon2-cffi-bindings` and `cryptography`) | MIT-0 | https://cffi.readthedocs.io/ |
+| `cffi` (dependency of `cryptography`) | MIT-0 | https://cffi.readthedocs.io/ |
 | `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
 
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx, moto) are not distributed and are not listed.
+
+## Auth service (Node)
+
+Runtime dependencies of the auth service, declared in `auth/package.json` (`dependencies`); exact versions are pinned in `auth/package-lock.json`. `scripts/check-notices.mjs` checks this list as well. Every package installed with `npm ci --omit=dev` is MIT-licensed except `pg-int8` and `split2` (ISC, dependencies of `pg`), checked against `auth/package-lock.json` for this release; verify again on upgrades.
+
+| Package | Version range | License | Homepage |
+|---|---|---|---|
+| `better-auth` (sign-in, sessions, admin plugin; brings `@better-auth/core`, `@better-auth/utils`, `better-call`, `kysely`, `jose`, `@noble/hashes`, `@noble/ciphers`, `defu`, `nanostores`, `@better-fetch/fetch`, all MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
+| `pg` (Postgres client; brings `pg-pool`, `pg-protocol`, `pg-types`, MIT, and `pg-int8`, `split2`, ISC) | ^8.23.1 | MIT | https://node-postgres.com/ |
+| `@node-rs/argon2` (argon2id password hashing; prebuilt native packages such as `@node-rs/argon2-linux-x64-gnu`, MIT, built from the RustCrypto `argon2` crate, MIT OR Apache-2.0, verify) | ^2.2.2 | MIT | https://github.com/napi-rs/node-rs |
+| `zod` (request validation) | ^4.6.7 | MIT | https://zod.dev/ |
+
+Development-only tools in the auth service's `devDependencies` (TypeScript, Vitest, oxlint, `@types/*`) are not distributed and are not listed.
 
 ## Not listed
 

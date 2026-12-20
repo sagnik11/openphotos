@@ -7,8 +7,11 @@ from openphotos.ids import uuid7
 INSTANCE_LEVEL = {
     "users",
     "sessions",
+    "accounts",
+    "verifications",
+    "rate_limits",
+    "passkeys",
     "invites",
-    "auth_throttle",
     "storage_config",
     "settings",
     "audit_log",

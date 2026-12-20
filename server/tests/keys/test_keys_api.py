@@ -175,10 +175,10 @@ def test_key_error_mode_serves_only_health(ctx: Ctx) -> None:
     assert health.json()["version"] == __version__
     assert body["masterKeyId"] in health.json()["message"]
     for method, path in (
-        ("GET", "/api/auth/me"),
+        ("GET", "/api/me"),
         ("GET", "/api/admin/keys"),
-        ("POST", "/api/auth/login"),
-        ("GET", "/api/users"),
+        ("GET", "/api/admin/audit-log"),
+        ("POST", "/api/admin/keys/setup"),
     ):
         response = ctx.client.request(method, path, headers={CSRF_HEADER: "1"})
         assert response.status_code == 503, path

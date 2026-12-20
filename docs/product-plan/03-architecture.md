@@ -26,7 +26,8 @@ flowchart LR
   end
 
   subgraph Host["Self-hosted server (docker compose)"]
-    API["API: FastAPI<br/>auth, upload, media streams,<br/>facets, search, graph, tiles"]
+    AUTH["Auth service: Better Auth (Node)<br/>sign-in, sessions, passkeys,<br/>setup, invites, roles"]
+    API["API: FastAPI<br/>upload, media streams,<br/>facets, search, graph, tiles"]
     WRK["Worker<br/>ExifTool, libvips, LibRaw, ffmpeg,<br/>onnxruntime (CPU / CUDA)"]
     PG[("Postgres + pgvector<br/>metadata, embeddings, jobs,<br/>wrapped keys, sessions")]
     CACHE[("Local cache<br/>thumbnail ciphertext,<br/>tiles, models")]
@@ -39,7 +40,9 @@ flowchart LR
     TL[("Map tile archives<br/>(public data, not encrypted)")]
   end
 
+  UI <-- "HTTPS, same origin,<br/>/api/auth/*" --> AUTH
   UI <-- "HTTPS, same origin,<br/>session cookie" --> API
+  AUTH <--> PG
   UI <--> LW
   API <--> PG
   WRK <--> PG
@@ -78,7 +81,8 @@ Nothing in the client needs WebGPU, WebAssembly threads, OPFS or cross-origin is
 
 | Concern | Choice | Notes |
 |---|---|---|
-| API | FastAPI, SQLAlchemy 2 (async), psycopg 3, Alembic | One image, two entry points: `api` and `worker`. |
+| API | FastAPI, SQLAlchemy 2 (async), psycopg 3, Alembic | One image, two entry points: `api` and `worker`. Validates the auth service's session cookie ([section 7](#7-authentication-and-users)). |
+| Auth | Better Auth on Node, in its own small service (`auth/`) | [11 Q19b](./11-decisions.md). Shares the database; Alembic owns its tables. |
 | Database | Postgres 16+ with pgvector | HNSW indexes for image and face embeddings. `halfvec` storage for image vectors (needs pgvector 0.7 or later; verify). |
 | Object storage | The user's bucket through the adapter in [section 4](#4-storage-adapters) | |
 | Encryption | Envelope encryption, AES-256-GCM, Python `cryptography` | [Section 5](#5-encryption-at-rest). |
@@ -310,17 +314,20 @@ Every one of them checks the session and library ownership. URLs include a conte
 
 ## 7. Authentication and users
 
+Accounts live in a separate **auth service** ([11 Q19b](./11-decisions.md)): [Better Auth](https://better-auth.com/) (MIT) on Node, in `auth/`, serving `/api/auth/*` on the same origin as the API. It writes the account tables in the shared Postgres; Alembic owns their schema and Better Auth never migrates. FastAPI does not sign anyone in: it verifies the signature of the session cookie with the shared secret, looks the session up and checks expiry, absolute lifetime and whether the user is disabled. Details: `auth/README.md` and `server/README.md` ("Session cookie contract").
+
 | Topic | Design |
 |---|---|
+| Implementation | Better Auth with its admin plugin (roles, disabling; impersonation off) and passkey plugin, plus an OpenPhotos plugin for setup, invites, reset links and the audit log. A route allowlist keeps every other Better Auth route unreachable. |
 | Scope | One instance serves one household: a handful of accounts that trust the operator. It is not a multi-tenant service. |
-| Roles | **Owner**: runs setup, manages storage, keys, users, feature switches. **Member**: has a library, uploads, edits, shares. More than one owner is allowed. |
-| Libraries | One private library per user in v1.0. Every row carries `libraryId` and every query filters on it. A shared household library is an open question ([09 Q19](./09-risks-and-open-questions.md#22-open)). |
-| Sign-up | No open registration. The first visitor creates the owner account during setup. Others join by invite link (single use, 7-day expiry). |
-| Passwords | argon2id (`argon2-cffi`, MIT), minimum 12 characters, checked against a bundled list of common passwords. No composition rules. |
-| Passkeys | WebAuthn through `py_webauthn` (BSD-3-Clause; verify). A user can add passkeys and sign in with one without typing a password. The password remains as the fallback in v1.0. Passkeys need HTTPS, or `localhost` for development. |
-| Sessions | Random 256-bit token in an `HttpOnly; Secure; SameSite=Lax` cookie; the server stores only its hash. 30-day sliding expiry, 12 hours for owner-only pages. Settings lists sessions with device and last use, and can revoke each. |
-| CSRF | Same-origin deployment, `SameSite=Lax`, and a required custom header on state-changing requests. |
-| Rate limits | Sign-in, invite acceptance, passkey challenges and share-link passwords are limited per account and per address, with backoff. Stored in Postgres. |
+| Roles | **Owner**: runs setup, manages storage, keys, users, feature switches. **Admin**: manages member invites. **Member**: has a library, uploads, edits, shares. More than one owner is allowed; a database trigger keeps at least one active owner. |
+| Libraries | One private library per user in v1.0. The API server creates it on the user's first request, in one transaction with its library key (the auth service never holds the master key, so it creates users only). Every row carries `libraryId` and every query filters on it. A shared household library is an open question ([09 Q19](./09-risks-and-open-questions.md#22-open)). |
+| Sign-up | No open registration (Better Auth sign-up is disabled). The first visitor creates the owner account during setup, with a setup token from the auth service log. Others join by invite link (single use, 7-day expiry, only a hash stored). |
+| Passwords | argon2id (`@node-rs/argon2`, MIT; m = 19 MiB, t = 2, p = 1, the same parameters and PHC format as the earlier Python code, so existing hashes verify), minimum 12 characters, checked against a bundled list of common passwords. No composition rules. |
+| Passkeys | WebAuthn through Better Auth's passkey plugin (`@better-auth/passkey`, MIT, built on SimpleWebAuthn). A user can add passkeys and sign in with one without typing a password. The password remains as the fallback in v1.0. Passkeys need HTTPS, or `localhost` for development. |
+| Sessions | Better Auth session token (about 190 bits) in a `__Host-` cookie, `HttpOnly; Secure; SameSite=Lax`, signed with HMAC-SHA256; the database row holds the token, which is useless as a cookie without the signing secret. 30-day sliding expiry, 90-day absolute lifetime, 12 hours for owner-only pages. Settings lists sessions with device and last use, and can revoke each. |
+| CSRF | Same-origin deployment, `SameSite=Lax`, and a required custom header (`X-OpenPhotos-CSRF: 1`) on state-changing requests in both services; the auth service also applies Better Auth's trusted-origin check. |
+| Rate limits | Better Auth's limiter, per client address and route, stored in Postgres: sign-in 5 a minute, invite acceptance and link routes 10 a minute. Share-link passwords will be limited the same way. There is no per-account lockout. |
 | Recovery | An owner can issue a reset link for a member. A lost owner password with no second owner is reset from the host with `openphotos admin reset-owner`. Neither path touches the master key. |
 | Share links | Public, unauthenticated routes under `/s/<token>`; specified in [02 SHR-2](./02-product-requirements.md#57-sharing). |
 | API tokens | Scoped tokens for scripts and a future uploader app. After v1.0. |
@@ -367,8 +374,9 @@ Naive EXIF times are never converted to UTC. `takenAtLocal` is stored as read, a
 
 | Table | Fields | Notes |
 |---|---|---|
-| `User` | `id`, `email`, `displayName`, `role`, `passwordHash`, `createdAt`, `disabledAt` | |
-| `Passkey`, `Session`, `Invite` | See [section 7](#7-authentication-and-users) | |
+| `User` | `id`, `email`, `displayName`, `role`, `emailVerified`, `image`, `createdAt`, `updatedAt`, `banned`, `banReason`, `banExpires` | Better Auth's `user` model; written by the auth service |
+| `Session`, `Account`, `Verification`, `RateLimit`, `Passkey` | Better Auth's models (`Account` holds the password hash for the `credential` provider) | Written by the auth service; schema owned by Alembic |
+| `Invite` | `tokenHash`, `purpose` (`invite` \| `reset`), `role`, `userId?`, `createdBy`, `expiresAt`, `usedAt`, `usedBy` | [Section 7](#7-authentication-and-users) |
 | `Library` | `id`, `ownerId`, `name`, `keyVersion`, `wrappedKey` | |
 | `StorageConfig` | `provider`, `bucket`, `region`, `endpoint`, `pathStyle`, `credentialsEnc`, `lastCheck` | One per instance in v1.0 |
 | `StoredObject` | `id`, `assetId?`, `role` (`original` \| `thumb256` \| `preview2048` \| `video720` \| `poster` \| `facecrop`), `key`, `bytes`, `wrappedDataKey`, `libraryKeyVersion`, `formatVersion` | Source of truth for what is in the bucket; purge deletes by this table |
@@ -518,7 +526,8 @@ All routes are under `/api`, JSON unless noted, and require a session except `/s
 
 | Group | Routes (representative) | Spec |
 |---|---|---|
-| Setup and auth | `POST /setup`, `POST /auth/login`, `POST /auth/passkey/*`, `GET /auth/sessions`, `POST /invites` | [Section 7](#7-authentication-and-users) |
+| Setup and auth (auth service) | `POST /auth/setup`, `POST /auth/sign-in/email`, `/auth/passkey/*`, `GET /auth/list-sessions`, `POST /auth/invite/create`, `/auth/admin/*` | [Section 7](#7-authentication-and-users), `auth/README.md` |
+| Account (FastAPI) | `GET /me`, `GET /admin/audit-log` | `server/README.md` |
 | Storage and keys | `POST /admin/storage/check`, `PUT /admin/storage`, `POST /admin/keys/rotate`, `POST /admin/keys/rekey`, `GET /admin/storage/usage` | Sections 4, 5 |
 | Uploads | `POST /uploads`, `PUT /uploads/{id}/parts/{n}`, `POST /uploads/{id}/complete`, `POST /uploads/check` | [9.1](#91-upload) |
 | Media | `GET /assets/{id}/thumb`, `/preview`, `/original`, `/video` | [Section 6](#6-serving-bytes-signed-urls-versus-encryption) |
@@ -531,7 +540,7 @@ All routes are under `/api`, JSON unless noted, and require a session except `/s
 | Sharing and export | `POST /shares`, `GET /s/{token}`, `POST /exports`, `GET /exports/{id}/download` | [02](./02-product-requirements.md#57-sharing) |
 | Events | `GET /events` (SSE) | |
 
-Filters travel in POST bodies, not query strings, so that search text and ids do not end up in proxy access logs. The OpenAPI document generated by FastAPI is the contract; the TypeScript client is generated from it.
+Filters travel in POST bodies, not query strings, so that search text and ids do not end up in proxy access logs. The OpenAPI document generated by FastAPI is the contract for `/api/*` outside `/api/auth`; the TypeScript client is generated from it. The auth routes are Better Auth's and are listed in `auth/README.md`.
 
 ## 12. Deployment
 
@@ -539,13 +548,15 @@ Filters travel in POST bodies, not query strings, so that search text and ids do
 
 | Service | Image | Purpose | Always on |
 |---|---|---|---|
-| `api` | `openphotos-server` | API and static web client on port 8080 | Yes |
-| `worker` | same image, `worker` entry point | Job pipeline and ML | Yes |
+| `api` | `openphotos-server` | API on port 8080 | Yes |
+| `auth` | `openphotos-auth` (Node) | Auth service on port 8081: `/api/auth/*` ([11 Q19b](./11-decisions.md)) | Yes |
+| `worker` | same image as `api`, `worker` entry point | Job pipeline and ML | Yes |
 | `db` | `pgvector/pgvector` on Postgres 16+ (verify tag) | Database | Yes |
 | `proxy` | Caddy | TLS termination with automatic certificates | Profile `tls` |
 | `minio` | MinIO | A local S3 bucket for trying OpenPhotos out or for development | Profile `local-s3` |
 | `worker-gpu` | `openphotos-server:cuda` | Worker with CUDA onnxruntime | Profile `gpu` |
 
+- Four services (web client as static files, `auth`, `api` + `worker`, `db`) plus the user's bucket, behind one origin: the reverse proxy sends `/api/auth/*` to `auth`, the rest of `/api/*` to `api`, and serves the web client for everything else (OP-021). `auth` and `api` share `BETTER_AUTH_SECRET`, the session-cookie signing secret.
 - Images are built for `linux/amd64` and `linux/arm64`. The CUDA image is amd64 only.
 - Configuration is by environment file: public URL, master key file path, database password, optional storage credentials, feature flags (`OPENPHOTOS_FACES=off` removes face features from the instance; `OPENPHOTOS_VIDEO_PROXY`).
 - HTTPS is required outside `localhost`: cookies are `Secure` and passkeys need a secure context. Operators either enable the `tls` profile or put their own reverse proxy in front. A deployment reachable only over a VPN or tailnet is the recommended default; share links need the instance to be reachable by recipients.
@@ -595,10 +606,10 @@ OpenPhotos is AGPL-3.0. Everything below is believed compatible with distributin
 | Comlink | Apache-2.0 | Notice |
 | MapLibre GL JS, PMTiles, Protomaps basemap styles | BSD-3-Clause (verify styles) | Notice |
 | Manrope font | SIL OFL 1.1 | Include the license |
-| FastAPI, SQLAlchemy, Alembic, pgvector, scikit-learn, NumPy, argon2-cffi, pyvips, rawpy | MIT / BSD / PostgreSQL License | Notice |
+| FastAPI, SQLAlchemy, Alembic, pgvector, scikit-learn, NumPy, pyvips, rawpy | MIT / BSD / PostgreSQL License | Notice |
+| Better Auth, `@better-auth/passkey`, SimpleWebAuthn, `pg`, `@node-rs/argon2`, zod (auth service) | MIT (`pg` brings two ISC packages) | Notice |
 | psycopg 3 | LGPL-3.0 | Used as a library |
 | `cryptography`, aioboto3, boto3, google-cloud-storage, onnxruntime | Apache-2.0 / BSD / MIT | Notice |
-| `py_webauthn` | BSD-3-Clause (verify) | Notice |
 | libvips | LGPL-2.1+ | Dynamically linked system library; provide source location |
 | libheif, libde265 | LGPL-3.0 | Same. HEVC patents: see R7 |
 | LibRaw | LGPL-2.1 or CDDL-1.0 (verify) | Same |
@@ -611,4 +622,4 @@ OpenPhotos is AGPL-3.0. Everything below is believed compatible with distributin
 | InsightFace pretrained weights | Non-commercial research use | **Not used.** See [06](./06-faces-and-people.md#3-model-licensing). |
 | Public evaluation datasets | Per dataset | Downloaded by script for evaluation, never redistributed ([05](./05-classification-and-search.md#71-data-sets), [06](./06-faces-and-people.md#81-data)) |
 
-A CI check fails when `package.json` or the server's lock file gains a dependency that is missing from the notices file. Contributions are accepted under the Developer Certificate of Origin (`Signed-off-by`), with no CLA ([11 Q15](./11-decisions.md)).
+A CI check fails when `package.json` or `auth/package.json` gains a runtime dependency that is missing from the notices file (the server's lock file is not checked yet). Contributions are accepted under the Developer Certificate of Origin (`Signed-off-by`), with no CLA ([11 Q15](./11-decisions.md)).
