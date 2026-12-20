@@ -1,0 +1,12 @@
+name: Notices
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  third-party-notices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/check-notices.mjs
