@@ -3,6 +3,7 @@
 from openphotos.config import Settings
 from openphotos.storage.errors import StorageError
 from openphotos.storage.file import FileStore
+from openphotos.storage.gcs import GCSConfig, GCSStore
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.s3 import S3Config, S3Store
 
@@ -42,6 +43,23 @@ def create_store(settings: Settings) -> ObjectStore:
             )
         except ValueError as exc:  # messages never contain secrets
             raise StorageConfigError(f"invalid S3 settings: {exc}") from exc
-    raise ProviderNotImplementedError(
-        f"storage provider {provider!r} is not implemented yet (GCS: OP-015)"
-    )
+    if provider == "gcs":
+        if not settings.storage_gcs_bucket:
+            raise StorageConfigError("storage_provider=gcs needs OPENPHOTOS_STORAGE_GCS_BUCKET")
+        if settings.storage_gcs_credentials_json and settings.storage_gcs_credentials_file:
+            raise StorageConfigError(
+                "set OPENPHOTOS_STORAGE_GCS_CREDENTIALS_JSON or _CREDENTIALS_FILE, not both"
+            )
+        try:
+            return GCSStore(
+                GCSConfig(
+                    bucket=settings.storage_gcs_bucket,
+                    prefix=settings.storage_gcs_prefix,
+                    endpoint_url=settings.storage_gcs_endpoint_url,
+                    credentials_json=settings.storage_gcs_credentials_json,
+                    credentials_file=settings.storage_gcs_credentials_file,
+                )
+            )
+        except ValueError as exc:  # messages never contain secrets
+            raise StorageConfigError(f"invalid GCS settings: {exc}") from exc
+    raise ProviderNotImplementedError(f"storage provider {provider!r} is not implemented yet")

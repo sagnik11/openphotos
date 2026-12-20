@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -24,7 +25,9 @@ def test_file_provider_is_refused_in_production(tmp_path: Path) -> None:
     assert not (tmp_path / "s").exists()
 
 
-@pytest.mark.parametrize("provider", ["gcs"])
-def test_gcs_provider_is_not_implemented_yet(provider: str) -> None:
-    with pytest.raises(ProviderNotImplementedError, match="not implemented yet"):
-        create_store(Settings(storage_provider=provider))  # type: ignore[arg-type]
+def test_every_configured_provider_has_an_adapter() -> None:
+    # Settings only accepts providers that exist; a value that slipped past it is reported as such.
+    assert get_args(Settings.model_fields["storage_provider"].annotation) == ("file", "s3", "gcs")
+    settings = Settings.model_construct(storage_provider="azure")
+    with pytest.raises(ProviderNotImplementedError, match="not implemented"):
+        create_store(settings)

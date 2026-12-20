@@ -34,6 +34,21 @@ services:
       - seaweedfs-data:/data
       - ./dev/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
 
+  fake-gcs:
+    # Optional GCS emulator (BSD-2-Clause), off by default: docker compose --profile gcs up fake-gcs
+    # Create a bucket once:
+    #   curl -X POST -H 'Content-Type: application/json' -d '{"name":"openphotos"}' \
+    #     'http://localhost:4443/storage/v1/b?project=dev'
+    # Then set OPENPHOTOS_STORAGE_PROVIDER=gcs, OPENPHOTOS_STORAGE_GCS_BUCKET=openphotos and
+    # OPENPHOTOS_STORAGE_GCS_ENDPOINT_URL=http://fake-gcs:4443 (http://localhost:4443 from the host).
+    profiles: ["gcs"]
+    image: fsouza/fake-gcs-server:1.56.1@sha256:af5fcc12a29db42953c9659dc44b478c164b78f6303390cf25fc93037d78522b
+    command: ["-scheme", "http", "-port", "4443", "-public-host", "localhost:4443", "-external-url", "http://localhost:4443"]
+    ports:
+      - "4443:4443"
+    volumes:
+      - fake-gcs-data:/storage
+
   api:
     build:
       context: ./server
@@ -52,3 +67,4 @@ services:
 volumes:
   db-data:
   seaweedfs-data:
+  fake-gcs-data:

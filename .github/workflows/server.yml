@@ -45,6 +45,11 @@ jobs:
       OPENPHOTOS_TEST_S3_REGION: us-east-1
       OPENPHOTOS_TEST_S3_PATH_STYLE: "1"
       OPENPHOTOS_TEST_S3_FLAVOR: seaweedfs
+      # Same for the GCS conformance run against fake-gcs-server.
+      OPENPHOTOS_REQUIRE_GCS: "1"
+      OPENPHOTOS_TEST_GCS_ENDPOINT: http://127.0.0.1:4443
+      OPENPHOTOS_TEST_GCS_BUCKET: openphotos-ci
+      OPENPHOTOS_TEST_GCS_FLAVOR: fakegcs
     steps:
       - uses: actions/checkout@v4
       - name: Start SeaweedFS (S3 mode)
@@ -58,6 +63,14 @@ jobs:
             -v "$RUNNER_TEMP/s3.json:/etc/seaweedfs/s3.json:ro" \
             chrislusf/seaweedfs:4.58@sha256:58259df0b7271a0143c8e98f0faf0326a6049d8791cb26bb93457d13fab8c485 \
             server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
+      - name: Start fake-gcs-server (GCS emulator)
+        # Official fsouza/fake-gcs-server (BSD-2-Clause), tag 1.56.1 pinned by its linux/amd64 digest.
+        # Plain HTTP; an endpoint override in the adapter turns authentication off.
+        run: |
+          docker run -d --name fakegcs -p 4443:4443 \
+            fsouza/fake-gcs-server:1.56.1@sha256:af5fcc12a29db42953c9659dc44b478c164b78f6303390cf25fc93037d78522b \
+            -scheme http -port 4443 -backend memory -public-host 127.0.0.1:4443 \
+            -external-url http://127.0.0.1:4443
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -91,6 +104,32 @@ jobs:
                   if time.monotonic() > deadline:
                       raise
                   print("waiting for SeaweedFS:", type(exc).__name__)
+                  time.sleep(2)
+          PY
+      - name: Wait for fake-gcs-server and create the bucket
+        run: |
+          uv run python - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.request
+
+          base = os.environ["OPENPHOTOS_TEST_GCS_ENDPOINT"]
+          request = urllib.request.Request(
+              f"{base}/storage/v1/b?project=openphotos-ci",
+              data=json.dumps({"name": os.environ["OPENPHOTOS_TEST_GCS_BUCKET"]}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          deadline = time.monotonic() + 60
+          while True:
+              try:
+                  urllib.request.urlopen(request, timeout=5).close()
+                  break
+              except Exception as exc:
+                  if time.monotonic() > deadline:
+                      raise
+                  print("waiting for fake-gcs-server:", type(exc).__name__)
                   time.sleep(2)
           PY
       - run: uv run ruff check

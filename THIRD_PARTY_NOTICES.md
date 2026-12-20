@@ -34,6 +34,12 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `psycopg` | LGPL-3.0-only (used as a library, unmodified) | https://www.psycopg.org/ |
 | `alembic` | MIT | https://alembic.sqlalchemy.org/ |
 | `aiobotocore` (S3 adapter, OP-014; brings `botocore`, `aiohttp` and `aioitertools`: Apache-2.0, Apache-2.0, MIT) | Apache-2.0 | https://github.com/aio-libs/aiobotocore |
+| `gcloud-aio-storage` (GCS adapter, OP-015; async JSON-API client on aiohttp) | MIT | https://github.com/talkiq/gcloud-aio |
+| `gcloud-aio-auth` (dependency of `gcloud-aio-storage`; service-account and Application Default Credentials) | MIT | https://github.com/talkiq/gcloud-aio |
+| `aiofiles` (dependency of `gcloud-aio-storage`) | Apache-2.0 | https://github.com/Tinche/aiofiles |
+| `pyjwt` (dependency of `gcloud-aio-auth`; signs the service-account token request) | MIT | https://github.com/jpadilla/pyjwt |
+| `tenacity` (dependency of `gcloud-aio-auth`; token refresh retries) | Apache-2.0 | https://github.com/jd/tenacity |
+| `chardet` (dependency of `gcloud-aio-auth`; version 7.7.0 declares the 0BSD licence in its metadata, verify on upgrade) | 0BSD | https://github.com/chardet/chardet |
 | `argon2-cffi` | MIT | https://argon2-cffi.readthedocs.io/ |
 | `argon2-cffi-bindings` (dependency of `argon2-cffi`; bundles the Argon2 reference implementation, CC0-1.0 or Apache-2.0, verify) | MIT | https://github.com/hynek/argon2-cffi-bindings |
 | `cryptography` (AES-256-GCM and HKDF for encryption at rest; its binary wheels statically link OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause | https://cryptography.io/ |
