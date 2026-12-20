@@ -1,0 +1,357 @@
+"""Encrypted database backups with fake pg_dump/pg_restore and in-memory or file stores."""
+
+import copy
+import json
+import sys
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fake_pg import CANARY, dump_bytes
+from keyharness import MemoryHarness
+from keykit import Env, answers_for, setup_and_confirm
+
+from openphotos.backups import service as backups
+from openphotos.backups.pg import Connection, PgToolError, PgTools, connection_for
+from openphotos.crypto.keks import KekKind
+from openphotos.crypto.master import MasterKey
+from openphotos.crypto.ophe import HEADER_LEN, Header, Role
+from openphotos.crypto.sealed import seal_secret, storage_credentials_name
+from openphotos.keys import lifecycle
+from openphotos.keys.keyring import Keyring
+from openphotos.keys.repo import (
+    S_BACKUP_LAST_SUCCESS,
+    S_MASTER_KEY_ID,
+    BackupRow,
+    KeyRepository,
+    MemoryKeyRepository,
+    utcnow,
+)
+from openphotos.storage.file import FileStore
+from openphotos.storage.memory import MemoryStore
+from openphotos.storage.protocol import ObjectStore
+
+pytestmark = pytest.mark.anyio
+
+FAKE = str(Path(__file__).with_name("fake_pg.py"))
+TOOLS = PgTools((sys.executable, FAKE, "dump"), (sys.executable, FAKE, "restore"))
+SOURCE_URL = "postgresql+psycopg://openphotos:s3cret-db-password@db.internal:5432/openphotos"
+
+
+class MemoryTarget:
+    """A restore target whose database, after pg_restore, holds ``seed`` (what the dump had)."""
+
+    def __init__(self, seed: MemoryKeyRepository | None, *, empty: bool = True) -> None:
+        self.connection = Connection({"PGDATABASE": "restored", "PGPASSWORD": "pw"}, "restored")
+        self.empty = empty
+        self.seed = seed
+        self.repos: list[MemoryKeyRepository] = []
+
+    async def is_empty(self) -> bool:
+        return self.empty
+
+    @asynccontextmanager
+    async def repo(self) -> AsyncIterator[KeyRepository]:
+        repo = MemoryKeyRepository()
+        if self.seed is not None:
+            repo._committed = copy.deepcopy(self.seed.committed)
+        self.repos.append(repo)
+        yield repo
+
+
+class Instance:
+    def __init__(self, env: Env, store: ObjectStore, tmp: Path) -> None:
+        self.env = env
+        self.store = store
+        self.tmp = tmp
+        self.h = MemoryHarness()
+        self.keyring = Keyring(env.mapping)
+        self.environ = {
+            "FAKE_PG_RECORD": str(tmp / "record"),
+            "FAKE_PG_OUT": str(tmp / "restored.bin"),
+            "OPENPHOTOS_MASTER_KEY": "must-not-reach-the-child",
+            "PGPASSWORD": "stray-inherited-password",
+            "PATH": "",
+        }
+        import os
+
+        for name in ("SYSTEMROOT", "SystemRoot", "PATH", "TEMP", "TMP"):
+            if name in os.environ:
+                self.environ[name] = os.environ[name]
+
+    async def build(self) -> "Instance":
+        self.library_id = await self.h.add_library()
+        await self.keyring.check(self.h.repo)
+        self.issued = await setup_and_confirm(self.keyring, self.h.repo, store=self.store)
+        return self
+
+    async def backup(self, **kwargs: object) -> BackupRow:
+        return await backups.create_backup(
+            self.keyring,
+            self.h.repo,
+            self.store,
+            database_url=SOURCE_URL,
+            tools=TOOLS,
+            environ=self.environ,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def record(self, mode: str) -> dict[str, object]:
+        return json.loads((self.tmp / f"record.{mode}.json").read_text())
+
+    async def restore(self, target: MemoryTarget, kit: str, **kwargs: object):
+        return await backups.restore_backup(
+            self.store,
+            MasterKey.from_kit(kit),
+            target,
+            tools=TOOLS,
+            keyring_environ=self.env.mapping,
+            environ=self.environ,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+@pytest.fixture
+async def inst(env: Env, store: MemoryStore, tmp_path: Path) -> Instance:
+    return await Instance(env, store, tmp_path).build()
+
+
+async def _object_bytes(store: ObjectStore, key: str) -> bytes:
+    return b"".join([piece async for piece in await store.get(key)])
+
+
+async def test_backup_is_encrypted_under_the_system_key(inst: Instance) -> None:
+    row = await inst.backup()
+    assert row.key == f"backups/{row.id}"
+    assert row.plaintext_bytes == len(dump_bytes())
+    assert row.kind == "weekly"  # the first one
+    stored = await _object_bytes(inst.store, row.key)
+    assert len(stored) == row.bytes
+    assert stored[:4] == b"OPHE"
+    header = Header.parse(stored[:HEADER_LEN])
+    assert stored[:HEADER_LEN] == row.crypto_header
+    assert header.role is Role.DB_BACKUP
+    assert header.kek_kind is KekKind.SYSTEM
+    assert header.owner_id == inst.issued.instance_id
+    assert header.object_id == row.id
+    assert await inst.h.setting(S_BACKUP_LAST_SUCCESS) is not None
+    assert "backup.created" in await inst.h.audit_actions()
+    [listed] = await inst.h.repo.list_backups()
+    assert listed.id == row.id
+
+
+async def test_no_plaintext_in_backup_objects(inst: Instance) -> None:
+    await inst.backup()
+    plaintext = dump_bytes()
+    assert isinstance(inst.store, MemoryStore)
+    for key, (data, _info) in inst.store._objects.items():
+        if not key.startswith("backups/"):
+            continue
+        assert CANARY not in data
+        assert b"PGDMP" not in data
+        assert b"alice@example.test" not in data
+        assert b"\x00" * 32 not in data[HEADER_LEN:]
+        windows = {plaintext[i : i + 32] for i in range(0, len(plaintext) - 32, 7)}
+        assert not any(data[i : i + 32] in windows for i in range(0, len(data) - 32))
+
+
+async def test_no_plaintext_on_disk_with_a_file_store(env: Env, tmp_path: Path) -> None:
+    root = tmp_path / "bucket"
+    inst = await Instance(env, FileStore(root), tmp_path).build()
+    await inst.backup()
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert files
+    for path in files:
+        data = path.read_bytes()
+        assert CANARY not in data and b"PGDMP" not in data
+        assert inst.issued.kit.encode() not in data
+
+
+async def test_pg_dump_gets_no_secrets_on_its_command_line(inst: Instance) -> None:
+    await inst.backup()
+    record = inst.record("dump")
+    argv = record["argv"]
+    assert isinstance(argv, list)
+    assert argv == ["--format=custom", "--no-password"]
+    assert "s3cret-db-password" not in " ".join(argv)
+    assert record["pgpassword"] == "s3cret-db-password"  # from the URL, not the inherited one
+    assert record["pgdatabase"] == "openphotos"
+    assert record["openphotos_env"] == []
+
+
+async def test_failed_dump_leaves_no_backup(inst: Instance) -> None:
+    inst.environ["FAKE_PG_MODE"] = "fail"
+    with pytest.raises(PgToolError) as caught:
+        await inst.backup()
+    assert "exit code 3" in str(caught.value)
+    assert "connection to server lost" in str(caught.value)
+    assert isinstance(inst.store, MemoryStore)
+    assert not [k for k in inst.store._objects if k.startswith("backups/")]
+    assert await inst.h.repo.list_backups() == []
+    assert await inst.h.setting(S_BACKUP_LAST_SUCCESS) is None
+
+
+async def test_backup_needs_a_confirmed_kit(env: Env, store: MemoryStore, tmp_path: Path) -> None:
+    inst = Instance(env, store, tmp_path)
+    await inst.keyring.check(inst.h.repo)
+    await lifecycle.setup_keys(inst.keyring, inst.h.repo, actor_id=None)
+    with pytest.raises(Exception) as caught:
+        await inst.backup()
+    assert getattr(caught.value, "code", None) == "setup_incomplete"
+
+
+# --- restore ------------------------------------------------------------------------------
+
+
+async def test_backup_restore_round_trip(inst: Instance, tmp_path: Path) -> None:
+    seed = copy.deepcopy(inst.h.memory)
+    row = await inst.backup()
+    target = MemoryTarget(seed)
+    result = await inst.restore(target, inst.issued.kit)
+    assert result.backup_id == row.id
+    assert result.instance_id == inst.issued.instance_id
+    assert result.plaintext_bytes == len(dump_bytes())
+    assert not result.reconciled
+    assert result.status.code == "ready"
+    assert (tmp_path / "restored.bin").read_bytes() == dump_bytes()
+    assert (tmp_path / "restored.bin.committed").exists()
+    record = inst.record("restore")
+    argv = record["argv"]
+    assert isinstance(argv, list)
+    for flag in ("--single-transaction", "--exit-on-error", "--no-owner", "--dbname=restored"):
+        assert flag in argv
+    assert record["pgpassword"] == "pw"
+    assert record["openphotos_env"] == []
+
+
+async def test_restore_picks_the_newest_backup_or_the_one_asked_for(
+    inst: Instance, tmp_path: Path
+) -> None:
+    first = await inst.backup()
+    second = await inst.backup()
+    listed = await backups.list_bucket_backups(inst.store)
+    assert [b.id for b in listed] == [second.id, first.id]
+    result = await inst.restore(MemoryTarget(copy.deepcopy(inst.h.memory)), inst.issued.kit)
+    assert result.backup_id == second.id
+    result = await inst.restore(
+        MemoryTarget(copy.deepcopy(inst.h.memory)), inst.issued.kit, backup_id=first.id
+    )
+    assert result.backup_id == first.id
+
+
+async def test_tampered_backup_is_not_restored(inst: Instance, tmp_path: Path) -> None:
+    row = await inst.backup()
+    assert isinstance(inst.store, MemoryStore)
+    data, info = inst.store._objects[row.key]
+    damaged = bytearray(data)
+    damaged[-5] ^= 0x01  # in the final chunk: earlier chunks were already sent to pg_restore
+    inst.store._objects[row.key] = (bytes(damaged), info)
+    with pytest.raises(backups.BackupError) as caught:
+        await inst.restore(MemoryTarget(copy.deepcopy(inst.h.memory)), inst.issued.kit)
+    assert caught.value.code == "backup_auth_failed"
+    assert not (tmp_path / "restored.bin.committed").exists()
+
+
+async def test_restore_with_the_wrong_kit(inst: Instance) -> None:
+    await inst.backup()
+    _, other = MasterKey.generate()
+    with pytest.raises(backups.BackupError) as caught:
+        await inst.restore(MemoryTarget(None), other)
+    assert caught.value.code == "master_key_mismatch"
+    assert other not in str(caught.value)
+
+
+async def test_restore_refuses_a_database_that_is_not_empty(inst: Instance, tmp_path: Path) -> None:
+    await inst.backup()
+    with pytest.raises(backups.BackupError) as caught:
+        await inst.restore(MemoryTarget(None, empty=False), inst.issued.kit)
+    assert caught.value.code == "restore_target_not_empty"
+    assert not (tmp_path / "restored.bin").exists()
+
+
+async def test_restore_of_a_backup_older_than_a_rotation_reconciles_keys(
+    inst: Instance, tmp_path: Path
+) -> None:
+    master, instance_id = inst.keyring.require_master()
+    config_id = await inst.h.add_credentials(None)
+    sealed = seal_secret(
+        master, b"{}", instance_id=instance_id, name=storage_credentials_name(config_id)
+    )
+    await inst.h.repo.set_sealed_credentials(config_id, sealed)
+    await inst.h.repo.commit()
+    seed = copy.deepcopy(inst.h.memory)  # the database as the dump will contain it
+    row = await inst.backup()
+
+    issued = await lifecycle.prepare_master_rotation(inst.keyring, inst.h.repo, actor_id=None)
+    await lifecycle.commit_master_rotation(
+        inst.keyring,
+        inst.h.repo,
+        answers_for(issued.kit, issued.challenge.groups),
+        actor_id=None,
+        store=inst.store,
+    )
+    # The old kit no longer matches the bucket.
+    with pytest.raises(backups.BackupError) as caught:
+        await inst.restore(MemoryTarget(copy.deepcopy(seed)), inst.issued.kit)
+    assert caught.value.code == "master_key_mismatch"
+
+    target = MemoryTarget(seed)
+    result = await inst.restore(target, issued.kit, backup_id=row.id)
+    assert result.reconciled
+    assert result.status.code == "ready"
+    restored = target.repos[-1].committed
+    assert restored.settings[S_MASTER_KEY_ID] == issued.master_key_id
+    assert {r.master_key_id.hex() for r in restored.keys.values()} == {issued.master_key_id}
+    assert {(r.kind, r.version) for r in restored.keys.values()} == {
+        (KekKind.SYSTEM, 1),
+        (KekKind.LIBRARY, 1),
+    }
+    # Credentials sealed under the old key cannot be opened: cleared, to be entered again.
+    assert restored.credentials[config_id] is None
+    assert "backup.restore.keys_reconciled" in [a[0] for a in restored.audit]
+
+
+# --- retention ----------------------------------------------------------------------------
+
+
+async def test_choose_kind_and_prune(store: MemoryStore) -> None:
+    repo = MemoryKeyRepository()
+    now = utcnow()
+    assert await backups.choose_kind(repo, now) == "weekly"
+    rows: list[BackupRow] = []
+    for day in range(30):
+        created = now - timedelta(days=30 - day)
+        kind = "weekly" if day % 7 == 0 else "daily"
+        backup_id = uuid.uuid4()
+        row = BackupRow(backup_id, f"backups/{backup_id}", 10, 5, b"\x00" * 108, kind, created)
+        await store.put(row.key, b"x")
+        await repo.insert_backup(row)
+        rows.append(row)
+    await repo.commit()
+    assert await backups.choose_kind(repo, now) == "daily"  # a weekly one is 2 days old
+    await repo.rollback()
+    deleted = await backups.prune_backups(repo, store, keep_daily=3, keep_weekly=2)
+    remaining = await repo.list_backups()
+    await repo.rollback()
+    assert len([r for r in remaining if r.kind == "daily"]) == 3
+    assert len([r for r in remaining if r.kind == "weekly"]) == 2
+    assert remaining[0].id == rows[-1].id  # the newest is always kept
+    assert len(deleted) == 30 - 5
+    for backup_id in deleted:
+        assert not await store.exists(f"backups/{backup_id}")
+
+
+def test_connection_for_keeps_the_password_out_of_arguments() -> None:
+    conn = connection_for(
+        "postgresql+psycopg://u:p%40ss@h:6543/db?sslmode=require&application_name=x"
+    )
+    assert conn.dbname == "db"
+    assert conn.env["PGPASSWORD"] == "p@ss"
+    assert conn.env["PGSSLMODE"] == "require"
+    assert conn.env["PGHOST"] == "h" and conn.env["PGPORT"] == "6543"
+    assert "p@ss" not in repr(conn)
+    with pytest.raises(ValueError):
+        connection_for("sqlite:///x.db")

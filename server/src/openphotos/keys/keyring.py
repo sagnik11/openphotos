@@ -1,0 +1,575 @@
+"""The process's view of the keys: startup checks (fail closed) and the unwrapped-key cache.
+
+Startup checks follow design 5.3. Both ``api`` and ``worker`` run them before touching the
+bucket or any key-dependent table:
+
+==========================================  ==============================  ===================
+Condition                                   ``KeyStatus.code``               Behaviour
+==========================================  ==============================  ===================
+No instance in the DB, no key                ``setup_required``              setup mode
+No instance in the DB, a key configured      ``master_key_unregistered``     refuse
+Instance in the DB, no key / file missing    ``master_key_missing``          refuse
+Both key variables set                       ``master_key_conflict``         refuse
+Key file damaged or checksum fails           ``master_key_damaged``          refuse
+Key file writable by group or others         ``master_key_permissions``      refuse
+MKID differs from ``crypto.master_key_id``   ``master_key_mismatch``         refuse
+MKID matches but the system key fails        ``keystore_auth_failed``        refuse
+All good, kit never confirmed                ``kit_unconfirmed``             setup mode
+All good                                     ``ready``                       normal
+Database unreachable                         ``keystore_unavailable``        refuse, re-checked
+==========================================  ==============================  ===================
+
+A key is never generated here: an existing instance without its key stays refused until the
+operator restores the key file. Unwrapping the system key is the canary (design 5.3).
+
+Before the checks, an interrupted master-key rotation is finished or voided (design 5.4, "crash
+recovery at startup").
+
+Unwrapped KEKs are cached in memory for ``cache_ttl`` seconds (and at most ``cache_size`` of
+them), so a key that is rotated, retired or wrapped differently is picked up from the database
+again within that time. Nothing in this module logs key material.
+"""
+
+import asyncio
+import logging
+import os
+import time
+import uuid
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
+from openphotos.crypto.keks import Kek, KekKind, unwrap_kek
+from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, MasterKey, load_master_key
+from openphotos.keys import keyfile
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.publish import publish_envelopes
+from openphotos.keys.repo import (
+    KEY_ACTIVE,
+    KEY_RETIRED,
+    S_INSTANCE_ID,
+    S_KIT_CHALLENGE,
+    S_KIT_CONFIRMED_AT,
+    S_MASTER_KEY_ID,
+    S_ROTATION,
+    KeyRepository,
+)
+from openphotos.storage.errors import StorageError
+from openphotos.storage.protocol import ObjectStore
+
+log = logging.getLogger("openphotos.keys")
+
+READY = "ready"
+KIT_UNCONFIRMED = "kit_unconfirmed"
+SETUP_REQUIRED = "setup_required"
+UNCHECKED = "unchecked"
+KEYSTORE_UNAVAILABLE = "keystore_unavailable"
+MASTER_KEY_MISMATCH = "master_key_mismatch"
+MASTER_KEY_UNREGISTERED = "master_key_unregistered"
+KEYSTORE_AUTH_FAILED = "keystore_auth_failed"
+
+#: States in which the API serves only /api/health (503) and the worker exits.
+REFUSED = frozenset(
+    {
+        "master_key_missing",
+        "master_key_damaged",
+        "master_key_conflict",
+        "master_key_permissions",
+        MASTER_KEY_MISMATCH,
+        MASTER_KEY_UNREGISTERED,
+        KEYSTORE_AUTH_FAILED,
+    }
+)
+#: States that are re-checked on the next request instead of being cached. While the database
+#: is unreachable nothing key-dependent works (``require_master`` refuses), but routes that need
+#: neither keys nor the database keep answering.
+RECHECK = frozenset({UNCHECKED, KEYSTORE_UNAVAILABLE})
+RECHECK_INTERVAL = 5.0  # seconds between checks while the database is unreachable
+
+
+@dataclass(frozen=True, slots=True)
+class KeyStatus:
+    code: str
+    message: str
+    master_key_id: str | None = None  # MKID hex: public
+    instance_id: uuid.UUID | None = None
+
+    @property
+    def refused(self) -> bool:
+        return self.code in REFUSED
+
+    @property
+    def verified(self) -> bool:
+        """The checks reached a verdict (not ``unchecked`` or ``keystore_unavailable``)."""
+        return self.code not in RECHECK
+
+    @property
+    def usable(self) -> bool:
+        """The master key is loaded and verified (``ready`` or ``kit_unconfirmed``)."""
+        return self.code in (READY, KIT_UNCONFIRMED)
+
+
+def _hex_to_bytes(value: object) -> bytes | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        raw = bytes.fromhex(value)
+    except ValueError:
+        return None
+    return raw if len(raw) == 8 else None
+
+
+def _uuid(value: object) -> uuid.UUID | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
+
+
+class Keyring:
+    """Holds the master key (as its subkeys), the instance id and cached unwrapped KEKs."""
+
+    def __init__(
+        self,
+        environ: Mapping[str, str] | None = None,
+        *,
+        cache_ttl: float = 600.0,
+        cache_size: int = 256,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._environ = environ
+        self._cache_ttl = cache_ttl
+        self._cache_size = cache_size
+        self._clock = clock
+        self._cache: OrderedDict[tuple[KekKind, uuid.UUID, int, bytes], tuple[Kek, float]] = (
+            OrderedDict()
+        )
+        self._master: MasterKey | None = None
+        self._instance_id: uuid.UUID | None = None
+        self._status = KeyStatus(UNCHECKED, "The key checks have not run yet.")
+        self._check_lock = asyncio.Lock()
+        self._last_check = float("-inf")
+
+    def __repr__(self) -> str:
+        return f"Keyring(status={self._status.code}, id={self._status.master_key_id})"
+
+    __str__ = __repr__
+
+    def __reduce__(self) -> str | tuple[object, ...]:
+        raise TypeError("Keyring cannot be pickled")
+
+    @property
+    def environ(self) -> Mapping[str, str]:
+        return os.environ if self._environ is None else self._environ
+
+    @property
+    def status(self) -> KeyStatus:
+        return self._status
+
+    @property
+    def instance_id(self) -> uuid.UUID | None:
+        return self._instance_id
+
+    # --- state transitions ---------------------------------------------------------------
+
+    def _set(self, status: KeyStatus) -> KeyStatus:
+        if status.code != self._status.code:
+            level = logging.ERROR if status.refused else logging.INFO
+            log.log(level, "key status: %s", status.message, extra={"key_status": status.code})
+        self._status = status
+        return status
+
+    def adopt(self, master: MasterKey, instance_id: uuid.UUID, *, confirmed: bool) -> None:
+        """Use ``master`` from now on (after setup or a rotation switch). Clears the cache."""
+        self.forget_keys()
+        self._master = master
+        self._instance_id = instance_id
+        code = READY if confirmed else KIT_UNCONFIRMED
+        self._set(KeyStatus(code, _usable_message(code), master.key_id_hex, instance_id))
+
+    def mark_confirmed(self) -> None:
+        if self._master is not None and self._instance_id is not None:
+            self._set(
+                KeyStatus(READY, _usable_message(READY), self._master.key_id_hex, self._instance_id)
+            )
+
+    def invalidate(self) -> None:
+        """Force a full re-check on the next use (another process changed the keys)."""
+        self.forget_keys()
+        self._set(KeyStatus(UNCHECKED, "The keys changed; checking again."))
+
+    def require_master(self, *, allow_unconfirmed: bool = False) -> tuple[MasterKey, uuid.UUID]:
+        ok = (READY, KIT_UNCONFIRMED) if allow_unconfirmed else (READY,)
+        if self._status.code not in ok or self._master is None or self._instance_id is None:
+            raise _state_error(self._status)
+        return self._master, self._instance_id
+
+    # --- checks --------------------------------------------------------------------------
+
+    def recheck_due(self) -> bool:
+        """The checks ran at startup but could not reach the database, and a few seconds have
+        passed since. (``unchecked`` means they never ran, as in tests without a lifespan; routes
+        that need keys run them through ``ensure_checked``.)"""
+        return (
+            self._status.code == KEYSTORE_UNAVAILABLE
+            and self._clock() - self._last_check >= RECHECK_INTERVAL
+        )
+
+    async def ensure_checked(self, repo: KeyRepository, store: ObjectStore | None = None) -> None:
+        if self._status.code in RECHECK:
+            await self.check(repo, store)
+
+    async def check(self, repo: KeyRepository, store: ObjectStore | None = None) -> KeyStatus:
+        """Run the startup checks (and rotation crash recovery) and return the new status."""
+        async with self._check_lock:
+            self._last_check = self._clock()
+            try:
+                await recover_rotation(repo, self.environ, store)
+                return await self._inspect(repo)
+            except SQLAlchemyError as exc:
+                await _safe_rollback(repo)
+                log.warning("key checks could not read the database: %s", type(exc).__name__)
+                self.forget_keys()
+                self._master = None
+                return self._set(
+                    KeyStatus(
+                        KEYSTORE_UNAVAILABLE,
+                        "The database cannot be reached, so the keys cannot be checked.",
+                    )
+                )
+
+    async def _inspect(self, repo: KeyRepository) -> KeyStatus:
+        self.forget_keys()
+        self._master = None
+        self._instance_id = None
+        raw_instance = await repo.get_setting(S_INSTANCE_ID)
+        raw_mkid = await repo.get_setting(S_MASTER_KEY_ID)
+        confirmed_at = await repo.get_setting(S_KIT_CONFIRMED_AT)
+        await repo.rollback()  # end the read transaction
+
+        if raw_instance is None and raw_mkid is None:
+            return self._set(self._first_run_status())
+
+        instance_id = _uuid(raw_instance)
+        expected = _hex_to_bytes(raw_mkid)
+        if instance_id is None or expected is None:
+            return self._set(
+                KeyStatus(
+                    KEYSTORE_AUTH_FAILED,
+                    "The key settings in the database are incomplete or damaged "
+                    "(instance.id, crypto.master_key_id). Restore the database from a backup.",
+                )
+            )
+        try:
+            master = load_master_key(self.environ)
+        except MasterKeyError as exc:
+            return self._set(
+                KeyStatus(
+                    exc.code,
+                    f"{exc} This instance uses key {expected.hex()}. Restore the key file from "
+                    f"your recovery kit (`openphotos keys restore-file`). Without it your photos "
+                    f"cannot be read.",
+                    expected.hex(),
+                    instance_id,
+                )
+            )
+        if master.key_id != expected:
+            return self._set(
+                KeyStatus(
+                    MASTER_KEY_MISMATCH,
+                    f"This key ({master.key_id_hex}) is not the key this instance uses "
+                    f"({expected.hex()}). Did you restore the wrong kit?",
+                    expected.hex(),
+                    instance_id,
+                )
+            )
+        # The canary: every live system key of this MKID must unwrap, and exactly one is active.
+        rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=master.key_id)
+        await repo.rollback()
+        live = [row for row in rows if row.state != KEY_RETIRED]
+        active = [row for row in live if row.state == KEY_ACTIVE]
+        failed = KeyStatus(
+            KEYSTORE_AUTH_FAILED,
+            "The key is right but the stored keys fail authentication: the database may be "
+            "damaged or modified. Restore from backup.",
+            expected.hex(),
+            instance_id,
+        )
+        if len(active) != 1:
+            return self._set(failed)
+        unwrapped: list[Kek] = []
+        for row in live:
+            if row.wrapped_key is None:
+                return self._set(failed)
+            try:
+                unwrapped.append(
+                    unwrap_kek(
+                        master,
+                        row.wrapped_key,
+                        instance_id=instance_id,
+                        kind=KekKind.SYSTEM,
+                        owner_id=instance_id,
+                        version=row.version,
+                    )
+                )
+            except (AuthError, FormatError):
+                return self._set(failed)
+        self._master = master
+        self._instance_id = instance_id
+        for kek in unwrapped:
+            self.remember(kek)
+        code = READY if confirmed_at else KIT_UNCONFIRMED
+        return self._set(KeyStatus(code, _usable_message(code), master.key_id_hex, instance_id))
+
+    def _first_run_status(self) -> KeyStatus:
+        try:
+            load_master_key(self.environ)
+        except MasterKeyError as exc:
+            if exc.code != "master_key_missing":
+                return KeyStatus(exc.code, str(exc))
+            if keyfile.configured_key_file(self.environ) is None:
+                hint = (
+                    f" Set {ENV_KEY_FILE} to where the key file should be written before "
+                    f"running setup."
+                )
+            else:
+                hint = ""
+            return KeyStatus(
+                SETUP_REQUIRED,
+                "This instance has no master key yet. An owner must run key setup "
+                "(POST /api/admin/keys/setup or `openphotos keys setup`), which writes the key "
+                f"file and shows the recovery kit once.{hint}",
+            )
+        return KeyStatus(
+            MASTER_KEY_UNREGISTERED,
+            f"A master key is configured ({ENV_KEY_FILE} or {ENV_KEY}) but this database has no "
+            f"instance. If you are restoring, run `openphotos backup restore`. For a new "
+            f"instance, remove the key configuration and run key setup. OpenPhotos does not "
+            f"adopt a key it did not create.",
+        )
+
+    # --- unwrapped keys ------------------------------------------------------------------
+
+    def forget_keys(self) -> None:
+        self._cache.clear()
+
+    def remember(self, kek: Kek) -> None:
+        if self._master is None:
+            return
+        ident = (kek.kind, kek.owner_id, kek.version, self._master.key_id)
+        self._cache[ident] = (kek, self._clock() + self._cache_ttl)
+        self._cache.move_to_end(ident)
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+
+    def _cached(self, ident: tuple[KekKind, uuid.UUID, int, bytes]) -> Kek | None:
+        entry = self._cache.get(ident)
+        if entry is None:
+            return None
+        kek, expires = entry
+        if self._clock() >= expires:
+            del self._cache[ident]
+            return None
+        self._cache.move_to_end(ident)
+        return kek
+
+    async def _unwrap_row(
+        self, repo: KeyRepository, kind: KekKind, owner_id: uuid.UUID, version: int
+    ) -> Kek:
+        master, instance_id = self.require_master(allow_unconfirmed=kind is KekKind.SYSTEM)
+        ident = (kind, owner_id, version, master.key_id)
+        cached = self._cached(ident)
+        if cached is not None:
+            return cached
+        rows = await repo.key_rows(
+            kind,
+            owner_id=owner_id if kind is KekKind.LIBRARY else None,
+            master_key_id=master.key_id,
+        )
+        row = next((r for r in rows if r.version == version), None)
+        if row is None:
+            current = await repo.get_setting(S_MASTER_KEY_ID)
+            if current != master.key_id_hex:
+                self.invalidate()  # another process rotated the master key
+                raise KeyLifecycleError(
+                    "master_key_changed",
+                    "The master key changed in another process; try again.",
+                    status=503,
+                )
+            what = "system key" if kind is KekKind.SYSTEM else f"library {owner_id} key"
+            raise KeyLifecycleError("key_missing", f"No {what} version {version} is stored.")
+        if row.state == KEY_RETIRED or row.wrapped_key is None:
+            raise KeyLifecycleError("key_retired", f"Key version {version} is retired.")
+        try:
+            kek = unwrap_kek(
+                master,
+                row.wrapped_key,
+                instance_id=instance_id,
+                kind=kind,
+                owner_id=owner_id,
+                version=version,
+            )
+        except (AuthError, FormatError):
+            raise KeyLifecycleError(
+                KEYSTORE_AUTH_FAILED,
+                f"A stored key (version {version}) fails authentication: the database may be "
+                f"damaged or modified.",
+                status=503,
+            ) from None
+        self.remember(kek)
+        return kek
+
+    async def system_kek(self, repo: KeyRepository, version: int | None = None) -> Kek:
+        """The system key (backups): the active version unless ``version`` is given."""
+        master, instance_id = self.require_master(allow_unconfirmed=True)
+        if version is None:
+            rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=master.key_id)
+            active = [r for r in rows if r.state == KEY_ACTIVE]
+            if len(active) != 1:
+                raise KeyLifecycleError(
+                    KEYSTORE_AUTH_FAILED, "There is no single active system key.", status=503
+                )
+            version = active[0].version
+        return await self._unwrap_row(repo, KekKind.SYSTEM, instance_id, version)
+
+    async def library_kek(
+        self, repo: KeyRepository, library_id: uuid.UUID, version: int | None = None
+    ) -> Kek:
+        """A library key. ``version=None`` means the active one (``libraries.key_version``),
+        which is the one every new write must use."""
+        self.require_master()
+        if version is None:
+            version = await repo.library_key_version(library_id)
+            if version is None:
+                raise KeyLifecycleError(
+                    "library_not_found", f"Library {library_id} does not exist.", status=404
+                )
+        return await self._unwrap_row(repo, KekKind.LIBRARY, library_id, version)
+
+
+def _usable_message(code: str) -> str:
+    if code == READY:
+        return "The master key is loaded and verified."
+    return (
+        "The master key is loaded, but the owner has not confirmed the recovery kit yet. "
+        "Setup is not complete."
+    )
+
+
+def _state_error(status: KeyStatus) -> KeyLifecycleError:
+    if status.code == KIT_UNCONFIRMED:
+        return KeyLifecycleError(
+            "setup_incomplete", "Confirm the recovery kit to finish setup first."
+        )
+    if status.code == SETUP_REQUIRED:
+        return KeyLifecycleError("setup_incomplete", status.message)
+    if status.refused:
+        return KeyLifecycleError(status.code, status.message, status=503)
+    return KeyLifecycleError("keys_not_checked", "The key checks have not run yet.", status=503)
+
+
+async def _safe_rollback(repo: KeyRepository) -> None:
+    try:
+        await repo.rollback()
+    except SQLAlchemyError:
+        log.debug("rollback after a database error failed", exc_info=True)
+
+
+# --- rotation crash recovery (design 5.4) -------------------------------------------------
+
+
+async def recover_rotation(
+    repo: KeyRepository, environ: Mapping[str, str], store: ObjectStore | None
+) -> None:
+    """Finish or void a master-key rotation that a crash interrupted. No-op without one."""
+    rotation = await repo.get_setting(S_ROTATION)
+    if not isinstance(rotation, dict):
+        await repo.rollback()
+        return
+    path = keyfile.configured_key_file(environ)
+    if path is None:
+        await repo.rollback()
+        log.error("a master-key rotation is pending but %s is not set", ENV_KEY_FILE)
+        return
+    await repo.lock()
+    try:
+        rotation = await repo.get_setting(S_ROTATION)
+        if not isinstance(rotation, dict):
+            await repo.rollback()
+            return
+        state = rotation.get("state")
+        next_mkid = rotation.get("next_mkid")
+        db_mkid = await repo.get_setting(S_MASTER_KEY_ID)
+        nxt = keyfile.next_path(path)
+        if state == "prepared":
+            # Never committed: the database still has the old key. The new kit is void.
+            if keyfile.key_id_of(nxt) == next_mkid and next_mkid != db_mkid:
+                keyfile.remove_key_file(nxt)
+            await repo.delete_setting(S_ROTATION)
+            challenge = await repo.get_setting(S_KIT_CHALLENGE)
+            if isinstance(challenge, dict) and challenge.get("purpose") == "rotation":
+                await repo.delete_setting(S_KIT_CHALLENGE)
+            await repo.audit("keys.rotation.voided", next_master_key_id=next_mkid)
+            await repo.commit()
+            log.warning(
+                "a master-key rotation was interrupted before it committed; the new recovery "
+                "kit it showed is void and the current key stays in use",
+                extra={"next_master_key_id": next_mkid},
+            )
+            return
+        if state != "committed" or next_mkid != db_mkid:
+            await repo.rollback()
+            log.error("the master-key rotation state in the database is not understood")
+            return
+        # Committed: make sure the file at ``path`` holds the new key (step 3) ...
+        if keyfile.key_id_of(path) != db_mkid:
+            if keyfile.key_id_of(nxt) == db_mkid:
+                keyfile.switch_to_next(path)
+                log.warning("finished switching the master key file after an interruption")
+            else:
+                await repo.rollback()
+                return  # the mismatch check reports it
+        # ... then publish (step 4).
+        master = keyfile.read_master_key(path)
+        instance_id = _uuid(await repo.get_setting(S_INSTANCE_ID))
+        if instance_id is None:
+            await repo.rollback()
+            return
+        await finish_rotation(master, instance_id, repo, store)
+    except BaseException:
+        await _safe_rollback(repo)
+        raise
+
+
+async def finish_rotation(
+    master: MasterKey, instance_id: uuid.UUID, repo: KeyRepository, store: ObjectStore | None
+) -> None:
+    """Rotation step 4: publish the new envelopes, then drop the old wraps. Commits.
+
+    Without a store the envelopes are written by the next ``publish_envelopes`` (key setup,
+    library-key changes, every backup). With a store that fails, the rotation stays
+    ``committed`` and is finished at the next start.
+    """
+    await repo.lock()
+    if store is not None:
+        try:
+            await publish_envelopes(master, instance_id, repo, store)
+        except (StorageError, KeyLifecycleError):
+            await repo.rollback()
+            log.warning("could not publish the new key envelopes; will retry", exc_info=True)
+            raise
+    deleted = await repo.delete_key_rows_except(master.key_id)
+    rotation = await repo.get_setting(S_ROTATION)
+    await repo.delete_setting(S_ROTATION)
+    await repo.audit(
+        "keys.rotation.finished",
+        master_key_id=master.key_id_hex,
+        previous_master_key_id=rotation.get("prev_mkid") if isinstance(rotation, dict) else None,
+        old_rows_deleted=deleted,
+    )
+    await repo.commit()

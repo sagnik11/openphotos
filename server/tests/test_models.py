@@ -14,6 +14,7 @@ INSTANCE_LEVEL = {
     "audit_log",
     "libraries",
     "system_keys",
+    "db_backups",
 }
 
 

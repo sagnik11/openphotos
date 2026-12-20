@@ -1,0 +1,210 @@
+"""The /api/admin/keys routes and key-error mode, with an in-memory repository.
+
+Authentication is replaced by a fake owner here; tests/auth/test_keys_api_db.py checks the real
+owner-only rule against Postgres.
+"""
+
+import uuid
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from keykit import Env, answers_for, wrong_answers
+
+from openphotos import __version__
+from openphotos.api import keys as keys_api
+from openphotos.api.main import create_app
+from openphotos.auth.csrf import CSRF_HEADER
+from openphotos.auth.deps import Principal
+from openphotos.config import Settings
+from openphotos.crypto.master import MasterKey
+from openphotos.db.models import User
+from openphotos.ids import uuid7
+from openphotos.keys import keyfile
+from openphotos.keys.keyring import Keyring
+from openphotos.keys.repo import MemoryKeyRepository
+from openphotos.storage.memory import MemoryStore
+
+OWNER_ID = uuid.UUID("01940000-0000-7000-8000-00000000000f")
+
+
+class Ctx:
+    def __init__(self, app: FastAPI, client: TestClient, repo: MemoryKeyRepository, env: Env):
+        self.app = app
+        self.client = client
+        self.repo = repo
+        self.env = env
+
+    def post(self, path: str, json: Any = None) -> Any:
+        return self.client.post(path, json=json, headers={CSRF_HEADER: "1"})
+
+
+@pytest.fixture
+def ctx(env: Env) -> Ctx:
+    app = create_app(Settings(log_format="console", environment="test"))
+    repo = MemoryKeyRepository()
+    app.state.keyring = Keyring(env.mapping)
+    app.state.store = MemoryStore()
+    owner = Principal(
+        user=User(id=OWNER_ID, email="o@example.test", display_name="O", role="owner"),
+        session=None,  # type: ignore[arg-type]
+    )
+
+    async def fake_repo():  # noqa: ANN202
+        yield repo
+
+    app.dependency_overrides[keys_api.require_owner] = lambda: owner
+    app.dependency_overrides[keys_api.get_key_repo] = fake_repo
+    return Ctx(app, TestClient(app), repo, env)
+
+
+def test_routes_are_documented(ctx: Ctx) -> None:
+    paths = ctx.client.get("/api/openapi.json").json()["paths"]
+    for path in (
+        "/api/admin/keys",
+        "/api/admin/keys/setup",
+        "/api/admin/keys/challenge",
+        "/api/admin/keys/confirm",
+        "/api/admin/keys/rotation",
+        "/api/admin/keys/rotation/confirm",
+        "/api/admin/keys/rotation/cleanup",
+        "/api/admin/keys/libraries/{library_id}/rotate",
+    ):
+        assert path in paths
+
+
+def test_setup_confirm_rotate_over_http(ctx: Ctx) -> None:
+    library_id = uuid7()
+    ctx.repo.add_library(library_id)
+
+    status = ctx.client.get("/api/admin/keys").json()
+    assert status["status"] == "setup_required"
+
+    # CSRF applies to these routes like to every other.
+    assert ctx.client.post("/api/admin/keys/setup").status_code == 403
+
+    response = ctx.post("/api/admin/keys/setup")
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    kit = body["kit"]
+    assert MasterKey.from_kit(kit).key_id_hex == body["masterKeyId"]
+    assert body["keyFile"] == str(ctx.env.key_file)
+    assert "nobody can recover your photos" in body["warning"]
+    groups = tuple(body["challenge"]["groups"])
+    assert body["challenge"]["purpose"] == "setup"
+    assert ctx.post("/api/admin/keys/setup").status_code == 409
+
+    # The kit is never returned again.
+    status = ctx.client.get("/api/admin/keys")
+    assert kit not in status.text
+    assert status.json()["status"] == "kit_unconfirmed"
+    assert status.json()["challenge"]["groups"] == list(groups)
+    challenge = ctx.post("/api/admin/keys/challenge")
+    assert challenge.status_code == 200 and kit not in challenge.text
+
+    wrong = ctx.post("/api/admin/keys/confirm", {"groups": wrong_answers(kit, groups)})
+    assert wrong.status_code == 400
+    assert wrong.json()["detail"]["code"] == "kit_mismatch"
+    assert ctx.post("/api/admin/keys/confirm", {"groups": ["A"]}).status_code == 422
+
+    ok = ctx.post("/api/admin/keys/confirm", {"groups": answers_for(kit, groups)})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "ready"
+    assert ok.json()["kitConfirmedAt"] is not None
+
+    # Library key rotation.
+    rotated = ctx.post(f"/api/admin/keys/libraries/{library_id}/rotate")
+    assert rotated.status_code == 200, rotated.text
+    assert rotated.json() == {"libraryId": str(library_id), "version": 2}
+    assert ctx.post(f"/api/admin/keys/libraries/{uuid7()}/rotate").status_code == 404
+
+    # Master-key rotation.
+    prepared = ctx.post("/api/admin/keys/rotation")
+    assert prepared.status_code == 201, prepared.text
+    assert prepared.headers["cache-control"] == "no-store"
+    new_kit = prepared.json()["kit"]
+    new_groups = tuple(prepared.json()["challenge"]["groups"])
+    assert new_kit != kit
+    committed = ctx.post(
+        "/api/admin/keys/rotation/confirm", {"groups": answers_for(new_kit, new_groups)}
+    )
+    assert committed.status_code == 200, committed.text
+    assert committed.json()["masterKeyId"] == prepared.json()["masterKeyId"]
+    assert committed.json()["previousKeyFilePresent"] is True
+    assert new_kit not in committed.text
+    cleaned = ctx.post("/api/admin/keys/rotation/cleanup")
+    assert cleaned.json()["previousKeyFilePresent"] is False
+
+    ack = ctx.client.put(
+        "/api/admin/keys/acknowledgements",
+        json={"diskEncryption": True},
+        headers={CSRF_HEADER: "1"},
+    )
+    assert ack.json()["diskEncryptionAck"] is True
+
+
+def test_abandon_rotation_over_http(ctx: Ctx) -> None:
+    body = ctx.post("/api/admin/keys/setup").json()
+    groups = tuple(body["challenge"]["groups"])
+    ctx.post("/api/admin/keys/confirm", {"groups": answers_for(body["kit"], groups)})
+    ctx.post("/api/admin/keys/rotation")
+    assert keyfile.next_path(ctx.env.key_file).exists()
+    response = ctx.client.delete("/api/admin/keys/rotation", headers={CSRF_HEADER: "1"})
+    assert response.status_code == 204
+    assert not keyfile.next_path(ctx.env.key_file).exists()
+
+
+def test_key_error_mode_serves_only_health(ctx: Ctx) -> None:
+    import anyio
+
+    body = ctx.post("/api/admin/keys/setup").json()
+    # The process restarts with the wrong key file.
+    ctx.env.key_file.unlink()
+    _, other = MasterKey.generate()
+    keyfile.write_kit_file(ctx.env.key_file, other, instance_id="x", master_key_id="y")
+    keyring = Keyring(ctx.env.mapping)
+    ctx.app.state.keyring = keyring
+    anyio.run(keyring.check, ctx.repo)
+    assert keyring.status.code == "master_key_mismatch"
+
+    health = ctx.client.get("/api/health")
+    assert health.status_code == 503
+    assert health.json()["code"] == "master_key_mismatch"
+    assert health.json()["version"] == __version__
+    assert body["masterKeyId"] in health.json()["message"]
+    for method, path in (
+        ("GET", "/api/auth/me"),
+        ("GET", "/api/admin/keys"),
+        ("POST", "/api/auth/login"),
+        ("GET", "/api/users"),
+    ):
+        response = ctx.client.request(method, path, headers={CSRF_HEADER: "1"})
+        assert response.status_code == 503, path
+        assert response.json()["detail"]["code"] == "master_key_mismatch"
+    assert ctx.client.get("/api/openapi.json").status_code == 200
+    assert other not in health.text
+
+
+def test_health_is_plain_when_keys_are_fine(ctx: Ctx) -> None:
+    response = ctx.client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "version": __version__}
+
+
+def test_routes_that_need_keys_refuse_until_setup_is_complete(ctx: Ctx) -> None:
+    from fastapi import Depends
+
+    @ctx.app.get("/api/test-needs-keys")
+    async def needs_keys(keyring: Keyring = Depends(keys_api.require_keys_ready)) -> dict[str, str]:  # noqa: B008
+        return {"ok": "yes"}
+
+    response = ctx.client.get("/api/test-needs-keys")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "setup_incomplete"
+    body = ctx.post("/api/admin/keys/setup").json()
+    assert ctx.client.get("/api/test-needs-keys").status_code == 409  # kit not confirmed yet
+    groups = tuple(body["challenge"]["groups"])
+    ctx.post("/api/admin/keys/confirm", {"groups": answers_for(body["kit"], groups)})
+    assert ctx.client.get("/api/test-needs-keys").json() == {"ok": "yes"}

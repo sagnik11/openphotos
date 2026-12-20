@@ -1,0 +1,397 @@
+"""The ``openphotos`` command: key lifecycle and database backups (OP-019).
+
+::
+
+    openphotos keys status
+    openphotos keys setup              first run: write the key file, show the kit once, confirm
+    openphotos keys confirm            type two groups of the kit (setup or 6-monthly check)
+    openphotos keys rotate             new master key and kit; rewraps keys, no object rewrite
+    openphotos keys rotate --abandon   drop a prepared rotation
+    openphotos keys cleanup            delete <keyfile>.prev after a rotation
+    openphotos keys rotate-library ID  new library key version
+    openphotos keys restore-file       write the key file from a typed kit
+    openphotos keys publish            write keys/ envelopes and meta/instance.json to the bucket
+    openphotos backup create [--kind daily|weekly] [--no-prune]
+    openphotos backup list [--bucket]
+    openphotos backup prune
+    openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+
+Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
+storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``setup`` and
+``rotate``, and read back only through a prompt that does not echo.
+"""
+
+import argparse
+import asyncio
+import getpass
+import os
+import sys
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from openphotos.backups import service as backups
+from openphotos.backups.pg import PgToolError, PgTools
+from openphotos.config import Settings, get_settings
+from openphotos.crypto.errors import MasterKeyError
+from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, load_master_key
+from openphotos.db.session import create_engine, create_sessionmaker
+from openphotos.keys import keyfile, lifecycle
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.keyring import READY, SETUP_REQUIRED, Keyring
+from openphotos.keys.repo import KeyRepository
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.storage.errors import StorageError
+from openphotos.storage.factory import create_store
+from openphotos.storage.protocol import ObjectStore
+
+EXIT_OK = 0
+EXIT_ERROR = 2
+
+Prompt = Callable[[str], str]
+
+
+@asynccontextmanager
+async def _repo(database_url: str) -> AsyncIterator[KeyRepository]:
+    engine = create_engine(database_url)
+    try:
+        async with create_sessionmaker(engine)() as session:
+            yield SqlKeyRepository(session)
+    finally:
+        await engine.dispose()
+
+
+def _require_store(settings: Settings) -> ObjectStore:
+    return create_store(settings)
+
+
+def _optional_store(settings: Settings) -> ObjectStore | None:
+    try:
+        return create_store(settings)
+    except StorageError as exc:
+        print(f"note: no bucket configured ({exc}); envelopes are published later", file=sys.stderr)
+        return None
+
+
+def _print_kit(issued: lifecycle.KitIssued) -> None:
+    print()
+    print("OpenPhotos recovery kit")
+    print(f"  instance  {issued.instance_id}")
+    print(f"  key id    {issued.master_key_id}")
+    print(f"  key file  {issued.key_file}")
+    print()
+    print(f"  {issued.kit}")
+    print()
+    print(keyfile.KIT_WARNING)
+    print("Write it down or store it in a password manager now. It is not shown again.")
+    print()
+
+
+def _ask_groups(challenge_groups: tuple[int, int], prompt: Prompt) -> list[str]:
+    return [prompt(f"Type group {n} of the kit: ") for n in challenge_groups]
+
+
+async def keys_status(settings: Settings) -> int:
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        report = await lifecycle.report(
+            keyring,
+            repo,
+            reminder_days=settings.kit_reminder_days,
+            backup_warn_hours=settings.backup_warn_hours,
+        )
+    print(f"status:           {report.status}")
+    print(f"message:          {report.message}")
+    print(f"key id:           {report.master_key_id or '-'}")
+    print(f"instance:         {report.instance_id or '-'}")
+    print(f"key file:         {report.key_file or '-'}")
+    print(f"kit confirmed:    {report.kit_confirmed_at or 'no'}")
+    print(f"kit check due:    {'yes' if report.kit_reminder_due else 'no'}")
+    print(f"rotation:         {report.rotation or '-'}")
+    print(f"old key file:     {'present' if report.previous_key_file_present else 'no'}")
+    print(f"disk encryption:  {'acknowledged' if report.disk_encryption_ack else 'not confirmed'}")
+    print(f"last backup:      {report.backup_last_success_at or 'never'}")
+    print(f"backup overdue:   {'yes' if report.backup_overdue else 'no'}")
+    return (
+        EXIT_ERROR if report.status not in (READY, "kit_unconfirmed", SETUP_REQUIRED) else EXIT_OK
+    )
+
+
+async def _confirm(
+    keyring: Keyring, repo: KeyRepository, store: ObjectStore | None, prompt: Prompt
+) -> int:
+    challenge = await lifecycle.current_challenge(keyring, repo, actor_id=None)
+    try:
+        answers = _ask_groups(challenge.groups, prompt)
+    except EOFError:
+        print("Not confirmed. Run `openphotos keys confirm` when you have the kit at hand.")
+        return EXIT_ERROR
+    await lifecycle.confirm_kit(keyring, repo, answers, actor_id=None, store=store)
+    print("Recovery kit confirmed.")
+    return EXIT_OK
+
+
+async def keys_setup(settings: Settings, prompt: Prompt) -> int:
+    store = _optional_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        status = await keyring.check(repo)
+        if status.code != SETUP_REQUIRED:
+            print(f"Key setup is not possible ({status.code}): {status.message}", file=sys.stderr)
+            return EXIT_ERROR
+        issued = await lifecycle.setup_keys(keyring, repo, actor_id=None)
+        _print_kit(issued)
+        return await _confirm(keyring, repo, store, prompt)
+
+
+async def keys_confirm(settings: Settings, prompt: Prompt) -> int:
+    store = _optional_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        return await _confirm(keyring, repo, store, prompt)
+
+
+async def keys_rotate(settings: Settings, prompt: Prompt, *, abandon: bool) -> int:
+    store = _optional_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        if abandon:
+            await lifecycle.abandon_master_rotation(keyring, repo, actor_id=None)
+            print("Rotation abandoned; the kit it showed is void.")
+            return EXIT_OK
+        issued = await lifecycle.prepare_master_rotation(keyring, repo, actor_id=None)
+        _print_kit(issued)
+        try:
+            answers = _ask_groups(issued.challenge.groups, prompt)
+        except EOFError:
+            print("Not confirmed; nothing changed. Run `openphotos keys rotate --abandon`.")
+            return EXIT_ERROR
+        mkid = await lifecycle.commit_master_rotation(
+            keyring, repo, answers, actor_id=None, store=store
+        )
+        print(f"Master key rotated; the instance now uses key {mkid}. No photo was rewritten.")
+        print("Restart the other OpenPhotos processes so they load the new key file.")
+        print("Once the new kit is stored safely, run `openphotos keys cleanup`.")
+        return EXIT_OK
+
+
+async def keys_cleanup(settings: Settings) -> int:
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        removed = await lifecycle.cleanup_previous_key(keyring, repo, actor_id=None)
+    print("Previous key file deleted." if removed else "No previous key file.")
+    return EXIT_OK
+
+
+async def keys_rotate_library(settings: Settings, library_id: uuid.UUID) -> int:
+    store = _optional_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        version = await lifecycle.rotate_library_key(
+            keyring, repo, library_id, actor_id=None, store=store
+        )
+    print(f"Library {library_id} now writes with key version {version}.")
+    return EXIT_OK
+
+
+async def keys_restore_file(settings: Settings, secret_prompt: Prompt) -> int:
+    kit = secret_prompt("Recovery kit (input hidden): ")
+    async with _repo(settings.database_url) as repo:
+        mkid = await lifecycle.restore_key_file(Keyring(), repo, kit)
+    print(f"Key file written for key {mkid}. Restart OpenPhotos.")
+    return EXIT_OK
+
+
+async def keys_publish(settings: Settings) -> int:
+    store = _require_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        if not await lifecycle.try_publish(keyring, repo, store):
+            return EXIT_ERROR
+    print("Key envelopes published.")
+    return EXIT_OK
+
+
+async def backup_create(settings: Settings, *, kind: str | None, prune: bool) -> int:
+    store = _require_store(settings)
+    async with _repo(settings.database_url) as repo:
+        keyring = Keyring()
+        await keyring.check(repo)
+        row = await backups.create_backup(
+            keyring,
+            repo,
+            store,
+            database_url=settings.database_url,
+            tools=PgTools.from_settings(settings),
+            kind=kind,
+        )
+        print(f"backup {row.id} ({row.kind}, {row.bytes} bytes) stored at {row.key}")
+        if prune:
+            deleted = await backups.prune_backups(
+                repo,
+                store,
+                keep_daily=settings.backup_keep_daily,
+                keep_weekly=settings.backup_keep_weekly,
+            )
+            for backup_id in deleted:
+                print(f"pruned {backup_id}")
+    return EXIT_OK
+
+
+async def backup_list(settings: Settings, *, bucket: bool) -> int:
+    if bucket:
+        store = _require_store(settings)
+        for item in await backups.list_bucket_backups(store):
+            print(f"{item.id}  {item.bytes:>14}  {item.last_modified.isoformat()}")
+        return EXIT_OK
+    async with _repo(settings.database_url) as repo:
+        rows = await repo.list_backups()
+    for row in rows:
+        print(f"{row.id}  {row.kind:<6}  {row.bytes:>14}  {row.created_at.isoformat()}")
+    return EXIT_OK
+
+
+async def backup_prune(settings: Settings) -> int:
+    store = _require_store(settings)
+    async with _repo(settings.database_url) as repo:
+        deleted = await backups.prune_backups(
+            repo,
+            store,
+            keep_daily=settings.backup_keep_daily,
+            keep_weekly=settings.backup_keep_weekly,
+        )
+    for backup_id in deleted:
+        print(f"pruned {backup_id}")
+    return EXIT_OK
+
+
+async def backup_restore(
+    settings: Settings,
+    *,
+    backup_id: uuid.UUID | None,
+    database_url: str | None,
+    key_file: Path | None,
+) -> int:
+    environ = dict(os.environ)
+    if key_file is not None:
+        environ.pop(ENV_KEY, None)
+        environ[ENV_KEY_FILE] = str(key_file)
+        master = keyfile.read_master_key(key_file)
+    else:
+        master = load_master_key(environ)
+    store = _require_store(settings)
+    result = await backups.restore_backup(
+        store,
+        master,
+        backups.SqlRestoreTarget(database_url or settings.database_url),
+        tools=PgTools.from_settings(settings),
+        keyring_environ=environ,
+        backup_id=backup_id,
+    )
+    print(
+        f"restored backup {result.backup_id} of instance {result.instance_id} "
+        f"({result.plaintext_bytes} bytes)"
+        + ("; key rows reconciled with the bucket" if result.reconciled else "")
+    )
+    print(f"key status: {result.status.code}: {result.status.message}")
+    print("Run `alembic upgrade head` if this server is newer than the backup, then start it.")
+    return EXIT_ERROR if result.status.refused else EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="openphotos", description="OpenPhotos administration")
+    groups = parser.add_subparsers(dest="group", required=True)
+
+    keys = groups.add_parser("keys", help="master key, recovery kit and rotation")
+    k = keys.add_subparsers(dest="command", required=True)
+    k.add_parser("status", help="show the key state")
+    k.add_parser("setup", help="first run: create the master key and show the kit once")
+    k.add_parser("confirm", help="type two groups of the recovery kit")
+    rotate = k.add_parser("rotate", help="rotate the master key (new kit, no object rewrite)")
+    rotate.add_argument("--abandon", action="store_true", help="drop a prepared rotation")
+    k.add_parser("cleanup", help="delete the previous key file after a rotation")
+    lib = k.add_parser("rotate-library", help="create a new library key version")
+    lib.add_argument("library_id", type=uuid.UUID)
+    k.add_parser("restore-file", help="write the key file from a typed recovery kit")
+    k.add_parser("publish", help="write keys/ envelopes and meta/instance.json to the bucket")
+
+    backup = groups.add_parser("backup", help="encrypted database backups")
+    b = backup.add_subparsers(dest="command", required=True)
+    create = b.add_parser("create", help="dump, encrypt and store a backup")
+    create.add_argument("--kind", choices=("daily", "weekly"))
+    create.add_argument("--no-prune", action="store_true", help="skip the retention policy")
+    listing = b.add_parser("list", help="list backups")
+    listing.add_argument("--bucket", action="store_true", help="list the bucket, not the table")
+    b.add_parser("prune", help="apply the retention policy")
+    restore = b.add_parser("restore", help="restore a backup into an empty database")
+    restore.add_argument("--backup", type=uuid.UUID, dest="backup_id")
+    restore.add_argument("--database-url", help="target database (default: the configured one)")
+    restore.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
+    return parser
+
+
+async def dispatch(
+    args: argparse.Namespace,
+    settings: Settings,
+    prompt: Prompt = input,
+    secret_prompt: Prompt = getpass.getpass,
+) -> int:
+    match (args.group, args.command):
+        case ("keys", "status"):
+            return await keys_status(settings)
+        case ("keys", "setup"):
+            return await keys_setup(settings, prompt)
+        case ("keys", "confirm"):
+            return await keys_confirm(settings, prompt)
+        case ("keys", "rotate"):
+            return await keys_rotate(settings, prompt, abandon=args.abandon)
+        case ("keys", "cleanup"):
+            return await keys_cleanup(settings)
+        case ("keys", "rotate-library"):
+            return await keys_rotate_library(settings, args.library_id)
+        case ("keys", "restore-file"):
+            return await keys_restore_file(settings, secret_prompt)
+        case ("keys", "publish"):
+            return await keys_publish(settings)
+        case ("backup", "create"):
+            return await backup_create(settings, kind=args.kind, prune=not args.no_prune)
+        case ("backup", "list"):
+            return await backup_list(settings, bucket=args.bucket)
+        case ("backup", "prune"):
+            return await backup_prune(settings)
+        case ("backup", "restore"):
+            return await backup_restore(
+                settings,
+                backup_id=args.backup_id,
+                database_url=args.database_url,
+                key_file=args.key_file,
+            )
+    raise AssertionError("unreachable")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return asyncio.run(dispatch(args, get_settings()))
+    except (KeyLifecycleError, backups.BackupError, MasterKeyError) as exc:
+        print(f"error ({exc.code}): {exc}", file=sys.stderr)
+    except PgToolError as exc:
+        print(f"error (pg_tool_failed): {exc}", file=sys.stderr)
+    except StorageError as exc:
+        print(f"error (storage): {exc}", file=sys.stderr)
+    except SQLAlchemyError as exc:
+        print(f"error (database): {type(exc).__name__}", file=sys.stderr)
+    return EXIT_ERROR
+
+
+def run() -> None:
+    sys.exit(main())
