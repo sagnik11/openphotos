@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
+import { formatDate } from '../i18n/format'
 import type { Photo } from '../types'
 import { Icon } from './Icon'
 
@@ -17,9 +19,6 @@ type Props = {
   onRemove: (ids: string[]) => void
 }
 
-const formatDate = (time: number) =>
-  new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(time)
-
 export function Viewer({
   photo,
   hasPrev,
@@ -33,6 +32,7 @@ export function Viewer({
   onShare,
   onRemove,
 }: Props) {
+  const { t } = useTranslation()
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(onClose)
   useEffect(() => {
@@ -88,20 +88,18 @@ export function Viewer({
         <div className="lightbox-info">
           <div>
             <h2>{photo.name}</h2>
-            <p>
-              {photo.album} · {formatDate(photo.createdAt)}
-            </p>
+            <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
           </div>
           <div className="lightbox-actions">
             <button
-              aria-label="Previous photo"
+              aria-label={t('viewer.previous')}
               aria-disabled={!hasPrev}
               onClick={() => hasPrev && onPrev()}
             >
               <Icon name="prev" />
             </button>
             <button
-              aria-label="Next photo"
+              aria-label={t('viewer.next')}
               aria-disabled={!hasNext}
               onClick={() => hasNext && onNext()}
             >
@@ -109,17 +107,17 @@ export function Viewer({
             </button>
             <button aria-pressed={photo.favorite} onClick={() => onFavorite(photo.id)}>
               <Icon name="heart" />
-              Favorite
+              {t('action.favorite')}
             </button>
             <button onClick={() => onShare(photo)}>
               <Icon name="share" />
-              Share
+              {t('action.share')}
             </button>
             <button onClick={() => onRemove([photo.id])}>
               <Icon name="trash" />
-              Remove
+              {t('action.remove')}
             </button>
-            <button aria-label="Close photo" onClick={onClose}>
+            <button aria-label={t('viewer.close')} onClick={onClose}>
               <Icon name="close" />
             </button>
           </div>

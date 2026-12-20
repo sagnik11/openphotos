@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from 'react'
+import { i18n } from '../i18n'
 
 export function isMacPlatform(): boolean {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
@@ -7,7 +8,7 @@ export function isMacPlatform(): boolean {
 }
 
 /** The key hint shown next to the search box. */
-export const shortcutLabel = () => (isMacPlatform() ? '⌘ K' : 'Ctrl K')
+export const shortcutLabel = () => (isMacPlatform() ? i18n.t('shortcut.mac') : i18n.t('shortcut.other'))
 
 function isTyping(el: EventTarget | null) {
   return el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))

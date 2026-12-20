@@ -1,28 +1,30 @@
 import { Component, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router'
 import { Icon } from './Icon'
 
 function Recovery({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const { t } = useTranslation()
   const [copied, setCopied] = useState('')
   const details = `${error.name}: ${error.message}\n${error.stack ?? ''}`
   async function copy() {
     try {
       await navigator.clipboard.writeText(details)
-      setCopied('Error details copied')
+      setCopied(t('error.copied'))
     } catch {
-      setCopied('Couldn’t copy the details')
+      setCopied(t('error.copyFailed'))
     }
   }
   return (
     <div className="empty" role="alert">
       <Icon name="search" />
-      <h2>Something went wrong</h2>
-      <p>This page hit an unexpected problem. Your photos are stored on this device and are not affected.</p>
+      <h2>{t('error.title')}</h2>
+      <p>{t('error.body')}</p>
       <div className="recovery-actions">
-        <button onClick={onRetry}>Try again</button>
-        <button onClick={() => window.location.reload()}>Reload</button>
-        <a href="/">Go to Photos</a>
-        <button onClick={copy}>Copy error details</button>
+        <button onClick={onRetry}>{t('error.retry')}</button>
+        <button onClick={() => window.location.reload()}>{t('error.reload')}</button>
+        <a href="/">{t('action.goPhotos')}</a>
+        <button onClick={copy}>{t('error.copy')}</button>
       </div>
       {copied && <p role="status">{copied}</p>}
     </div>

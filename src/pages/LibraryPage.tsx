@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router'
 import { AlbumRow } from '../components/AlbumRow'
 import { EmptyState } from '../components/EmptyState'
@@ -11,9 +12,6 @@ import { useViewerParam } from '../hooks/useViewerParam'
 import { sharePhoto } from '../share/sharePhoto'
 import { visiblePhotos } from '../store/visible'
 import type { Photo, View } from '../types'
-
-const headings: Record<View, string> = { photos: 'Photos', favorites: 'Favorites', albums: 'Albums' }
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 export type LibraryContext = {
   photos: Photo[]
@@ -30,6 +28,7 @@ type Props = LibraryContext & { view: View }
 
 export function LibraryPage({ view, photos, query, saveError, ...actions }: Props) {
   const { toggleFavorite, removePhotos, setToast } = actions
+  const { t } = useTranslation()
   const { albumId } = useParams()
   const album = view === 'albums' && albumId !== undefined ? albumId : null
   const search = useQuerySearch()
@@ -51,15 +50,15 @@ export function LibraryPage({ view, photos, query, saveError, ...actions }: Prop
     removePhotos(ids)
     setSelected([])
     if (viewer.openId) viewer.close()
-    setToast('Moved out of your library')
+    setToast(t('toast.removed'))
   }
 
   async function share(p: Photo) {
     try {
       const outcome = await sharePhoto(p)
-      if (outcome === 'downloaded') setToast(`Saved ${p.name} to your downloads`)
+      if (outcome === 'downloaded') setToast(t('toast.saved', { name: p.name }))
     } catch {
-      setToast('Couldn’t share this photo')
+      setToast(t('toast.shareFailed'))
     }
   }
 
@@ -73,13 +72,17 @@ export function LibraryPage({ view, photos, query, saveError, ...actions }: Prop
         <div>
           {album !== null && (
             <Link className="back-link" to={{ pathname: '/albums', search }}>
-              ← All albums
+              {t('library.backToAlbums')}
             </Link>
           )}
-          <p className="eyebrow">Your private library</p>
-          <h1>{album ?? headings[view]}</h1>
+          <p className="eyebrow">{t('library.eyebrow')}</p>
+          <h1>{album ?? t(`nav.${view}`)}</h1>
         </div>
-        <p>{albumList ? plural(albums.length, 'album', 'albums') : plural(visible.length, 'photo', 'photos')}</p>
+        <p>
+          {albumList
+            ? t('library.albumCount', { count: albums.length })
+            : t('library.photoCount', { count: visible.length })}
+        </p>
       </div>
       {albumList && <AlbumRow albums={albums} photos={photos} />}
       {selected.length > 0 && (

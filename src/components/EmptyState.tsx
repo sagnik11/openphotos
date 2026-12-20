@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { Icon } from './Icon'
 
 type Props = {
@@ -7,19 +8,16 @@ type Props = {
 }
 
 export function EmptyState({ query, onClearSearch, onAddPhotos }: Props) {
+  const { t } = useTranslation()
   return (
     <div className="empty">
       <Icon name={query ? 'search' : 'photos'} />
-      <h2>{query ? 'Nothing found' : 'Your library is quiet'}</h2>
-      <p>
-        {query
-          ? `No photos match “${query}”. Try a different name or album.`
-          : 'Add a few photos and they’ll appear here, ready to organize.'}
-      </p>
+      <h2>{query ? t('empty.noResults.title') : t('empty.library.title')}</h2>
+      <p>{query ? t('empty.noResults.body', { query }) : t('empty.library.body')}</p>
       {query ? (
-        <button onClick={onClearSearch}>Clear search</button>
+        <button onClick={onClearSearch}>{t('action.clearSearch')}</button>
       ) : (
-        <button onClick={onAddPhotos}>Add photos</button>
+        <button onClick={onAddPhotos}>{t('action.addPhotos')}</button>
       )}
     </div>
   )

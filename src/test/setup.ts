@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
+// Initialises i18next (English) before any test renders; tests that need the pseudo-locale switch to it.
+import '../i18n'
 
 // jsdom has HTMLDialogElement but not showModal()/close(); emulate the open state and close event.
 if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {

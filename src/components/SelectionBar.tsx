@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { Icon } from './Icon'
 
 type Props = {
@@ -7,17 +8,18 @@ type Props = {
 }
 
 export function SelectionBar({ count, onRemove, onClear }: Props) {
+  const { t } = useTranslation()
   return (
     <div className="selection-bar" role="status">
       <span>
         <Icon name="check" />
-        {count} selected
+        {t('selection.count', { count })}
       </span>
       <button onClick={onRemove}>
         <Icon name="trash" />
-        Remove
+        {t('action.remove')}
       </button>
-      <button aria-label="Clear selection" onClick={onClear}>
+      <button aria-label={t('selection.clear')} onClick={onClear}>
         <Icon name="close" />
       </button>
     </div>
