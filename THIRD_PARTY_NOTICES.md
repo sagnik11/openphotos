@@ -6,14 +6,15 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 |---|---|---|---|
 | `react` | ^19.2.8 | MIT | https://react.dev/ |
 | `react-dom` | ^19.2.8 | MIT | https://react.dev/ |
+| `@fontsource-variable/manrope` | ^5.3.2 | OFL-1.1 (SIL Open Font License 1.1) | https://fontsource.org/fonts/manrope |
 
 ## Fonts
 
 | Font | License | Homepage |
 |---|---|---|
-| `Manrope` | SIL Open Font License 1.1 | https://fonts.google.com/specimen/Manrope |
+| `Manrope` (via `@fontsource-variable/manrope`, self-hosted) | SIL Open Font License 1.1 | https://fonts.google.com/specimen/Manrope |
 
-The Open Font License 1.1 text is available at https://openfontlicense.org/.
+The Open Font License 1.1 text is available at https://openfontlicense.org/. The font files are copied from the `@fontsource-variable/manrope` package, which carries the Manrope Project's copyright notice (2019 The Manrope Project Authors).
 
 ## Not listed
 
