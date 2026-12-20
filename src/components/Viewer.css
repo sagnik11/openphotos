@@ -1,0 +1,97 @@
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: auto;
+  padding: var(--space-4);
+  border: 0;
+  background: color-mix(in oklch, var(--color-ink) 82%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.lightbox:not([open]) {
+  display: none;
+}
+
+.lightbox-card {
+  width: min(100%, 70rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  box-shadow: var(--shadow-soft);
+}
+
+.lightbox-card > img {
+  width: 100%;
+  max-height: 72dvh;
+  object-fit: contain;
+  background: var(--color-ink);
+}
+
+.lightbox-info {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  justify-content: space-between;
+}
+
+.lightbox-info h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.lightbox-info p {
+  margin: var(--space-1) 0 0;
+  color: var(--color-muted);
+}
+
+.lightbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* The actions are secondary Buttons; these set the viewer's tighter spacing and special cases. */
+.lightbox-actions button {
+  gap: 0.35rem;
+  padding: 0 var(--space-3);
+}
+
+.lightbox-actions button[aria-pressed='true'] {
+  background: var(--color-paper-2);
+  font-weight: var(--font-weight-semibold);
+}
+
+.lightbox-actions button[aria-pressed='true'] .icon {
+  fill: currentColor;
+}
+
+.lightbox-actions button[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lightbox-actions button:nth-last-child(2) {
+  color: var(--color-danger);
+}
+
+.lightbox-actions button:last-child {
+  margin-inline-start: auto;
+  padding-inline: 0.6rem;
+  /* TODO(a11y): 41 px wide, under the 44 px target. Kept so OP-009 changes no pixels; widen it next. */
+  min-width: 0;
+}
+
+@media (min-width: 40rem) {
+  .lightbox-info {
+    flex-direction: row;
+    align-items: center;
+  }
+}

@@ -1,0 +1,69 @@
+.empty {
+  min-height: 50dvh;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  text-align: center;
+  color: var(--color-muted);
+}
+
+.empty > .icon {
+  width: 2.2rem;
+  height: 2.2rem;
+  color: var(--color-focus);
+}
+
+.empty h2 {
+  margin: var(--space-4) 0 0.35rem;
+  color: var(--color-ink);
+}
+
+.empty h1 {
+  margin: var(--space-4) 0 0.35rem;
+  color: var(--color-ink);
+  font-size: var(--text-xl);
+}
+
+.empty p {
+  max-width: 30rem;
+  margin: 0;
+  line-height: var(--line-height-body);
+}
+
+/* Actions are Buttons (secondary) or links styled to match them. */
+.empty .btn {
+  margin-block-start: var(--space-5);
+}
+
+.empty a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  min-height: var(--target-min);
+  margin-block-start: var(--space-5);
+  padding-inline: var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: var(--color-paper);
+  white-space: nowrap;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-block-start: var(--space-5);
+}
+
+.recovery-actions > * {
+  margin-block-start: 0 !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .empty a:hover {
+    background: var(--color-paper-2);
+  }
+}

@@ -32,6 +32,9 @@
     "favorite": "Favorite",
     "share": "Share"
   },
+  "chip": {
+    "remove": "Remove {label}"
+  },
   "empty": {
     "noResults": {
       "title": "Nothing found",

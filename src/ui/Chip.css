@@ -1,0 +1,49 @@
+.chip {
+  min-height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink);
+  background: var(--color-paper-2);
+  font-size: var(--text-base);
+  white-space: nowrap;
+}
+
+.chip:has(.chip__remove) {
+  padding-inline-end: var(--space-1);
+}
+
+.chip__remove {
+  position: relative;
+  width: 1.75rem;
+  height: 1.75rem;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-round);
+  color: var(--color-muted);
+  background: transparent;
+}
+
+.chip__remove .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* The painted button is small; its hit area reaches the 44 px minimum. */
+.chip__remove::after {
+  content: '';
+  position: absolute;
+  inset: -0.5rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chip__remove:hover {
+    color: var(--color-ink);
+    background: var(--color-paper-3);
+  }
+}

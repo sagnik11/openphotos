@@ -1,6 +1,5 @@
 import { useRef } from 'react'
 import { Navigate, Route, Routes, useSearchParams } from 'react-router'
-import './App.css'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
 import { Sidebar } from './components/Sidebar'

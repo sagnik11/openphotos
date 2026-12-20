@@ -1,0 +1,30 @@
+/* Hallmark · pre-emit critique: P5 H4 E4 S5 R4 V4 */
+/* Hallmark · genre: playful · macrostructure: Workbench · theme: Hum · enrichment: user photos · nav: N3 · footer: app-shell omitted
+ * audience: individuals · use: upload, organize, search, share · tone: soft utilitarian
+ * contrast: pass (40–41) · slop: pass (42–49) · mobile: static pass (34, 49–57)
+ *
+ * The design system (11 Q18): warm paper palette, Manrope, soft utilitarian tone. Tokens in tokens.css.
+ * Cascade order is part of the contract; keep this list in order:
+ *   tokens -> base -> ui primitives -> layout -> app components. */
+@import './tokens.css';
+@import './base.css';
+
+@import '../ui/Button.css';
+@import '../ui/Toggle.css';
+@import '../ui/SegmentedControl.css';
+@import '../ui/Chip.css';
+@import '../ui/Popover.css';
+@import '../ui/Dialog.css';
+
+@import './layout.css';
+
+@import '../components/Sidebar.css';
+@import '../components/TopBar.css';
+@import '../components/SelectionBar.css';
+@import '../components/PhotoGrid.css';
+@import '../components/PhotoCard.css';
+@import '../components/AlbumRow.css';
+@import '../components/EmptyState.css';
+@import '../components/Viewer.css';
+@import '../components/Toast.css';
+@import '../components/TabBar.css';
