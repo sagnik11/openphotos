@@ -3,7 +3,7 @@ import '@fontsource-variable/manrope'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import './i18n'
-import './index.css'
+import './styles/index.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary'
 

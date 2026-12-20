@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { Button } from '../ui/Button'
 import { Icon } from './Icon'
 
 type Props = {
@@ -15,9 +16,9 @@ export function EmptyState({ query, onClearSearch, onAddPhotos }: Props) {
       <h2>{query ? t('empty.noResults.title') : t('empty.library.title')}</h2>
       <p>{query ? t('empty.noResults.body', { query }) : t('empty.library.body')}</p>
       {query ? (
-        <button onClick={onClearSearch}>{t('action.clearSearch')}</button>
+        <Button onClick={onClearSearch}>{t('action.clearSearch')}</Button>
       ) : (
-        <button onClick={onAddPhotos}>{t('action.addPhotos')}</button>
+        <Button onClick={onAddPhotos}>{t('action.addPhotos')}</Button>
       )}
     </div>
   )

@@ -1,6 +1,7 @@
 import { Component, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router'
+import { Button } from '../ui/Button'
 import { Icon } from './Icon'
 
 function Recovery({ error, onRetry }: { error: Error; onRetry: () => void }) {
@@ -21,10 +22,10 @@ function Recovery({ error, onRetry }: { error: Error; onRetry: () => void }) {
       <h2>{t('error.title')}</h2>
       <p>{t('error.body')}</p>
       <div className="recovery-actions">
-        <button onClick={onRetry}>{t('error.retry')}</button>
-        <button onClick={() => window.location.reload()}>{t('error.reload')}</button>
+        <Button onClick={onRetry}>{t('error.retry')}</Button>
+        <Button onClick={() => window.location.reload()}>{t('error.reload')}</Button>
         <a href="/">{t('action.goPhotos')}</a>
-        <button onClick={copy}>{t('error.copy')}</button>
+        <Button onClick={copy}>{t('error.copy')}</Button>
       </div>
       {copied && <p role="status">{copied}</p>}
     </div>

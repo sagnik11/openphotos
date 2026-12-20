@@ -1,0 +1,17 @@
+.dialog {
+  z-index: var(--z-dialog);
+}
+
+.dialog--card {
+  max-width: min(32rem, calc(100vw - 2rem));
+  padding: var(--space-6);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-paper);
+  box-shadow: var(--shadow-soft);
+}
+
+.dialog--card::backdrop {
+  background: color-mix(in oklch, var(--color-ink) 60%, transparent);
+}

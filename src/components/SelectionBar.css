@@ -1,0 +1,48 @@
+.selection-bar {
+  position: sticky;
+  inset-block-start: 5.5rem;
+  z-index: var(--z-selection);
+  margin: 0 auto var(--space-4);
+  width: fit-content;
+  max-width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background: var(--color-ink);
+  color: var(--color-paper);
+  box-shadow: var(--shadow-soft);
+}
+
+.selection-bar span,
+.selection-bar button {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline: var(--space-3);
+  white-space: nowrap;
+}
+
+/* Ghost Buttons on the dark pill: no border, light text, no light hover fill. */
+.selection-bar button {
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--color-paper);
+  background: transparent;
+}
+
+.selection-bar button:last-child {
+  padding-inline: 0.55rem;
+  /* TODO(a11y): 38 px square, under the 44 px target. Kept so OP-009 changes no pixels; enlarge it next. */
+  min-width: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .selection-bar .btn:hover {
+    background: transparent;
+  }
+}

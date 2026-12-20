@@ -1,6 +1,8 @@
 import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shortcutLabel } from '../hooks/useSearchShortcut'
+import { Button } from '../ui/Button'
+import { VisuallyHidden } from '../ui/VisuallyHidden'
 import { Icon } from './Icon'
 
 type Props = {
@@ -17,7 +19,7 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: P
     <header className="topbar">
       <label className="search">
         <Icon name="search" />
-        <span className="sr-only">{t('search.label')}</span>
+        <VisuallyHidden>{t('search.label')}</VisuallyHidden>
         <input
           ref={searchRef}
           value={query}
@@ -39,10 +41,10 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: P
           onFiles(files)
         }}
       />
-      <button className="upload-btn" onClick={() => inputRef.current?.click()}>
+      <Button variant="primary" className="upload-btn" onClick={() => inputRef.current?.click()}>
         <Icon name="upload" />
         <span>{t('action.addPhotos')}</span>
-      </button>
+      </Button>
     </header>
   )
 }

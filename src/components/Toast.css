@@ -1,0 +1,35 @@
+.toast {
+  position: fixed;
+  z-index: var(--z-toast);
+  inset: auto var(--space-4) max(var(--space-4), env(safe-area-inset-bottom));
+  margin-inline-start: auto;
+  width: fit-content;
+  max-width: calc(100% - 2rem);
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.65rem var(--space-4);
+  border-radius: var(--radius-sm);
+  color: var(--color-paper);
+  background: var(--color-ink);
+  box-shadow: var(--shadow-soft);
+  animation: toast-in var(--duration-base) var(--ease-out);
+}
+
+.save-error {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  color: var(--color-danger);
+  background: var(--color-paper-2);
+  font-size: var(--text-base);
+}
+
+/* Above the tab bar on small screens. */
+@media (max-width: 59.99rem) {
+  .toast {
+    inset-block-end: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+}
