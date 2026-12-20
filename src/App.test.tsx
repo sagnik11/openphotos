@@ -346,8 +346,19 @@ describe('viewer', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Favorite' }))
     expect(screen.getByRole('button', { name: /^Favorites/ })).toHaveTextContent('1')
     expect(stored().find((p) => p.id === 'a')?.favorite).toBe(true)
-    // Known quirk: the viewer holds a stale copy of the photo, so its label does not update.
-    expect(within(dialog).getByRole('button', { name: 'Favorite' })).toBeInTheDocument()
+    // B17 fixed (OP-006): the viewer derives the photo from the library, so its state is current.
+    expect(within(dialog).getByRole('button', { name: 'Favorite', pressed: true })).toBeInTheDocument()
+  })
+
+  it('keeps the Favorite button state in sync when toggled back off', async () => {
+    const user = setup()
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: 'Open Alpha' }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'Favorite', pressed: false })).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Favorite' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Favorite' }))
+    expect(within(dialog).getByRole('button', { name: 'Favorite', pressed: false })).toBeInTheDocument()
   })
 
   it('removes the photo from the viewer and closes it', async () => {
@@ -368,6 +379,138 @@ describe('viewer', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Share' }))
     expect(write).toHaveBeenCalledWith('data:image/png;base64,a')
     expect(await screen.findByText('Photo link copied')).toBeInTheDocument()
+  })
+})
+
+describe('viewer as a modal (OP-006)', () => {
+  beforeEach(() =>
+    seedLibrary([
+      photo({ id: 'a', name: 'Alpha', album: 'Summer' }),
+      photo({ id: 'b', name: 'Beta', album: 'Summer' }),
+      photo({ id: 'c', name: 'Gamma', album: 'Winter', favorite: true }),
+    ]),
+  )
+  const open = async (user: ReturnType<typeof setup>, name: string) => {
+    await user.click(screen.getByRole('button', { name: `Open ${name}` }))
+    return screen.getByRole('dialog')
+  }
+
+  it('is opened with showModal() rather than the open attribute', async () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    const user = setup()
+    render(<App />)
+    const dialog = await open(user, 'Alpha')
+    expect(showModal).toHaveBeenCalledOnce()
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    expect(dialog).toHaveAccessibleName('Alpha')
+  })
+
+  it('Esc closes it and focus returns to the card that opened it', async () => {
+    const user = setup()
+    render(<App />)
+    await open(user, 'Beta')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open Beta' })).toHaveFocus()
+  })
+
+  it('a native cancel event (browser Esc) also syncs React state', async () => {
+    const user = setup()
+    render(<App />)
+    const dialog = await open(user, 'Alpha')
+    act(() => {
+      dialog.dispatchEvent(new Event('cancel'))
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('returns focus to the card after the Close button and the backdrop too', async () => {
+    const user = setup()
+    render(<App />)
+    let dialog = await open(user, 'Alpha')
+    await user.click(within(dialog).getByRole('button', { name: 'Close photo' }))
+    expect(screen.getByRole('button', { name: 'Open Alpha' })).toHaveFocus()
+    dialog = await open(user, 'Gamma')
+    await user.click(dialog)
+    expect(screen.getByRole('button', { name: 'Open Gamma' })).toHaveFocus()
+  })
+
+  it('arrow keys step through the visible list without wrapping', async () => {
+    const user = setup()
+    render(<App />)
+    await open(user, 'Alpha')
+    await user.keyboard('{ArrowLeft}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Alpha')
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Beta')
+    await user.keyboard('{ArrowRight}{ArrowRight}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Gamma')
+    await user.keyboard('{ArrowLeft}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Beta')
+  })
+
+  it('Home and End jump to the first and last visible photo', async () => {
+    const user = setup()
+    render(<App />)
+    await open(user, 'Beta')
+    await user.keyboard('{End}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Gamma')
+    await user.keyboard('{Home}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Alpha')
+  })
+
+  it('previous/next buttons navigate and are aria-disabled at the ends', async () => {
+    const user = setup()
+    render(<App />)
+    const dialog = await open(user, 'Alpha')
+    const prev = within(dialog).getByRole('button', { name: 'Previous photo' })
+    const next = within(dialog).getByRole('button', { name: 'Next photo' })
+    expect(prev).toHaveAttribute('aria-disabled', 'true')
+    expect(next).toHaveAttribute('aria-disabled', 'false')
+    await user.click(next)
+    expect(dialog).toHaveAccessibleName('Beta')
+    await user.click(next)
+    expect(dialog).toHaveAccessibleName('Gamma')
+    expect(next).toHaveAttribute('aria-disabled', 'true')
+    await user.click(next)
+    expect(dialog).toHaveAccessibleName('Gamma')
+    await user.click(prev)
+    expect(dialog).toHaveAccessibleName('Beta')
+  })
+
+  it('steps through the filtered list: a search filter and the Favorites view', async () => {
+    const user = setup()
+    render(<App />)
+    await user.type(screen.getByRole('textbox', { name: /Search photos/ }), 'Summer')
+    await open(user, 'Alpha')
+    await user.keyboard('{ArrowRight}{ArrowRight}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Beta')
+    await user.keyboard('{Escape}')
+
+    await user.clear(screen.getByRole('textbox', { name: /Search photos/ }))
+    await user.click(screen.getByRole('button', { name: /^Favorites/ }))
+    const dialog = await open(user, 'Gamma')
+    expect(within(dialog).getByRole('button', { name: 'Previous photo' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(dialog).getByRole('button', { name: 'Next photo' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('favorite state follows the active photo as you navigate', async () => {
+    const user = setup()
+    render(<App />)
+    const dialog = await open(user, 'Beta')
+    await user.keyboard('{ArrowRight}')
+    expect(within(dialog).getByRole('button', { name: 'Favorite', pressed: true })).toBeInTheDocument()
+    await user.keyboard('{ArrowLeft}')
+    expect(within(dialog).getByRole('button', { name: 'Favorite', pressed: false })).toBeInTheDocument()
+  })
+
+  it('closes the viewer when the active photo is removed', async () => {
+    const user = setup()
+    render(<App />)
+    const dialog = await open(user, 'Beta')
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names()).toEqual(['Alpha', 'Gamma'])
   })
 })
 
