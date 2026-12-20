@@ -1,20 +1,28 @@
 # OpenPhotos
 
-Your photos, in your hands. OpenPhotos is a privacy-first, open-source photo library for individuals who want to upload, organize, search, and share memories without handing their library to an ad platform.
+Your photos, in your hands. OpenPhotos is a privacy-first, open-source photo library for people who want to add, browse, search and share their photos without handing the library to an ad platform.
 
 ## What works today
 
-- Import multiple image files
-- Browse a responsive masonry-style library
-- Search by photo name or album
-- Favorite, select, and remove photos
-- Browse album groupings
-- View photos full-screen and share with the native Share API
-- Persist your library locally in the browser
-- Respect keyboard navigation and reduced-motion preferences
+This is an early, browser-only version. Everything below is covered by automated tests.
+
+- Add several image files at once. Files that are not images are skipped, and the message says how many.
+- Browse your photos in a responsive grid.
+- Search by photo name or album with `/` or Ctrl+K (⌘K on a Mac).
+- Favorite, select and remove photos.
+- Open a photo full-screen with the keyboard, and step through the photos with the arrow keys.
+- See the albums your photos were filed under, and open one to see its photos. Every added photo goes into an "Imports" album; you cannot create albums yet.
+- Share a photo as an image file where your browser supports it, or download it.
+- Keep your library between visits.
 
 > [!NOTE]
-> This first MVP is intentionally local-first. Imported photos are stored as browser data and never uploaded to a server. Browser storage has practical size limits; durable self-hosted object storage and sync are on the roadmap.
+> Photos are stored in this browser's localStorage, which has a small size limit (usually about 5 MB). When it is full, the app tells you what could not be saved. Photos never leave your device, and clearing site data deletes them.
+
+## Roadmap
+
+OpenPhotos is moving to a self-hosted server that keeps your originals in a storage bucket you own (S3, GCS or another S3-compatible store). Files are encrypted at rest with keys held on your server. The encryption design (`docs/design/encryption.md`, in review) has not yet been independently reviewed.
+
+The full plan is in [docs/product-plan/README.md](./docs/product-plan/README.md). See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways to help.
 
 ## Run locally
 
@@ -23,24 +31,14 @@ npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite. To verify a production build:
+Open the local URL printed by Vite. To verify a build:
 
 ```bash
 npm run lint
+npm run typecheck
 npm run build
+npm test
 ```
-
-## Roadmap
-
-- IndexedDB-backed originals and thumbnails
-- Optional self-hosted API and S3-compatible storage
-- Automatic timeline grouping and EXIF metadata
-- User-created albums, drag-and-drop organization, and bulk editing
-- Shareable links with expiry and access controls
-- Duplicate detection, import/export, and end-to-end encrypted sync
-- PWA installation and offline thumbnail browsing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways to help.
 
 ## Principles
 
@@ -52,7 +50,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways to help.
 
 ## Stack
 
-React 19, TypeScript, and Vite. The current client has no runtime dependencies beyond React.
+React 19, TypeScript, and Vite. The current client has no runtime dependencies beyond React and a self-hosted font.
 
 ## License
 

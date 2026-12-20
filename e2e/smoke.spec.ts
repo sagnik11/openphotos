@@ -17,6 +17,7 @@ test('adds a photo, shows its card, opens the viewer and persists', async ({ pag
 
   await expect(page.getByRole('button', { name: 'Open sunset' })).toBeVisible()
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(1)
+  await expect(page.getByRole('status')).toHaveText('1 photo added, 1 skipped (not an image)')
 
   await page.getByRole('button', { name: 'Open sunset' }).click()
   const viewer = page.getByRole('dialog', { name: 'sunset' })

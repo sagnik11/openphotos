@@ -51,7 +51,7 @@ describe('empty library', () => {
     render(<App />)
     expect(screen.getByRole('heading', { level: 1, name: 'Photos' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your library is quiet' })).toBeInTheDocument()
-    expect(screen.getByText('0 memories')).toBeInTheDocument()
+    expect(screen.getByText('0 photos')).toBeInTheDocument()
     expect(screen.getByText('0 photos in your local library')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Favorites/ })).toHaveTextContent('0')
   })
@@ -78,22 +78,23 @@ describe('adding photos', () => {
     await user.upload(fileInput(), [file('beach.jpg', 'image/jpeg'), file('trip.final.png', 'image/png')])
 
     await waitFor(() => expect(cards()).toHaveLength(2))
-    // Each import is prepended, so the last file read ends up first.
-    expect(names()).toEqual(['trip.final', 'beach'])
+    // OP-007: a batch is inserted once, in the order it was selected.
+    expect(names()).toEqual(['beach', 'trip.final'])
     expect(screen.getAllByText('Imports').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByRole('img', { name: 'beach' })).toHaveAttribute('src', 'data:image/jpeg;base64,beach.jpg')
-    expect(screen.getByText('2 memories')).toBeInTheDocument()
+    expect(screen.getByText('2 photos')).toBeInTheDocument()
     expect(screen.getByText('2 photos added')).toBeInTheDocument()
   })
 
-  it('skips non-image files but still counts them in the toast', async () => {
+  it('skips non-image files and reports them in the toast', async () => {
     const user = setup()
     render(<App />)
     await user.upload(fileInput(), [file('notes.txt', 'text/plain'), file('cat.png', 'image/png')])
 
     await waitFor(() => expect(cards()).toHaveLength(1))
     expect(names()).toEqual(['cat'])
-    expect(screen.getByText('2 photos added')).toBeInTheDocument()
+    // OP-007: the old toast said "2 photos added" because it counted skipped files.
+    expect(screen.getByText('1 photo added, 1 skipped (not an image)')).toBeInTheDocument()
   })
 
   it('uses the singular in the toast for one file', async () => {
@@ -101,7 +102,7 @@ describe('adding photos', () => {
     render(<App />)
     await user.upload(fileInput(), file('one.png', 'image/png'))
     expect(await screen.findByText('1 photo added')).toBeInTheDocument()
-    expect(screen.getByText('1 memory')).toBeInTheDocument()
+    expect(screen.getByText('1 photo')).toBeInTheDocument()
   })
 
   it('the Add photos button in the top bar opens the file picker', async () => {
@@ -183,7 +184,7 @@ describe('favorites', () => {
     await user.click(screen.getByRole('button', { name: /^Favorites/ }))
     expect(screen.getByRole('heading', { level: 1, name: 'Favorites' })).toBeInTheDocument()
     expect(names()).toEqual(['Beta'])
-    expect(screen.getByText('1 memory')).toBeInTheDocument()
+    expect(screen.getByText('1 photo')).toBeInTheDocument()
   })
 
   it('unfavoriting inside the Favorites view removes the card from view', async () => {
@@ -254,7 +255,7 @@ describe('search', () => {
     render(<App />)
     await user.type(screen.getByRole('textbox', { name: /Search photos/ }), 'BEACH')
     expect(names()).toEqual(['Beach Day'])
-    expect(screen.getByText('1 memory')).toBeInTheDocument()
+    expect(screen.getByText('1 photo')).toBeInTheDocument()
   })
 
   it('filters by album name', async () => {
@@ -270,7 +271,7 @@ describe('search', () => {
     await user.type(screen.getByRole('textbox', { name: /Search photos/ }), 'zzz')
     expect(screen.getByRole('heading', { name: 'Nothing found' })).toBeInTheDocument()
     expect(screen.getByText(/No photos match/)).toHaveTextContent('zzz')
-    expect(screen.getByText('0 memories')).toBeInTheDocument()
+    expect(screen.getByText('0 photos')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear search' }))
     expect(cards()).toHaveLength(3)
@@ -288,7 +289,7 @@ describe('search', () => {
 })
 
 describe('albums view', () => {
-  it('lists albums with counts and clicking one searches for it in Photos', async () => {
+  it('lists albums with counts and clicking one opens only that album', async () => {
     const user = setup()
     seedLibrary([
       photo({ id: 'a', name: 'One', album: 'Summer' }),
@@ -298,11 +299,10 @@ describe('albums view', () => {
     render(<App />)
     await user.click(screen.getByRole('button', { name: /^Albums/ }))
     expect(screen.getByRole('heading', { level: 1, name: 'Albums' })).toBeInTheDocument()
-    expect(cards()).toHaveLength(3)
+    expect(cards()).toHaveLength(0) // OP-007: no library dump under the album cards
 
     await user.click(screen.getByRole('button', { name: /Summer/ }))
-    expect(screen.getByRole('heading', { level: 1, name: 'Photos' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: /Search photos/ })).toHaveValue('Summer')
+    expect(screen.getByRole('heading', { level: 1, name: 'Summer' })).toBeInTheDocument()
     expect(names()).toEqual(['One', 'Two'])
   })
 })
@@ -371,15 +371,6 @@ describe('viewer', () => {
     expect(screen.getByText('Moved out of your library')).toBeInTheDocument()
   })
 
-  it('Share falls back to copying the photo URL when Web Share is unavailable', async () => {
-    const user = setup()
-    render(<App />)
-    const write = vi.spyOn(navigator.clipboard, 'writeText')
-    await user.click(screen.getByRole('button', { name: 'Open Alpha' }))
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Share' }))
-    expect(write).toHaveBeenCalledWith('data:image/png;base64,a')
-    expect(await screen.findByText('Photo link copied')).toBeInTheDocument()
-  })
 })
 
 describe('viewer as a modal (OP-006)', () => {
