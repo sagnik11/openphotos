@@ -1,10 +1,14 @@
 name: Storage cloud conformance
-# Runs the ObjectStore conformance suite against a real AWS S3 bucket. Manual and weekly.
+# Runs the ObjectStore conformance suite against a real AWS S3 bucket and a real GCS bucket.
+# Manual and weekly.
 # Needs these repository secrets; without them the job skips cleanly:
 #   OPENPHOTOS_CLOUD_S3_BUCKET, OPENPHOTOS_CLOUD_S3_REGION,
 #   OPENPHOTOS_CLOUD_S3_ACCESS_KEY, OPENPHOTOS_CLOUD_S3_SECRET_KEY
-# Use a dedicated test bucket and an IAM user limited to it (policy in server/README.md); the
-# suite writes under conformance/<random>/ and leaves small objects behind, so add a lifecycle rule.
+# The gcs job needs OPENPHOTOS_CLOUD_GCS_BUCKET and OPENPHOTOS_CLOUD_GCS_CREDENTIALS (the whole
+# service-account key JSON); without them it skips cleanly too.
+# Use a dedicated test bucket and an IAM user or service account limited to it (policies in
+# server/README.md); the suite writes under conformance/<random>/ and leaves small objects behind,
+# so add a lifecycle rule.
 on:
   workflow_dispatch:
   schedule:
@@ -54,3 +58,48 @@ jobs:
           OPENPHOTOS_TEST_S3_ACCESS_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_ACCESS_KEY }}
           OPENPHOTOS_TEST_S3_SECRET_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_SECRET_KEY }}
         run: uv run pytest -rs tests/storage/test_s3store.py -k RealServer
+
+  gcs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    env:
+      OPENPHOTOS_CLOUD_GCS_BUCKET: ${{ secrets.OPENPHOTOS_CLOUD_GCS_BUCKET }}
+      OPENPHOTOS_CLOUD_GCS_CREDENTIALS: ${{ secrets.OPENPHOTOS_CLOUD_GCS_CREDENTIALS }}
+    steps:
+      - name: Check for credentials
+        id: creds
+        run: |
+          if [ -n "$OPENPHOTOS_CLOUD_GCS_BUCKET" ] && [ -n "$OPENPHOTOS_CLOUD_GCS_CREDENTIALS" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GCS secrets are not configured; skipping the cloud conformance run."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.configured == 'true'
+      - uses: astral-sh/setup-uv@v5
+        if: steps.creds.outputs.configured == 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        if: steps.creds.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+        if: steps.creds.outputs.configured == 'true'
+      - name: Conformance suite on Google Cloud Storage
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          OPENPHOTOS_REQUIRE_GCS: "1"
+          OPENPHOTOS_TEST_GCS_BUCKET: ${{ secrets.OPENPHOTOS_CLOUD_GCS_BUCKET }}
+        run: |
+          # The key goes to a private temp file for the run, never to the log.
+          umask 077
+          key_file="$RUNNER_TEMP/gcs-key.json"
+          printf '%s' "$OPENPHOTOS_CLOUD_GCS_CREDENTIALS" > "$key_file"
+          trap 'rm -f "$key_file"' EXIT
+          OPENPHOTOS_TEST_GCS_CREDENTIALS_FILE="$key_file" \
+            uv run pytest -rs tests/storage/test_gcsstore.py -k RealServer

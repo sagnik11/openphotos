@@ -19,6 +19,7 @@ from openphotos.storage.factory import (
     create_store,
 )
 from openphotos.storage.file import FileStore
+from openphotos.storage.gcs import GCSConfig, GCSStore
 from openphotos.storage.keys import validate_key, validate_prefix
 from openphotos.storage.memory import MemoryStore
 from openphotos.storage.protocol import ObjectStore
@@ -29,6 +30,8 @@ from openphotos.storage.types import ByteRange, ObjectInfo, Page, PartRef
 __all__ = [
     "ByteRange",
     "FileStore",
+    "GCSConfig",
+    "GCSStore",
     "InvalidKey",
     "InvalidPart",
     "InvalidRange",

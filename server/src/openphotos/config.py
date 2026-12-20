@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     # Proxies whose X-Forwarded-For is trusted for the client address (passed to uvicorn).
     forwarded_allow_ips: str = "127.0.0.1"
     environment: Literal["development", "test", "production"] = "development"
-    # Object storage. "file" is refused when environment="production"; "gcs" is not built yet.
+    # Object storage. "file" is refused when environment="production"; "s3" and "gcs" need a bucket.
     storage_provider: Literal["file", "s3", "gcs"] = "file"
     storage_file_root: Path = Path("./data/objects")
     # S3-compatible storage (storage_provider="s3"). Leave the access key and secret unset to use
@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     # "when_required" for providers that reject botocore's default CRC checksums (verify per
     # provider; see server/README.md).
     storage_s3_checksum_mode: Literal["when_supported", "when_required"] = "when_supported"
+    # Google Cloud Storage (storage_provider="gcs"). Credentials, first match wins: the inline
+    # service-account JSON, the key file, then Application Default Credentials. An endpoint URL
+    # targets an emulator (fake-gcs-server) and turns authentication off.
+    storage_gcs_bucket: str | None = None
+    storage_gcs_prefix: str = ""
+    storage_gcs_endpoint_url: str | None = None
+    storage_gcs_credentials_file: Path | None = None
+    storage_gcs_credentials_json: SecretStr | None = None
 
 
 @lru_cache

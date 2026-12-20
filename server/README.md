@@ -219,9 +219,10 @@ All bucket access goes through the async `ObjectStore` protocol in
 | `memory.py` | `MemoryStore`: dict-backed, for unit tests |
 | `retry.py` | `retry_async` and `RetryPolicy`: exponential backoff for errors with `retryable = True` |
 | `s3.py` | `S3Store`: AWS S3, SeaweedFS, MinIO, Cloudflare R2, Backblaze B2 and other S3-compatible services, on `aiobotocore` |
+| `gcs.py` | `GCSStore`: Google Cloud Storage, on `gcloud-aio-storage`; multipart uploads are emulated with compose |
 | `factory.py` | `create_store(settings)` |
 
-Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file` or `s3`; `gcs` raises "not implemented yet"),
+Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file`, `s3` or `gcs`),
 `OPENPHOTOS_STORAGE_FILE_ROOT` (default `./data/objects`), `OPENPHOTOS_ENVIRONMENT`.
 
 ### S3 and S3-compatible storage
@@ -316,6 +317,92 @@ await store.put("o/ab/<uuid>", data, content_type="image/jpeg")
 async for chunk in await store.get("o/ab/<uuid>", byte_range=ByteRange(0, 1023)):
     ...
 ```
+
+### Google Cloud Storage
+
+Set `OPENPHOTOS_STORAGE_PROVIDER=gcs` and:
+
+| Variable | Meaning |
+|---|---|
+| `OPENPHOTOS_STORAGE_GCS_BUCKET` | Bucket name (required; it must already exist) |
+| `OPENPHOTOS_STORAGE_GCS_PREFIX` | Optional object-name prefix, for example `openphotos/`, to share a bucket |
+| `OPENPHOTOS_STORAGE_GCS_CREDENTIALS_JSON` | The service-account key document, inline (`SecretStr`, never logged or shown in reprs) |
+| `OPENPHOTOS_STORAGE_GCS_CREDENTIALS_FILE` | Path to the service-account key file. Use this or the inline JSON, not both |
+| `OPENPHOTOS_STORAGE_GCS_ENDPOINT_URL` | For an emulator such as fake-gcs-server only (`http://host:4443`). It turns authentication off |
+
+With neither credential setting, Application Default Credentials are used: `GOOGLE_APPLICATION_CREDENTIALS`,
+`gcloud auth application-default login`, or the attached service account on Compute Engine, GKE and Cloud Run.
+A key file that exists but is not valid JSON is refused instead of falling back to another source.
+
+```sh
+OPENPHOTOS_STORAGE_PROVIDER=gcs
+OPENPHOTOS_STORAGE_GCS_BUCKET=my-openphotos
+OPENPHOTOS_STORAGE_GCS_CREDENTIALS_FILE=/run/secrets/gcs-key.json
+```
+
+**Library and multipart.** `GCSStore` uses `gcloud-aio-storage` (MIT): native async on aiohttp, so no
+thread pool, and it reuses the HTTP stack that `aiobotocore` already brings. It speaks only the JSON
+API. The JSON API has no S3-style multipart upload, so the protocol's multipart calls are emulated
+with compose: each part is a temporary object `<prefix>!mpu/<upload id>/p<number>` (any order,
+concurrent, re-uploading a number replaces it), and `complete_multipart` composes them into the
+target 32 at a time through intermediate composites, then deletes the temporary objects. The target
+appears only when the last compose succeeds. Composite objects may have any number of components.
+The GCS XML multipart API (S3-compatible, needs HMAC keys or a bearer token on a second protocol, and
+is not emulated by fake-gcs-server) was not used because it could not be tested in CI. Because
+composites carry no MD5, an ETag is the object generation, and a part's ETag is the MD5 of its bytes.
+The `!` in the temporary area makes the names invalid as keys, so `list` never shows them and user
+keys cannot collide with them. Abandoned uploads leave objects behind, so add a lifecycle rule that
+deletes them (replace the prefix if you set `OPENPHOTOS_STORAGE_GCS_PREFIX`):
+
+```json
+{"rule": [{"action": {"type": "Delete"},
+           "condition": {"age": 2, "matchesPrefix": ["!mpu/"]}}]}
+```
+
+```sh
+gcloud storage buckets update gs://BUCKET --lifecycle-file=lifecycle.json
+```
+
+Also worth knowing: GCS has no batch delete in the JSON API, so `delete` issues one request per key
+with bounded concurrency; `put` of up to 32 MiB of bytes (and any stream shorter than one 8 MiB part)
+is a single request; there are no suffix ranges; `presign_get` and `presign_put` return V4 signed URLs
+when the credentials contain a private key (a service-account key) and raise `NotSupported` otherwise
+(ADC on a VM, user credentials, an emulator). `presign_put(..., content_type=...)` signs the lower-cased
+type and the uploader must send exactly that `Content-Type`. The recommended settings in the GCS
+console are uniform bucket-level access, public access prevention enforced, and no object versioning.
+
+**Least-privilege IAM.** Grant the service account a role on the bucket (not the project). The
+predefined `roles/storage.objectUser` ("Storage Object User") on the bucket is enough. A custom role
+needs exactly these permissions:
+
+| Permission | Used for |
+|---|---|
+| `storage.objects.get` | `get`, `head`, `copy` (source), compose (sources) |
+| `storage.objects.create` | `put`, `copy` (destination), upload parts, compose (destination) |
+| `storage.objects.delete` | `delete`, clean-up of temporary parts, and replacing an existing object |
+| `storage.objects.list` | `list`, `list_page`, finding the parts of an upload |
+
+`storage.objects.update` is not needed. Bucket-level permissions such as `storage.buckets.get` are not
+needed by the adapter (the bucket connection wizard, OP-016, will add its own checks).
+Signing URLs locally needs no extra permission. Do not grant `roles/storage.admin` or
+`roles/storage.objectAdmin`.
+
+Tests: `tests/storage/test_gcsstore.py` runs the conformance suite against `MiniGCS`
+(`tests/storage/mini_gcs.py`, a small in-process fake of the JSON API, no Docker needed) and against
+a server you point it at: fake-gcs-server in CI, or a real bucket. The latter skips when
+`OPENPHOTOS_TEST_GCS_BUCKET` is unset (CI sets `OPENPHOTOS_REQUIRE_GCS=1`). Locally:
+
+```sh
+docker compose -f compose.dev.yml --profile gcs up -d fake-gcs   # http://localhost:4443
+curl -X POST -H 'Content-Type: application/json' -d '{"name":"openphotos-ci"}' \
+  'http://localhost:4443/storage/v1/b?project=dev'
+export OPENPHOTOS_TEST_GCS_ENDPOINT=http://localhost:4443 OPENPHOTOS_TEST_GCS_BUCKET=openphotos-ci
+```
+
+For a real bucket, leave the endpoint unset and set `OPENPHOTOS_TEST_GCS_BUCKET` and
+`OPENPHOTOS_TEST_GCS_CREDENTIALS_FILE`. The `Storage cloud conformance` workflow does this weekly and
+on demand when the `OPENPHOTOS_CLOUD_GCS_BUCKET` and `OPENPHOTOS_CLOUD_GCS_CREDENTIALS` repository
+secrets exist, and skips otherwise.
 
 ### Conformance suite
 
