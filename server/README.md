@@ -218,10 +218,98 @@ All bucket access goes through the async `ObjectStore` protocol in
 | `file.py` | `FileStore`: local directory, atomic writes, Windows-safe. Tests and development only; `create_store` refuses it when `OPENPHOTOS_ENVIRONMENT=production` |
 | `memory.py` | `MemoryStore`: dict-backed, for unit tests |
 | `retry.py` | `retry_async` and `RetryPolicy`: exponential backoff for errors with `retryable = True` |
+| `s3.py` | `S3Store`: AWS S3, MinIO, Cloudflare R2, Backblaze B2 and other S3-compatible services, on `aiobotocore` |
 | `factory.py` | `create_store(settings)` |
 
-Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file` now; `s3` and `gcs` raise "not implemented yet"),
+Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file` or `s3`; `gcs` raises "not implemented yet"),
 `OPENPHOTOS_STORAGE_FILE_ROOT` (default `./data/objects`), `OPENPHOTOS_ENVIRONMENT`.
+
+### S3 and S3-compatible storage
+
+Set `OPENPHOTOS_STORAGE_PROVIDER=s3` and:
+
+| Variable | Meaning |
+|---|---|
+| `OPENPHOTOS_STORAGE_S3_BUCKET` | Bucket name (required; it must already exist) |
+| `OPENPHOTOS_STORAGE_S3_PREFIX` | Optional key prefix, for example `openphotos/`, to share a bucket |
+| `OPENPHOTOS_STORAGE_S3_ENDPOINT_URL` | Leave unset for AWS; set for MinIO, R2, B2 and others. No credentials in the URL |
+| `OPENPHOTOS_STORAGE_S3_REGION` | Region, for example `eu-west-1`. Use `auto` for R2 |
+| `OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID`, `OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY` | Static credentials (`SecretStr`, never logged or shown in reprs). Set both or neither; unset uses the AWS default chain (environment, shared config, instance or task role) |
+| `OPENPHOTOS_STORAGE_S3_PATH_STYLE` | `true` for MinIO and most self-hosted servers (`http://host:9000/bucket/key`) |
+| `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE` | `when_supported` (default, the SDK default) or `when_required` |
+
+```sh
+# AWS
+OPENPHOTOS_STORAGE_PROVIDER=s3
+OPENPHOTOS_STORAGE_S3_BUCKET=my-openphotos
+OPENPHOTOS_STORAGE_S3_REGION=eu-west-1
+
+# MinIO
+OPENPHOTOS_STORAGE_PROVIDER=s3
+OPENPHOTOS_STORAGE_S3_BUCKET=openphotos
+OPENPHOTOS_STORAGE_S3_ENDPOINT_URL=http://minio:9000
+OPENPHOTOS_STORAGE_S3_PATH_STYLE=true
+OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID=...
+OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY=...
+```
+
+**Checksum note (verify per provider).** Since botocore 1.36, requests carry CRC checksums by
+default (`when_supported`). Some S3-compatible services reject them: Cloudflare R2 and Backblaze B2
+have done so, as have older MinIO releases. If uploads fail with `XAmzContentSHA256Mismatch`,
+`InvalidRequest` or `NotImplemented` errors, set `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE=when_required`.
+This is flagged "verify": per-provider behaviour changes between provider releases and has not been
+confirmed against R2 or B2 here. CI runs MinIO with the default.
+
+Behaviour worth knowing: streams of unknown length upload as multipart with 8 MiB parts, so memory
+use is bounded by one part (large declared sizes get bigger parts to stay under 10,000 parts; an
+unknown-length stream is capped at 80 GiB). Each part is retried on its own, and a failed stream
+aborts its upload. A single server-side `copy` is limited to 5 GiB by S3 (multipart copy is not
+implemented). Incomplete multipart uploads linger until aborted, so add a bucket lifecycle rule
+"abort incomplete multipart uploads after 7 days".
+
+Least-privilege IAM policy for one bucket (replace `BUCKET`; if you set a prefix, restrict the
+object ARNs to `BUCKET/openphotos/*` and add the `s3:prefix` condition on `ListBucket`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:ListBucketMultipartUploads"],
+      "Resource": "arn:aws:s3:::BUCKET"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::BUCKET/*"
+    }
+  ]
+}
+```
+
+Tests: `tests/storage/test_s3store.py` runs the conformance suite twice. `TestS3StoreOnMoto` uses
+`moto` in server mode on a free port (no Docker; a few moto emulation gaps are strict xfails with
+reasons). `TestS3StoreOnRealServer` runs against MinIO in CI or any bucket you point it at, and
+skips when `OPENPHOTOS_TEST_S3_BUCKET` is unset (CI sets `OPENPHOTOS_REQUIRE_S3=1` so it cannot
+skip). Locally:
+
+```sh
+docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=miniominio \
+  minio/minio server /data
+export OPENPHOTOS_TEST_S3_ENDPOINT=http://127.0.0.1:9000 OPENPHOTOS_TEST_S3_BUCKET=openphotos-ci \
+  OPENPHOTOS_TEST_S3_ACCESS_KEY=minio OPENPHOTOS_TEST_S3_SECRET_KEY=miniominio \
+  OPENPHOTOS_TEST_S3_PATH_STYLE=1   # create the bucket first
+```
+
+The `Storage cloud conformance` workflow runs the same class against AWS S3 weekly and on demand
+when the `OPENPHOTOS_CLOUD_S3_*` repository secrets exist, and skips otherwise.
 
 ```python
 store = create_store(get_settings())
@@ -238,10 +326,10 @@ pagination, copy, multipart, overwrite, key validation). To test an adapter, sub
 provide a `store` fixture:
 
 ```python
-class TestS3Store(ObjectStoreConformance):
+class TestMyAdapter(ObjectStoreConformance):
     @pytest.fixture
-    def store(self, minio_bucket):
-        return S3Store(...)
+    def store(self):
+        return MyAdapter(...)
 ```
 
 Each test works under its own random key prefix, so the suite can run against a shared bucket.

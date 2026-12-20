@@ -36,8 +36,30 @@ jobs:
       # Makes the DB tests fail instead of skip if the URL goes missing.
       OPENPHOTOS_REQUIRE_DB: "1"
       OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test
+      # Makes the S3 conformance run against MinIO fail instead of skip if it is not configured.
+      OPENPHOTOS_REQUIRE_S3: "1"
+      OPENPHOTOS_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      OPENPHOTOS_TEST_S3_BUCKET: openphotos-ci
+      OPENPHOTOS_TEST_S3_ACCESS_KEY: minioci
+      OPENPHOTOS_TEST_S3_SECRET_KEY: minioci-secret-not-a-real-credential
+      OPENPHOTOS_TEST_S3_REGION: us-east-1
+      OPENPHOTOS_TEST_S3_PATH_STYLE: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Start MinIO
+        # A service container cannot pass the "server /data" command, so run it as a step.
+        # Verify tag: pin a release tag (or digest) and keep it in step with compose.dev.yml.
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER="$OPENPHOTOS_TEST_S3_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$OPENPHOTOS_TEST_S3_SECRET_KEY" \
+            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:9000/minio/health/ready && exit 0
+            sleep 2
+          done
+          docker logs minio
+          exit 1
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -46,6 +68,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
+      - name: Create MinIO bucket
+        run: |
+          uv run python - <<'PY'
+          import os
+          import boto3
+          from botocore.config import Config
+          boto3.client(
+              "s3",
+              endpoint_url=os.environ["OPENPHOTOS_TEST_S3_ENDPOINT"],
+              aws_access_key_id=os.environ["OPENPHOTOS_TEST_S3_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["OPENPHOTOS_TEST_S3_SECRET_KEY"],
+              region_name="us-east-1",
+              config=Config(s3={"addressing_style": "path"}),
+          ).create_bucket(Bucket=os.environ["OPENPHOTOS_TEST_S3_BUCKET"])
+          PY
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pyright

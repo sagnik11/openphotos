@@ -24,7 +24,7 @@ def test_file_provider_is_refused_in_production(tmp_path: Path) -> None:
     assert not (tmp_path / "s").exists()
 
 
-@pytest.mark.parametrize("provider", ["s3", "gcs"])
-def test_other_providers_are_not_implemented_yet(provider: str) -> None:
+@pytest.mark.parametrize("provider", ["gcs"])
+def test_gcs_provider_is_not_implemented_yet(provider: str) -> None:
     with pytest.raises(ProviderNotImplementedError, match="not implemented yet"):
         create_store(Settings(storage_provider=provider))  # type: ignore[arg-type]

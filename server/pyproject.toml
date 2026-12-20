@@ -14,6 +14,7 @@ dependencies = [
     "alembic>=1.13",
     "argon2-cffi>=23.1",
     "cryptography>=44",
+    "aiobotocore>=3.10,<4",
 ]
 
 [project.scripts]
@@ -23,6 +24,7 @@ worker = "openphotos.worker:run"
 [dependency-groups]
 dev = [
     "httpx>=0.27",
+    "moto[server]>=5.2.7",
     "pyright>=1.1.380",
     "pytest>=8.3",
     "ruff>=0.6",

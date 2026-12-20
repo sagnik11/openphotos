@@ -13,6 +13,16 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 | `intl-messageformat` | ^12.2.2 | BSD-3-Clause | https://github.com/formatjs/formatjs |
 | `@fontsource-variable/manrope` | ^5.3.2 | OFL-1.1 (SIL Open Font License 1.1) | https://fontsource.org/fonts/manrope |
 
+## Server (Python)
+
+Runtime dependencies added in `server/pyproject.toml` for the object-storage adapters (the server's other runtime dependencies are listed in `server/pyproject.toml`; exact versions are pinned in `server/uv.lock`).
+
+| Package | Version range | License | Homepage |
+|---|---|---|---|
+| `aiobotocore` | >=3.10,<4 | Apache-2.0 | https://github.com/aio-libs/aiobotocore |
+
+`aiobotocore` brings `botocore`, `aiohttp` and `aioitertools` (Apache-2.0, Apache-2.0 and MIT). `moto` is a development-only test dependency and is not distributed.
+
 ## Fonts
 
 | Font | License | Homepage |
