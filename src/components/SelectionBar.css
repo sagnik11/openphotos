@@ -37,8 +37,8 @@
 
 .selection-bar button:last-child {
   padding-inline: 0.55rem;
-  /* TODO(a11y): 38 px square, under the 44 px target. Kept so OP-009 changes no pixels; enlarge it next. */
-  min-width: 0;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
 }
 
 @media (hover: hover) and (pointer: fine) {

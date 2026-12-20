@@ -63,3 +63,43 @@ test('unknown paths show the 404 page, not a blank screen', async ({ page }) => 
   await page.getByRole('link', { name: 'Go to Photos' }).click()
   await expect(heading(page, 'Photos')).toBeVisible()
 })
+
+test('touch targets: viewer close and selection clear are at least 44px', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles([fixture('sunset.png'), fixture('forest.png')])
+  await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(2)
+
+  await page.getByRole('button', { name: 'Select sunset' }).click()
+  const clear = page.getByRole('button', { name: 'Clear selection' })
+  const clearBox = (await clear.boundingBox())!
+  expect(clearBox.width).toBeGreaterThanOrEqual(44)
+  expect(clearBox.height).toBeGreaterThanOrEqual(44)
+  await clear.click()
+  await expect(clear).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Open sunset' }).click()
+  const close = page.getByRole('dialog', { name: 'sunset' }).getByRole('button', { name: 'Close photo' })
+  const closeBox = (await close.boundingBox())!
+  expect(closeBox.width).toBeGreaterThanOrEqual(44)
+  expect(closeBox.height).toBeGreaterThanOrEqual(44)
+})
+
+test.describe('desktop 1280px', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('the sidebar shows and the tab bar is hidden', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByRole('navigation', { name: 'Library', exact: true })).toBeVisible()
+    await expect(tabs(page)).toBeHidden()
+  })
+})
+
+test.describe('phone 375px', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('the tab bar shows and the sidebar is hidden', async ({ page }) => {
+    await page.goto('/')
+    await expect(tabs(page)).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Library', exact: true })).toBeHidden()
+  })
+})
