@@ -1,4 +1,4 @@
-"""S3-compatible ``ObjectStore`` (AWS S3, MinIO, Cloudflare R2, Backblaze B2, Wasabi, ...).
+"""S3-compatible ``ObjectStore`` (AWS S3, SeaweedFS, MinIO, Cloudflare R2, Backblaze B2, Wasabi, ...).
 
 Built on ``aiobotocore`` (the async botocore that ``aioboto3`` is itself a thin layer over). We
 need the low-level client only: multipart control, per-part retries and bounded memory are done

@@ -1,4 +1,4 @@
-"""S3Store against moto (always, locally) and a real S3-compatible server (MinIO, AWS).
+"""S3Store against moto (always, locally) and a real S3-compatible server (SeaweedFS in CI, AWS).
 
 External backend selection (all optional locally; the tests skip when the bucket is unset):
 
@@ -84,7 +84,7 @@ def external_config() -> S3Config:
         if os.environ.get("OPENPHOTOS_REQUIRE_S3"):
             pytest.fail("OPENPHOTOS_REQUIRE_S3 is set but OPENPHOTOS_TEST_S3_BUCKET is not")
         pytest.skip(
-            "no S3 backend configured: set OPENPHOTOS_TEST_S3_BUCKET (and, for MinIO, "
+            "no S3 backend configured: set OPENPHOTOS_TEST_S3_BUCKET (and, for SeaweedFS, "
             "OPENPHOTOS_TEST_S3_ENDPOINT, _ACCESS_KEY, _SECRET_KEY, _PATH_STYLE=1)"
         )
     access = os.environ.get("OPENPHOTOS_TEST_S3_ACCESS_KEY")
@@ -105,7 +105,7 @@ def external_config() -> S3Config:
 class TestS3StoreOnMoto(ObjectStoreConformance):
     """Conformance on moto in server mode. Needs no Docker, so it runs everywhere.
 
-    The xfails below are moto emulation gaps, not S3Store bugs; MinIO in CI runs the same cases
+    The xfails below are moto emulation gaps, not S3Store bugs; SeaweedFS in CI runs the same cases
     without them (see TestS3StoreOnRealServer).
     """
 
@@ -145,7 +145,7 @@ class TestS3StoreOnMoto(ObjectStoreConformance):
 
 
 class TestS3StoreOnRealServer(ObjectStoreConformance):
-    """Conformance on MinIO (CI) or AWS S3 (storage-cloud workflow). Skips when unconfigured."""
+    """Conformance on SeaweedFS (CI) or AWS S3 (storage-cloud workflow). Skips when unconfigured."""
 
     @pytest.fixture
     async def store(self) -> AsyncIterator[S3Store]:

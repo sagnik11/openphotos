@@ -24,23 +24,15 @@ services:
       timeout: 3s
       retries: 10
 
-  minio:
-    # VERIFY: pinned release tag exists and is still the one you want.
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: openphotos
-      MINIO_ROOT_PASSWORD: openphotos-dev-only
+  seaweedfs:
+    # Official image, Apache-2.0. S3 API on 8333 with a dev-only identity (see seaweedfs-s3.json).
+    image: chrislusf/seaweedfs:4.58
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data"]
     ports:
-      - "9000:9000" # S3 API
-      - "9001:9001" # console
+      - "8333:8333" # S3 API
     volumes:
-      - minio-data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - seaweedfs-data:/data
+      - ./dev/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
 
   api:
     build:
@@ -59,4 +51,4 @@ services:
 
 volumes:
   db-data:
-  minio-data:
+  seaweedfs-data:

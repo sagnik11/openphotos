@@ -140,7 +140,7 @@ def config(**kw: Any) -> S3Config:
 
 
 def test_reprs_do_not_leak_credentials() -> None:
-    cfg = config(endpoint_url="http://minio:9000")
+    cfg = config(endpoint_url="http://seaweedfs:8333")
     for text in (repr(cfg), str(cfg), repr(S3Store(cfg)), str(S3Store(cfg))):
         assert SECRET not in text
         assert KEY_ID not in text

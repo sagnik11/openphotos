@@ -60,7 +60,7 @@ docker compose -f compose.dev.yml up --build
 curl http://localhost:8080/api/health
 ```
 
-This starts Postgres (pgvector image), MinIO (S3 API on 9000, console on 9001) and the API, which
+This starts Postgres (pgvector image), SeaweedFS (S3 API on 8333; dev credentials `openphotos` / `openphotos-dev-only` from `dev/seaweedfs-s3.json`) and the API, which
 applies migrations on start. Only Postgres needs to be up to run the server tests; start just it with
 `docker compose -f compose.dev.yml up -d db`. The image tags in the compose file are pinned but
 unverified: check they exist before relying on them.
@@ -218,7 +218,7 @@ All bucket access goes through the async `ObjectStore` protocol in
 | `file.py` | `FileStore`: local directory, atomic writes, Windows-safe. Tests and development only; `create_store` refuses it when `OPENPHOTOS_ENVIRONMENT=production` |
 | `memory.py` | `MemoryStore`: dict-backed, for unit tests |
 | `retry.py` | `retry_async` and `RetryPolicy`: exponential backoff for errors with `retryable = True` |
-| `s3.py` | `S3Store`: AWS S3, MinIO, Cloudflare R2, Backblaze B2 and other S3-compatible services, on `aiobotocore` |
+| `s3.py` | `S3Store`: AWS S3, SeaweedFS, MinIO, Cloudflare R2, Backblaze B2 and other S3-compatible services, on `aiobotocore` |
 | `factory.py` | `create_store(settings)` |
 
 Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file` or `s3`; `gcs` raises "not implemented yet"),
@@ -232,10 +232,10 @@ Set `OPENPHOTOS_STORAGE_PROVIDER=s3` and:
 |---|---|
 | `OPENPHOTOS_STORAGE_S3_BUCKET` | Bucket name (required; it must already exist) |
 | `OPENPHOTOS_STORAGE_S3_PREFIX` | Optional key prefix, for example `openphotos/`, to share a bucket |
-| `OPENPHOTOS_STORAGE_S3_ENDPOINT_URL` | Leave unset for AWS; set for MinIO, R2, B2 and others. No credentials in the URL |
+| `OPENPHOTOS_STORAGE_S3_ENDPOINT_URL` | Leave unset for AWS; set for SeaweedFS, MinIO, R2, B2 and others. No credentials in the URL |
 | `OPENPHOTOS_STORAGE_S3_REGION` | Region, for example `eu-west-1`. Use `auto` for R2 |
 | `OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID`, `OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY` | Static credentials (`SecretStr`, never logged or shown in reprs). Set both or neither; unset uses the AWS default chain (environment, shared config, instance or task role) |
-| `OPENPHOTOS_STORAGE_S3_PATH_STYLE` | `true` for MinIO and most self-hosted servers (`http://host:9000/bucket/key`) |
+| `OPENPHOTOS_STORAGE_S3_PATH_STYLE` | `true` for SeaweedFS, MinIO and most self-hosted servers (`http://host:8333/bucket/key`) |
 | `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE` | `when_supported` (default, the SDK default) or `when_required` |
 
 ```sh
@@ -244,10 +244,10 @@ OPENPHOTOS_STORAGE_PROVIDER=s3
 OPENPHOTOS_STORAGE_S3_BUCKET=my-openphotos
 OPENPHOTOS_STORAGE_S3_REGION=eu-west-1
 
-# MinIO
+# SeaweedFS (or any self-hosted S3 server)
 OPENPHOTOS_STORAGE_PROVIDER=s3
 OPENPHOTOS_STORAGE_S3_BUCKET=openphotos
-OPENPHOTOS_STORAGE_S3_ENDPOINT_URL=http://minio:9000
+OPENPHOTOS_STORAGE_S3_ENDPOINT_URL=http://seaweedfs:8333
 OPENPHOTOS_STORAGE_S3_PATH_STYLE=true
 OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID=...
 OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY=...
@@ -258,7 +258,7 @@ default (`when_supported`). Some S3-compatible services reject them: Cloudflare 
 have done so, as have older MinIO releases. If uploads fail with `XAmzContentSHA256Mismatch`,
 `InvalidRequest` or `NotImplemented` errors, set `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE=when_required`.
 This is flagged "verify": per-provider behaviour changes between provider releases and has not been
-confirmed against R2 or B2 here. CI runs MinIO with the default.
+confirmed against R2 or B2 here. CI runs SeaweedFS with the default.
 
 Behaviour worth knowing: streams of unknown length upload as multipart with 8 MiB parts, so memory
 use is bounded by one part (large declared sizes get bigger parts to stay under 10,000 parts; an
@@ -296,16 +296,15 @@ object ARNs to `BUCKET/openphotos/*` and add the `s3:prefix` condition on `ListB
 
 Tests: `tests/storage/test_s3store.py` runs the conformance suite twice. `TestS3StoreOnMoto` uses
 `moto` in server mode on a free port (no Docker; a few moto emulation gaps are strict xfails with
-reasons). `TestS3StoreOnRealServer` runs against MinIO in CI or any bucket you point it at, and
+reasons). `TestS3StoreOnRealServer` runs against SeaweedFS in CI or any bucket you point it at, and
 skips when `OPENPHOTOS_TEST_S3_BUCKET` is unset (CI sets `OPENPHOTOS_REQUIRE_S3=1` so it cannot
 skip). Locally:
 
 ```sh
-docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=miniominio \
-  quay.io/minio/minio server /data
-export OPENPHOTOS_TEST_S3_ENDPOINT=http://127.0.0.1:9000 OPENPHOTOS_TEST_S3_BUCKET=openphotos-ci \
-  OPENPHOTOS_TEST_S3_ACCESS_KEY=minio OPENPHOTOS_TEST_S3_SECRET_KEY=miniominio \
-  OPENPHOTOS_TEST_S3_PATH_STYLE=1   # create the bucket first
+docker compose -f compose.dev.yml up -d seaweedfs   # S3 on http://127.0.0.1:8333
+export OPENPHOTOS_TEST_S3_ENDPOINT=http://127.0.0.1:8333 OPENPHOTOS_TEST_S3_BUCKET=openphotos-ci \
+  OPENPHOTOS_TEST_S3_ACCESS_KEY=openphotos OPENPHOTOS_TEST_S3_SECRET_KEY=openphotos-dev-only \
+  OPENPHOTOS_TEST_S3_PATH_STYLE=1   # create the bucket first (boto3 create_bucket or any S3 client)
 ```
 
 The `Storage cloud conformance` workflow runs the same class against AWS S3 weekly and on demand
