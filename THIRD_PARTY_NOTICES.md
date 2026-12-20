@@ -6,6 +6,7 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 |---|---|---|---|
 | `react` | ^19.2.8 | MIT | https://react.dev/ |
 | `react-dom` | ^19.2.8 | MIT | https://react.dev/ |
+| `react-router` | ^8.5.5 | MIT | https://github.com/remix-run/react-router |
 | `@fontsource-variable/manrope` | ^5.3.2 | OFL-1.1 (SIL Open Font License 1.1) | https://fontsource.org/fonts/manrope |
 
 ## Fonts

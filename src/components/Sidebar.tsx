@@ -1,40 +1,35 @@
-import type { Photo, View } from '../types'
+import { Link, NavLink } from 'react-router'
+import { useQuerySearch } from '../hooks/useQuerySearch'
+import { navItems } from '../nav'
+import type { Photo } from '../types'
 import { Icon } from './Icon'
 
-const items = [
-  ['photos', 'photos', 'Photos'],
-  ['favorites', 'heart', 'Favorites'],
-  ['albums', 'album', 'Albums'],
-] as const
+type Props = { photos: Photo[] }
 
-type Props = {
-  view: View
-  photos: Photo[]
-  onSelectView: (view: View) => void
-}
-
-export function Sidebar({ view, photos, onSelectView }: Props) {
+export function Sidebar({ photos }: Props) {
+  const search = useQuerySearch()
   return (
     <aside className="sidebar">
-      <a className="brand" href="#top">
+      <Link className="brand" to="/">
         <span className="brand-mark">
           <i />
           <i />
           <i />
         </span>
         OpenPhotos
-      </a>
+      </Link>
       <nav aria-label="Library">
-        {items.map(([key, icon, label]) => (
-          <button
-            key={key}
-            className={view === key ? 'nav-item active' : 'nav-item'}
-            onClick={() => onSelectView(key)}
+        {navItems.map(({ to, icon, label, end }) => (
+          <NavLink
+            key={to}
+            to={{ pathname: to, search }}
+            end={end}
+            className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}
           >
             <Icon name={icon} />
             <span>{label}</span>
-            {key === 'favorites' && <b>{photos.filter((p) => p.favorite).length}</b>}
-          </button>
+            {to === '/favorites' && <b>{photos.filter((p) => p.favorite).length}</b>}
+          </NavLink>
         ))}
       </nav>
       <div className="storage-note">

@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
+import { screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import App from './App'
+import { navLink, renderApp } from './test/renderApp'
 import { readFiles, summarize } from './upload/addFiles'
 
 // OP-007: honest counts, quota guard, search shortcut, file share, albums view, copy.
@@ -45,7 +45,7 @@ afterEach(() => {
 describe('adding files (B7, B18)', () => {
   it('inserts in selection order even when reads finish out of order', async () => {
     const user = setup()
-    render(<App />)
+    renderApp()
     await user.upload(fileInput(), [file('a.png', 'image/png'), file('b.png', 'image/png'), file('c.png', 'image/png')])
     await screen.findByText('3 photos added')
     expect(names()).toEqual(['a', 'b', 'c'])
@@ -53,7 +53,7 @@ describe('adding files (B7, B18)', () => {
 
   it('reports skipped files with a reason', async () => {
     const user = setup()
-    render(<App />)
+    renderApp()
     const files = [file('a.png', 'image/png'), ...Array.from({ length: 3 }, (_, i) => file(`n${i}.txt`, 'text/plain'))]
     await user.upload(fileInput(), files)
     expect(await screen.findByText('1 photo added, 3 skipped (not images)')).toBeInTheDocument()
@@ -61,7 +61,7 @@ describe('adding files (B7, B18)', () => {
 
   it('says so when nothing could be added', async () => {
     const user = setup()
-    render(<App />)
+    renderApp()
     await user.upload(fileInput(), file('n.txt', 'text/plain'))
     expect(await screen.findByText('No photos added, 1 skipped (not an image)')).toBeInTheDocument()
     expect(cards()).toHaveLength(0)
@@ -69,7 +69,7 @@ describe('adding files (B7, B18)', () => {
 
   it('resets the input so the same file can be chosen again', async () => {
     const user = setup()
-    render(<App />)
+    renderApp()
     const f = file('same.png', 'image/png')
     await user.upload(fileInput(), f)
     await screen.findByText('1 photo added')
@@ -95,7 +95,7 @@ describe('adding files (B7, B18)', () => {
 describe('quota guard (OP-007)', () => {
   it('shows a persistent alert saying what was not saved and keeps the photos in memory', async () => {
     const user = setup()
-    render(<App />)
+    renderApp()
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError')
     })
@@ -109,7 +109,7 @@ describe('quota guard (OP-007)', () => {
   it('reports other failures too and clears the alert once saving works', async () => {
     const user = setup()
     seedLibrary([seed('a', 'Alpha')])
-    render(<App />)
+    renderApp()
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('denied')
     })
@@ -127,7 +127,7 @@ describe('search shortcut (B8)', () => {
 
   it('Ctrl+K focuses search on Windows/Linux and the hint says Ctrl', () => {
     platform('Win32')
-    render(<App />)
+    renderApp()
     expect(screen.getByText('Ctrl K')).toBeInTheDocument()
     fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })
     expect(search()).toHaveFocus()
@@ -135,7 +135,7 @@ describe('search shortcut (B8)', () => {
 
   it('⌘K focuses search on macOS and the hint says ⌘', () => {
     platform('MacIntel')
-    render(<App />)
+    renderApp()
     expect(screen.getByText('⌘ K')).toBeInTheDocument()
     fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
     expect(search()).toHaveFocus()
@@ -144,7 +144,7 @@ describe('search shortcut (B8)', () => {
   it('"/" focuses search unless focus is already in an input', async () => {
     platform('Win32')
     const user = setup()
-    render(<App />)
+    renderApp()
     await user.keyboard('/')
     expect(search()).toHaveFocus()
     expect(search()).toHaveValue('') // the slash was not typed into the field
@@ -153,7 +153,7 @@ describe('search shortcut (B8)', () => {
   })
 
   it('"/" does not steal focus from the file input or other fields', () => {
-    render(<App />)
+    renderApp()
     fileInput().focus()
     fireEvent.keyDown(fileInput(), { key: '/' })
     expect(search()).not.toHaveFocus()
@@ -165,7 +165,7 @@ describe('share (B5)', () => {
     Object.entries(props).forEach(([k, v]) => Object.defineProperty(navigator, k, { value: v, configurable: true }))
   const openShare = async (user: ReturnType<typeof setup>) => {
     seedLibrary([seed('a', 'Alpha')])
-    render(<App />)
+    renderApp()
     await user.click(screen.getByRole('button', { name: 'Open Alpha' }))
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Share' }))
   }
@@ -244,18 +244,18 @@ describe('albums view (B2)', () => {
   it('shows only album cards, then one album’s photos, then back', async () => {
     const user = setup()
     lib()
-    render(<App />)
-    await user.click(screen.getByRole('button', { name: /^Albums/ }))
+    renderApp()
+    await user.click(navLink(/^Albums/))
     expect(screen.getByText('2 albums')).toBeInTheDocument()
     expect(cards()).toHaveLength(0)
     expect(screen.queryByRole('heading', { name: 'Your library is quiet' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /Summer/ }))
+    await user.click(screen.getByRole('link', { name: /Summer/ }))
     expect(screen.getByRole('heading', { level: 1, name: 'Summer' })).toBeInTheDocument()
     expect(names()).toEqual(['One', 'Two'])
     expect(screen.getByText('2 photos')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /All albums/ }))
+    await user.click(screen.getByRole('link', { name: /All albums/ }))
     expect(cards()).toHaveLength(0)
     expect(screen.getByRole('heading', { level: 1, name: 'Albums' })).toBeInTheDocument()
   })
@@ -263,9 +263,9 @@ describe('albums view (B2)', () => {
   it('the viewer steps only through the opened album', async () => {
     const user = setup()
     lib()
-    render(<App />)
-    await user.click(screen.getByRole('button', { name: /^Albums/ }))
-    await user.click(screen.getByRole('button', { name: /Hikes/ }))
+    renderApp()
+    await user.click(navLink(/^Albums/))
+    await user.click(screen.getByRole('link', { name: /Hikes/ }))
     expect(names()).toEqual(['Three'])
   })
 })
@@ -273,7 +273,7 @@ describe('albums view (B2)', () => {
 describe('copy (B21)', () => {
   it('says photos, not memories', () => {
     seedLibrary([seed('a', 'One')])
-    render(<App />)
+    renderApp()
     expect(screen.getByText('1 photo')).toBeInTheDocument()
     expect(document.body).not.toHaveTextContent(/memor/i)
     expect(document.body).not.toHaveTextContent(/upload/i)
