@@ -139,7 +139,8 @@ provide a `store` fixture:
 ```python
 class TestS3Store(ObjectStoreConformance):
     @pytest.fixture
-    def store(self, minio_bucket): return S3Store(...)
+    def store(self, minio_bucket):
+        return S3Store(...)
 ```
 
 Each test works under its own random key prefix, so the suite can run against a shared bucket.
