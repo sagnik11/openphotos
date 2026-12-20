@@ -44,6 +44,7 @@ jobs:
       OPENPHOTOS_TEST_S3_SECRET_KEY: ci-secret-not-a-real-credential
       OPENPHOTOS_TEST_S3_REGION: us-east-1
       OPENPHOTOS_TEST_S3_PATH_STYLE: "1"
+      OPENPHOTOS_TEST_S3_FLAVOR: seaweedfs
     steps:
       - uses: actions/checkout@v4
       - name: Start SeaweedFS (S3 mode)

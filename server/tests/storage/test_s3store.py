@@ -7,6 +7,7 @@ External backend selection (all optional locally; the tests skip when the bucket
 * ``OPENPHOTOS_TEST_S3_ACCESS_KEY`` / ``OPENPHOTOS_TEST_S3_SECRET_KEY``; unset uses the AWS chain
 * ``OPENPHOTOS_TEST_S3_REGION`` (default us-east-1), ``OPENPHOTOS_TEST_S3_PATH_STYLE`` (1 or 0)
 * ``OPENPHOTOS_TEST_S3_CHECKSUM_MODE`` (when_supported or when_required)
+* ``OPENPHOTOS_TEST_S3_FLAVOR``: ``seaweedfs`` enables the SeaweedFS-only xfails below
 * ``OPENPHOTOS_REQUIRE_S3``: fail instead of skip when the bucket is unset (CI sets it)
 """
 
@@ -144,8 +145,30 @@ class TestS3StoreOnMoto(ObjectStoreConformance):
         await super().test_multipart_complete_twice(store, prefix)
 
 
+# Genuine SeaweedFS deviations from S3 (strict xfails, applied only when
+# OPENPHOTOS_TEST_S3_FLAVOR=seaweedfs, so a real AWS run is never excused). Checked on 4.58.
+SEAWEEDFS_XFAILS = {
+    "test_multipart_reuploading_a_part_replaces_it": (
+        "SeaweedFS does not validate part ETags at complete, so a stale ETag is accepted"
+    ),
+    "test_multipart_unknown_upload": (
+        "SeaweedFS answers 400 InvalidRequest instead of NoSuchUpload for a malformed upload id"
+    ),
+    "test_multipart_complete_twice": (
+        "SeaweedFS lets a completed upload be completed again instead of NoSuchUpload"
+    ),
+}
+
+
 class TestS3StoreOnRealServer(ObjectStoreConformance):
     """Conformance on SeaweedFS (CI) or AWS S3 (storage-cloud workflow). Skips when unconfigured."""
+
+    @pytest.fixture(autouse=True)
+    def _flavor_xfails(self, request: pytest.FixtureRequest) -> None:
+        if os.environ.get("OPENPHOTOS_TEST_S3_FLAVOR") == "seaweedfs":
+            reason = SEAWEEDFS_XFAILS.get(request.node.originalname)
+            if reason:
+                request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
 
     @pytest.fixture
     async def store(self) -> AsyncIterator[S3Store]:
