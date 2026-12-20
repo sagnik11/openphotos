@@ -4,7 +4,7 @@ Conventions:
 - Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``).
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users, sessions,
-  invites, auth_throttle, storage_config, settings, audit_log) do not.
+  invites, auth_throttle, storage_config, settings, audit_log, system_keys) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
 
@@ -74,11 +74,23 @@ def _in(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
     return CheckConstraint(f"{column} IN ({quoted})", name=name)
 
 
+def _key_checks() -> tuple[CheckConstraint, ...]:
+    """Constraints shared by ``library_keys`` and ``system_keys`` (encryption design 2.2, 8)."""
+    return (
+        _in("state", KEY_STATES, "state"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("length(master_key_id) = 8", name="master_key_id_len"),
+        CheckConstraint("wrapped_key IS NULL OR length(wrapped_key) = 69", name="wrapped_key_len"),
+        CheckConstraint("state = 'retired' OR wrapped_key IS NOT NULL", name="wrapped_key_present"),
+    )
+
+
 ROLES = ("owner", "admin", "member")
 INVITE_PURPOSES = ("invite", "reset")
 ASSET_KINDS = ("photo", "video")
 TAKEN_AT_SOURCES = ("exif", "exif-no-tz", "video-meta", "file-mtime", "user")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
+KEY_STATES = ("active", "retiring", "retired")
 UPLOAD_STATES = ("created", "uploading", "completing", "complete", "aborted", "expired")
 JOB_STAGES = (
     "store",
@@ -193,10 +205,24 @@ class StorageConfig(Base):
     region: Mapped[str | None] = mapped_column(Text)
     endpoint: Mapped[str | None] = mapped_column(Text)
     path_style: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Encrypted by the encryption layer (a later issue); never plaintext.
+    # Sealed under K_secrets (openphotos.crypto.sealed, encryption design 2.4); never plaintext.
     credentials_enc: Mapped[Blob | None] = mapped_column(LargeBinary)
     last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
+
+
+class SystemKey(Base):
+    """The instance system key (database backups), wrapped like a library key."""
+
+    __tablename__ = "system_keys"
+    __table_args__ = _key_checks()
+
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    master_key_id: Mapped[Blob] = mapped_column(LargeBinary, primary_key=True)  # MKID, 8 bytes
+    wrapped_key: Mapped[Blob | None] = mapped_column(LargeBinary)  # 69 bytes
+    state: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Setting(Base):
@@ -240,10 +266,30 @@ class Library(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(Text)
+    # Active library-key version; the wrapped keys themselves are in ``library_keys``.
     key_version: Mapped[int] = mapped_column(Integer, default=1)
-    # Library key wrapped by the master key (encryption issue); null until provisioned.
-    wrapped_key: Mapped[Blob | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = _created_at()
+
+
+class LibraryKey(Base):
+    """A library key version wrapped under one master key (``openphotos.crypto.keks``).
+
+    ``master_key_id`` is part of the key so a master-key rotation can insert the new wraps next
+    to the old ones in one transaction. ``wrapped_key`` is nulled once the version is retired.
+    """
+
+    __tablename__ = "library_keys"
+    __table_args__ = _key_checks()
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    master_key_id: Mapped[Blob] = mapped_column(LargeBinary, primary_key=True)  # MKID, 8 bytes
+    wrapped_key: Mapped[Blob | None] = mapped_column(LargeBinary)  # 69 bytes
+    state: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Camera(Base):
@@ -328,13 +374,25 @@ class AssetMetadata(Base):
     parser_version: Mapped[str] = mapped_column(Text)
 
 
+STORED_OBJECT_BYTES_COMMENT = "Ciphertext length in the bucket, for storage accounting"
+
+
 class StoredObject(Base):
     """Source of truth for what is in the bucket; purge deletes by this table."""
 
     __tablename__ = "stored_objects"
     __table_args__ = (
         _in("role", OBJECT_ROLES, "role"),
+        CheckConstraint(
+            "format_version <> 1 OR length(crypto_header) = 108", name="crypto_header_len"
+        ),
         Index("ix_stored_objects_asset_id_role", "asset_id", "role"),
+        # For the re-key job (encryption design 5.6).
+        Index(
+            "ix_stored_objects_library_id_library_key_version",
+            "library_id",
+            "library_key_version",
+        ),
     )
 
     id: Mapped[uuid.UUID] = _pk()
@@ -344,9 +402,13 @@ class StoredObject(Base):
     )
     role: Mapped[str] = mapped_column(Text)
     key: Mapped[str] = mapped_column(Text, unique=True)  # object key in the bucket
-    bytes: Mapped[int] = mapped_column(BigInteger)
-    wrapped_data_key: Mapped[Blob | None] = mapped_column(LargeBinary)
-    library_key_version: Mapped[int | None] = mapped_column(Integer)
+    bytes: Mapped[int] = mapped_column(BigInteger, comment=STORED_OBJECT_BYTES_COMMENT)
+    # The full OPHE header (108 bytes in v1, includes the wrapped data key). Range reads use it
+    # as associated data instead of the copy in the bucket (encryption design 3.5).
+    crypto_header: Mapped[Blob] = mapped_column(LargeBinary)
+    plaintext_bytes: Mapped[int] = mapped_column(BigInteger)
+    # Must equal the KEK version in crypto_header.
+    library_key_version: Mapped[int] = mapped_column(Integer)
     format_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = _created_at()
 

@@ -23,7 +23,7 @@ The Open Font License 1.1 text is available at https://openfontlicense.org/. The
 
 ## Server (Python)
 
-Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. The `argon2-cffi` chain is listed in full because it was added for accounts (OP-011).
+Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. The `argon2-cffi` chain is listed in full because it was added for accounts (OP-011), and `cryptography` is listed with what its wheels bundle because it was added for encryption at rest (OP-018).
 
 | Package | License | Homepage |
 |---|---|---|
@@ -35,7 +35,8 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `alembic` | MIT | https://alembic.sqlalchemy.org/ |
 | `argon2-cffi` | MIT | https://argon2-cffi.readthedocs.io/ |
 | `argon2-cffi-bindings` (dependency of `argon2-cffi`; bundles the Argon2 reference implementation, CC0-1.0 or Apache-2.0, verify) | MIT | https://github.com/hynek/argon2-cffi-bindings |
-| `cffi` (dependency of `argon2-cffi-bindings`) | MIT-0 | https://cffi.readthedocs.io/ |
+| `cryptography` (AES-256-GCM and HKDF for encryption at rest; its binary wheels statically link OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause | https://cryptography.io/ |
+| `cffi` (dependency of `argon2-cffi-bindings` and `cryptography`) | MIT-0 | https://cffi.readthedocs.io/ |
 | `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
 
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx) are not distributed and are not listed.

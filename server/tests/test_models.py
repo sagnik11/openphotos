@@ -13,6 +13,7 @@ INSTANCE_LEVEL = {
     "settings",
     "audit_log",
     "libraries",
+    "system_keys",
 }
 
 
@@ -22,6 +23,7 @@ def test_expected_tables_exist() -> None:
         "assets",
         "asset_metadata",
         "stored_objects",
+        "library_keys",
         "uploads",
         "jobs",
     }
