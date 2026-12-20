@@ -12,6 +12,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "psycopg[binary]>=3.2",
     "alembic>=1.13",
+    "argon2-cffi>=23.1",
 ]
 
 [project.scripts]
@@ -42,7 +43,7 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]  # asserts and fixed test passwords
 
 [tool.pyright]
 include = ["src", "tests", "migrations"]

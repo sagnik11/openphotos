@@ -4,7 +4,7 @@ Conventions:
 - Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``).
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users, sessions,
-  invites, storage_config, settings, audit_log) do not.
+  invites, auth_throttle, storage_config, settings, audit_log) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
 
@@ -74,7 +74,8 @@ def _in(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
     return CheckConstraint(f"{column} IN ({quoted})", name=name)
 
 
-ROLES = ("owner", "member")
+ROLES = ("owner", "admin", "member")
+INVITE_PURPOSES = ("invite", "reset")
 ASSET_KINDS = ("photo", "video")
 TAKEN_AT_SOURCES = ("exif", "exif-no-tz", "video-meta", "file-mtime", "user")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
@@ -135,10 +136,19 @@ class Session(Base):
 
 
 class Invite(Base):
-    """Single-use invite link, 7-day expiry (enforced by the application)."""
+    """Single-use link; only the hash of the 256-bit token is stored.
+
+    ``purpose='invite'`` creates a new user with ``role`` (7-day expiry by default).
+    ``purpose='reset'`` is an owner-issued password reset for ``user_id`` (24 hours by default).
+    Expiry and single use are enforced by the application.
+    """
 
     __tablename__ = "invites"
-    __table_args__ = (_in("role", ROLES, "role"),)
+    __table_args__ = (
+        _in("role", ROLES, "role"),
+        _in("purpose", INVITE_PURPOSES, "purpose"),
+        CheckConstraint("(purpose = 'reset') = (user_id IS NOT NULL)", name="reset_target"),
+    )
 
     id: Mapped[uuid.UUID] = _pk()
     token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
@@ -152,6 +162,24 @@ class Invite(Base):
     used_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
+    purpose: Mapped[str] = mapped_column(Text, default="invite", server_default="invite")
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+
+
+class AuthThrottle(Base):
+    """Failure counters for sign-in, invite and setup attempts (per account and per address).
+
+    ``key`` is a scope plus a SHA-256 of the account or address, never the raw value.
+    """
+
+    __tablename__ = "auth_throttle"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer)
+    last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StorageConfig(Base):

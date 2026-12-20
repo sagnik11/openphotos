@@ -8,6 +8,7 @@ INSTANCE_LEVEL = {
     "users",
     "sessions",
     "invites",
+    "auth_throttle",
     "storage_config",
     "settings",
     "audit_log",
