@@ -198,6 +198,15 @@ class StorageConfig(Base):
     credentials_enc: Mapped[Blob | None] = mapped_column(LargeBinary)
     last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
+    # OP-016. Key prefix inside the bucket ("" or "a/b/"), non-secret provider options
+    # (checksum_mode, credentials_kind, credentials_hint = last four characters of the key id) and
+    # the last connection check as JSON (storage.checks.CheckReport.to_json; no secrets).
+    key_prefix: Mapped[str] = mapped_column(Text, server_default="")
+    options: Mapped[Any] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    last_check_report: Mapped[Any | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class SystemKey(Base):

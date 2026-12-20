@@ -3,11 +3,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import admin_jobs, auth, health, keys, users
+from openphotos.api import admin_jobs, admin_storage, auth, health, keys, users
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.accounts import users_exist
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
@@ -16,6 +19,7 @@ from openphotos.config import Settings, get_settings
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys.keyring import Keyring
 from openphotos.logging import configure_logging
+from openphotos.storage.runtime import StoreProvider
 
 log = logging.getLogger("openphotos.api")
 
@@ -58,7 +62,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # refusal puts the API in key-error mode (see openphotos.api.keygate); it does not crash.
     await run_key_checks(app)
     yield
+    await app.state.storage.aclose()
     await app.state.engine.dispose()
+
+
+async def validation_errors(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422 body, minus the rejected input values.
+
+    The default response echoes the value of every field that failed (and, for a missing field,
+    the whole object around it), which would send submitted passwords and bucket credentials
+    back in an error message.
+    """
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -85,7 +101,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Reads OPENPHOTOS_MASTER_KEY_FILE / OPENPHOTOS_MASTER_KEY from the environment when it
     # checks, never from Settings (so the key is not held in a settings object).
     app.state.keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
-    app.state.store = None  # created on first use by openphotos.api.keys.get_store
+    app.state.store = (
+        None  # an override for openphotos.api.keys.get_store (tests); see app.state.storage
+    )
+    # The bucket the app uses: the saved connection (credentials unsealed with the master key),
+    # else the OPENPHOTOS_STORAGE_* settings. Reloaded after /api/admin/storage saves.
+    app.state.storage = StoreProvider(
+        settings,
+        app.state.sessionmaker,
+        lambda: app.state.keyring.require_master(allow_unconfirmed=True),
+    )
+    app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.include_router(health.router, prefix="/api")
@@ -93,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users.router, prefix="/api")
     app.include_router(keys.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
+    app.include_router(admin_storage.router, prefix="/api")
     return app
 
 

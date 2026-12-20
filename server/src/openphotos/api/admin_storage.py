@@ -1,0 +1,553 @@
+"""/api/admin/storage: connect, check and inspect the bucket. Owner only.
+
+* ``POST /test``: run the connection checks with the settings and credentials in the request.
+  Nothing is stored.
+* ``PUT /``: run the checks again and save the connection, credentials sealed under ``K_secrets``,
+  only if no step failed.
+* ``GET /``: the current connection. Credentials are never returned, only whether they exist and
+  the last four characters of the key id.
+* ``POST /recheck``: run the checks again on the saved connection and store the report.
+
+Provider and bucket cannot change once objects exist: moving data between buckets is out of
+scope. The checks need the owner's access to the bucket and nothing else.
+"""
+
+import logging
+import uuid
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import Field, SecretStr, StringConstraints
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.api.errors import api_error, error_responses
+from openphotos.api.schemas import ApiModel, RequestModel
+from openphotos.auth.audit import audit
+from openphotos.auth.deps import AppSettings, Db, Owner, client_address
+from openphotos.crypto import MasterKey
+from openphotos.db.models import StorageConfig
+from openphotos.ids import uuid7
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.keyring import Keyring
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.storage.checks import CheckReport, run_checks
+from openphotos.storage.connection import (
+    ChecksumMode,
+    Connection,
+    Credentials,
+    Provider,
+    StorageSettings,
+    connect,
+)
+from openphotos.storage.errors import StorageError
+from openphotos.storage.runtime import StoreProvider, is_environment_managed
+from openphotos.storage.saved import (
+    CredentialsUnreadable,
+    load_row,
+    objects_exist,
+    open_credentials,
+    row_settings,
+    seal_credentials,
+)
+
+log = logging.getLogger("openphotos.api.storage")
+
+STORAGE_LOCK_ID = 7_160_001  # pg_advisory_xact_lock: one storage change at a time
+CHECK_TIMEOUT_S = 90.0
+
+
+async def no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(
+    prefix="/admin/storage",
+    tags=["storage"],
+    dependencies=[Depends(no_store)],
+    responses=error_responses(400, 401, 403, 409, 503),
+)
+
+# --- Bodies -----------------------------------------------------------------------------------
+
+BucketName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=3, max_length=222, pattern=r"^[A-Za-z0-9._-]+$"
+    ),
+]
+# Secrets are SecretStr: a repr, a log line or a validation error shows asterisks.
+Secret = Annotated[SecretStr, Field(min_length=1, max_length=16384)]
+
+
+class CredentialsIn(RequestModel):
+    """S3: ``accessKeyId`` and ``secretAccessKey``. GCS: ``serviceAccountJson``."""
+
+    access_key_id: Secret | None = None
+    secret_access_key: Secret | None = None
+    service_account_json: Secret | None = None
+
+
+class StorageSettingsIn(RequestModel):
+    provider: Literal["s3", "gcs"]
+    bucket: BucketName
+    prefix: Annotated[str, StringConstraints(max_length=200)] = ""
+    region: Annotated[str, StringConstraints(max_length=64)] | None = None
+    # Custom S3-compatible endpoint (MinIO, R2, B2, Wasabi) or a GCS emulator. Omit for AWS or GCS.
+    endpoint: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    path_style: bool = False
+    checksum_mode: ChecksumMode = "when_supported"
+    # Omit both to use the provider's ambient credentials (AWS default chain, GCP ADC).
+    credentials: CredentialsIn | None = None
+    # Reuse the saved credentials (to change other settings or re-test without retyping them).
+    keep_credentials: bool = False
+
+
+class CheckStepOut(ApiModel):
+    id: str
+    title: str
+    status: Literal["ok", "info", "warn", "fail", "unknown", "skipped"]
+    message: str
+    remediation: str | None = None
+    details: dict[str, Any] = {}
+    duration_ms: int = 0
+
+
+class CheckReportOut(ApiModel):
+    provider: str
+    bucket: str
+    checked_at: datetime
+    can_save: bool
+    overall: Literal["ok", "warn", "unknown", "fail"]
+    counts: dict[str, int]
+    results: list[CheckStepOut]
+
+
+class CredentialsOut(ApiModel):
+    stored: bool
+    kind: Literal["access_key", "service_account", "ambient", "environment"] | None = None
+    hint: str | None = None  # last four characters of the key id
+
+
+class StorageConfigOut(ApiModel):
+    configured: bool
+    source: Literal["database", "environment", "none"]
+    provider: str | None = None
+    bucket: str | None = None
+    prefix: str = ""
+    region: str | None = None
+    endpoint: str | None = None
+    path_style: bool = False
+    checksum_mode: str = "when_supported"
+    credentials: CredentialsOut
+    # Provider and bucket can no longer change because objects exist.
+    locked: bool = False
+    last_check_at: datetime | None = None
+    report: CheckReportOut | None = None
+    updated_at: datetime | None = None
+
+
+def report_out(report: CheckReport) -> CheckReportOut:
+    return CheckReportOut(
+        provider=report.provider,
+        bucket=report.bucket,
+        checked_at=report.checked_at,
+        can_save=report.can_save,
+        overall=report.overall,
+        counts=report.counts,
+        results=[CheckStepOut.model_validate(r, from_attributes=True) for r in report.results],
+    )
+
+
+# --- Helpers ----------------------------------------------------------------------------------
+
+
+async def _check_keys(request: Request, db: AsyncSession) -> None:
+    """Make sure the key checks have run (they end the open transaction, so call this first)."""
+    keyring: Keyring = request.app.state.keyring
+    await keyring.ensure_checked(SqlKeyRepository(db))
+
+
+def _keys(request: Request) -> tuple[MasterKey, uuid.UUID]:
+    """The master key and instance id, for sealing and opening credentials. The answer says what
+    to do when they are not available (setup not finished, key missing or wrong)."""
+    keyring: Keyring = request.app.state.keyring
+    try:
+        return keyring.require_master(allow_unconfirmed=True)
+    except KeyLifecycleError as exc:
+        raise api_error(exc.status, exc.code, exc.message) from None
+
+
+def _refuse_if_environment_managed(settings: AppSettings) -> None:
+    if is_environment_managed(settings):
+        raise api_error(
+            409,
+            "storage_managed_by_environment",
+            "The bucket is configured through OPENPHOTOS_STORAGE_* environment variables. "
+            "Change them and restart, or remove them to use this page.",
+        )
+
+
+def _credentials_from(body: CredentialsIn | None, provider: Provider) -> Credentials | None:
+    if body is None:
+        return None
+    if provider == "s3":
+        ok = (
+            body.access_key_id is not None
+            and body.secret_access_key is not None
+            and body.service_account_json is None
+        )
+        if not ok:
+            raise api_error(
+                400,
+                "invalid_credentials",
+                "S3 needs accessKeyId and secretAccessKey (and nothing else).",
+            )
+        return Credentials(
+            access_key_id=body.access_key_id, secret_access_key=body.secret_access_key
+        )
+    ok = (
+        body.service_account_json is not None
+        and body.access_key_id is None
+        and body.secret_access_key is None
+    )
+    if not ok:
+        raise api_error(
+            400, "invalid_credentials", "GCS needs serviceAccountJson (and nothing else)."
+        )
+    return Credentials(service_account_json=body.service_account_json)
+
+
+def _settings_from(body: StorageSettingsIn) -> StorageSettings:
+    return StorageSettings(
+        provider=body.provider,
+        bucket=body.bucket,
+        prefix=body.prefix,
+        region=body.region or None,
+        endpoint=body.endpoint or None,
+        path_style=body.path_style,
+        checksum_mode=body.checksum_mode,
+    )
+
+
+def _stored_credentials(request: Request, row: StorageConfig | None) -> Credentials | None:
+    if row is None or row.credentials_enc is None:
+        raise api_error(
+            400,
+            "no_stored_credentials",
+            "There are no saved credentials to reuse. Enter them, or leave them out to use the "
+            "server's own cloud identity.",
+        )
+    master, instance_id = _keys(request)
+    try:
+        return open_credentials(master, row, instance_id=instance_id)
+    except CredentialsUnreadable:
+        raise _unreadable() from None
+
+
+def _unreadable() -> HTTPException:
+    return api_error(
+        409,
+        "credentials_unreadable",
+        "The saved credentials cannot be opened with this server's master key. Restore the "
+        "right master key from your recovery kit, or enter the credentials again.",
+    )
+
+
+async def _run(
+    request: Request, settings: StorageSettings, credentials: Credentials | None
+) -> CheckReport:
+    """Connect, run every check and release the connection. Never raises for provider problems."""
+    builder = getattr(request.app.state, "connect", connect)
+    try:
+        connection: Connection = builder(settings, credentials)
+    except StorageError as exc:
+        raise api_error(400, "invalid_storage_settings", str(exc)) from None
+    try:
+        with anyio.fail_after(CHECK_TIMEOUT_S):
+            return await run_checks(
+                connection.store,
+                connection.inspector,
+                provider=settings.provider,
+                bucket=settings.bucket,
+            )
+    except TimeoutError:
+        raise api_error(
+            504,
+            "storage_check_timeout",
+            "The bucket did not answer in time. Check the endpoint and network, then try again.",
+        ) from None
+    finally:
+        await connection.aclose()
+
+
+def _config_out(row: StorageConfig, *, locked: bool) -> StorageConfigOut:
+    options: dict[str, Any] = row.options or {}
+    kind = options.get("credentials_kind", "ambient")
+    report = CheckReport.from_json(row.last_check_report) if row.last_check_report else None
+    return StorageConfigOut(
+        configured=True,
+        source="database",
+        provider=row.provider,
+        bucket=row.bucket,
+        prefix=row.key_prefix,
+        region=row.region,
+        endpoint=row.endpoint,
+        path_style=row.path_style,
+        checksum_mode=options.get("checksum_mode", "when_supported"),
+        credentials=CredentialsOut(
+            stored=row.credentials_enc is not None,
+            kind=kind,
+            hint=options.get("credentials_hint"),
+        ),
+        locked=locked,
+        last_check_at=row.last_check_at,
+        report=report_out(report) if report else None,
+        updated_at=row.updated_at,
+    )
+
+
+def _environment_out(settings: AppSettings) -> StorageConfigOut:
+    if settings.storage_provider == "s3":
+        return StorageConfigOut(
+            configured=True,
+            source="environment",
+            provider="s3",
+            bucket=settings.storage_s3_bucket,
+            prefix=settings.storage_s3_prefix,
+            region=settings.storage_s3_region,
+            endpoint=settings.storage_s3_endpoint_url,
+            path_style=settings.storage_s3_path_style,
+            checksum_mode=settings.storage_s3_checksum_mode,
+            credentials=CredentialsOut(stored=False, kind="environment"),
+        )
+    if settings.storage_provider == "gcs":
+        return StorageConfigOut(
+            configured=True,
+            source="environment",
+            provider="gcs",
+            bucket=settings.storage_gcs_bucket,
+            prefix=settings.storage_gcs_prefix,
+            endpoint=settings.storage_gcs_endpoint_url,
+            credentials=CredentialsOut(stored=False, kind="environment"),
+        )
+    return StorageConfigOut(
+        configured=False, source="none", credentials=CredentialsOut(stored=False)
+    )
+
+
+def _environment_settings(settings: AppSettings) -> tuple[StorageSettings, Credentials | None]:
+    if settings.storage_provider == "s3" and settings.storage_s3_bucket:
+        creds = None
+        if settings.storage_s3_access_key_id and settings.storage_s3_secret_access_key:
+            creds = Credentials(
+                access_key_id=settings.storage_s3_access_key_id,
+                secret_access_key=settings.storage_s3_secret_access_key,
+            )
+        return (
+            StorageSettings(
+                "s3",
+                settings.storage_s3_bucket,
+                settings.storage_s3_prefix,
+                settings.storage_s3_region,
+                settings.storage_s3_endpoint_url,
+                settings.storage_s3_path_style,
+                settings.storage_s3_checksum_mode,
+            ),
+            creds,
+        )
+    if settings.storage_provider == "gcs" and settings.storage_gcs_bucket:
+        creds = None
+        if settings.storage_gcs_credentials_json:
+            creds = Credentials(service_account_json=settings.storage_gcs_credentials_json)
+        return (
+            StorageSettings(
+                "gcs",
+                settings.storage_gcs_bucket,
+                settings.storage_gcs_prefix,
+                endpoint=settings.storage_gcs_endpoint_url,
+            ),
+            creds,
+        )
+    raise api_error(409, "storage_not_configured", "No bucket is connected yet.")
+
+
+def _check_counts(report: CheckReport) -> dict[str, int]:
+    return {k: v for k, v in report.counts.items() if v}
+
+
+def _resolve(
+    request: Request, body: StorageSettingsIn, row: StorageConfig | None
+) -> tuple[StorageSettings, Credentials | None, str]:
+    """Settings and credentials to use, and where the credentials come from:
+    ``provided``, ``stored`` or ``ambient``."""
+    settings = _settings_from(body)
+    if body.keep_credentials:
+        if body.credentials is not None:
+            raise api_error(
+                400, "invalid_credentials", "Send credentials or keepCredentials, not both."
+            )
+        if row is not None and row.provider != settings.provider:
+            raise api_error(
+                400,
+                "no_stored_credentials",
+                "The saved credentials belong to another provider. Enter new ones.",
+            )
+        return settings, _stored_credentials(request, row), "stored"
+    credentials = _credentials_from(body.credentials, body.provider)
+    return settings, credentials, "provided" if credentials else "ambient"
+
+
+# --- Routes -----------------------------------------------------------------------------------
+
+
+@router.get("")
+async def get_config(_: Owner, db: Db, settings: AppSettings) -> StorageConfigOut:
+    """The current connection, without credentials."""
+    row = await load_row(db)
+    if row is not None and not is_environment_managed(settings):
+        return _config_out(row, locked=await objects_exist(db))
+    return _environment_out(settings)
+
+
+@router.post("/test")
+async def test_config(
+    body: StorageSettingsIn, request: Request, _: Owner, db: Db
+) -> CheckReportOut:
+    """Run the connection checks. Stores nothing; credentials are used for this request only."""
+    await _check_keys(request, db)
+    row = await load_row(db)
+    settings, credentials, _source = _resolve(request, body, row)
+    return report_out(await _run(request, settings, credentials))
+
+
+@router.put("", responses=error_responses(422, 504))
+async def save_config(
+    body: StorageSettingsIn,
+    request: Request,
+    principal: Owner,
+    db: Db,
+    app_settings: AppSettings,
+) -> StorageConfigOut:
+    """Save the connection if the checks pass (no step failed). Warnings do not block.
+
+    Credentials are sealed with ``seal_secret`` under ``K_secrets`` and bound to the row. Fails
+    with 409 ``storage_locked`` when objects exist and the provider, bucket, endpoint or prefix
+    would change.
+    """
+    _refuse_if_environment_managed(app_settings)
+    await _check_keys(request, db)
+    # Held until commit: concurrent saves queue up, so there is only ever one row.
+    await db.execute(select(func.pg_advisory_xact_lock(STORAGE_LOCK_ID)))
+    row = await load_row(db, lock=True)
+    settings, credentials, source = _resolve(request, body, row)
+
+    locked = row is not None and await objects_exist(db)
+    if locked and row is not None and not row_settings(row).same_bucket(settings):
+        raise api_error(
+            409,
+            "storage_locked",
+            "Photos are already stored in this bucket, so the provider, bucket, endpoint and "
+            "key prefix cannot change. Moving a library to another bucket is not supported "
+            "yet. You can still change credentials, region and other settings.",
+        )
+
+    report = await _run(request, settings, credentials)
+    if not report.can_save:
+        failed = [r.id for r in report.results if r.status == "fail"]
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "storage_check_failed",
+                "message": "The bucket did not pass the connection checks, so nothing was saved. "
+                f"Failed: {', '.join(failed)}.",
+                "report": report_out(report).model_dump(mode="json", by_alias=True),
+            },
+        )
+
+    old_options: dict[str, Any] = (row.options or {}) if row else {}
+    if row is None:
+        row = StorageConfig(id=uuid7(), provider=settings.provider, bucket=settings.bucket)
+        db.add(row)
+    row.provider, row.bucket = settings.provider, settings.bucket
+    row.key_prefix = settings.prefix.strip("/") + "/" if settings.prefix.strip("/") else ""
+    row.region, row.endpoint, row.path_style = (
+        settings.region,
+        settings.endpoint,
+        settings.path_style,
+    )
+    options: dict[str, Any] = {"checksum_mode": settings.checksum_mode}
+    if source == "provided" and credentials is not None:
+        master, instance_id = _keys(request)
+        row.credentials_enc = seal_credentials(
+            master, credentials, row_id=row.id, instance_id=instance_id
+        )
+        options |= {"credentials_kind": credentials.kind, "credentials_hint": credentials.hint()}
+    elif source == "stored":
+        options |= {
+            "credentials_kind": old_options.get("credentials_kind"),
+            "credentials_hint": old_options.get("credentials_hint"),
+        }
+    else:
+        row.credentials_enc = None
+        options["credentials_kind"] = "ambient"
+    row.options = options
+    row.last_check_at = report.checked_at
+    row.last_check_report = report.to_json()
+    audit(
+        db,
+        "storage.save",
+        actor_id=principal.user.id,
+        target=row.id,
+        provider=settings.provider,
+        bucket=settings.bucket,
+        key_prefix=row.key_prefix,
+        credentials_changed=source != "stored",
+        credentials_source=source,
+        checks=_check_counts(report),
+        ip=client_address(request),
+    )
+    await db.commit()
+    await db.refresh(row)
+    provider: StoreProvider = request.app.state.storage
+    provider.reload()
+    return _config_out(row, locked=locked)
+
+
+@router.post("/recheck", responses=error_responses(504))
+async def recheck(
+    request: Request, principal: Owner, db: Db, app_settings: AppSettings
+) -> CheckReportOut:
+    """Run the checks again on the saved connection and store the report."""
+    if is_environment_managed(app_settings):
+        env_settings, env_credentials = _environment_settings(app_settings)
+        return report_out(await _run(request, env_settings, env_credentials))
+    await _check_keys(request, db)
+    row = await load_row(db, lock=True)
+    if row is None:
+        raise api_error(409, "storage_not_configured", "No bucket is connected yet.")
+    credentials = None
+    if row.credentials_enc is not None:
+        master, instance_id = _keys(request)
+        try:
+            credentials = open_credentials(master, row, instance_id=instance_id)
+        except CredentialsUnreadable:
+            raise _unreadable() from None
+    report = await _run(request, row_settings(row), credentials)
+    row.last_check_at = report.checked_at
+    row.last_check_report = report.to_json()
+    audit(
+        db,
+        "storage.recheck",
+        actor_id=principal.user.id,
+        target=row.id,
+        provider=row.provider,
+        bucket=row.bucket,
+        overall=report.overall,
+        checks=_check_counts(report),
+        ip=client_address(request),
+    )
+    await db.commit()
+    return report_out(report)
