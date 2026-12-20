@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { Link, NavLink } from 'react-router'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
@@ -8,6 +9,7 @@ type Props = { photos: Photo[] }
 
 export function Sidebar({ photos }: Props) {
   const search = useQuerySearch()
+  const { t } = useTranslation()
   return (
     <aside className="sidebar">
       <Link className="brand" to="/">
@@ -16,10 +18,10 @@ export function Sidebar({ photos }: Props) {
           <i />
           <i />
         </span>
-        OpenPhotos
+        {t('app.name')}
       </Link>
-      <nav aria-label="Library">
-        {navItems.map(({ to, icon, label, end }) => (
+      <nav aria-label={t('landmark.library')}>
+        {navItems.map(({ to, icon, id, end }) => (
           <NavLink
             key={to}
             to={{ pathname: to, search }}
@@ -27,17 +29,17 @@ export function Sidebar({ photos }: Props) {
             className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}
           >
             <Icon name={icon} />
-            <span>{label}</span>
+            <span>{t(`nav.${id}`)}</span>
             {to === '/favorites' && <b>{photos.filter((p) => p.favorite).length}</b>}
           </NavLink>
         ))}
       </nav>
       <div className="storage-note">
-        <span>Stored on this device</span>
+        <span>{t('sidebar.storedOnDevice')}</span>
         <div>
           <i style={{ width: `${Math.min(100, photos.length * 4)}%` }} />
         </div>
-        <small>{photos.length} photos in your local library</small>
+        <small>{t('sidebar.localCount', { count: photos.length })}</small>
       </div>
       <a
         className="github-link"
@@ -45,7 +47,7 @@ export function Sidebar({ photos }: Props) {
         target="_blank"
         rel="noreferrer"
       >
-        Open source ↗
+        {t('sidebar.openSource')}
       </a>
     </aside>
   )

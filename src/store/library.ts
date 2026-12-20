@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { i18n } from '../i18n'
 import type { Photo } from '../types'
 
 /**
@@ -36,9 +37,10 @@ export function trySave(store: LibraryStore, photos: Photo[]): string | null {
     store.save(photos)
     return null
   } catch (e) {
-    const n = `${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`
-    const why = isQuota(e) ? 'this browser’s storage is full' : 'the browser refused to save'
-    return `Not saved: your library of ${n} could not be stored because ${why}. It is still open here, but reloading will lose your latest changes. Remove some photos to free space.`
+    return i18n.t('storage.notSaved', {
+      count: photos.length,
+      reason: isQuota(e) ? 'quota' : 'refused',
+    })
   }
 }
 

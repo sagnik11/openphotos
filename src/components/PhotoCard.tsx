@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { Photo } from '../types'
 import { Icon } from './Icon'
 
@@ -19,6 +20,7 @@ export function PhotoCard({
   onToggleSelect,
   onToggleFavorite,
 }: Props) {
+  const { t } = useTranslation()
   return (
     <article
       className={selected ? 'photo-card selected' : 'photo-card'}
@@ -27,7 +29,7 @@ export function PhotoCard({
       <button
         className="photo-open"
         onClick={() => onOpen(photo)}
-        aria-label={`Open ${photo.name}`}
+        aria-label={t('photo.open', { name: photo.name })}
       >
         <img
           src={photo.url}
@@ -37,14 +39,14 @@ export function PhotoCard({
       </button>
       <button
         className="select-btn"
-        aria-label={`Select ${photo.name}`}
+        aria-label={t('photo.select', { name: photo.name })}
         onClick={() => onToggleSelect(photo.id)}
       >
         {selected && <Icon name="check" />}
       </button>
       <button
         className={photo.favorite ? 'favorite-btn favored' : 'favorite-btn'}
-        aria-label={photo.favorite ? 'Remove from favorites' : 'Add to favorites'}
+        aria-label={photo.favorite ? t('photo.removeFavorite') : t('photo.addFavorite')}
         onClick={() => onToggleFavorite(photo.id)}
       >
         <Icon name="heart" />

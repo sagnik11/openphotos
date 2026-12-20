@@ -1,3 +1,5 @@
+import { i18n } from '../i18n'
+import { formatList } from '../i18n/format'
 import type { Photo } from '../types'
 
 export type SkipReason = 'not-image' | 'unreadable'
@@ -49,20 +51,18 @@ export async function readFiles(files: File[]): Promise<ReadResult> {
   return { photos, skipped }
 }
 
-function reasonText(reason: SkipReason, n: number) {
-  if (reason === 'not-image') return n === 1 ? 'not an image' : 'not images'
-  return 'could not be read'
-}
+const reasonText = (reason: SkipReason, count: number) => i18n.t(`skip.reason.${reason}`, { count })
 
 /** e.g. "7 photos added, 3 skipped (not images)". */
 export function summarize({ photos, skipped }: ReadResult): string {
-  const added = `${photos.length || 'No'} ${photos.length === 1 ? 'photo' : 'photos'} added`
-  if (!skipped.length) return added
-  const counts = new Map<SkipReason, number>()
-  skipped.forEach((s) => counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1))
-  const why =
-    counts.size === 1
-      ? reasonText(skipped[0].reason, skipped.length)
-      : [...counts].map(([r, n]) => `${n} ${reasonText(r, n)}`).join(', ')
-  return `${added}, ${skipped.length} skipped (${why})`
+  let reasons = ''
+  if (skipped.length) {
+    const counts = new Map<SkipReason, number>()
+    skipped.forEach((s) => counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1))
+    reasons =
+      counts.size === 1
+        ? reasonText(skipped[0].reason, skipped.length)
+        : formatList([...counts].map(([r, n]) => i18n.t('skip.reasonCount', { count: n, reason: reasonText(r, n) })))
+  }
+  return i18n.t('toast.imported', { count: photos.length, skipped: skipped.length, reasons })
 }

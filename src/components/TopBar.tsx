@@ -1,4 +1,5 @@
 import type { RefObject } from 'react'
+import { useTranslation } from 'react-i18next'
 import { shortcutLabel } from '../hooks/useSearchShortcut'
 import { Icon } from './Icon'
 
@@ -11,16 +12,17 @@ type Props = {
 }
 
 export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: Props) {
+  const { t } = useTranslation()
   return (
     <header className="topbar">
       <label className="search">
         <Icon name="search" />
-        <span className="sr-only">Search photos</span>
+        <span className="sr-only">{t('search.label')}</span>
         <input
           ref={searchRef}
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="Search by name or album"
+          placeholder={t('search.placeholder')}
         />
         <kbd aria-hidden="true">{shortcutLabel()}</kbd>
       </label>
@@ -39,7 +41,7 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: P
       />
       <button className="upload-btn" onClick={() => inputRef.current?.click()}>
         <Icon name="upload" />
-        <span>Add photos</span>
+        <span>{t('action.addPhotos')}</span>
       </button>
     </header>
   )

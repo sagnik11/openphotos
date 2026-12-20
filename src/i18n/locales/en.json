@@ -1,0 +1,96 @@
+{
+  "app": {
+    "name": "OpenPhotos"
+  },
+  "nav": {
+    "photos": "Photos",
+    "favorites": "Favorites",
+    "albums": "Albums"
+  },
+  "landmark": {
+    "library": "Library",
+    "tabs": "Library tabs"
+  },
+  "sidebar": {
+    "storedOnDevice": "Stored on this device",
+    "localCount": "{count, plural, one {# photo} other {# photos}} in your local library",
+    "openSource": "Open source ↗"
+  },
+  "search": {
+    "label": "Search photos",
+    "placeholder": "Search by name or album"
+  },
+  "shortcut": {
+    "mac": "⌘ K",
+    "other": "Ctrl K"
+  },
+  "action": {
+    "addPhotos": "Add photos",
+    "clearSearch": "Clear search",
+    "goPhotos": "Go to Photos",
+    "remove": "Remove",
+    "favorite": "Favorite",
+    "share": "Share"
+  },
+  "empty": {
+    "noResults": {
+      "title": "Nothing found",
+      "body": "No photos match “{query}”. Try a different name or album."
+    },
+    "library": {
+      "title": "Your library is quiet",
+      "body": "Add a few photos and they’ll appear here, ready to organize."
+    }
+  },
+  "library": {
+    "eyebrow": "Your private library",
+    "backToAlbums": "← All albums",
+    "photoCount": "{count, plural, one {# photo} other {# photos}}",
+    "albumCount": "{count, plural, one {# album} other {# albums}}"
+  },
+  "selection": {
+    "count": "{count, number} selected",
+    "clear": "Clear selection"
+  },
+  "photo": {
+    "open": "Open {name}",
+    "select": "Select {name}",
+    "addFavorite": "Add to favorites",
+    "removeFavorite": "Remove from favorites"
+  },
+  "viewer": {
+    "previous": "Previous photo",
+    "next": "Next photo",
+    "close": "Close photo",
+    "meta": "{album} · {date}"
+  },
+  "error": {
+    "title": "Something went wrong",
+    "body": "This page hit an unexpected problem. Your photos are stored on this device and are not affected.",
+    "retry": "Try again",
+    "reload": "Reload",
+    "copy": "Copy error details",
+    "copied": "Error details copied",
+    "copyFailed": "Couldn’t copy the details"
+  },
+  "notFound": {
+    "title": "Page not found",
+    "body": "There is nothing at this address. It may have been moved, or the link may be mistyped."
+  },
+  "storage": {
+    "notSaved": "Not saved: your library of {count, plural, one {# photo} other {# photos}} could not be stored because {reason, select, quota {this browser’s storage is full} other {the browser refused to save}}. It is still open here, but reloading will lose your latest changes. Remove some photos to free space."
+  },
+  "skip": {
+    "reason": {
+      "not-image": "{count, plural, one {not an image} other {not images}}",
+      "unreadable": "could not be read"
+    },
+    "reasonCount": "{count, number} {reason}"
+  },
+  "toast": {
+    "imported": "{count, plural, =0 {No photos} one {# photo} other {# photos}} added{skipped, plural, =0 {} other {, # skipped ({reasons})}}",
+    "removed": "Moved out of your library",
+    "saved": "Saved {name} to your downloads",
+    "shareFailed": "Couldn’t share this photo"
+  }
+}
