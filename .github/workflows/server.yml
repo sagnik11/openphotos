@@ -51,17 +51,21 @@ jobs:
       OPENPHOTOS_TEST_GCS_BUCKET: openphotos-ci
       OPENPHOTOS_TEST_GCS_FLAVOR: fakegcs
       # Makes the real pg_dump/pg_restore backup round trip fail instead of skip without the tools.
+      # The tools must match the server's major version (16): a newer pg_dump writes settings
+      # (transaction_timeout) that a 16 server rejects on restore.
       OPENPHOTOS_REQUIRE_PG_DUMP: "1"
+      OPENPHOTOS_PG_DUMP_PATH: /usr/lib/postgresql/16/bin/pg_dump
+      OPENPHOTOS_PG_RESTORE_PATH: /usr/lib/postgresql/16/bin/pg_restore
     steps:
       - uses: actions/checkout@v4
-      - name: PostgreSQL client tools (pg_dump/pg_restore >= server 16)
+      - name: PostgreSQL 16 client tools (pg_dump/pg_restore, same major version as the server)
         run: |
-          if ! pg_dump --version | grep -Eq ' (1[6-9]|[2-9][0-9])\.'; then
+          if [ ! -x "$OPENPHOTOS_PG_DUMP_PATH" ]; then
             sudo apt-get update
             sudo apt-get install -y postgresql-client-16
           fi
-          pg_dump --version
-          pg_restore --version
+          "$OPENPHOTOS_PG_DUMP_PATH" --version
+          "$OPENPHOTOS_PG_RESTORE_PATH" --version
       - name: Start SeaweedFS (S3 mode)
         # A service container cannot pass the "server -s3" command, so run it as a step.
         # Image: official chrislusf/seaweedfs (Apache-2.0), tag 4.58 pinned by its linux/amd64 digest.

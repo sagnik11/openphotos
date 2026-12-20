@@ -170,7 +170,7 @@ class SqlKeyRepository:
             select(StorageConfig.id, StorageConfig.credentials_enc).order_by(StorageConfig.id)
         )
         out: list[tuple[uuid.UUID, bytes | None]] = []
-        for config_id, blob in rows.tuples():
+        for config_id, blob in rows:
             out.append((config_id, None if blob is None else bytes(blob)))
         return out
 

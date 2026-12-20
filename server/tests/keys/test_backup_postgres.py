@@ -18,6 +18,7 @@ from sqlalchemy.engine import make_url
 
 from openphotos.backups import service as backups
 from openphotos.backups.pg import PgTools
+from openphotos.config import Settings
 from openphotos.crypto.keks import KekKind
 from openphotos.crypto.master import MasterKey
 from openphotos.db.session import create_engine, create_sessionmaker
@@ -34,11 +35,17 @@ CANARY_NAME = "Backup Canary 5d1e"
 
 @pytest.fixture
 def pg_tools() -> PgTools:
-    if shutil.which("pg_dump") is None or shutil.which("pg_restore") is None:
+    """The client tools from ``OPENPHOTOS_PG_DUMP_PATH``/``_PG_RESTORE_PATH`` (default: PATH).
+
+    Use the server's major version: a newer pg_dump writes settings (for example
+    ``transaction_timeout`` from 17) that an older server rejects during the restore.
+    """
+    tools = PgTools.from_settings(Settings())
+    if shutil.which(tools.pg_dump[0]) is None or shutil.which(tools.pg_restore[0]) is None:
         if os.environ.get("OPENPHOTOS_REQUIRE_PG_DUMP"):
-            pytest.fail("OPENPHOTOS_REQUIRE_PG_DUMP is set but pg_dump/pg_restore are not on PATH")
+            pytest.fail("OPENPHOTOS_REQUIRE_PG_DUMP is set but pg_dump/pg_restore were not found")
         pytest.skip("pg_dump and pg_restore are not installed")
-    return PgTools()
+    return tools
 
 
 @pytest.fixture

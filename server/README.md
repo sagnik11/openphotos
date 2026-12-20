@@ -577,8 +577,10 @@ Restore into an empty database needs only the bucket settings and the kit:
    are cleared and must be entered again.
 4. Run `alembic upgrade head` if the server is newer than the backup, then start it.
 
-`OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries; their major version
-must be at least the server's (16). The image does not include them yet.
+`OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries. Use the major version of
+the server (16; for example `/usr/lib/postgresql/16/bin/pg_dump`): older tools refuse a newer server,
+and a newer `pg_dump` writes settings (`transaction_timeout` from 17) that a 16 server rejects on
+restore. The image does not include them yet.
 
 ### Compromise response
 

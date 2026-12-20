@@ -5,7 +5,7 @@ Most tests run twice: against ``MemoryKeyRepository`` (always) and against Postg
 other database tests).
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -26,9 +26,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-@pytest.fixture
-def migrated_url(alembic_config: Config, database_url: str) -> str:
-    command.upgrade(alembic_config, "head")
+def truncate_all(database_url: str) -> None:
     engine = sa.create_engine(database_url)
     try:
         with engine.begin() as conn:
@@ -36,7 +34,16 @@ def migrated_url(alembic_config: Config, database_url: str) -> str:
             conn.execute(sa.text(f"TRUNCATE {names} CASCADE"))
     finally:
         engine.dispose()
-    return database_url
+
+
+@pytest.fixture
+def migrated_url(alembic_config: Config, database_url: str) -> Iterator[str]:
+    """A migrated, empty database; emptied again afterwards, because migration 0003 refuses to
+    downgrade (tests/test_migrations.py) while wrapped keys exist."""
+    command.upgrade(alembic_config, "head")
+    truncate_all(database_url)
+    yield database_url
+    truncate_all(database_url)
 
 
 @pytest.fixture(params=["memory", "postgres"])

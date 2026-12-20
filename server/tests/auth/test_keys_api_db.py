@@ -1,9 +1,11 @@
 """/api/admin/keys against Postgres with real sessions: owner only, and the library-key hook."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
+import sqlalchemy as sa
 from authkit import ClientFactory, join, setup_owner
 from fastapi import FastAPI
 from sqlalchemy import select
@@ -16,11 +18,18 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-def keyed_app(app: FastAPI, tmp_path: Path) -> FastAPI:
+def keyed_app(app: FastAPI, tmp_path: Path, migrated_url: str) -> Iterator[FastAPI]:
     app.state.keyring = Keyring({"OPENPHOTOS_MASTER_KEY_FILE": str(tmp_path / "master.key")})
     app.state.store = None
     app.state.store_failed = True  # no bucket in this test
-    return app
+    yield app
+    # Migration 0003 refuses to downgrade while wrapped keys exist (tests/test_migrations.py).
+    engine = sa.create_engine(migrated_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text("TRUNCATE library_keys, system_keys, settings CASCADE"))
+    finally:
+        engine.dispose()
 
 
 async def _library_key_owners(app: FastAPI) -> set[object]:

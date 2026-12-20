@@ -36,6 +36,18 @@ router = APIRouter(prefix="/admin/keys", tags=["keys"])
 require_owner = require_role("owner")
 Owner = Annotated[Principal, Depends(require_owner)]
 
+
+async def get_actor_id(owner: Owner) -> uuid.UUID:
+    """The owner's id, read once before the handler runs.
+
+    Key operations commit or roll back the request session, which expires ORM objects such as
+    ``owner.user``; reading the id afterwards would trigger a lazy load outside the async context.
+    """
+    return owner.user.id
+
+
+ActorId = Annotated[uuid.UUID, Depends(get_actor_id)]
+
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 
@@ -181,7 +193,9 @@ async def key_status(
 
 
 @router.post("/setup", status_code=201, responses=error_responses(401, 403, 409))
-async def setup_keys(owner: Owner, keyring: KeyringDep, repo: Repo, response: Response) -> KitOut:
+async def setup_keys(
+    actor_id: ActorId, keyring: KeyringDep, repo: Repo, response: Response
+) -> KitOut:
     """First run: generate the master key, write the key file and return the recovery kit.
 
     The kit is in this response and nowhere else. Setup stays incomplete until
@@ -194,18 +208,18 @@ async def setup_keys(owner: Owner, keyring: KeyringDep, repo: Repo, response: Re
             409, "keys_already_set_up", "This instance already has a master key; rotate it instead."
         )
     try:
-        issued = await lifecycle.setup_keys(keyring, repo, actor_id=owner.user.id)
+        issued = await lifecycle.setup_keys(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
     return _kit_out(issued)
 
 
 @router.post("/challenge", responses=error_responses(401, 403, 409))
-async def kit_challenge(owner: Owner, keyring: KeyringDep, repo: Repo) -> ChallengeOut:
+async def kit_challenge(actor_id: ActorId, keyring: KeyringDep, repo: Repo) -> ChallengeOut:
     """The groups to type: for setup, or for the 6-monthly "do you still have your kit" check."""
     try:
         await keyring.ensure_checked(repo)
-        challenge = await lifecycle.current_challenge(keyring, repo, actor_id=owner.user.id)
+        challenge = await lifecycle.current_challenge(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
     return ChallengeOut.of(challenge)
@@ -214,7 +228,7 @@ async def kit_challenge(owner: Owner, keyring: KeyringDep, repo: Repo) -> Challe
 @router.post("/confirm", responses=error_responses(400, 401, 403, 409))
 async def confirm_kit(
     body: ConfirmRequest,
-    owner: Owner,
+    actor_id: ActorId,
     keyring: KeyringDep,
     repo: Repo,
     store: Store,
@@ -224,7 +238,7 @@ async def confirm_kit(
     try:
         await keyring.ensure_checked(repo)
         await lifecycle.confirm_kit(
-            keyring, repo, list(body.groups), actor_id=owner.user.id, store=store
+            keyring, repo, list(body.groups), actor_id=actor_id, store=store
         )
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
@@ -233,14 +247,14 @@ async def confirm_kit(
 
 @router.post("/rotation", status_code=201, responses=error_responses(401, 403, 409))
 async def prepare_rotation(
-    owner: Owner, keyring: KeyringDep, repo: Repo, response: Response
+    actor_id: ActorId, keyring: KeyringDep, repo: Repo, response: Response
 ) -> KitOut:
     """Start a master-key rotation: a new kit is generated and returned once. Nothing changes
     until ``POST /rotation/confirm`` receives two groups of the new kit."""
     response.headers.update(NO_STORE)
     try:
         await keyring.ensure_checked(repo)
-        issued = await lifecycle.prepare_master_rotation(keyring, repo, actor_id=owner.user.id)
+        issued = await lifecycle.prepare_master_rotation(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
     return _kit_out(issued)
@@ -249,7 +263,7 @@ async def prepare_rotation(
 @router.post("/rotation/confirm", responses=error_responses(400, 401, 403, 409))
 async def commit_rotation(
     body: ConfirmRequest,
-    owner: Owner,
+    actor_id: ActorId,
     keyring: KeyringDep,
     repo: Repo,
     store: Store,
@@ -260,7 +274,7 @@ async def commit_rotation(
     try:
         await keyring.ensure_checked(repo)
         await lifecycle.commit_master_rotation(
-            keyring, repo, list(body.groups), actor_id=owner.user.id, store=store
+            keyring, repo, list(body.groups), actor_id=actor_id, store=store
         )
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
@@ -268,23 +282,23 @@ async def commit_rotation(
 
 
 @router.delete("/rotation", status_code=204, responses=error_responses(401, 403, 409))
-async def abandon_rotation(owner: Owner, keyring: KeyringDep, repo: Repo) -> None:
+async def abandon_rotation(actor_id: ActorId, keyring: KeyringDep, repo: Repo) -> None:
     """Abandon a prepared rotation; the new kit it showed is void."""
     try:
         await keyring.ensure_checked(repo)
-        await lifecycle.abandon_master_rotation(keyring, repo, actor_id=owner.user.id)
+        await lifecycle.abandon_master_rotation(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
 
 
 @router.post("/rotation/cleanup", responses=error_responses(401, 403, 409))
 async def cleanup_rotation(
-    owner: Owner, keyring: KeyringDep, repo: Repo, settings: AppSettings
+    actor_id: ActorId, keyring: KeyringDep, repo: Repo, settings: AppSettings
 ) -> KeyStatusOut:
     """Delete the previous key file (``<keyfile>.prev``) once the new kit is stored safely."""
     try:
         await keyring.ensure_checked(repo)
-        await lifecycle.cleanup_previous_key(keyring, repo, actor_id=owner.user.id)
+        await lifecycle.cleanup_previous_key(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
     return await _status(keyring, repo, settings)
@@ -292,13 +306,13 @@ async def cleanup_rotation(
 
 @router.post("/libraries/{library_id}/rotate", responses=error_responses(401, 403, 404, 409))
 async def rotate_library_key(
-    library_id: uuid.UUID, owner: Owner, keyring: KeyringDep, repo: Repo, store: Store
+    library_id: uuid.UUID, actor_id: ActorId, keyring: KeyringDep, repo: Repo, store: Store
 ) -> LibraryKeyOut:
     """Create a new library key version; new writes use it, older objects stay readable."""
     try:
         await keyring.ensure_checked(repo)
         version = await lifecycle.rotate_library_key(
-            keyring, repo, library_id, actor_id=owner.user.id, store=store
+            keyring, repo, library_id, actor_id=actor_id, store=store
         )
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
@@ -307,11 +321,11 @@ async def rotate_library_key(
 
 @router.put("/acknowledgements", responses=error_responses(401, 403))
 async def acknowledge(
-    body: AckRequest, owner: Owner, keyring: KeyringDep, repo: Repo, settings: AppSettings
+    body: AckRequest, actor_id: ActorId, keyring: KeyringDep, repo: Repo, settings: AppSettings
 ) -> KeyStatusOut:
     """Record that the owner confirmed the host uses disk encryption (operator duty 1)."""
     await lifecycle.acknowledge_disk_encryption(
-        keyring, repo, actor_id=owner.user.id, value=body.disk_encryption
+        keyring, repo, actor_id=actor_id, value=body.disk_encryption
     )
     return await _status(keyring, repo, settings)
 
