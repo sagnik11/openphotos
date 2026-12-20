@@ -1,0 +1,385 @@
+"""Schema v1 (03-architecture.md section 8), the tables needed through Phase 2.
+
+Conventions:
+- Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``).
+- Columns are the snake_case form of the documented camelCase fields.
+- Every library-scoped table has ``library_id``. Instance-level tables (users, sessions,
+  invites, storage_config, settings, audit_log) do not.
+- Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
+  Postgres enums, so adding a value is a one-line migration.
+
+Deliberately not here yet (later issues add them in their own migrations): passkeys, albums,
+tags, places, events, share links, graph edges, and the pgvector tables (``embeddings``,
+``faces``, ``people``). The ``vector`` extension is therefore not enabled yet either.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from openphotos.ids import uuid7
+
+# Some models have a column named ``bytes``, which shadows the builtin inside the class body.
+Blob = bytes
+
+NAMING_CONVENTION = {
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+def _pk() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+
+
+def _created_at() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+def _library_fk() -> Mapped[uuid.UUID]:
+    return mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), index=True
+    )
+
+
+def _in(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
+    quoted = ", ".join(f"'{v}'" for v in values)
+    return CheckConstraint(f"{column} IN ({quoted})", name=name)
+
+
+ROLES = ("owner", "member")
+ASSET_KINDS = ("photo", "video")
+TAKEN_AT_SOURCES = ("exif", "exif-no-tz", "video-meta", "file-mtime", "user")
+OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
+UPLOAD_STATES = ("created", "uploading", "completing", "complete", "aborted", "expired")
+JOB_STAGES = (
+    "store",
+    "metadata",
+    "thumb",
+    "video",
+    "place",
+    "event",
+    "embed",
+    "tag",
+    "face-detect",
+    "face-embed",
+    "face-assign",
+    "graph",
+)
+JOB_STATUSES = ("queued", "running", "succeeded", "failed")
+
+
+# --- Instance level -------------------------------------------------------------------------
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        _in("role", ROLES, "role"),
+        Index("uq_users_email_lower", text("lower(email)"), unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    email: Mapped[str] = mapped_column(Text)
+    display_name: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, default="member")
+    password_hash: Mapped[str | None] = mapped_column(Text)  # argon2id; null until set (invites)
+    created_at: Mapped[datetime] = _created_at()
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Session(Base):
+    """Server-side session. Only the hash of the 256-bit cookie token is stored."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
+    device: Mapped[str | None] = mapped_column(Text)  # shown in Settings
+    created_at: Mapped[datetime] = _created_at()
+    last_used_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Invite(Base):
+    """Single-use invite link, 7-day expiry (enforced by the application)."""
+
+    __tablename__ = "invites"
+    __table_args__ = (_in("role", ROLES, "role"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    role: Mapped[str] = mapped_column(Text, default="member")
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    used_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class StorageConfig(Base):
+    """Bucket connection. One row per instance in v1.0 (enforced by the application)."""
+
+    __tablename__ = "storage_config"
+
+    id: Mapped[uuid.UUID] = _pk()
+    provider: Mapped[str] = mapped_column(Text)  # s3, gcs, ...
+    bucket: Mapped[str] = mapped_column(Text)
+    region: Mapped[str | None] = mapped_column(Text)
+    endpoint: Mapped[str | None] = mapped_column(Text)
+    path_style: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Encrypted by the encryption layer (a later issue); never plaintext.
+    credentials_enc: Mapped[Blob | None] = mapped_column(LargeBinary)
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Setting(Base):
+    """Feature switches and instance settings, with who and when."""
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditLog(Base):
+    """Security-relevant events. Never photo content. Kept 180 days (pruning is a later job)."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[uuid.UUID] = _pk()
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(Text)
+    target: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[Any | None] = mapped_column(JSONB)
+
+
+# --- Library scoped -------------------------------------------------------------------------
+
+
+class Library(Base):
+    __tablename__ = "libraries"
+
+    id: Mapped[uuid.UUID] = _pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(Text)
+    key_version: Mapped[int] = mapped_column(Integer, default=1)
+    # Library key wrapped by the master key (encryption issue); null until provisioned.
+    wrapped_key: Mapped[Blob | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Camera(Base):
+    __tablename__ = "cameras"
+    __table_args__ = (UniqueConstraint("library_id", "make", "model", "lens"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    make: Mapped[str] = mapped_column(Text)  # normalized ("NIKON CORPORATION" -> "Nikon")
+    model: Mapped[str] = mapped_column(Text)
+    lens: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+    __table_args__ = (
+        UniqueConstraint("library_id", "sha256"),
+        _in("kind", ASSET_KINDS, "kind"),
+        _in("taken_at_source", TAKEN_AT_SOURCES, "taken_at_source"),
+        CheckConstraint("orientation BETWEEN 1 AND 8", name="orientation"),
+        CheckConstraint("length(sha256) = 64", name="sha256_hex"),
+        Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
+        Index("ix_assets_library_id_trashed_at", "library_id", "trashed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    sha256: Mapped[str] = mapped_column(String(64))  # hex of the plaintext original
+    file_name: Mapped[str] = mapped_column(Text)
+    mime: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    is_raw: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    paired_with: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    # Dimensions after applying orientation; null until the thumb stage has run.
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    video_codec: Mapped[str | None] = mapped_column(Text)
+    has_audio: Mapped[bool | None] = mapped_column(Boolean)
+    orientation: Mapped[int | None] = mapped_column(SmallInteger)
+    # Wall-clock capture time, stored as read and never converted to UTC (naive timestamp).
+    taken_at_local: Mapped[datetime | None] = mapped_column(DateTime(timezone=False))
+    tz_offset_min: Mapped[int | None] = mapped_column(Integer)
+    taken_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    taken_at_source: Mapped[str | None] = mapped_column(Text)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    favorite: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The doc's gps object {lat, lon, alt?, source} is flattened into columns for map queries.
+    gps_lat: Mapped[float | None] = mapped_column()
+    gps_lon: Mapped[float | None] = mapped_column()
+    gps_alt: Mapped[float | None] = mapped_column()
+    gps_source: Mapped[str | None] = mapped_column(Text)
+    camera_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cameras.id", ondelete="SET NULL")
+    )
+    caption: Mapped[str | None] = mapped_column(Text)
+    # 64-bit dHash, stored as signed bigint (reinterpret the bits).
+    phash: Mapped[int | None] = mapped_column(BigInteger)
+    dominant_color: Mapped[Blob | None] = mapped_column(LargeBinary)  # 3 bytes RGB
+    rev: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+
+
+class AssetMetadata(Base):
+    """Raw ExifTool JSON, kept so fields can be re-derived without reading the bucket."""
+
+    __tablename__ = "asset_metadata"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    raw: Mapped[Any] = mapped_column(JSONB)
+    parser_version: Mapped[str] = mapped_column(Text)
+
+
+class StoredObject(Base):
+    """Source of truth for what is in the bucket; purge deletes by this table."""
+
+    __tablename__ = "stored_objects"
+    __table_args__ = (
+        _in("role", OBJECT_ROLES, "role"),
+        Index("ix_stored_objects_asset_id_role", "asset_id", "role"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    role: Mapped[str] = mapped_column(Text)
+    key: Mapped[str] = mapped_column(Text, unique=True)  # object key in the bucket
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    wrapped_data_key: Mapped[Blob | None] = mapped_column(LargeBinary)
+    library_key_version: Mapped[int | None] = mapped_column(Integer)
+    format_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Upload(Base):
+    """Resumable upload session; survives 7 days."""
+
+    __tablename__ = "uploads"
+    __table_args__ = (
+        _in("state", UPLOAD_STATES, "state"),
+        CheckConstraint("received_bytes >= 0", name="received_bytes_nonneg"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    file_name: Mapped[str] = mapped_column(Text)
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    received_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    client_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    multipart_id: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, default="created")
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Job(Base):
+    """Job queue row, claimed with SELECT ... FOR UPDATE SKIP LOCKED. One per asset per stage."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        _in("stage", JOB_STAGES, "stage"),
+        _in("status", JOB_STATUSES, "status"),
+        Index(
+            "uq_jobs_asset_id_stage",
+            "asset_id",
+            "stage",
+            unique=True,
+            postgresql_where=text("asset_id IS NOT NULL"),
+        ),
+        Index("ix_jobs_claim", "status", "priority", "run_after"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE")
+    )
+    stage: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default="queued", server_default="queued")
+    priority: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    model_version: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    error: Mapped[str | None] = mapped_column(Text)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Lease for crash recovery (default 10 minutes, 2 hours for video).
+    locked_by: Mapped[str | None] = mapped_column(Text)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
