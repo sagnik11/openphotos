@@ -4,8 +4,8 @@ FastAPI + SQLAlchemy 2 (async, psycopg 3) + Alembic on Postgres. One package, tw
 `api` and `worker` (the worker is a stub for now). Licensed AGPL-3.0, like the rest of the repository.
 Design: `docs/product-plan/03-architecture.md` sections 3.2 and 8.
 
-Status: skeleton and schema v1 only (OP-010). There are no auth endpoints, storage adapters or
-encryption code yet.
+Status: skeleton, schema v1 (OP-010) and the storage interface (OP-013). There are no auth
+endpoints, cloud storage adapters or encryption code yet.
 
 ## Layout
 
@@ -18,6 +18,7 @@ server/
     config.py                  pydantic-settings, env prefix OPENPHOTOS_
     logging.py                 JSON (or console) structured logging
     ids.py                     UUIDv7 generator
+    storage/                   ObjectStore protocol, FileStore, MemoryStore, key rules, retry
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
     worker.py                  worker entry point (stub)
@@ -102,3 +103,45 @@ Instance level: `users`, `sessions`, `invites`, `storage_config`, `settings`, `a
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`. Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
+
+## Object storage
+
+All bucket access goes through the async `ObjectStore` protocol in
+`src/openphotos/storage/protocol.py` (design: `docs/product-plan/03-architecture.md` section 4).
+
+| Piece | Purpose |
+|---|---|
+| `protocol.py`, `types.py` | `ObjectStore`, `ObjectInfo`, `ByteRange`, `Page`, `PartRef` |
+| `errors.py` | `NotFound`, `PreconditionFailed`, `PermissionDenied`, `StorageUnavailable`, `Throttled`, `NotSupported`, `InvalidKey`, `InvalidRange`, `InvalidPart`, `SizeMismatch` |
+| `keys.py` | Key rules, validated for every adapter: no leading or trailing slash, no empty, `.` or `..` segment, characters `A-Za-z0-9._~-=@+,`, at most 1024 bytes |
+| `file.py` | `FileStore`: local directory, atomic writes, Windows-safe. Tests and development only; `create_store` refuses it when `OPENPHOTOS_ENVIRONMENT=production` |
+| `memory.py` | `MemoryStore`: dict-backed, for unit tests |
+| `retry.py` | `retry_async` and `RetryPolicy`: exponential backoff for errors with `retryable = True` |
+| `factory.py` | `create_store(settings)` |
+
+Settings: `OPENPHOTOS_STORAGE_PROVIDER` (`file` now; `s3` and `gcs` raise "not implemented yet"),
+`OPENPHOTOS_STORAGE_FILE_ROOT` (default `./data/objects`), `OPENPHOTOS_ENVIRONMENT`.
+
+```python
+store = create_store(get_settings())
+await store.put("o/ab/<uuid>", data, content_type="image/jpeg")
+async for chunk in await store.get("o/ab/<uuid>", byte_range=ByteRange(0, 1023)):
+    ...
+```
+
+### Conformance suite
+
+`tests/storage/conformance.py` holds `ObjectStoreConformance`, a class of async tests that pins down
+the behaviour every adapter must share (round trips, streaming, ranges, delete, listing and
+pagination, copy, multipart, overwrite, key validation). To test an adapter, subclass it and
+provide a `store` fixture:
+
+```python
+class TestS3Store(ObjectStoreConformance):
+    @pytest.fixture
+    def store(self, minio_bucket):
+        return S3Store(...)
+```
+
+Each test works under its own random key prefix, so the suite can run against a shared bucket.
+`test_filestore.py` and `test_memorystore.py` are the reference examples.
