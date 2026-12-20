@@ -36,8 +36,28 @@ jobs:
       # Makes the DB tests fail instead of skip if the URL goes missing.
       OPENPHOTOS_REQUIRE_DB: "1"
       OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test
+      # Makes the S3 conformance run against SeaweedFS fail instead of skip if it is not configured.
+      OPENPHOTOS_REQUIRE_S3: "1"
+      OPENPHOTOS_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+      OPENPHOTOS_TEST_S3_BUCKET: openphotos-ci
+      OPENPHOTOS_TEST_S3_ACCESS_KEY: seaweedci
+      OPENPHOTOS_TEST_S3_SECRET_KEY: ci-secret-not-a-real-credential
+      OPENPHOTOS_TEST_S3_REGION: us-east-1
+      OPENPHOTOS_TEST_S3_PATH_STYLE: "1"
+      OPENPHOTOS_TEST_S3_FLAVOR: seaweedfs
     steps:
       - uses: actions/checkout@v4
+      - name: Start SeaweedFS (S3 mode)
+        # A service container cannot pass the "server -s3" command, so run it as a step.
+        # Image: official chrislusf/seaweedfs (Apache-2.0), tag 4.58 pinned by its linux/amd64 digest.
+        run: |
+          cat > "$RUNNER_TEMP/s3.json" <<JSON
+          {"identities":[{"name":"ci","credentials":[{"accessKey":"$OPENPHOTOS_TEST_S3_ACCESS_KEY","secretKey":"$OPENPHOTOS_TEST_S3_SECRET_KEY"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+          JSON
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -v "$RUNNER_TEMP/s3.json:/etc/seaweedfs/s3.json:ro" \
+            chrislusf/seaweedfs:4.58@sha256:58259df0b7271a0143c8e98f0faf0326a6049d8791cb26bb93457d13fab8c485 \
+            server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -46,6 +66,33 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
+      - name: Wait for SeaweedFS and create the bucket
+        run: |
+          uv run python - <<'PY'
+          import os
+          import time
+          import boto3
+          from botocore.config import Config
+
+          client = boto3.client(
+              "s3",
+              endpoint_url=os.environ["OPENPHOTOS_TEST_S3_ENDPOINT"],
+              aws_access_key_id=os.environ["OPENPHOTOS_TEST_S3_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["OPENPHOTOS_TEST_S3_SECRET_KEY"],
+              region_name="us-east-1",
+              config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 1}),
+          )
+          deadline = time.monotonic() + 90
+          while True:
+              try:
+                  client.create_bucket(Bucket=os.environ["OPENPHOTOS_TEST_S3_BUCKET"])
+                  break
+              except Exception as exc:
+                  if time.monotonic() > deadline:
+                      raise
+                  print("waiting for SeaweedFS:", type(exc).__name__)
+                  time.sleep(2)
+          PY
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pyright

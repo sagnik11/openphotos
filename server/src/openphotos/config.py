@@ -46,9 +46,21 @@ class Settings(BaseSettings):
     # Proxies whose X-Forwarded-For is trusted for the client address (passed to uvicorn).
     forwarded_allow_ips: str = "127.0.0.1"
     environment: Literal["development", "test", "production"] = "development"
-    # Object storage. Only "file" exists so far, and it is refused when environment="production".
+    # Object storage. "file" is refused when environment="production"; "gcs" is not built yet.
     storage_provider: Literal["file", "s3", "gcs"] = "file"
     storage_file_root: Path = Path("./data/objects")
+    # S3-compatible storage (storage_provider="s3"). Leave the access key and secret unset to use
+    # the AWS default credential chain (environment, shared config, instance or task role).
+    storage_s3_bucket: str | None = None
+    storage_s3_prefix: str = ""
+    storage_s3_endpoint_url: str | None = None  # None means AWS; set for MinIO, R2, B2, Wasabi
+    storage_s3_region: str | None = None
+    storage_s3_access_key_id: SecretStr | None = None
+    storage_s3_secret_access_key: SecretStr | None = None
+    storage_s3_path_style: bool = False  # MinIO and most self-hosted servers need True
+    # "when_required" for providers that reject botocore's default CRC checksums (verify per
+    # provider; see server/README.md).
+    storage_s3_checksum_mode: Literal["when_supported", "when_required"] = "when_supported"
 
 
 @lru_cache

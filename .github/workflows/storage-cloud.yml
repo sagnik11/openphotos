@@ -1,0 +1,56 @@
+name: Storage cloud conformance
+# Runs the ObjectStore conformance suite against a real AWS S3 bucket. Manual and weekly.
+# Needs these repository secrets; without them the job skips cleanly:
+#   OPENPHOTOS_CLOUD_S3_BUCKET, OPENPHOTOS_CLOUD_S3_REGION,
+#   OPENPHOTOS_CLOUD_S3_ACCESS_KEY, OPENPHOTOS_CLOUD_S3_SECRET_KEY
+# Use a dedicated test bucket and an IAM user limited to it (policy in server/README.md); the
+# suite writes under conformance/<random>/ and leaves small objects behind, so add a lifecycle rule.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1" # Mondays 05:17 UTC
+permissions:
+  contents: read
+jobs:
+  aws-s3:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    env:
+      OPENPHOTOS_CLOUD_S3_BUCKET: ${{ secrets.OPENPHOTOS_CLOUD_S3_BUCKET }}
+      OPENPHOTOS_CLOUD_S3_REGION: ${{ secrets.OPENPHOTOS_CLOUD_S3_REGION }}
+      OPENPHOTOS_CLOUD_S3_ACCESS_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_ACCESS_KEY }}
+      OPENPHOTOS_CLOUD_S3_SECRET_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_SECRET_KEY }}
+    steps:
+      - name: Check for credentials
+        id: creds
+        run: |
+          if [ -n "$OPENPHOTOS_CLOUD_S3_BUCKET" ] && [ -n "$OPENPHOTOS_CLOUD_S3_ACCESS_KEY" ] && [ -n "$OPENPHOTOS_CLOUD_S3_SECRET_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::AWS S3 secrets are not configured; skipping the cloud conformance run."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.configured == 'true'
+      - uses: astral-sh/setup-uv@v5
+        if: steps.creds.outputs.configured == 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        if: steps.creds.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+        if: steps.creds.outputs.configured == 'true'
+      - name: Conformance suite on AWS S3
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          OPENPHOTOS_REQUIRE_S3: "1"
+          OPENPHOTOS_TEST_S3_BUCKET: ${{ secrets.OPENPHOTOS_CLOUD_S3_BUCKET }}
+          OPENPHOTOS_TEST_S3_REGION: ${{ secrets.OPENPHOTOS_CLOUD_S3_REGION }}
+          OPENPHOTOS_TEST_S3_ACCESS_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_ACCESS_KEY }}
+          OPENPHOTOS_TEST_S3_SECRET_KEY: ${{ secrets.OPENPHOTOS_CLOUD_S3_SECRET_KEY }}
+        run: uv run pytest -rs tests/storage/test_s3store.py -k RealServer
