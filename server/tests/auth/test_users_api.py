@@ -6,6 +6,7 @@ These need Postgres (see conftest); they skip locally without one and run in CI.
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import httpx
 import pytest
 from authkit import (
@@ -326,6 +327,49 @@ async def test_disabling_a_user_ends_their_sessions(
     assert (await login(clients(), MEMBER_EMAIL, MEMBER_PASSWORD)).status_code == 200
     actions = await audit_actions(app)
     assert "user.disable" in actions and "user.enable" in actions
+
+
+async def test_disabling_an_admin_voids_the_invites_they_created(
+    owner: httpx.AsyncClient, clients: ClientFactory
+) -> None:
+    admin = clients()
+    admin_me = await join(owner, admin, role="admin", email="admin@example.test")
+    invite = await create_invite(admin, "member")
+    assert (await owner.post(f"/api/users/{admin_me['id']}/disable")).status_code == 200
+    response = await accept_invite(clients(), invite["token"])
+    assert response.status_code == 404
+
+
+async def test_demoting_an_admin_voids_the_invites_they_created(
+    owner: httpx.AsyncClient, clients: ClientFactory
+) -> None:
+    admin = clients()
+    admin_me = await join(owner, admin, role="admin", email="admin@example.test")
+    invite = await create_invite(admin, "member")
+    demoted = await owner.put(f"/api/users/{admin_me['id']}/role", json={"role": "member"})
+    assert demoted.status_code == 200
+    assert (await accept_invite(clients(), invite["token"])).status_code == 404
+
+
+async def test_two_owners_demoting_each_other_leave_one_owner(
+    app: FastAPI, owner: httpx.AsyncClient, clients: ClientFactory
+) -> None:
+    second = clients()
+    second_me = await join(owner, second, role="owner", email="second@example.test")
+    owner_id = (await owner.get("/api/auth/me")).json()["id"]
+    statuses: list[int] = []
+
+    async def demote(client: httpx.AsyncClient, target: str) -> None:
+        response = await client.put(f"/api/users/{target}/role", json={"role": "member"})
+        statuses.append(response.status_code)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(demote, owner, second_me["id"])
+        tg.start_soon(demote, second, owner_id)
+
+    assert sorted(statuses) == [200, 403]
+    owners = await scalars(app, select(User).where(User.role == "owner"))
+    assert len(owners) == 1
 
 
 async def test_disabled_users_session_is_refused_even_if_not_revoked(

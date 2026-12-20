@@ -29,6 +29,8 @@ from openphotos.auth.deps import AppSettings, Db, Owner, OwnerOrAdmin, Principal
 from openphotos.auth.sessions import revoke_user_sessions, utcnow
 from openphotos.db.models import Invite, User
 
+_RANK = {"member": 0, "admin": 1, "owner": 2}
+
 router = APIRouter(
     prefix="/users",
     tags=["users"],
@@ -60,13 +62,32 @@ def _link_created(row: Invite, token: str, link: str) -> LinkCreated:
 
 
 async def _other_user(db: AsyncSession, principal: Principal, user_id: uuid.UUID) -> User:
-    """The target of an owner action: must exist and must not be the acting owner."""
+    """The target of an owner action: must exist and must not be the acting owner.
+
+    Locks the rows of all active owners first and re-checks that the actor is still one of
+    them. Owner actions are therefore serialized, so two owners demoting or disabling each other
+    at the same moment cannot leave the instance without an owner: the second one finds it is no
+    longer an owner and gets 403.
+    """
     if user_id == principal.user.id:
         raise api_error(400, "cannot_change_self", "You cannot do this to your own account here.")
+    owners = await db.scalars(
+        select(User.id)
+        .where(User.role == "owner", User.disabled_at.is_(None))
+        .order_by(User.id)
+        .with_for_update()
+    )
+    if principal.user.id not in set(owners):
+        raise api_error(403, "forbidden", "You do not have permission to do this.")
     user = await db.get(User, user_id)
     if user is None:
         raise api_error(404, "user_not_found", "No such user.")
     return user
+
+
+async def _void_links_created_by(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Unused invites a user created stop working when they lose the right to create them."""
+    await db.execute(delete(Invite).where(Invite.created_by == user_id, Invite.used_at.is_(None)))
 
 
 @router.get("")
@@ -167,11 +188,16 @@ async def revoke_invite(
 async def change_role(
     user_id: uuid.UUID, body: RoleChangeRequest, request: Request, principal: Owner, db: Db
 ) -> UserInfo:
-    """Change another user's role. Owners cannot change their own role, so one always remains."""
+    """Change another user's role. Owners cannot change their own role, so one always remains.
+
+    A demotion also voids the unused invite links the user created.
+    """
     user = await _other_user(db, principal, user_id)
     if user.role != body.role:
         previous = user.role
         user.role = body.role
+        if _RANK[body.role] < _RANK[previous]:
+            await _void_links_created_by(db, user.id)
         audit(
             db,
             "user.role_change",
@@ -187,13 +213,15 @@ async def change_role(
 
 @router.post("/{user_id}/disable")
 async def disable_user(user_id: uuid.UUID, request: Request, principal: Owner, db: Db) -> UserInfo:
-    """Disable another user: signs them out everywhere and voids their reset links."""
+    """Disable another user: signs them out everywhere and voids their pending links (reset
+    links for them and invites they created)."""
     user = await _other_user(db, principal, user_id)
     if user.disabled_at is None:
         now = utcnow()
         user.disabled_at = now
         revoked = await revoke_user_sessions(db, user.id, now)
         await delete_pending_resets(db, user.id)
+        await _void_links_created_by(db, user.id)
         audit(
             db,
             "user.disable",

@@ -24,7 +24,7 @@ Authentication is a session cookie (`__Host-openphotos_session`, or `openphotos_
 `OPENPHOTOS_COOKIE_SECURE=false`) set by `/api/auth/setup`, `/api/auth/login`,
 `/api/auth/invites/accept` and `/api/auth/reset`.
 
-Every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/` must send the header
+Every `POST`, `PUT`, `PATCH` and `DELETE` request must send the header
 `{CSRF_HEADER}: 1`, or it is refused with 403 `csrf_failed`.
 """
 

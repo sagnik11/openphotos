@@ -1,11 +1,13 @@
 """CSRF protection for state-changing requests (03-architecture.md section 7).
 
-Every ``POST``, ``PUT``, ``PATCH`` and ``DELETE`` under ``/api/`` must carry the header
+Every ``POST``, ``PUT``, ``PATCH`` and ``DELETE`` request must carry the header
 ``X-OpenPhotos-CSRF: 1``. A page on another origin cannot add a custom header without a CORS
 preflight, and the server answers no preflight (there is no CORS configuration), so a forged
 form post or ``fetch`` from another site never reaches a handler with the user's cookie. This
 is a middleware rather than a per-route dependency so that new routes cannot forget it, and it
-also covers unauthenticated routes such as sign-in (login CSRF) and setup.
+also covers unauthenticated routes such as sign-in (login CSRF) and setup. It deliberately does
+not filter by path: a path prefix check could be sidestepped by a ``root_path`` deployment or a
+future route outside ``/api``.
 
 Defence in depth: when the browser sends ``Sec-Fetch-Site`` and it says ``cross-site`` or
 ``same-site``, the request is refused even with the header. ``SameSite=Lax`` on the cookie is a
@@ -25,16 +27,11 @@ _REFUSED_FETCH_SITES = frozenset({b"cross-site", b"same-site"})
 
 
 class CSRFMiddleware:
-    def __init__(self, app: ASGIApp, prefix: str = "/api/") -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.prefix = prefix
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] == "http"
-            and scope["method"] in UNSAFE_METHODS
-            and scope["path"].startswith(self.prefix)
-        ):
+        if scope["type"] == "http" and scope["method"] in UNSAFE_METHODS:
             headers: dict[bytes, bytes] = dict(scope["headers"])
             if headers.get(b"sec-fetch-site") in _REFUSED_FETCH_SITES:
                 await _forbid(send, "Cross-site requests are not allowed.")

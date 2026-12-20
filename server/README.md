@@ -146,11 +146,11 @@ a stable `code` (request-shape errors stay FastAPI's standard 422).
 | `GET /api/users` | owner, admin | list users |
 | `POST`, `GET /api/users/invites`, `DELETE /api/users/invites/{id}` | owner, admin | create, list and revoke invite links (admins: member invites only) |
 | `PUT /api/users/{id}/role` | owner | change another user's role |
-| `POST /api/users/{id}/disable`, `/enable` | owner | disable (ends their sessions) or re-enable |
+| `POST /api/users/{id}/disable`, `/enable` | owner | disable (ends their sessions, voids invites they created) or re-enable |
 | `POST /api/users/{id}/reset-link` | owner | issue a password reset link (no email is sent) |
 
 Roles: **owner** (everything; more than one is allowed; an owner cannot change their own role or
-disable themselves, so one always remains), **admin** (lists users and manages member invites;
+disable themselves, and owner actions are serialized with a row lock, so one always remains), **admin** (lists users and manages member invites;
 cannot change roles, disable users or issue reset links), **member** (their own library only). The
 design docs name only owner and member; admin is a delegated user manager and should also be kept
 away from storage, keys and feature switches when those routes arrive. Routes check roles with
@@ -176,7 +176,7 @@ the join screen must say that the server operator can technically read the membe
 | Session tokens | 256 bits from `secrets`, base64url. Only `SHA-256(token)` is stored (`sessions.token_hash`); a fast hash is enough for high-entropy tokens. Every sign-in issues a new token and revokes a session the browser already had (no fixation). |
 | Session lifetime | 30-day sliding expiry (use is recorded at most every 5 minutes), 90-day absolute lifetime, 12 hours for owner and admin routes. Disabling a user or using a reset link revokes all their sessions; a password change revokes the others. |
 | Cookie | `__Host-openphotos_session` with `HttpOnly; Secure; SameSite=Lax; Path=/` and no `Domain`. With `OPENPHOTOS_COOKIE_SECURE=false` (plain-http development only; refused when `OPENPHOTOS_ENVIRONMENT=production`) it is `openphotos_session` without `Secure`. |
-| CSRF | Every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/` must send `X-OpenPhotos-CSRF: 1`. It is a middleware, so new routes are covered automatically. Another origin cannot add a custom header without a CORS preflight, which the server never grants. Requests whose `Sec-Fetch-Site` is `cross-site` or `same-site` are refused even with the header, and `SameSite=Lax` is a third layer. |
+| CSRF | Every `POST`, `PUT`, `PATCH` and `DELETE` request must send `X-OpenPhotos-CSRF: 1`. It is a middleware with no path filter, so new routes are covered automatically. Another origin cannot add a custom header without a CORS preflight, which the server never grants. Requests whose `Sec-Fetch-Site` is `cross-site` or `same-site` are refused even with the header, and `SameSite=Lax` is a third layer. |
 | Audit log | Setup, sign-in success and failure, logout-all, invite create, revoke and accept, role change, disable, enable, password change, reset-link create and use. Details hold ids, roles, reasons and the client address; never passwords, tokens, hashes or the email typed at sign-in (a guard refuses such keys). |
 | Client address | `request.client` as uvicorn resolves it. Behind a reverse proxy, set `OPENPHOTOS_FORWARDED_ALLOW_IPS` to the proxy's address so `X-Forwarded-For` is trusted from it and from nobody else; otherwise every user shares the proxy's address for throttling. |
 

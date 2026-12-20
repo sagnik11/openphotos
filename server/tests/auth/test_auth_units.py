@@ -297,6 +297,12 @@ def test_every_unsafe_method_needs_the_header(plain_client: TestClient, method: 
     assert response.json()["detail"]["code"] == "csrf_failed"
 
 
+def test_unsafe_requests_outside_api_are_checked_too(plain_client: TestClient) -> None:
+    response = plain_client.post("/not-api")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "csrf_failed"
+
+
 def test_wrong_csrf_header_value_is_refused(plain_client: TestClient) -> None:
     response = plain_client.post("/api/auth/logout", headers={CSRF_HEADER: "yes"})
     assert response.status_code == 403
