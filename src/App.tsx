@@ -23,7 +23,7 @@ export default function App() {
   const [view, setView] = useState<View>('photos')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
-  const [active, setActive] = useState<Photo | null>(null)
+  const [activeId, setActiveId] = useState<string | null>(null)
   const [toast, setToast] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -42,6 +42,12 @@ export default function App() {
       ),
     [photos, query, view],
   )
+  // The viewer shows whatever the library says about this id, so it can never go stale.
+  // If the photo is removed, `active` becomes undefined and the viewer unmounts (closes).
+  const active = useMemo(() => photos.find((p) => p.id === activeId), [photos, activeId])
+  const activeIndex = active ? visible.findIndex((p) => p.id === active.id) : -1
+  const prev = activeIndex > 0 ? visible[activeIndex - 1] : undefined
+  const next = activeIndex >= 0 ? visible[activeIndex + 1] : undefined
   const albums = useMemo(() => [...new Set(photos.map((p) => p.album))], [photos])
 
   function importFiles(files: FileList | null) {
@@ -53,7 +59,7 @@ export default function App() {
   function remove(ids: string[]) {
     removePhotos(ids)
     setSelected([])
-    setActive(null)
+    setActiveId(null)
     setToast('Moved out of your library')
   }
 
@@ -122,7 +128,7 @@ export default function App() {
             <PhotoGrid
               photos={visible}
               selected={selected}
-              onOpen={setActive}
+              onOpen={(p) => setActiveId(p.id)}
               onToggleSelect={toggleSelect}
               onToggleFavorite={toggleFavorite}
             />
@@ -138,7 +144,13 @@ export default function App() {
       {active && (
         <Viewer
           photo={active}
-          onClose={() => setActive(null)}
+          hasPrev={!!prev}
+          hasNext={!!next}
+          onPrev={() => prev && setActiveId(prev.id)}
+          onNext={() => next && setActiveId(next.id)}
+          onFirst={() => visible[0] && setActiveId(visible[0].id)}
+          onLast={() => visible.length > 0 && setActiveId(visible[visible.length - 1].id)}
+          onClose={() => setActiveId(null)}
           onFavorite={toggleFavorite}
           onShare={share}
           onRemove={remove}
