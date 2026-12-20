@@ -1,0 +1,32 @@
+name: DCO
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  signed-off-by:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check every commit in the pull request has a Signed-off-by line
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for sha in $(git log --no-merges --format=%H "${BASE_SHA}..${HEAD_SHA}"); do
+            if git log -1 --format=%B "$sha" | grep -Eq '^Signed-off-by: .+ <[^<>]+>$'; then
+              continue
+            fi
+            echo "::error::Commit $sha has no Signed-off-by line. Amend with 'git commit --amend -s' or rebase with 'git rebase --signoff'. See CONTRIBUTING.md."
+            git log -1 --format='  %h %s' "$sha"
+            missing=$((missing + 1))
+          done
+          if [ "$missing" -gt 0 ]; then
+            echo "$missing commit(s) without sign-off."
+            exit 1
+          fi
+          echo "All commits in the range are signed off."
