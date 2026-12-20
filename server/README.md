@@ -302,7 +302,7 @@ skip). Locally:
 
 ```sh
 docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=miniominio \
-  minio/minio server /data
+  quay.io/minio/minio server /data
 export OPENPHOTOS_TEST_S3_ENDPOINT=http://127.0.0.1:9000 OPENPHOTOS_TEST_S3_BUCKET=openphotos-ci \
   OPENPHOTOS_TEST_S3_ACCESS_KEY=minio OPENPHOTOS_TEST_S3_SECRET_KEY=miniominio \
   OPENPHOTOS_TEST_S3_PATH_STYLE=1   # create the bucket first
