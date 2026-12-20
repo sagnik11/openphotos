@@ -85,8 +85,7 @@
 .lightbox-actions button:last-child {
   margin-inline-start: auto;
   padding-inline: 0.6rem;
-  /* TODO(a11y): 41 px wide, under the 44 px target. Kept so OP-009 changes no pixels; widen it next. */
-  min-width: 0;
+  min-width: var(--target-min);
 }
 
 @media (min-width: 40rem) {

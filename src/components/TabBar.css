@@ -1,12 +1,3 @@
-/* The original stylesheet declared `display: none` at 60rem and above, but before the `.tab-bar` rule below,
- * so it never applies and the tab bar shows on desktop too. Reproduced as is (note the order) so OP-009
- * changes no pixels; the screenshot baselines include it. TODO: move this after `.tab-bar` to hide it on desktop. */
-@media (min-width: 60rem) {
-  .tab-bar {
-    display: none;
-  }
-}
-
 .tab-bar {
   position: fixed;
   inset: auto 0 0 0;
@@ -39,4 +30,11 @@
 
 .tab-bar a[aria-current='page'] .icon {
   color: var(--color-focus);
+}
+
+/* Desktop (60rem and up) shows the sidebar instead. Keep this after the base `.tab-bar` rule so it wins. */
+@media (min-width: 60rem) {
+  .tab-bar {
+    display: none;
+  }
 }
