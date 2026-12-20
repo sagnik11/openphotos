@@ -629,4 +629,5 @@ and the MKID or key version. Key material never is.
 Tests: `tests/keys/` runs every lifecycle test against an in-memory repository and, with a test
 database, against Postgres; backups use a fake `pg_dump`/`pg_restore`.
 `tests/keys/test_backup_postgres.py` does a real `pg_dump` -> bucket -> `pg_restore` round trip
-into a fresh database (CI installs the client tools and sets `OPENPHOTOS_REQUIRE_PG_DUMP=1`).
+into a fresh database (CI runs the Postgres service container's own 16 tools and sets
+`OPENPHOTOS_REQUIRE_PG_DUMP=1`).
