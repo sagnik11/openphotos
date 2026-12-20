@@ -1,23 +1,86 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
+from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import health
+from openphotos.api import auth, health, users
+from openphotos.auth.accounts import users_exist
+from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
+from openphotos.auth.tokens import new_token
 from openphotos.config import Settings, get_settings
+from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.logging import configure_logging
+
+log = logging.getLogger("openphotos.api")
+
+DESCRIPTION = f"""
+OpenPhotos server API.
+
+Authentication is a session cookie (`__Host-openphotos_session`, or `openphotos_session` when
+`OPENPHOTOS_COOKIE_SECURE=false`) set by `/api/auth/setup`, `/api/auth/login`,
+`/api/auth/invites/accept` and `/api/auth/reset`.
+
+Every `POST`, `PUT`, `PATCH` and `DELETE` request must send the header
+`{CSRF_HEADER}: 1`, or it is refused with 403 `csrf_failed`.
+"""
+
+
+async def announce_setup(app: FastAPI) -> None:
+    """Log the first-run setup token while the instance has no users."""
+    settings: Settings = app.state.settings
+    if not settings.setup_token_required:
+        return
+    try:
+        async with app.state.sessionmaker() as db:
+            if await users_exist(db):
+                return
+    except (SQLAlchemyError, OSError):
+        log.warning("Could not check whether first-run setup is done", exc_info=True)
+    if settings.setup_token is not None:
+        log.warning("First-run setup is open. Use the token from OPENPHOTOS_SETUP_TOKEN.")
+    else:
+        log.warning(
+            "First-run setup is open. Setup token: %s (valid until the owner account exists)",
+            app.state.setup_token,
+        )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await announce_setup(app)
+    yield
+    await app.state.engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    if settings.environment == "production" and not settings.cookie_secure:
+        raise RuntimeError("OPENPHOTOS_COOKIE_SECURE=false is refused in production")
     app = FastAPI(
         title="OpenPhotos",
         version=__version__,
+        description=DESCRIPTION,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
+    engine = create_engine(settings.database_url)
     app.state.settings = settings
+    app.state.engine = engine
+    app.state.sessionmaker = create_sessionmaker(engine)
+    # One token per process. Several API processes need OPENPHOTOS_SETUP_TOKEN set explicitly.
+    app.state.setup_token = (
+        settings.setup_token.get_secret_value() if settings.setup_token else new_token()
+    )
+    app.add_middleware(CSRFMiddleware)
     app.include_router(health.router, prefix="/api")
+    app.include_router(auth.router, prefix="/api")
+    app.include_router(users.router, prefix="/api")
     return app
 
 
@@ -29,4 +92,6 @@ def run() -> None:
         host=settings.host,
         port=settings.port,
         log_config=None,
+        proxy_headers=True,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
     )

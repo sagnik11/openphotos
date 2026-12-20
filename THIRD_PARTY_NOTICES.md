@@ -17,6 +17,25 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 
 The Open Font License 1.1 text is available at https://openfontlicense.org/. The font files are copied from the `@fontsource-variable/manrope` package, which carries the Manrope Project's copyright notice (2019 The Manrope Project Authors).
 
+## Server (Python)
+
+Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. The `argon2-cffi` chain is listed in full because it was added for accounts (OP-011).
+
+| Package | License | Homepage |
+|---|---|---|
+| `fastapi` | MIT | https://fastapi.tiangolo.com/ |
+| `uvicorn` | BSD-3-Clause | https://www.uvicorn.org/ |
+| `pydantic-settings` | MIT | https://github.com/pydantic/pydantic-settings |
+| `sqlalchemy` | MIT | https://www.sqlalchemy.org/ |
+| `psycopg` | LGPL-3.0-only (used as a library, unmodified) | https://www.psycopg.org/ |
+| `alembic` | MIT | https://alembic.sqlalchemy.org/ |
+| `argon2-cffi` | MIT | https://argon2-cffi.readthedocs.io/ |
+| `argon2-cffi-bindings` (dependency of `argon2-cffi`; bundles the Argon2 reference implementation, CC0-1.0 or Apache-2.0, verify) | MIT | https://github.com/hynek/argon2-cffi-bindings |
+| `cffi` (dependency of `argon2-cffi-bindings`) | MIT-0 | https://cffi.readthedocs.io/ |
+| `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
+
+Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx) are not distributed and are not listed.
+
 ## Not listed
 
 Development-only tools in `devDependencies` (for example Vite, TypeScript, oxlint and the `@types/*` packages) are used to build and check the project. They are not distributed with OpenPhotos and are not listed here.
