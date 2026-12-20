@@ -1,133 +1,79 @@
-import { useMemo, useRef, useState } from 'react'
+import { useRef } from 'react'
+import { Navigate, Route, Routes, useSearchParams } from 'react-router'
 import './App.css'
-import { AlbumRow } from './components/AlbumRow'
-import { EmptyState } from './components/EmptyState'
-import { PhotoGrid } from './components/PhotoGrid'
-import { SelectionBar } from './components/SelectionBar'
+import { RouteBoundary } from './components/ErrorBoundary'
+import { NotFound } from './components/NotFound'
 import { Sidebar } from './components/Sidebar'
-import { SaveError, Toast } from './components/Toast'
+import { TabBar } from './components/TabBar'
+import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
-import { Viewer } from './components/Viewer'
 import { useSearchShortcut } from './hooks/useSearchShortcut'
 import { useToast } from './hooks/useToast'
-import { sharePhoto } from './share/sharePhoto'
+import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
 import { useLibrary } from './store/library'
-import { visiblePhotos } from './store/visible'
-import type { Photo, View } from './types'
+import type { View } from './types'
 import { useImport } from './upload/useImport'
-
-const headings: Record<View, string> = {
-  photos: 'Photos',
-  favorites: 'Favorites',
-  albums: 'Albums',
-}
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 export default function App() {
   const { photos, saveError, addPhotos, toggleFavorite, removePhotos } = useLibrary()
-  const [view, setView] = useState<View>('photos')
-  const [album, setAlbum] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<string[]>([])
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const [params, setParams] = useSearchParams()
   const [toast, setToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   useSearchShortcut(searchRef)
   const importFiles = useImport(addPhotos, setToast)
 
-  // The Albums view lists album cards; a photo grid only appears once an album is chosen.
-  const albumList = view === 'albums' && album === null
-  const visible = useMemo(() => visiblePhotos(photos, view, album, query), [photos, view, album, query])
-  // The viewer shows whatever the library says about this id, so it can never go stale.
-  // If the photo is removed, `active` becomes undefined and the viewer unmounts (closes).
-  const active = useMemo(() => photos.find((p) => p.id === activeId), [photos, activeId])
-  const activeIndex = active ? visible.findIndex((p) => p.id === active.id) : -1
-  const prev = activeIndex > 0 ? visible[activeIndex - 1] : undefined
-  const next = activeIndex >= 0 ? visible[activeIndex + 1] : undefined
-  const albums = useMemo(() => [...new Set(photos.map((p) => p.album))], [photos])
+  // The search text is URL state (`q`), replaced rather than pushed so typing leaves no history.
+  const query = params.get('q') ?? ''
+  const setQuery = (q: string) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p)
+        if (q) next.set('q', q)
+        else next.delete('q')
+        return next
+      },
+      { replace: true },
+    )
 
-  function remove(ids: string[]) {
-    removePhotos(ids)
-    setSelected([])
-    setActiveId(null)
-    setToast('Moved out of your library')
+  const ctx: LibraryContext = {
+    photos,
+    query,
+    saveError,
+    toggleFavorite,
+    removePhotos,
+    setToast,
+    onAddPhotos: () => inputRef.current?.click(),
+    onClearSearch: () => setQuery(''),
   }
-
-  async function share(p: Photo) {
-    try {
-      const outcome = await sharePhoto(p)
-      if (outcome === 'downloaded') setToast(`Saved ${p.name} to your downloads`)
-    } catch {
-      setToast('Couldn’t share this photo')
-    }
-  }
-
-  function toggleSelect(id: string) {
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
-  }
+  const page = (view: View) => (
+    <RouteBoundary>
+      <LibraryPage view={view} {...ctx} />
+    </RouteBoundary>
+  )
 
   return (
     <div className="app-shell">
-      <Sidebar
-        view={view}
-        photos={photos}
-        onSelectView={(next) => {
-          setView(next)
-          setAlbum(null)
-          setSelected([])
-        }}
-      />
+      <Sidebar photos={photos} />
       <main id="top">
         <TopBar query={query} inputRef={inputRef} searchRef={searchRef} onQueryChange={setQuery} onFiles={importFiles} />
-        <section className="content">
-          {saveError && <SaveError message={saveError} />}
-          <div className="section-heading">
-            <div>
-              {album !== null && (
-                <button className="back-link" onClick={() => { setAlbum(null); setSelected([]) }}>
-                  ← All albums
-                </button>
-              )}
-              <p className="eyebrow">Your private library</p>
-              <h1>{view === 'albums' && album !== null ? album : headings[view]}</h1>
-            </div>
-            <p>{albumList ? plural(albums.length, 'album', 'albums') : plural(visible.length, 'photo', 'photos')}</p>
-          </div>
-          {albumList && (
-            <AlbumRow albums={albums} photos={photos} onOpenAlbum={(a) => { setAlbum(a); setSelected([]) }} />
-          )}
-          {selected.length > 0 && (
-            <SelectionBar count={selected.length} onRemove={() => remove(selected)} onClear={() => setSelected([])} />
-          )}
-          {albumList ? null : visible.length ? (
-            <PhotoGrid
-              photos={visible}
-              selected={selected}
-              onOpen={(p) => setActiveId(p.id)}
-              onToggleSelect={toggleSelect}
-              onToggleFavorite={toggleFavorite}
-            />
-          ) : (
-            <EmptyState query={query} onClearSearch={() => setQuery('')} onAddPhotos={() => inputRef.current?.click()} />
-          )}
-        </section>
+        <Routes>
+          <Route path="/" element={page('photos')} />
+          <Route path="/photos" element={<Navigate to={{ pathname: '/', search: params.toString() }} replace />} />
+          <Route path="/favorites" element={page('favorites')} />
+          <Route path="/albums" element={page('albums')} />
+          <Route path="/albums/:albumId" element={page('albums')} />
+          <Route
+            path="*"
+            element={
+              <RouteBoundary>
+                <NotFound />
+              </RouteBoundary>
+            }
+          />
+        </Routes>
       </main>
-      {active && (
-        <Viewer
-          photo={active}
-          hasPrev={!!prev}
-          hasNext={!!next}
-          onPrev={() => prev && setActiveId(prev.id)}
-          onNext={() => next && setActiveId(next.id)}
-          onFirst={() => visible[0] && setActiveId(visible[0].id)}
-          onLast={() => visible.length > 0 && setActiveId(visible[visible.length - 1].id)}
-          onClose={() => setActiveId(null)}
-          onFavorite={toggleFavorite}
-          onShare={share}
-          onRemove={remove}
-        />
-      )}
+      <TabBar />
       {toast && <Toast message={toast} />}
     </div>
   )
