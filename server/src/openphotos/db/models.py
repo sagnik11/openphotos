@@ -4,7 +4,7 @@ Conventions:
 - Primary keys are UUIDv7, generated in Python (``openphotos.ids.uuid7``).
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users, sessions,
-  invites, auth_throttle, storage_config, settings, audit_log, system_keys) do not.
+  invites, auth_throttle, storage_config, settings, audit_log, system_keys, db_backups) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
 
@@ -223,6 +223,32 @@ class SystemKey(Base):
     state: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+BACKUP_KINDS = ("daily", "weekly")
+
+
+class DbBackup(Base):
+    """An encrypted database backup in the bucket (``backups/<id>``, OPHE role ``db_backup``
+    under the system key). A convenience index only: restore lists the bucket, never this table.
+    """
+
+    __tablename__ = "db_backups"
+    __table_args__ = (
+        _in("kind", BACKUP_KINDS, "kind"),
+        CheckConstraint("length(crypto_header) = 108", name="crypto_header_len"),
+        CheckConstraint("bytes >= 0 AND plaintext_bytes >= 0", name="sizes_nonneg"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)  # = object id
+    key: Mapped[str] = mapped_column(Text, unique=True)  # bucket key, backups/<id>
+    bytes: Mapped[int] = mapped_column(BigInteger)  # ciphertext length in the bucket
+    plaintext_bytes: Mapped[int] = mapped_column(BigInteger)  # length of the pg_dump output
+    crypto_header: Mapped[Blob] = mapped_column(LargeBinary)  # the 108-byte OPHE header
+    kind: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
 
 
 class Setting(Base):

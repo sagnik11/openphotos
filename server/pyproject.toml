@@ -21,6 +21,7 @@ dependencies = [
 [project.scripts]
 api = "openphotos.api.main:run"
 worker = "openphotos.worker:run"
+openphotos = "openphotos.cli:run"
 
 [dependency-groups]
 dev = [

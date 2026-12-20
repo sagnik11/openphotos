@@ -1,0 +1,874 @@
+"""Key lifecycle operations: first-run setup, kit confirmation, library keys and rotation.
+
+Design sections 5.1 (first run), 5.2 (kit and its confirmation), 5.4 (master-key rotation) and
+5.6 (library-key rotation). Every operation:
+
+* takes the key lock (``KeyRepository.lock``) so two processes cannot interleave;
+* commits exactly once, or rolls back;
+* writes an audit row with the actor and the MKID or key version, never key material;
+* returns a kit string only from ``setup_keys`` and ``prepare_master_rotation``, the two places
+  the design allows. There is no way to read a kit back later: an owner who lost it rotates.
+"""
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from openphotos.crypto.errors import AuthError, FormatError
+from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
+from openphotos.crypto.master import ENV_KEY, MasterKey, kit_decode, kit_encode
+from openphotos.crypto.sealed import open_secret, seal_secret, storage_credentials_name
+from openphotos.ids import uuid7
+from openphotos.keys import keyfile
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.keyring import READY, Keyring, finish_rotation
+from openphotos.keys.kit import Challenge, Purpose, check_answers
+from openphotos.keys.publish import publish_envelopes
+from openphotos.keys.repo import (
+    KEY_ACTIVE,
+    KEY_RETIRED,
+    KEY_RETIRING,
+    S_BACKUP_LAST_SUCCESS,
+    S_CREATED_AT,
+    S_DISK_ENCRYPTION_ACK,
+    S_INSTANCE_ID,
+    S_KIT_CHALLENGE,
+    S_KIT_CONFIRMED_AT,
+    S_KIT_REMINDED_AT,
+    S_MASTER_KEY_ID,
+    S_ROTATION,
+    KeyRepository,
+    KeyRow,
+    utcnow,
+)
+from openphotos.storage.errors import StorageError
+from openphotos.storage.protocol import ObjectStore
+
+log = logging.getLogger("openphotos.keys")
+
+
+@dataclass(frozen=True, slots=True)
+class KitIssued:
+    """A new recovery kit, returned exactly once. ``repr`` never shows the kit."""
+
+    kit: str
+    master_key_id: str
+    instance_id: uuid.UUID
+    key_file: Path
+    challenge: Challenge
+
+    def __repr__(self) -> str:
+        return f"KitIssued(id={self.master_key_id}, instance={self.instance_id})"
+
+    __str__ = __repr__
+
+
+async def _guard(repo: KeyRepository) -> None:
+    await repo.lock()
+
+
+async def _rollback(repo: KeyRepository) -> None:
+    try:
+        await repo.rollback()
+    except Exception:  # the original error matters more
+        log.debug("rollback failed", exc_info=True)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+# --- first run (5.1) ----------------------------------------------------------------------
+
+
+async def setup_keys(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
+) -> KitIssued:
+    """Generate the master key, write the key file, create the instance and the system key.
+
+    Only for a database with no instance. The key file is created with ``O_EXCL`` (never
+    overwritten). The kit is returned here and nowhere else; the instance stays in setup
+    (``kit_unconfirmed``) until ``confirm_kit`` succeeds.
+    """
+    path = keyfile.require_key_file(keyring.environ)
+    await _guard(repo)
+    committing = False
+    created = False
+    try:
+        if (
+            await repo.get_setting(S_INSTANCE_ID) is not None
+            or await repo.get_setting(S_MASTER_KEY_ID) is not None
+        ):
+            raise KeyLifecycleError(
+                "keys_already_set_up",
+                "This instance already has a master key. Key setup runs only once; to replace "
+                "the key, rotate it.",
+            )
+        instance_id = uuid7()
+        master, kit = MasterKey.generate()
+        keyfile.write_kit_file(
+            path, kit, instance_id=str(instance_id), master_key_id=master.key_id_hex
+        )
+        created = True
+        now = utcnow()
+        await repo.set_setting(S_INSTANCE_ID, str(instance_id), actor_id=actor_id)
+        await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex, actor_id=actor_id)
+        await repo.set_setting(S_CREATED_AT, _iso(now), actor_id=actor_id)
+        system_key = Kek.generate(KekKind.SYSTEM, instance_id, 1)
+        await repo.insert_key_row(
+            KeyRow(
+                KekKind.SYSTEM,
+                None,
+                1,
+                master.key_id,
+                wrap_kek(master, system_key, instance_id=instance_id),
+                KEY_ACTIVE,
+                now,
+            )
+        )
+        challenge = Challenge.new("setup", master.key_id_hex)
+        await repo.set_setting(S_KIT_CHALLENGE, challenge.to_json(), actor_id=actor_id)
+        await repo.audit(
+            "keys.setup",
+            actor_id=actor_id,
+            target=str(instance_id),
+            master_key_id=master.key_id_hex,
+            system_key_version=1,
+        )
+        committing = True
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        if created and not committing:
+            # Created by this call a moment ago; nothing was ever encrypted under it.
+            keyfile.remove_key_file(path)
+        elif created:
+            log.error(
+                "key setup failed while committing; the key file at %s was kept. If the "
+                "instance reports master_key_unregistered, remove it and run setup again.",
+                path,
+            )
+        raise
+    keyring.adopt(master, instance_id, confirmed=False)
+    keyring.remember(system_key)
+    log.info(
+        "key setup done; waiting for kit confirmation",
+        extra={"master_key_id": master.key_id_hex, "instance_id": str(instance_id)},
+    )
+    return KitIssued(kit, master.key_id_hex, instance_id, path, challenge)
+
+
+# --- kit confirmation (5.2) ---------------------------------------------------------------
+
+
+def _purpose_for(keyring: Keyring) -> Purpose:
+    return "reminder" if keyring.status.code == READY else "setup"
+
+
+async def current_challenge(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
+) -> Challenge:
+    """The pending challenge, or a new one (setup while unconfirmed, otherwise a reminder)."""
+    master, _ = keyring.require_master(allow_unconfirmed=True)
+    await _guard(repo)
+    try:
+        challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
+        if challenge is not None:
+            await repo.rollback()
+            return challenge
+        challenge = Challenge.new(_purpose_for(keyring), master.key_id_hex)
+        await repo.set_setting(S_KIT_CHALLENGE, challenge.to_json(), actor_id=actor_id)
+        await repo.commit()
+        return challenge
+    except BaseException:
+        await _rollback(repo)
+        raise
+
+
+def _configured_kit(keyring: Keyring, expected_mkid: str) -> str:
+    """The kit text of the key the process runs with, read back from the file (or variable)."""
+    environ = keyring.environ
+    path = keyfile.configured_key_file(environ)
+    if path is not None:
+        kit = keyfile.read_kit_text(path)
+    else:
+        lines = [line.strip() for line in environ.get(ENV_KEY, "").splitlines()]
+        lines = [line for line in lines if line and not line.startswith("#")]
+        if len(lines) != 1:
+            raise KeyLifecycleError("master_key_damaged", "The configured key is damaged.")
+        kit = lines[0]
+    try:
+        mkid = MasterKey.from_kit(kit).key_id_hex
+    except FormatError:
+        raise KeyLifecycleError("master_key_damaged", "The configured key is damaged.") from None
+    if mkid != expected_mkid:
+        raise KeyLifecycleError(
+            "master_key_changed", "The configured key changed; restart the server.", status=503
+        )
+    return kit
+
+
+async def _record_failure(repo: KeyRepository, challenge: Challenge, actor_id: uuid.UUID | None):
+    nxt = challenge.failed()
+    await repo.set_setting(S_KIT_CHALLENGE, nxt.to_json(), actor_id=actor_id)
+    await repo.audit(
+        "keys.kit.confirm_failed",
+        actor_id=actor_id,
+        purpose=challenge.purpose,
+        master_key_id=challenge.master_key_id,
+        new_groups=nxt.groups != challenge.groups,
+    )
+    await repo.commit()
+    return KeyLifecycleError(
+        "kit_mismatch",
+        "Those groups do not match the recovery kit. Check the kit and type the requested "
+        "groups again." + (" New groups were chosen." if nxt.groups != challenge.groups else ""),
+        status=400,
+    )
+
+
+async def confirm_kit(
+    keyring: Keyring,
+    repo: KeyRepository,
+    answers: list[str],
+    *,
+    actor_id: uuid.UUID | None,
+    store: ObjectStore | None = None,
+) -> Challenge:
+    """Check the typed groups against the current kit (setup or 6-monthly reminder).
+
+    The first successful confirmation completes setup: library keys are created for every
+    library that has none, and the keys are published to the bucket when one is available.
+    Returns the challenge that was answered.
+    """
+    master, instance_id = keyring.require_master(allow_unconfirmed=True)
+    first = keyring.status.code != READY
+    await _guard(repo)
+    try:
+        challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
+        if challenge is None or challenge.purpose == "rotation":
+            raise KeyLifecycleError(
+                "no_kit_challenge", "There is no kit check in progress; request one first."
+            )
+        if challenge.master_key_id != master.key_id_hex:
+            raise KeyLifecycleError("no_kit_challenge", "The kit check is for another key.")
+        kit = _configured_kit(keyring, master.key_id_hex)
+        if not check_answers(kit, challenge.groups, answers):
+            raise await _record_failure(repo, challenge, actor_id)
+        now = utcnow()
+        if await repo.get_setting(S_KIT_CONFIRMED_AT) is None:
+            await repo.set_setting(S_KIT_CONFIRMED_AT, _iso(now), actor_id=actor_id)
+        await repo.set_setting(S_KIT_REMINDED_AT, _iso(now), actor_id=actor_id)
+        await repo.delete_setting(S_KIT_CHALLENGE)
+        created = 0
+        if first:
+            created = await ensure_library_keys(keyring, repo)
+        await repo.audit(
+            "keys.kit.confirmed",
+            actor_id=actor_id,
+            purpose=challenge.purpose,
+            master_key_id=master.key_id_hex,
+            library_keys_created=created,
+        )
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+    keyring.mark_confirmed()
+    if store is not None:
+        await try_publish(keyring, repo, store, master=master, instance_id=instance_id)
+    return challenge
+
+
+async def try_publish(
+    keyring: Keyring,
+    repo: KeyRepository,
+    store: ObjectStore,
+    *,
+    master: MasterKey | None = None,
+    instance_id: uuid.UUID | None = None,
+) -> bool:
+    """Publish the envelopes; a storage failure is logged, not raised (it is retried later)."""
+    if master is None or instance_id is None:
+        master, instance_id = keyring.require_master(allow_unconfirmed=True)
+    try:
+        await publish_envelopes(master, instance_id, repo, store)
+        await repo.rollback()
+        return True
+    except (StorageError, KeyLifecycleError):
+        await _rollback(repo)
+        log.warning("could not publish key envelopes to the bucket", exc_info=True)
+        return False
+
+
+# --- library keys -------------------------------------------------------------------------
+
+
+async def create_library_key(
+    keyring: Keyring, repo: KeyRepository, library_id: uuid.UUID, *, actor_id: uuid.UUID | None
+) -> Kek | None:
+    """Create the first library key for ``library_id`` in the caller's transaction.
+
+    Does nothing (returns ``None``) if the library already has a key. Does not commit: call it
+    from the transaction that creates the library, so both commit together.
+    """
+    master, instance_id = keyring.require_master(allow_unconfirmed=True)
+    version = await repo.library_key_version(library_id)
+    if version is None:
+        raise KeyLifecycleError(
+            "library_not_found", f"Library {library_id} does not exist.", status=404
+        )
+    if await repo.key_rows(KekKind.LIBRARY, owner_id=library_id):
+        return None
+    kek = Kek.generate(KekKind.LIBRARY, library_id, version)
+    await repo.insert_key_row(
+        KeyRow(
+            KekKind.LIBRARY,
+            library_id,
+            version,
+            master.key_id,
+            wrap_kek(master, kek, instance_id=instance_id),
+            KEY_ACTIVE,
+            utcnow(),
+        )
+    )
+    await repo.audit(
+        "keys.library.created",
+        actor_id=actor_id,
+        target=library_id,
+        version=version,
+        master_key_id=master.key_id_hex,
+    )
+    keyring.remember(kek)
+    return kek
+
+
+async def ensure_library_keys(keyring: Keyring, repo: KeyRepository) -> int:
+    """Create a key for every library without one (the owner's library exists before the kit
+    is confirmed). In the caller's transaction."""
+    created = 0
+    for library_id in await repo.library_ids():
+        if await create_library_key(keyring, repo, library_id, actor_id=None) is not None:
+            created += 1
+    return created
+
+
+async def on_library_created(
+    keyring: Keyring, repo: KeyRepository, library_id: uuid.UUID, *, actor_id: uuid.UUID | None
+) -> None:
+    """Hook for the account flows that create a library (setup, invite accept).
+
+    Once setup is complete the library gets its key in the same transaction. Before that,
+    nothing happens here: kit confirmation creates keys for every library (design 5.1 step 3:
+    no library key exists until the kit is confirmed).
+    """
+    if keyring.status.code == READY:
+        await create_library_key(keyring, repo, library_id, actor_id=actor_id)
+
+
+async def rotate_library_key(
+    keyring: Keyring,
+    repo: KeyRepository,
+    library_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID | None,
+    store: ObjectStore | None = None,
+) -> int:
+    """Design 5.6 step 1: create LK v+1 as active and mark v retiring. Returns v+1.
+
+    From the commit on, ``Keyring.library_kek(repo, library_id)`` returns v+1, so every new
+    write uses it. Objects under v stay readable; re-encrypting them is the re-key job
+    (``schedule_rekey``, a stub until OP-067).
+    """
+    master, instance_id = keyring.require_master()
+    await _guard(repo)
+    try:
+        if await repo.get_setting(S_ROTATION) is not None:
+            raise KeyLifecycleError("rotation_in_progress", "Finish the master-key rotation first.")
+        current = await repo.library_key_version(library_id)
+        if current is None:
+            raise KeyLifecycleError(
+                "library_not_found", f"Library {library_id} does not exist.", status=404
+            )
+        rows = await repo.key_rows(KekKind.LIBRARY, owner_id=library_id)
+        mine = [r for r in rows if r.master_key_id == master.key_id]
+        if not any(r.version == current and r.state == KEY_ACTIVE for r in mine):
+            raise KeyLifecycleError(
+                "library_key_missing", f"Library {library_id} has no active key to rotate."
+            )
+        new_version = max([current, *(r.version for r in rows)]) + 1
+        kek = Kek.generate(KekKind.LIBRARY, library_id, new_version)
+        await repo.insert_key_row(
+            KeyRow(
+                KekKind.LIBRARY,
+                library_id,
+                new_version,
+                master.key_id,
+                wrap_kek(master, kek, instance_id=instance_id),
+                KEY_ACTIVE,
+                utcnow(),
+            )
+        )
+        for row in mine:
+            if row.state == KEY_ACTIVE:
+                await repo.update_key_state(
+                    KekKind.LIBRARY, library_id, row.version, master.key_id, state=KEY_RETIRING
+                )
+        await repo.set_library_key_version(library_id, new_version)
+        await repo.audit(
+            "keys.library.rotated",
+            actor_id=actor_id,
+            target=library_id,
+            from_version=current,
+            to_version=new_version,
+            master_key_id=master.key_id_hex,
+        )
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+    keyring.remember(kek)
+    if store is not None:
+        await try_publish(keyring, repo, store)
+    schedule_rekey(library_id, below_version=new_version)
+    return new_version
+
+
+def schedule_rekey(library_id: uuid.UUID, *, below_version: int) -> None:
+    """Hook for the lazy re-encryption job (design 5.6 steps 2-4).
+
+    TODO(OP-067): enqueue a low-priority ``rekey`` job that walks ``stored_objects WHERE
+    library_id = L AND library_key_version < below_version`` in id order, decrypts and verifies
+    each object, re-encrypts it under a new object id and DEK with the active key, swaps the
+    rows in one transaction, deletes the old object after a 24-hour grace period, and marks a
+    version ``retired`` (wrapped key nulled, envelope deleted) once nothing references it.
+    There is no job runner yet (the worker is a stub), so this only logs.
+    """
+    log.info(
+        "library key rotated; re-encryption of older objects is not implemented yet",
+        extra={"library_id": str(library_id), "below_version": below_version},
+    )
+
+
+# --- master-key rotation (5.4) ------------------------------------------------------------
+
+
+async def prepare_master_rotation(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
+) -> KitIssued:
+    """Step 1: generate MK', write ``<keyfile>.next`` and return the new kit (once).
+
+    Nothing else changes until ``commit_master_rotation`` succeeds with the new kit's groups.
+    Preparing again abandons the previous preparation.
+    """
+    old, instance_id = keyring.require_master()
+    path = keyfile.require_key_file(keyring.environ)
+    nxt, prev = keyfile.next_path(path), keyfile.prev_path(path)
+    await _guard(repo)
+    created = False
+    committing = False
+    try:
+        rotation = await repo.get_setting(S_ROTATION)
+        if isinstance(rotation, dict) and rotation.get("state") == "committed":
+            raise KeyLifecycleError(
+                "rotation_in_progress",
+                "A committed rotation is still being finished; restart the server.",
+            )
+        if prev.exists():
+            raise KeyLifecycleError(
+                "rotation_cleanup_pending",
+                f"{prev} is left over from the last rotation. Confirm the current kit is stored "
+                f"safely and delete it (POST /api/admin/keys/rotation/cleanup or `openphotos keys "
+                f"cleanup`) before rotating again.",
+            )
+        if isinstance(rotation, dict) and rotation.get("state") == "prepared":
+            if keyfile.key_id_of(nxt) == rotation.get("next_mkid"):
+                keyfile.remove_key_file(nxt)
+            await repo.audit(
+                "keys.rotation.abandoned",
+                actor_id=actor_id,
+                next_master_key_id=rotation.get("next_mkid"),
+            )
+        if nxt.exists():
+            raise KeyLifecycleError(
+                "rotation_stale_file",
+                f"{nxt} exists but no rotation is recorded. It is not used by this instance; "
+                f"move it away after checking, then retry.",
+            )
+        new, kit = MasterKey.generate()
+        keyfile.write_kit_file(nxt, kit, instance_id=str(instance_id), master_key_id=new.key_id_hex)
+        created = True
+        await repo.set_setting(
+            S_ROTATION,
+            {
+                "state": "prepared",
+                "prev_mkid": old.key_id_hex,
+                "next_mkid": new.key_id_hex,
+                "started_at": _iso(utcnow()),
+            },
+            actor_id=actor_id,
+        )
+        challenge = Challenge.new("rotation", new.key_id_hex)
+        await repo.set_setting(S_KIT_CHALLENGE, challenge.to_json(), actor_id=actor_id)
+        await repo.audit(
+            "keys.rotation.prepared",
+            actor_id=actor_id,
+            master_key_id=old.key_id_hex,
+            next_master_key_id=new.key_id_hex,
+        )
+        committing = True
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        if created and not committing:
+            keyfile.remove_key_file(nxt)
+        raise
+    return KitIssued(kit, new.key_id_hex, instance_id, nxt, challenge)
+
+
+async def commit_master_rotation(
+    keyring: Keyring,
+    repo: KeyRepository,
+    answers: list[str],
+    *,
+    actor_id: uuid.UUID | None,
+    store: ObjectStore | None = None,
+) -> str:
+    """Steps 2-4, after the owner typed two groups of the new kit. Returns the new MKID.
+
+    Step 2 is one transaction: every key row of the old MKID is inserted again wrapped under
+    MK' (retired versions without a wrapped key), stored credentials are resealed, and
+    ``crypto.master_key_id`` is set to MKID'. No object in the bucket is touched. Step 3 swaps
+    the key files; step 4 publishes the envelopes and deletes the old wraps.
+    """
+    old, instance_id = keyring.require_master()
+    path = keyfile.require_key_file(keyring.environ)
+    nxt = keyfile.next_path(path)
+    await _guard(repo)
+    try:
+        rotation = await repo.get_setting(S_ROTATION)
+        if not isinstance(rotation, dict) or rotation.get("state") != "prepared":
+            raise KeyLifecycleError("no_rotation", "No master-key rotation is prepared.")
+        challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
+        next_mkid = rotation.get("next_mkid")
+        if (
+            challenge is None
+            or challenge.purpose != "rotation"
+            or challenge.master_key_id != next_mkid
+        ):
+            raise KeyLifecycleError("no_kit_challenge", "The rotation has no kit check.")
+        if await repo.get_setting(S_MASTER_KEY_ID) != old.key_id_hex:
+            raise KeyLifecycleError(
+                "master_key_changed", "The master key changed; restart the server.", status=503
+            )
+        kit = keyfile.read_kit_text(nxt)
+        try:
+            new = MasterKey.from_kit(kit)
+        except FormatError:
+            raise KeyLifecycleError(
+                "rotation_file_damaged", f"{nxt} is damaged; prepare the rotation again."
+            ) from None
+        if new.key_id_hex != next_mkid:
+            raise KeyLifecycleError(
+                "rotation_file_damaged", f"{nxt} does not hold the prepared key."
+            )
+        if not check_answers(kit, challenge.groups, answers):
+            raise await _record_failure(repo, challenge, actor_id)
+        counts = await _rewrap_all(repo, old, new, instance_id)
+        now = utcnow()
+        await repo.set_setting(S_MASTER_KEY_ID, new.key_id_hex, actor_id=actor_id)
+        await repo.set_setting(
+            S_ROTATION,
+            {**rotation, "state": "committed", "committed_at": _iso(now)},
+            actor_id=actor_id,
+        )
+        await repo.set_setting(S_KIT_CONFIRMED_AT, _iso(now), actor_id=actor_id)
+        await repo.set_setting(S_KIT_REMINDED_AT, _iso(now), actor_id=actor_id)
+        await repo.delete_setting(S_KIT_CHALLENGE)
+        await repo.audit(
+            "keys.rotation.committed",
+            actor_id=actor_id,
+            previous_master_key_id=old.key_id_hex,
+            master_key_id=new.key_id_hex,
+            system_keys=counts["system_keys"],
+            library_keys=counts["library_keys"],
+            credentials=counts["credentials"],
+        )
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+    # Step 3. A crash from here on is finished by recover_rotation at the next start.
+    try:
+        keyfile.switch_to_next(path)
+    except BaseException:
+        keyring.invalidate()
+        log.error("the rotation committed but the key files were not switched; restart the server")
+        raise
+    keyring.adopt(new, instance_id, confirmed=True)
+    # Step 4.
+    try:
+        await finish_rotation(new, instance_id, repo, store)
+    except (StorageError, KeyLifecycleError):
+        log.warning("the new key is in use; publishing its envelopes is retried at the next start")
+    log.info(
+        "master key rotated",
+        extra={"previous_master_key_id": old.key_id_hex, "master_key_id": new.key_id_hex},
+    )
+    return new.key_id_hex
+
+
+async def _rewrap_all(
+    repo: KeyRepository, old: MasterKey, new: MasterKey, instance_id: uuid.UUID
+) -> dict[str, int]:
+    counts = {"system_keys": 0, "library_keys": 0, "credentials": 0}
+    for kind in (KekKind.SYSTEM, KekKind.LIBRARY):
+        existing = {
+            (r.owner_id, r.version) for r in await repo.key_rows(kind, master_key_id=new.key_id)
+        }
+        for row in await repo.key_rows(kind, master_key_id=old.key_id):
+            if (row.owner_id, row.version) in existing:
+                continue
+            owner = row.owner(instance_id)
+            wrapped: bytes | None = None
+            if row.state != KEY_RETIRED:
+                if row.wrapped_key is None:
+                    raise KeyLifecycleError(
+                        "keystore_auth_failed", "A live key has no wrapped value.", status=503
+                    )
+                try:
+                    kek = unwrap_kek(
+                        old,
+                        row.wrapped_key,
+                        instance_id=instance_id,
+                        kind=kind,
+                        owner_id=owner,
+                        version=row.version,
+                    )
+                except (AuthError, FormatError):
+                    raise KeyLifecycleError(
+                        "keystore_auth_failed",
+                        f"A stored key (version {row.version}) fails authentication; the "
+                        f"rotation was not committed.",
+                        status=503,
+                    ) from None
+                wrapped = wrap_kek(new, kek, instance_id=instance_id)
+            await repo.insert_key_row(
+                KeyRow(
+                    kind,
+                    row.owner_id,
+                    row.version,
+                    new.key_id,
+                    wrapped,
+                    row.state,
+                    row.created_at,
+                    row.retired_at,
+                )
+            )
+            counts["system_keys" if kind is KekKind.SYSTEM else "library_keys"] += 1
+    for config_id, blob in await repo.sealed_credentials():
+        if blob is None:
+            continue
+        name = storage_credentials_name(config_id)
+        try:
+            plaintext = open_secret(old, blob, instance_id=instance_id, name=name)
+        except (AuthError, FormatError):
+            raise KeyLifecycleError(
+                "keystore_auth_failed",
+                f"Stored credentials {config_id} fail authentication; the rotation was not "
+                f"committed.",
+                status=503,
+            ) from None
+        await repo.set_sealed_credentials(
+            config_id, seal_secret(new, plaintext, instance_id=instance_id, name=name)
+        )
+        del plaintext
+        counts["credentials"] += 1
+    return counts
+
+
+async def abandon_master_rotation(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
+) -> None:
+    """Step 1 undone: delete ``<keyfile>.next``. The kit it showed is void."""
+    keyring.require_master()
+    path = keyfile.require_key_file(keyring.environ)
+    nxt = keyfile.next_path(path)
+    await _guard(repo)
+    try:
+        rotation = await repo.get_setting(S_ROTATION)
+        if not isinstance(rotation, dict) or rotation.get("state") != "prepared":
+            raise KeyLifecycleError("no_rotation", "No master-key rotation is prepared.")
+        await repo.delete_setting(S_ROTATION)
+        challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
+        if challenge is not None and challenge.purpose == "rotation":
+            await repo.delete_setting(S_KIT_CHALLENGE)
+        await repo.audit(
+            "keys.rotation.abandoned",
+            actor_id=actor_id,
+            next_master_key_id=rotation.get("next_mkid"),
+        )
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+    if keyfile.key_id_of(nxt) == rotation.get("next_mkid"):
+        keyfile.remove_key_file(nxt)
+
+
+async def cleanup_previous_key(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
+) -> bool:
+    """Step 5: delete ``<keyfile>.prev`` once the owner has stored the new kit."""
+    master, _ = keyring.require_master()
+    path = keyfile.require_key_file(keyring.environ)
+    prev = keyfile.prev_path(path)
+    if not prev.exists():
+        return False
+    if keyfile.key_id_of(prev) == master.key_id_hex:
+        raise KeyLifecycleError(
+            "rotation_cleanup_refused", f"{prev} holds the current key; refusing to delete it."
+        )
+    await _guard(repo)
+    try:
+        if await repo.get_setting(S_ROTATION) is not None:
+            raise KeyLifecycleError("rotation_in_progress", "A rotation is still in progress.")
+        await repo.audit(
+            "keys.rotation.cleanup",
+            actor_id=actor_id,
+            previous_master_key_id=keyfile.key_id_of(prev),
+        )
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+    keyfile.remove_key_file(prev)
+    return True
+
+
+# --- other owner actions ------------------------------------------------------------------
+
+
+async def acknowledge_disk_encryption(
+    keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None, value: bool
+) -> None:
+    await _guard(repo)
+    try:
+        await repo.set_setting(
+            S_DISK_ENCRYPTION_ACK, {"value": value, "at": _iso(utcnow())}, actor_id=actor_id
+        )
+        await repo.audit("keys.disk_encryption_ack", actor_id=actor_id, value=value)
+        await repo.commit()
+    except BaseException:
+        await _rollback(repo)
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class KeyReport:
+    """What Settings > Keys shows. Never key material."""
+
+    status: str
+    message: str
+    master_key_id: str | None
+    instance_id: uuid.UUID | None
+    key_file: str | None
+    kit_confirmed_at: datetime | None
+    kit_reminder_due: bool
+    challenge: Challenge | None
+    rotation: str | None
+    previous_key_file_present: bool
+    disk_encryption_ack: bool
+    backup_last_success_at: datetime | None
+    backup_overdue: bool
+
+
+async def report(
+    keyring: Keyring,
+    repo: KeyRepository,
+    *,
+    reminder_days: int,
+    backup_warn_hours: int,
+) -> KeyReport:
+    status = keyring.status
+    confirmed = _parse_time(await repo.get_setting(S_KIT_CONFIRMED_AT))
+    reminded = _parse_time(await repo.get_setting(S_KIT_REMINDED_AT)) or confirmed
+    challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
+    rotation = await repo.get_setting(S_ROTATION)
+    ack = await repo.get_setting(S_DISK_ENCRYPTION_ACK)
+    last_backup = _parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
+    await repo.rollback()
+    now = utcnow()
+    path = keyfile.configured_key_file(keyring.environ)
+    return KeyReport(
+        status=status.code,
+        message=status.message,
+        master_key_id=status.master_key_id,
+        instance_id=status.instance_id,
+        key_file=str(path) if path else None,
+        kit_confirmed_at=confirmed,
+        kit_reminder_due=bool(
+            status.code == READY
+            and (reminded is None or now - reminded > timedelta(days=reminder_days))
+        ),
+        challenge=challenge,
+        rotation=rotation.get("state") if isinstance(rotation, dict) else None,
+        previous_key_file_present=bool(path and keyfile.prev_path(path).exists()),
+        disk_encryption_ack=bool(isinstance(ack, dict) and ack.get("value")),
+        backup_last_success_at=last_backup,
+        backup_overdue=bool(
+            status.code == READY
+            and (last_backup is None or now - last_backup > timedelta(hours=backup_warn_hours))
+        ),
+    )
+
+
+# --- restoring the key file from a kit ----------------------------------------------------
+
+
+async def restore_key_file(
+    keyring: Keyring, repo: KeyRepository, kit: str, *, actor_id: uuid.UUID | None = None
+) -> str:
+    """Write the key file from a typed kit (``openphotos keys restore-file``).
+
+    The kit must parse (checksum) and, when the database records an instance, its MKID must be
+    the instance's. Returns the MKID. The file is created, never overwritten.
+    """
+    path = keyfile.require_key_file(keyring.environ)
+    try:
+        canonical = kit_encode(kit_decode(kit))
+    except FormatError as exc:
+        raise KeyLifecycleError(
+            "kit_invalid", f"That is not a valid kit ({exc}).", status=400
+        ) from None
+    master = MasterKey.from_kit(canonical)
+    expected = await repo.get_setting(S_MASTER_KEY_ID)
+    instance = await repo.get_setting(S_INSTANCE_ID)
+    await repo.rollback()
+    if expected is not None and expected != master.key_id_hex:
+        raise KeyLifecycleError(
+            "master_key_mismatch",
+            f"This kit is for key {master.key_id_hex}, but this instance uses {expected}.",
+        )
+    keyfile.write_kit_file(
+        path, canonical, instance_id=str(instance or "unknown"), master_key_id=master.key_id_hex
+    )
+    try:
+        await repo.audit("keys.file_restored", actor_id=actor_id, master_key_id=master.key_id_hex)
+        await repo.commit()
+    except Exception:
+        await _rollback(repo)
+        log.warning("could not write the audit row for the restored key file", exc_info=True)
+    return master.key_id_hex

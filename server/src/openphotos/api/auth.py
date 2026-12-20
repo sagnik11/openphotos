@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from openphotos.api.errors import api_error, error_responses
+from openphotos.api.keys import on_library_created
 from openphotos.api.schemas import (
     InviteAcceptRequest,
     LinkInfo,
@@ -135,6 +136,7 @@ async def setup(
         password_hash=await hash_password(body.password),
         now=now,
     )
+    await on_library_created(request, db, library.id, actor_id=user.id)
     token, _ = create_session(db, user.id, settings, user_agent(request), now)
     audit(db, "setup.complete", actor_id=user.id, target=user.id, library_id=str(library.id))
     audit(db, "auth.login.success", actor_id=user.id, target=user.id, ip=address)
@@ -379,6 +381,7 @@ async def accept_invite(
             password_hash=password_hash,
             now=now,
         )
+        await on_library_created(request, db, library.id, actor_id=user.id)
         invite.used_at = now
         invite.used_by = user.id
         token, _ = create_session(db, user.id, settings, user_agent(request), now)

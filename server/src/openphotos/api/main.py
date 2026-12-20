@@ -7,12 +7,14 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import auth, health, users
+from openphotos.api import auth, health, keys, users
+from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.accounts import users_exist
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
 from openphotos.auth.tokens import new_token
 from openphotos.config import Settings, get_settings
 from openphotos.db.session import create_engine, create_sessionmaker
+from openphotos.keys.keyring import Keyring
 from openphotos.logging import configure_logging
 
 log = logging.getLogger("openphotos.api")
@@ -52,6 +54,9 @@ async def announce_setup(app: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await announce_setup(app)
+    # Encryption design 5.3: check the master key before serving anything that needs it. A
+    # refusal puts the API in key-error mode (see openphotos.api.keygate); it does not crash.
+    await run_key_checks(app)
     yield
     await app.state.engine.dispose()
 
@@ -77,10 +82,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.setup_token = (
         settings.setup_token.get_secret_value() if settings.setup_token else new_token()
     )
+    # Reads OPENPHOTOS_MASTER_KEY_FILE / OPENPHOTOS_MASTER_KEY from the environment when it
+    # checks, never from Settings (so the key is not held in a settings object).
+    app.state.keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
+    app.state.store = None  # created on first use by openphotos.api.keys.get_store
+    app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.include_router(health.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")
     app.include_router(users.router, prefix="/api")
+    app.include_router(keys.router, prefix="/api")
     return app
 
 

@@ -50,8 +50,29 @@ jobs:
       OPENPHOTOS_TEST_GCS_ENDPOINT: http://127.0.0.1:4443
       OPENPHOTOS_TEST_GCS_BUCKET: openphotos-ci
       OPENPHOTOS_TEST_GCS_FLAVOR: fakegcs
+      # Makes the real pg_dump/pg_restore backup round trip fail instead of skip without the tools.
+      OPENPHOTOS_REQUIRE_PG_DUMP: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: pg_dump/pg_restore 16 from the Postgres service container
+        # The tools must match the server's major version: a newer pg_dump writes settings
+        # (transaction_timeout) that a 16 server rejects on restore, and the runner's apt has no
+        # postgresql-client-16. The wrappers run the container's own tools; stdin and stdout are
+        # streamed and only the PG* connection variables are passed (localhost is the server
+        # inside the container too).
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bin="$RUNNER_TEMP/pgbin"
+          mkdir -p "$bin"
+          for tool in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGAPPNAME -e PGSSLMODE -e PGTARGETSESSIONATTRS %s %s "$@"\n' \
+              "$PG_CONTAINER" "$tool" > "$bin/$tool"
+            chmod +x "$bin/$tool"
+            "$bin/$tool" --version
+          done
+          echo "OPENPHOTOS_PG_DUMP_PATH=$bin/pg_dump" >> "$GITHUB_ENV"
+          echo "OPENPHOTOS_PG_RESTORE_PATH=$bin/pg_restore" >> "$GITHUB_ENV"
       - name: Start SeaweedFS (S3 mode)
         # A service container cannot pass the "server -s3" command, so run it as a step.
         # Image: official chrislusf/seaweedfs (Apache-2.0), tag 4.58 pinned by its linux/amd64 digest.

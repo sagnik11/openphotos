@@ -4,9 +4,11 @@ FastAPI + SQLAlchemy 2 (async, psycopg 3) + Alembic on Postgres. One package, tw
 `api` and `worker` (the worker is a stub for now). Licensed AGPL-3.0, like the rest of the repository.
 Design: `docs/product-plan/03-architecture.md` sections 3.2 and 8.
 
-Status: skeleton, schema v1 (OP-010), the storage interface (OP-013) and accounts (OP-011: owner
-setup, password sign-in, sessions, invites, roles). There are no passkeys, cloud storage adapters or
-encryption code yet.
+Status: skeleton, schema v1 (OP-010), the storage interface (OP-013) with the S3 and GCS adapters
+(OP-014, OP-015),
+accounts (OP-011: owner setup, password sign-in, sessions, invites, roles), the envelope encryption
+library (OP-018) and the key lifecycle with encrypted database backups (OP-019). There are no
+passkeys and no upload or media routes yet.
 
 ## Layout
 
@@ -20,7 +22,11 @@ server/
     config.py                  pydantic-settings, env prefix OPENPHOTOS_
     logging.py                 JSON (or console) structured logging
     ids.py                     UUIDv7 generator
-    storage/                   ObjectStore protocol, FileStore, MemoryStore, key rules, retry
+    storage/                   ObjectStore protocol, FileStore, MemoryStore, S3Store, GcsStore, key rules, retry
+    crypto/                    envelope encryption, OPHE v1 objects, EncryptedStore (OP-018)
+    keys/                      master key file, recovery kit, keyring, rotation (OP-019)
+    backups/                   encrypted pg_dump backups and restore
+    cli.py                     `openphotos keys ...` and `openphotos backup ...`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
     worker.py                  worker entry point (stub)
@@ -104,7 +110,8 @@ adds `embeddings` and `faces` must run `CREATE EXTENSION IF NOT EXISTS vector`.
 ## Schema v1
 
 Instance level: `users`, `sessions`, `invites`, `auth_throttle` (added in revision 0002 with the
-`admin` role and reset links), `storage_config`, `settings`, `audit_log`.
+`admin` role and reset links), `storage_config`, `settings`, `audit_log`, `library_keys` and
+`system_keys` (revision 0003), `db_backups` (revision 0004).
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`. Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
@@ -420,3 +427,207 @@ class TestMyAdapter(ObjectStoreConformance):
 
 Each test works under its own random key prefix, so the suite can run against a shared bucket.
 `test_filestore.py` and `test_memorystore.py` are the reference examples.
+
+## Keys, recovery kit and backups
+
+Design: `docs/design/encryption.md` sections 4.3 and 5 (OP-019). Code: `src/openphotos/keys/`
+(lifecycle), `src/openphotos/backups/` (database backups), `api/keys.py`, `api/keygate.py` and
+`cli.py`. The crypto primitives and the OPHE object format are in `src/openphotos/crypto/` (OP-018).
+
+### Master key file and recovery kit
+
+The master key lives in one file, `OPENPHOTOS_MASTER_KEY_FILE`, which holds the recovery kit
+(`OPK1-` and 12 groups of 5 Base32 characters, with a checksum) and comment lines. The key never
+goes into Postgres or the bucket; Postgres holds only library and system keys wrapped under it.
+`OPENPHOTOS_MASTER_KEY` (the kit inline) is accepted at runtime for containers that cannot mount a
+file, but the commands that write key files refuse while it is set.
+
+First run (after the owner account exists):
+
+1. `POST /api/admin/keys/setup` or `openphotos keys setup` creates the instance id, the master
+   key and system key v1, writes the key file (created with `O_EXCL`, mode 0600, fsynced; on
+   Windows POSIX permissions do not apply and a warning is logged: restrict the file's ACL
+   yourself) and returns the kit **once** (`Cache-Control: no-store`). It is never shown again.
+2. The owner writes the kit down and confirms it by typing two random groups, one from groups
+   1-5 and one from 6-10 (`POST /api/admin/keys/confirm` or `openphotos keys confirm`). After five
+   wrong attempts new groups are asked. Until confirmation, setup is not complete: routes that need
+   keys (dependency `require_keys_ready`) answer 409 `setup_incomplete`, library keys are not
+   created and backups refuse.
+3. On confirmation every library gets its library key; libraries created later get one in the
+   same transaction (`on_library_created`, called from owner setup and invite accept). The key
+   envelopes (`keys/lib/<library>/v<n>.<mkid>.json`, `keys/sys/v<n>.<mkid>.json`) and
+   `meta/instance.json` are written to the bucket when it is configured.
+
+Every 182 days (`OPENPHOTOS_KIT_REMINDER_DAYS`) the status asks the owner to check the kit again
+with a new challenge.
+
+### Startup checks (fail closed)
+
+The API and the worker check the key state at start (`GET /api/admin/keys` shows it):
+
+| Status | Meaning | API |
+|---|---|---|
+| `setup_required` | No instance and no key configured | Runs; key setup is open to the owner |
+| `kit_unconfirmed` | Key set up, kit not confirmed yet | Runs; key-dependent routes answer 409 |
+| `ready` | Key file matches the database (MKID and the system-key canary) | Runs |
+| `master_key_missing` | The database has an instance but the key file is absent | Key-error mode |
+| `master_key_damaged` | The file is unreadable or not one valid kit line (checksum) | Key-error mode |
+| `master_key_mismatch` | The file holds another master key (MKID differs). A new key is never created silently | Key-error mode |
+| `master_key_unregistered` | A key is configured but the database has no instance (for example a fresh database next to an old key file) | Key-error mode |
+| `master_key_conflict` | Both `OPENPHOTOS_MASTER_KEY_FILE` and `OPENPHOTOS_MASTER_KEY` are set | Key-error mode |
+| `master_key_permissions` | The file is readable by group or others (POSIX) | Key-error mode |
+| `keystore_auth_failed` | The MKID matches but the system key does not unwrap (tampered rows or key) | Key-error mode |
+| `keystore_unavailable` | The database could not be read; re-checked every 5 s | Runs; key operations refuse |
+
+In key-error mode every `/api` route answers 503 `{"detail": {"code", "message"}}` and
+`/api/health` answers 503 `{"status": "key_error", "code", "message", "version"}`, so the cause
+is visible without logs. The worker exits with code 3. Messages name MKIDs (public), never keys.
+
+Unwrapped library and system keys are cached in memory for `OPENPHOTOS_KEY_CACHE_TTL_SECONDS`
+(default 600) in a bounded LRU; an MKID change empties the cache.
+
+### Endpoints (owner only)
+
+All are under `/api/admin/keys`, use `require_role("owner")` (with its 12-hour session rule) and
+need the CSRF header on writes.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning |
+| `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201) |
+| `POST /api/admin/keys/challenge` | The current kit challenge (two group numbers) |
+| `POST /api/admin/keys/confirm` | `{"groups": ["ABCDE", "FGHIJ"]}`: confirm the kit |
+| `POST /api/admin/keys/rotation` | Prepare a master-key rotation; returns the new kit once (201) |
+| `POST /api/admin/keys/rotation/confirm` | Confirm two groups of the new kit and commit the rotation |
+| `DELETE /api/admin/keys/rotation` | Abandon a prepared rotation |
+| `POST /api/admin/keys/rotation/cleanup` | Delete the previous key file after a rotation |
+| `POST /api/admin/keys/libraries/{id}/rotate` | New library-key version |
+| `PUT /api/admin/keys/acknowledgements` | `{"diskEncryption": true}`: the owner confirms the host uses disk encryption |
+
+### CLI
+
+`uv run openphotos ...` (or `openphotos` in the image) uses the same settings as the server.
+Kits are read without echo; the kit is printed only by `setup` and `rotate`.
+
+```
+openphotos keys status | setup | confirm | rotate [--abandon] | cleanup
+openphotos keys rotate-library <library-id>
+openphotos keys restore-file       # rewrite a lost key file from the typed kit (MKID is checked)
+openphotos keys publish            # write the keys/ envelopes and meta/instance.json to the bucket
+openphotos backup create [--kind daily|weekly] [--no-prune]
+openphotos backup list [--bucket] | prune
+openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+```
+
+### Master-key rotation
+
+No object is rewritten: only the wrapped library and system keys change.
+
+1. Prepare: a new master key is written to `<key file>.next` and its kit is shown once. The
+   instance keeps running on the old key.
+2. Confirm two groups of the new kit. Then, in one transaction under an advisory lock, every
+   library and system key row is rewrapped under the new key, stored bucket credentials are
+   resealed, and the new MKID is recorded (kit confirmation is recorded too: this is the
+   confirmation the rotation required).
+3. The key file is switched (`<key file>` becomes `<key file>.prev`, `.next` becomes the key file),
+   the new envelopes are published, and the old ones and the old rows are deleted.
+4. `.prev` stays until `keys cleanup` (or `POST .../rotation/cleanup`) deletes it; another rotation
+   is refused until then. Delete it once the new kit is stored safely.
+
+A crash at any point is repaired at the next start: before step 2 commits, the prepared key is
+discarded and the old key stays; after it, the file switch and publishing are finished. The old
+kit stops working (`master_key_mismatch`) as soon as the rotation commits.
+
+### Library-key rotation
+
+`POST /api/admin/keys/libraries/{id}/rotate` creates version v+1 as `active`, marks the older
+active version `retiring`, sets `libraries.key_version` and publishes the envelope. New writes use
+v+1 at once; objects under older versions still decrypt. The re-encryption job that moves old
+objects to the new version (design 5.6 step 2) is not implemented yet (`schedule_rekey` is a stub,
+`TODO(OP-067)`), so retiring versions are never retired for now.
+
+### Encrypted database backups
+
+`openphotos backup create` runs `pg_dump --format=custom --no-password` (no shell; the password and
+connection settings go to the child in `PG*` variables built from `OPENPHOTOS_DATABASE_URL`, and the
+child gets no `OPENPHOTOS_*` variables), streams its output through the OPHE encryptor (role
+`DB_BACKUP`, KEK = system key, owner = instance id, object id = backup id) and uploads it to
+`backups/<backup id>`. Plaintext never touches the disk. A row in `db_backups` (migration 0004)
+records the key, sizes, header and kind, and `backup.last_success_at` is set. A failed or non-zero
+`pg_dump` aborts the upload and leaves no object and no row.
+
+Retention after each backup (or `backup prune`): the newest backup, the newest
+`OPENPHOTOS_BACKUP_KEEP_DAILY` (14) daily and `OPENPHOTOS_BACKUP_KEEP_WEEKLY` (8) weekly copies are
+kept. A backup is weekly when no weekly one exists from the last 7 days. The status warns when the
+last success is older than `OPENPHOTOS_BACKUP_WARN_HOURS` (48). The worker has no scheduler yet:
+run `openphotos backup create` nightly from cron or a systemd timer.
+
+Restore into an empty database needs only the bucket settings and the kit:
+
+1. Create an empty database and point `OPENPHOTOS_DATABASE_URL` (or `--database-url`) at it.
+2. Write the kit into a key file (one line, mode 0600, with a text editor rather than the shell
+   history) and set `OPENPHOTOS_MASTER_KEY_FILE`, or pass `--key-file`.
+3. `openphotos backup restore [--backup ID]`. It reads `meta/instance.json` and checks the kit's
+   MKID, unwraps the system key from its bucket envelope, refuses a database that is not empty,
+   and streams the decrypted dump into
+   `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`. An
+   authentication failure kills `pg_restore` before the end of input, so nothing is committed
+   (`backup_auth_failed`). If the dump predates a master-key rotation, its key rows are replaced
+   by the bucket envelopes for the current key; stored bucket credentials sealed under the old key
+   are cleared and must be entered again.
+4. Run `alembic upgrade head` if the server is newer than the backup, then start it.
+
+`OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries. Use the major version of
+the server (16; for example `/usr/lib/postgresql/16/bin/pg_dump`): older tools refuse a newer server,
+and a newer `pg_dump` writes settings (`transaction_timeout` from 17) that a 16 server rejects on
+restore. The image does not include them yet.
+
+### Compromise response
+
+| What may have leaked | Do this |
+|---|---|
+| Bucket credentials | Revoke them at the provider, enter new ones, run the storage check and compare the bucket listing with `stored_objects` for deletions. No key change is needed: the content stays confidential. |
+| An encrypted backup or a copy of the bucket | Nothing cryptographic. Consider rotating the bucket credentials. |
+| A plaintext database copy without the key file | Treat metadata, embeddings and face vectors as disclosed (you may have to tell the people concerned). Rotate bucket credentials as a precaution. The keys in the copy are wrapped. |
+| The key file or the recovery kit | Rotate the master key (`openphotos keys rotate`), store the new kit, run `keys cleanup`, then rotate every library key and rotate the bucket credentials. **Limit:** until the re-encryption job exists (OP-067), objects written before the library rotation stay under the old library keys, which anyone holding the old master key and an old copy of the wrapped keys (an old database dump, old envelopes) can unwrap. Delete old backups and old bucket versions you control. |
+| A library key (for example from a memory dump) | Rotate that library's key (same re-encryption limit). |
+| The running host | Rebuild it from clean images, then do everything in the key file row, revoke all sessions and reset passwords, and treat all metadata as disclosed. |
+| A malicious operator | No technical remedy: members should assume the operator can read everything. |
+
+Every key operation (setup, kit confirmation and failure, rotation steps, library key creation and
+rotation, key file restore, backup create and restore) is written to the audit log with the actor
+and the MKID or key version. Key material never is.
+
+### Operator duties
+
+1. **Put the Postgres volume, scratch directories, swap and the key file on an encrypted disk**
+   (LUKS, FileVault, BitLocker). The server cannot check this; the owner records it with
+   `PUT /api/admin/keys/acknowledgements`, and the status keeps reminding until then.
+2. **Keep the key file out of the same backup as the database**, unless that backup is encrypted
+   with a different secret. A host backup with both, plus the bucket, is everything.
+3. **Keep the recovery kit offline**: on paper or in a password manager, never in the bucket,
+   and never only on the server. Without the kit and the key file nobody can recover the photos.
+4. Mount the key file read-only into the container where possible, owned by the account that runs
+   OpenPhotos, mode 0600. Prefer `OPENPHOTOS_MASTER_KEY_FILE` over `OPENPHOTOS_MASTER_KEY`.
+5. **Do not publish the database port**; prefer a VPN-only deployment.
+6. Plaintext `pg_dump` files made by hand are not encrypted. The built-in backup is.
+7. Run a restore drill now and then: `backup restore` into a scratch database.
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENPHOTOS_MASTER_KEY_FILE` | unset | Path of the key file (required for key setup) |
+| `OPENPHOTOS_MASTER_KEY` | unset | The kit inline (runtime only; not with the file) |
+| `OPENPHOTOS_KEY_CACHE_TTL_SECONDS` | `600` | Lifetime of unwrapped keys in memory |
+| `OPENPHOTOS_KIT_REMINDER_DAYS` | `182` | Interval of kit check reminders |
+| `OPENPHOTOS_BACKUP_KEEP_DAILY` | `14` | Daily backups kept |
+| `OPENPHOTOS_BACKUP_KEEP_WEEKLY` | `8` | Weekly backups kept |
+| `OPENPHOTOS_BACKUP_WARN_HOURS` | `48` | Warn when the last backup is older |
+| `OPENPHOTOS_PG_DUMP_PATH`, `OPENPHOTOS_PG_RESTORE_PATH` | `pg_dump`, `pg_restore` | Client tools |
+
+Tests: `tests/keys/` runs every lifecycle test against an in-memory repository and, with a test
+database, against Postgres; backups use a fake `pg_dump`/`pg_restore`.
+`tests/keys/test_backup_postgres.py` does a real `pg_dump` -> bucket -> `pg_restore` round trip
+into a fresh database (CI runs the Postgres service container's own 16 tools and sets
+`OPENPHOTOS_REQUIRE_PG_DUMP=1`).
