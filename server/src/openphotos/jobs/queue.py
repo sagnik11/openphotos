@@ -1,0 +1,595 @@
+"""The Postgres job queue (03-architecture.md section 9.5): no broker, one table.
+
+Every function takes an ``AsyncSession`` and does **not** commit: the caller owns the
+transaction, so ``enqueue`` can join the transaction that inserts the asset (the job exists
+if and only if the asset does). ``claim`` is one statement and must be committed at once by the
+caller to publish the lease.
+
+Time is a parameter (``now``, default the wall clock) so tests can drive leases and backoff.
+
+Semantics, in short:
+
+* One job per ``(asset_id, stage)`` (partial unique index). ``enqueue`` on an existing pair is a
+  no-op for a live job and re-queues a finished one only when ``force`` is set or its recorded
+  version differs from the new one. Jobs without an asset are never deduplicated.
+* ``claim`` takes ``queued`` jobs whose ``run_after`` has passed, lowest ``priority`` number
+  first, with ``FOR UPDATE SKIP LOCKED``, marks them ``running`` and counts the attempt.
+* ``complete``, ``fail``, ``heartbeat`` and ``release`` are fenced by ``locked_by``: a worker that
+  lost its lease (reclaimed, cancelled) changes nothing and learns it from the return value.
+* ``fail`` re-queues with exponential backoff until ``attempts`` reaches ``max_attempts``, then
+  the job is ``dead`` (the dead-letter state) and keeps its last error.
+* ``reclaim_expired`` returns ``running`` jobs whose lease ran out to ``queued`` (or ``dead``).
+"""
+
+import re
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import ARRAY, Text, bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.ids import uuid7
+
+NOTIFY_CHANNEL = "openphotos_jobs"
+
+# Lower number is claimed first. A fresh upload always jumps ahead of a backlog re-index.
+PRIORITY_FRESH = 10  # store, metadata, thumb for a new upload
+PRIORITY_DERIVED = 20  # place, event
+PRIORITY_ML = 30  # embed, tag, faces
+PRIORITY_VIDEO = 40
+PRIORITY_BACKFILL = 90  # re-index after a version change, or a feature switched on
+DEFAULT_PRIORITY = PRIORITY_DERIVED
+
+DEFAULT_MAX_ATTEMPTS = 4  # the first run plus three retries
+BACKOFF_BASE = timedelta(seconds=30)
+BACKOFF_CAP = timedelta(hours=1)
+ERROR_LIMIT = 4000  # characters of error text kept
+
+STAGE_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def backoff_delay(
+    attempts: int, base: timedelta = BACKOFF_BASE, cap: timedelta = BACKOFF_CAP
+) -> timedelta:
+    """Delay before the next run after ``attempts`` claims: base, 2 x base, 4 x base ... capped."""
+    seconds = base.total_seconds() * 2.0 ** min(max(attempts - 1, 0), 60)  # no overflow
+    return min(timedelta(seconds=min(seconds, cap.total_seconds())), cap)
+
+
+@dataclass(frozen=True)
+class ClaimedJob:
+    id: uuid.UUID
+    library_id: uuid.UUID
+    asset_id: uuid.UUID | None
+    stage: str
+    payload: dict[str, Any]
+    priority: int
+    attempts: int
+    max_attempts: int
+    version: str | None
+    worker_id: str
+    lease_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class EnqueueResult:
+    id: uuid.UUID
+    status: str
+    created: bool  # False when the (asset, stage) pair already had a job
+
+
+@dataclass(frozen=True)
+class Reclaimed:
+    requeued: int
+    dead: int
+
+
+@dataclass(frozen=True)
+class StaleResult:
+    requeued: int
+    created: int
+
+
+@dataclass(frozen=True)
+class DeadJob:
+    id: uuid.UUID
+    stage: str
+    asset_id: uuid.UUID | None
+    attempts: int
+    error: str | None
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class QueueStats:
+    counts: dict[str, dict[str, int]]  # stage -> status -> count
+    oldest_pending_seconds: dict[str, float]  # stage -> age of the oldest due queued job
+    dead_total: int
+    dead_recent: list[DeadJob]
+
+
+def _clip(error: str) -> str:
+    return error if len(error) <= ERROR_LIMIT else error[: ERROR_LIMIT - 1] + "…"
+
+
+def _rows(result: Any) -> int:
+    return int(result.rowcount)
+
+
+async def _notify(db: AsyncSession, stage: str) -> None:
+    await db.execute(
+        text("SELECT pg_notify(:channel, :stage)"),
+        {"channel": NOTIFY_CHANNEL, "stage": stage},
+    )
+
+
+def _check_stage(stage: str) -> None:
+    if not STAGE_RE.match(stage):
+        raise ValueError(f"invalid stage name {stage!r}")
+
+
+def _default_version(stage: str) -> str | None:
+    from openphotos.jobs.registry import load_handlers  # local: it imports this module
+
+    spec = load_handlers().get(stage)
+    return spec.version if spec else None
+
+
+def _default_attempts(stage: str) -> int:
+    from openphotos.jobs.registry import load_handlers
+
+    spec = load_handlers().get(stage)
+    return spec.max_attempts if spec else DEFAULT_MAX_ATTEMPTS
+
+
+# A finished job is re-queued when forced or when its recorded version differs from the new one.
+_RESET = (
+    "jobs.status IN ('succeeded', 'dead', 'cancelled') "
+    "AND (:force OR jobs.model_version IS DISTINCT FROM EXCLUDED.model_version)"
+)
+
+_ENQUEUE = text(
+    f"""
+INSERT INTO jobs (id, library_id, asset_id, stage, status, priority, model_version, payload,
+                  max_attempts, run_after, created_at, updated_at)
+VALUES (:id, :library_id, :asset_id, :stage, 'queued', :priority, :version, :payload,
+        :max_attempts, :run_after, :now, :now)
+ON CONFLICT (asset_id, stage) WHERE asset_id IS NOT NULL DO UPDATE SET
+    status = CASE WHEN {_RESET} THEN 'queued' ELSE jobs.status END,
+    priority = CASE WHEN {_RESET} THEN EXCLUDED.priority
+                    WHEN jobs.status = 'queued' THEN LEAST(jobs.priority, EXCLUDED.priority)
+                    ELSE jobs.priority END,
+    run_after = CASE WHEN {_RESET} THEN EXCLUDED.run_after
+                     WHEN jobs.status = 'queued' THEN LEAST(jobs.run_after, EXCLUDED.run_after)
+                     ELSE jobs.run_after END,
+    payload = CASE WHEN {_RESET} THEN EXCLUDED.payload ELSE jobs.payload END,
+    max_attempts = CASE WHEN {_RESET} THEN EXCLUDED.max_attempts ELSE jobs.max_attempts END,
+    model_version = CASE WHEN {_RESET} THEN EXCLUDED.model_version ELSE jobs.model_version END,
+    attempts = CASE WHEN {_RESET} THEN 0 ELSE jobs.attempts END,
+    error = CASE WHEN {_RESET} THEN NULL ELSE jobs.error END,
+    locked_by = CASE WHEN {_RESET} THEN NULL ELSE jobs.locked_by END,
+    lease_expires_at = CASE WHEN {_RESET} THEN NULL ELSE jobs.lease_expires_at END,
+    updated_at = :now
+RETURNING id, status, (xmax = 0) AS created
+"""  # noqa: S608 - the f-string holds constants, no caller input
+).bindparams(
+    bindparam("id", type_=UUID(as_uuid=True)),
+    bindparam("library_id", type_=UUID(as_uuid=True)),
+    bindparam("asset_id", type_=UUID(as_uuid=True)),
+    bindparam("payload", type_=JSONB),
+)
+
+
+async def enqueue(
+    db: AsyncSession,
+    *,
+    library_id: uuid.UUID,
+    stage: str,
+    asset_id: uuid.UUID | None = None,
+    payload: dict[str, Any] | None = None,
+    priority: int = DEFAULT_PRIORITY,
+    run_after: datetime | None = None,
+    version: str | None = None,
+    max_attempts: int | None = None,
+    force: bool = False,
+    now: datetime | None = None,
+) -> EnqueueResult:
+    """Queue ``stage`` for ``asset_id`` (or a library-wide job when ``asset_id`` is None).
+
+    ``version`` is the handler version the job is meant for; it defaults to the registered
+    handler's (``max_attempts`` likewise). Re-enqueueing a pair that has a live job (queued or
+    running) changes nothing but may raise a queued job's priority and pull its ``run_after``
+    earlier.
+    """
+    _check_stage(stage)
+    moment = now or utcnow()
+    row = (
+        await db.execute(
+            _ENQUEUE,
+            {
+                "id": uuid7(),
+                "library_id": library_id,
+                "asset_id": asset_id,
+                "stage": stage,
+                "priority": priority,
+                "version": version if version is not None else _default_version(stage),
+                "payload": payload or {},
+                "max_attempts": max_attempts
+                if max_attempts is not None
+                else _default_attempts(stage),
+                "run_after": run_after or moment,
+                "now": moment,
+                "force": force,
+            },
+        )
+    ).one()
+    await _notify(db, stage)
+    return EnqueueResult(id=row.id, status=row.status, created=bool(row.created))
+
+
+_CLAIM = text(
+    """
+WITH picked AS (
+    SELECT id FROM jobs
+    WHERE status = 'queued' AND run_after <= :now
+      AND (CAST(:stages AS text[]) IS NULL OR stage = ANY(CAST(:stages AS text[])))
+    ORDER BY priority, run_after, id
+    LIMIT :batch
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE jobs SET status = 'running', attempts = jobs.attempts + 1, locked_by = :worker,
+                lease_expires_at = :lease_until, updated_at = :now
+FROM picked WHERE jobs.id = picked.id
+RETURNING jobs.id, jobs.library_id, jobs.asset_id, jobs.stage, jobs.payload, jobs.priority,
+          jobs.attempts, jobs.max_attempts, jobs.model_version, jobs.run_after
+"""
+).bindparams(bindparam("stages", type_=ARRAY(Text)))
+
+
+async def claim(
+    db: AsyncSession,
+    *,
+    worker_id: str,
+    batch: int = 1,
+    lease: timedelta = timedelta(minutes=10),
+    stages: Sequence[str] | None = None,
+    now: datetime | None = None,
+) -> list[ClaimedJob]:
+    """Atomically take up to ``batch`` due jobs. Commit right after, to publish the lease."""
+    if batch < 1:
+        return []
+    moment = now or utcnow()
+    lease_until = moment + lease
+    rows = (
+        await db.execute(
+            _CLAIM,
+            {
+                "now": moment,
+                "stages": list(stages) if stages is not None else None,
+                "batch": batch,
+                "worker": worker_id,
+                "lease_until": lease_until,
+            },
+        )
+    ).all()
+    rows = sorted(rows, key=lambda r: (r.priority, r.run_after, r.id))
+    return [
+        ClaimedJob(
+            id=r.id,
+            library_id=r.library_id,
+            asset_id=r.asset_id,
+            stage=r.stage,
+            payload=r.payload or {},
+            priority=r.priority,
+            attempts=r.attempts,
+            max_attempts=r.max_attempts,
+            version=r.model_version,
+            worker_id=worker_id,
+            lease_expires_at=lease_until,
+        )
+        for r in rows
+    ]
+
+
+async def heartbeat(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    worker_id: str,
+    *,
+    lease: timedelta = timedelta(minutes=10),
+    now: datetime | None = None,
+) -> bool:
+    """Extend the lease. False means the job is no longer this worker's: stop working on it."""
+    moment = now or utcnow()
+    result = await db.execute(
+        text(
+            "UPDATE jobs SET lease_expires_at = :until, updated_at = :now "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {"id": job_id, "worker": worker_id, "until": moment + lease, "now": moment},
+    )
+    return _rows(result) > 0
+
+
+async def complete(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    worker_id: str,
+    *,
+    version: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Mark a running job succeeded and record the handler ``version`` that produced it."""
+    result = await db.execute(
+        text(
+            "UPDATE jobs SET status = 'succeeded', error = NULL, locked_by = NULL, "
+            "lease_expires_at = NULL, model_version = COALESCE(:version, model_version), "
+            "updated_at = :now WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {"id": job_id, "worker": worker_id, "version": version, "now": now or utcnow()},
+    )
+    return _rows(result) > 0
+
+
+async def fail(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    worker_id: str,
+    error: str,
+    *,
+    retryable: bool = True,
+    backoff_base: timedelta = BACKOFF_BASE,
+    backoff_cap: timedelta = BACKOFF_CAP,
+    now: datetime | None = None,
+) -> str | None:
+    """Record a failure. Returns the new status (``queued`` for a retry, ``dead``), or None
+    when the worker no longer holds the job."""
+    row = (
+        await db.execute(
+            text(
+                """
+UPDATE jobs SET
+    status = CASE WHEN :retryable AND attempts < max_attempts THEN 'queued' ELSE 'dead' END,
+    run_after = CASE WHEN :retryable AND attempts < max_attempts
+                     THEN :now + make_interval(
+                         secs => LEAST(:base * power(2, GREATEST(attempts - 1, 0)), :cap))
+                     ELSE run_after END,
+    error = :error, locked_by = NULL, lease_expires_at = NULL, updated_at = :now
+WHERE id = :id AND locked_by = :worker AND status = 'running'
+RETURNING status
+"""
+            ),
+            {
+                "id": job_id,
+                "worker": worker_id,
+                "error": _clip(error),
+                "retryable": retryable,
+                "base": backoff_base.total_seconds(),
+                "cap": backoff_cap.total_seconds(),
+                "now": now or utcnow(),
+            },
+        )
+    ).first()
+    return row.status if row else None
+
+
+async def release(
+    db: AsyncSession, job_id: uuid.UUID, worker_id: str, *, now: datetime | None = None
+) -> bool:
+    """Hand a running job back untouched (graceful shutdown): queued again, attempt refunded."""
+    row = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0), "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE id = :id AND locked_by = :worker AND status = 'running' RETURNING stage"
+            ),
+            {"id": job_id, "worker": worker_id, "now": now or utcnow()},
+        )
+    ).first()
+    if row:
+        await _notify(db, row.stage)
+    return row is not None
+
+
+async def reclaim_expired(db: AsyncSession, *, now: datetime | None = None) -> Reclaimed:
+    """Return ``running`` jobs whose lease expired to ``queued``; ``dead`` if out of attempts."""
+    rows = (
+        await db.execute(
+            text(
+                """
+UPDATE jobs SET
+    status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
+    error = 'lease expired: the worker (' || COALESCE(locked_by, '?') || ') stopped responding',
+    locked_by = NULL, lease_expires_at = NULL, updated_at = :now
+WHERE id IN (
+    SELECT id FROM jobs WHERE status = 'running' AND lease_expires_at < :now
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING status, stage
+"""
+            ),
+            {"now": now or utcnow()},
+        )
+    ).all()
+    for stage in {r.stage for r in rows if r.status == "queued"}:
+        await _notify(db, stage)
+    return Reclaimed(
+        requeued=sum(r.status == "queued" for r in rows),
+        dead=sum(r.status == "dead" for r in rows),
+    )
+
+
+async def cancel(db: AsyncSession, job_id: uuid.UUID, *, now: datetime | None = None) -> bool:
+    """Cancel a queued or running job. A running handler learns at its next heartbeat."""
+    result = await db.execute(
+        text(
+            "UPDATE jobs SET status = 'cancelled', locked_by = NULL, lease_expires_at = NULL, "
+            "updated_at = :now WHERE id = :id AND status IN ('queued', 'running')"
+        ),
+        {"id": job_id, "now": now or utcnow()},
+    )
+    return _rows(result) > 0
+
+
+async def cancel_for_asset(
+    db: AsyncSession,
+    asset_id: uuid.UUID,
+    *,
+    stages: Sequence[str] | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Cancel every live job of an asset, optionally only some stages."""
+    result = await db.execute(
+        text(
+            "UPDATE jobs SET status = 'cancelled', locked_by = NULL, lease_expires_at = NULL, "
+            "updated_at = :now WHERE asset_id = :asset AND status IN ('queued', 'running') "
+            "AND (CAST(:stages AS text[]) IS NULL OR stage = ANY(CAST(:stages AS text[])))"
+        ).bindparams(bindparam("stages", type_=ARRAY(Text))),
+        {
+            "asset": asset_id,
+            "stages": list(stages) if stages is not None else None,
+            "now": now or utcnow(),
+        },
+    )
+    return _rows(result)
+
+
+async def retry(db: AsyncSession, job_id: uuid.UUID, *, now: datetime | None = None) -> bool:
+    """Put a dead or cancelled job back in the queue with a fresh attempt budget."""
+    row = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = 0, run_after = :now, "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE id = :id AND status IN ('dead', 'cancelled') RETURNING stage"
+            ),
+            {"id": job_id, "now": now or utcnow()},
+        )
+    ).first()
+    if row:
+        await _notify(db, row.stage)
+    return row is not None
+
+
+async def retry_dead(
+    db: AsyncSession, *, stage: str | None = None, now: datetime | None = None
+) -> int:
+    """Retry all: re-queue every dead job (of one stage, if given)."""
+    rows = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = 0, run_after = :now, "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE status = 'dead' AND (CAST(:stage AS text) IS NULL OR stage = :stage) "
+                "RETURNING stage"
+            ),
+            {"stage": stage, "now": now or utcnow()},
+        )
+    ).all()
+    for s in {r.stage for r in rows}:
+        await _notify(db, s)
+    return len(rows)
+
+
+async def rerun_stale(
+    db: AsyncSession,
+    *,
+    stage: str,
+    version: str | None = None,
+    priority: int = PRIORITY_BACKFILL,
+    include_missing: bool = False,
+    library_id: uuid.UUID | None = None,
+    now: datetime | None = None,
+) -> StaleResult:
+    """Re-run ``stage`` wherever it last ran under another version (a model or handler upgrade).
+
+    Succeeded and dead jobs recorded under a different ``version`` go back to ``queued`` at
+    ``priority`` (backfill by default, behind fresh uploads). Cancelled jobs stay cancelled and
+    live ones finish first (call again afterwards). ``include_missing`` also creates the job for
+    every non-trashed asset that has none, for "turn a feature on" backfills. ``version``
+    defaults to the registered handler's.
+    """
+    _check_stage(stage)
+    if version is None:
+        version = _default_version(stage)
+    params: dict[str, Any] = {
+        "stage": stage,
+        "version": version,
+        "priority": priority,
+        "now": now or utcnow(),
+        "library": library_id,
+    }
+    lib = bindparam("library", type_=UUID(as_uuid=True))
+    requeued = _rows(
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = 0, error = NULL, "
+                "model_version = :version, priority = :priority, run_after = :now, "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE stage = :stage AND status IN ('succeeded', 'dead') "
+                "AND model_version IS DISTINCT FROM :version "
+                "AND (CAST(:library AS uuid) IS NULL OR library_id = :library)"
+            ).bindparams(lib),
+            params,
+        )
+    )
+    created = 0
+    if include_missing:
+        created = _rows(
+            await db.execute(
+                text(
+                    "INSERT INTO jobs (id, library_id, asset_id, stage, status, priority, "
+                    "model_version, run_after, created_at, updated_at) "
+                    "SELECT gen_random_uuid(), a.library_id, a.id, :stage, 'queued', :priority, "
+                    ":version, :now, :now, :now FROM assets a WHERE a.trashed_at IS NULL "
+                    "AND (CAST(:library AS uuid) IS NULL OR a.library_id = :library) "
+                    "ON CONFLICT (asset_id, stage) WHERE asset_id IS NOT NULL DO NOTHING"
+                ).bindparams(lib),
+                params,
+            )
+        )
+    if requeued or created:
+        await _notify(db, stage)
+    return StaleResult(requeued=requeued, created=created)
+
+
+async def stats(
+    db: AsyncSession, *, now: datetime | None = None, dead_limit: int = 50
+) -> QueueStats:
+    moment = now or utcnow()
+    counts: dict[str, dict[str, int]] = {}
+    for r in await db.execute(
+        text("SELECT stage, status, count(*) AS n FROM jobs GROUP BY stage, status")
+    ):
+        counts.setdefault(r.stage, {})[r.status] = r.n
+    oldest = {
+        r.stage: max((moment - r.oldest).total_seconds(), 0.0)
+        for r in await db.execute(
+            text(
+                "SELECT stage, min(run_after) AS oldest FROM jobs "
+                "WHERE status = 'queued' AND run_after <= :now GROUP BY stage"
+            ),
+            {"now": moment},
+        )
+    }
+    dead = [
+        DeadJob(r.id, r.stage, r.asset_id, r.attempts, r.error, r.updated_at)
+        for r in await db.execute(
+            text(
+                "SELECT id, stage, asset_id, attempts, error, updated_at FROM jobs "
+                "WHERE status = 'dead' ORDER BY updated_at DESC LIMIT :n"
+            ),
+            {"n": dead_limit},
+        )
+    ]
+    total = sum(c.get("dead", 0) for c in counts.values())
+    return QueueStats(counts, oldest, total, dead)

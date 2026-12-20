@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import auth, health, keys, users
+from openphotos.api import admin_jobs, auth, health, keys, users
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.accounts import users_exist
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
@@ -92,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router, prefix="/api")
     app.include_router(users.router, prefix="/api")
     app.include_router(keys.router, prefix="/api")
+    app.include_router(admin_jobs.router, prefix="/api")
     return app
 
 

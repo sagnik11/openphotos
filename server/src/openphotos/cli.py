@@ -15,6 +15,7 @@
     openphotos backup list [--bucket]
     openphotos backup prune
     openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+    openphotos worker                  run the job worker (same as the ``worker`` script)
 
 Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
 storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``setup`` and
@@ -336,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--backup", type=uuid.UUID, dest="backup_id")
     restore.add_argument("--database-url", help="target database (default: the configured one)")
     restore.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
+    groups.add_parser("worker", help="run the job worker (exit 3 in key-error mode)")
     return parser
 
 
@@ -380,6 +382,10 @@ async def dispatch(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.group == "worker":
+        from openphotos import worker
+
+        return worker.main()
     try:
         return asyncio.run(dispatch(args, get_settings()))
     except (KeyLifecycleError, backups.BackupError, MasterKeyError) as exc:

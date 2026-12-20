@@ -26,10 +26,11 @@ server/
     crypto/                    envelope encryption, OPHE v1 objects, EncryptedStore (OP-018)
     keys/                      master key file, recovery kit, keyring, rotation (OP-019)
     backups/                   encrypted pg_dump backups and restore
-    cli.py                     `openphotos keys ...` and `openphotos backup ...`
+    jobs/                      Postgres job queue, handler registry, worker loop (OP-022)
+    cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
-    worker.py                  worker entry point (stub)
+    worker.py                  worker entry point: key checks, signals, runs jobs/runner.py
   tests/
   Dockerfile                   multi-stage, non-root
 ```
@@ -631,3 +632,84 @@ database, against Postgres; backups use a fake `pg_dump`/`pg_restore`.
 `tests/keys/test_backup_postgres.py` does a real `pg_dump` -> bucket -> `pg_restore` round trip
 into a fresh database (CI runs the Postgres service container's own 16 tools and sets
 `OPENPHOTOS_REQUIRE_PG_DUMP=1`).
+
+## Jobs and the worker
+
+Design: `docs/product-plan/03-architecture.md` section 9.5 (OP-022). Code: `src/openphotos/jobs/`
+(`queue.py`, `registry.py`, `runner.py`, `builtin.py`), `worker.py`, `api/admin_jobs.py`. There is no
+Redis: the queue is the `jobs` table (migration 0005), claimed with `FOR UPDATE SKIP LOCKED`.
+
+### Queue semantics
+
+| Rule | Behaviour |
+|---|---|
+| One job per `(asset_id, stage)` | `enqueue` on an existing pair never duplicates it. A live job keeps running; a queued one may get a better priority or an earlier `run_after`. A finished job is queued again only with `force=True` or when the recorded version differs from the new one. Jobs without an asset are not deduplicated. |
+| Priority | Lower number first: `PRIORITY_FRESH` 10, `DERIVED` 20, `ML` 30, `VIDEO` 40, `BACKFILL` 90. Ties go to the earliest `run_after`. A fresh upload therefore jumps ahead of a backlog re-index. |
+| Claim | One statement: `UPDATE ... FROM (SELECT ... WHERE status='queued' AND run_after <= now ORDER BY priority, run_after FOR UPDATE SKIP LOCKED LIMIT n)`. Counts the attempt (`attempts + 1`), sets `locked_by` and `lease_expires_at`. |
+| Lease | Default 10 minutes per stage (`lease=` on `@register`; use 2 hours for video). The worker extends it every third of its length while the handler runs. Completion, failure, heartbeat and release are fenced by `locked_by`, so a worker that lost its job cannot overwrite the new owner's result. A heartbeat that finds the job gone (reclaimed or cancelled) cancels the handler. |
+| Reclaim | `reclaim_expired` (run by every worker every 30 s) returns `running` jobs whose lease ran out to `queued`, or to `dead` when the attempts are used up. |
+| Retry | `max_attempts` defaults to 4: the first run and three retries. A failure waits 30 s, 60 s, 120 s ... (doubling, capped at 1 h) and records the error. After the last attempt the job is `dead` and keeps its error. A `PermanentError` skips the retries. |
+| Dead letters | `dead` is the dead-letter state. `retry(job_id)` and `retry_dead(stage=None)` queue them again with a fresh budget. |
+| Cancel | `cancel(job_id)` and `cancel_for_asset(asset_id)` set `cancelled`; a running handler stops at its next heartbeat. |
+| Versions | Each stage handler has a `version`. It is stored on the job when it succeeds (`jobs.model_version`). After changing a handler or model, call `rerun_stale(db, stage=...)`: succeeded and dead jobs recorded under another version go back to `queued` at backfill priority. `include_missing=True` also creates the job for every asset that has none (used when a feature is switched on). |
+
+Queue functions take an `AsyncSession` and do not commit, so `enqueue` joins the caller's transaction
+(an asset and its first jobs appear together). `now=` is a parameter everywhere, which is how the tests
+drive leases and backoff. Every enqueue, retry and release sends `NOTIFY openphotos_jobs`.
+
+### Adding a stage
+
+```python
+from openphotos.jobs import JobContext, PermanentError, register
+
+
+@register("thumb", version="1", concurrency=4, timeout=120)
+async def thumb(ctx: JobContext) -> None:
+    asset_id = ctx.job.asset_id  # also ctx.job.payload, attempts, library_id
+    original = await ctx.store.get(...)  # ObjectStore from storage.factory.create_store
+    ctx.keyring.require_master()  # keys, checked at worker start
+    await ctx.session.execute(...)  # the job's transaction
+```
+
+Add the module to `load_handlers()` in `jobs/registry.py`. The handler's session commits together
+with the job being marked `succeeded` (and rolls back if the lease was lost), so its writes and its
+completion are atomic. Handlers must be idempotent: a job can run again after a crash. Stage names
+are lowercase letters, digits and hyphens; no migration is needed for a new stage. The built-in
+`noop` and `selftest` stages (payload keys `sleep`, `fail_times`, `permanent`) are for tests and
+smoke checks.
+
+### Running the worker
+
+```bash
+uv run worker                 # or: uv run openphotos worker (same code)
+```
+
+* At start it runs the key checks (design 5.3). A refusal (missing, damaged or wrong master key,
+  stored keys that fail authentication) logs the reason and **exits with code 3**, so a supervisor
+  can tell a key problem from a crash. In setup mode (keys not created yet) or while Postgres is
+  unreachable it waits and re-checks every 5 s instead of exiting.
+* Wake-ups: a `LISTEN openphotos_jobs` connection wakes the loop when work is enqueued; polling every
+  `OPENPHOTOS_WORKER_POLL_SECONDS` (5) is the fallback if the connection drops.
+* Concurrency: each stage's `concurrency` bounds its running jobs; `OPENPHOTOS_WORKER_MAX_CONCURRENCY`
+  (default CPU cores - 1) bounds the total. Run several worker processes if you need more; they share
+  the queue safely.
+* Shutdown: SIGTERM or SIGINT stops claiming and gives running jobs
+  `OPENPHOTOS_WORKER_GRACE_SECONDS` (30) to finish. What is left is cancelled and released back to
+  `queued` with its attempt refunded; a second signal skips the grace period. On Windows, where
+  asyncio has no signal handlers, the worker uses `signal.signal` (Ctrl+C, Ctrl+Break) and the
+  selector event loop that psycopg needs.
+* Logs: one JSON line per job start and end with `job_id`, `stage`, `asset_id`, `attempt`, `worker`,
+  `outcome` and `duration_ms`.
+
+Not here yet: the subprocess sandbox with time and memory limits for decoders (it arrives with the
+thumbnail stage), pause for the queue, and the Settings screen.
+
+### Admin API
+
+Owner only, through `require_role("owner")`:
+
+* `GET /api/admin/jobs/stats`: counts per stage and status, the age in seconds of the oldest due
+  queued job per stage and overall, the dead-letter total and the 50 most recent dead jobs with
+  their errors.
+* `POST /api/admin/jobs/{id}/retry`: queue a `dead` or `cancelled` job again (404 unknown, 409 not
+  retryable).

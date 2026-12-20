@@ -92,21 +92,10 @@ TAKEN_AT_SOURCES = ("exif", "exif-no-tz", "video-meta", "file-mtime", "user")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
 KEY_STATES = ("active", "retiring", "retired")
 UPLOAD_STATES = ("created", "uploading", "completing", "complete", "aborted", "expired")
-JOB_STAGES = (
-    "store",
-    "metadata",
-    "thumb",
-    "video",
-    "place",
-    "event",
-    "embed",
-    "tag",
-    "face-detect",
-    "face-embed",
-    "face-assign",
-    "graph",
-)
-JOB_STATUSES = ("queued", "running", "succeeded", "failed")
+# Stages are open-ended text: handlers register them in code (``openphotos.jobs.registry``), so a
+# new stage needs no migration. "dead" is the dead-letter state (retries exhausted or permanent
+# failure); "cancelled" is set by an owner or when an asset goes away.
+JOB_STATUSES = ("queued", "running", "succeeded", "dead", "cancelled")
 
 
 # --- Instance level -------------------------------------------------------------------------
@@ -468,7 +457,12 @@ class Job(Base):
 
     __tablename__ = "jobs"
     __table_args__ = (
-        _in("stage", JOB_STAGES, "stage"),
+        CheckConstraint("stage ~ '^[a-z][a-z0-9-]*$'", name="stage_format"),
+        Index(
+            "ix_jobs_lease",
+            "lease_expires_at",
+            postgresql_where=text("status = 'running'"),
+        ),
         _in("status", JOB_STATUSES, "status"),
         Index(
             "uq_jobs_asset_id_stage",
@@ -488,8 +482,12 @@ class Job(Base):
     stage: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, default="queued", server_default="queued")
     priority: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # Version of the handler (or model) that produced the result; see ``openphotos.jobs``.
     model_version: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[Any] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    # ``attempts`` counts claims; the job is dead once it has been claimed ``max_attempts`` times.
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    max_attempts: Mapped[int] = mapped_column(Integer, default=4, server_default=text("4"))
     error: Mapped[str | None] = mapped_column(Text)
     run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Lease for crash recovery (default 10 minutes, 2 hours for video).
