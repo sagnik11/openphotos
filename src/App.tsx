@@ -1,36 +1,150 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { AlbumRow } from './components/AlbumRow'
+import { EmptyState } from './components/EmptyState'
+import { PhotoGrid } from './components/PhotoGrid'
+import { SelectionBar } from './components/SelectionBar'
+import { Sidebar } from './components/Sidebar'
+import { Toast } from './components/Toast'
+import { TopBar } from './components/TopBar'
+import { Viewer } from './components/Viewer'
+import { useLibrary } from './store/library'
+import type { Photo, View } from './types'
+import { addFiles } from './upload/addFiles'
 
-type View = 'photos' | 'favorites' | 'albums'
-type Photo = { id: string; name: string; url: string; createdAt: number; favorite: boolean; album: string }
-
-const seed: Photo[] = []
-
-const paths: Record<string, React.ReactNode> = {
-  photos:<><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></>, heart:<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5a5.5 5.5 0 0 0 1.1-8.9Z"/>,
-  album:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 5V3h10v2M3 10h18"/></>, search:<><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>, upload:<><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M5 20h14"/></>, check:<path d="m5 12 4 4L19 6"/>, close:<path d="m6 6 12 12M18 6 6 18"/>, share:<><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></>, trash:<><path d="M4 7h16M10 11v6m4-6v6M9 7V4h6v3m3 0-1 14H7L6 7"/></>,
+const headings: Record<View, string> = {
+  photos: 'Photos',
+  favorites: 'Favorites',
+  albums: 'Albums',
 }
-function Icon({name}:{name:string}) { return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg> }
 
 export default function App() {
-  const [photos,setPhotos]=useState<Photo[]>(()=>{try{return JSON.parse(localStorage.getItem('openphotos.library')||'null')||seed}catch{return seed}})
-  const [view,setView]=useState<View>('photos'), [query,setQuery]=useState(''), [selected,setSelected]=useState<string[]>([]), [active,setActive]=useState<Photo|null>(null), [toast,setToast]=useState('')
-  const inputRef=useRef<HTMLInputElement>(null)
-  useEffect(()=>localStorage.setItem('openphotos.library',JSON.stringify(photos)),[photos])
-  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),2600);return()=>clearTimeout(t)},[toast])
-  const visible=useMemo(()=>photos.filter(p=>(view==='photos'||view==='favorites'&&p.favorite||view==='albums')&&`${p.name} ${p.album}`.toLowerCase().includes(query.toLowerCase())),[photos,query,view])
-  const albums=useMemo(()=>[...new Set(photos.map(p=>p.album))],[photos])
-  function importFiles(files:FileList|null){if(!files?.length)return;Array.from(files).forEach(file=>{if(!file.type.startsWith('image/'))return;const reader=new FileReader();reader.onload=()=>setPhotos(current=>[{id:crypto.randomUUID(),name:file.name.replace(/\.[^.]+$/,''),url:String(reader.result),createdAt:file.lastModified||Date.now(),favorite:false,album:'Imports'},...current]);reader.readAsDataURL(file)});setToast(`${files.length} ${files.length===1?'photo':'photos'} added`)}
-  const favorite=(id:string)=>setPhotos(items=>items.map(p=>p.id===id?{...p,favorite:!p.favorite}:p))
-  function remove(ids:string[]){setPhotos(items=>items.filter(p=>!ids.includes(p.id)));setSelected([]);setActive(null);setToast('Moved out of your library')}
-  async function share(p:Photo){if(navigator.share)await navigator.share({title:p.name,text:`A photo from OpenPhotos: ${p.name}`,url:p.url});else{await navigator.clipboard.writeText(p.url);setToast('Photo link copied')}}
-  return <div className="app-shell">
-    <aside className="sidebar"><a className="brand" href="#top"><span className="brand-mark"><i/><i/><i/></span>OpenPhotos</a><nav aria-label="Library">{([['photos','photos','Photos'],['favorites','heart','Favorites'],['albums','album','Albums']] as const).map(([key,icon,label])=><button key={key} className={view===key?'nav-item active':'nav-item'} onClick={()=>{setView(key);setSelected([])}}><Icon name={icon}/><span>{label}</span>{key==='favorites'&&<b>{photos.filter(p=>p.favorite).length}</b>}</button>)}</nav><div className="storage-note"><span>Stored on this device</span><div><i style={{width:`${Math.min(100,photos.length*4)}%`}}/></div><small>{photos.length} photos in your local library</small></div><a className="github-link" href="https://github.com/sagnik11/openphotos" target="_blank" rel="noreferrer">Open source ↗</a></aside>
-    <main id="top"><header className="topbar"><label className="search"><Icon name="search"/><span className="sr-only">Search photos</span><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search by name or album"/><kbd>⌘ K</kbd></label><input ref={inputRef} className="file-input" type="file" accept="image/*" multiple onChange={e=>importFiles(e.target.files)}/><button className="upload-btn" onClick={()=>inputRef.current?.click()}><Icon name="upload"/><span>Add photos</span></button></header>
-      <section className="content"><div className="section-heading"><div><p className="eyebrow">Your private library</p><h1>{view==='photos'?'Photos':view==='favorites'?'Favorites':'Albums'}</h1></div><p>{visible.length} {visible.length===1?'memory':'memories'}</p></div>
-      {view==='albums'&&<div className="album-row">{albums.map(album=><button key={album} onClick={()=>{setView('photos');setQuery(album)}}><span>{photos.filter(p=>p.album===album).length}</span><b>{album}</b></button>)}</div>}
-      {selected.length>0&&<div className="selection-bar" role="status"><span><Icon name="check"/>{selected.length} selected</span><button onClick={()=>remove(selected)}><Icon name="trash"/>Remove</button><button aria-label="Clear selection" onClick={()=>setSelected([])}><Icon name="close"/></button></div>}
-      {visible.length?<div className="photo-grid">{visible.map((p,index)=><article className={selected.includes(p.id)?'photo-card selected':'photo-card'} key={p.id} style={{'--delay':`${Math.min(index,8)*35}ms`} as React.CSSProperties}><button className="photo-open" onClick={()=>setActive(p)} aria-label={`Open ${p.name}`}><img src={p.url} alt={p.name} loading={index>7?'lazy':'eager'}/></button><button className="select-btn" aria-label={`Select ${p.name}`} onClick={()=>setSelected(s=>s.includes(p.id)?s.filter(id=>id!==p.id):[...s,p.id])}>{selected.includes(p.id)&&<Icon name="check"/>}</button><button className={p.favorite?'favorite-btn favored':'favorite-btn'} aria-label={p.favorite?'Remove from favorites':'Add to favorites'} onClick={()=>favorite(p.id)}><Icon name="heart"/></button><div className="photo-meta"><b>{p.name}</b><span>{p.album}</span></div></article>)}</div>:<div className="empty"><Icon name={query?'search':'photos'}/><h2>{query?'Nothing found':'Your library is quiet'}</h2><p>{query?`No photos match “${query}”. Try a different name or album.`:'Add a few photos and they’ll appear here, ready to organize.'}</p>{query?<button onClick={()=>setQuery('')}>Clear search</button>:<button onClick={()=>inputRef.current?.click()}>Add photos</button>}</div>}</section></main>
-    {active&&<dialog open className="lightbox" aria-label={active.name} onClick={e=>{if(e.target===e.currentTarget)setActive(null)}}><div className="lightbox-card"><img src={active.url} alt={active.name}/><div className="lightbox-info"><div><h2>{active.name}</h2><p>{active.album} · {new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(active.createdAt)}</p></div><div className="lightbox-actions"><button onClick={()=>favorite(active.id)}><Icon name="heart"/>{active.favorite?'Favorited':'Favorite'}</button><button onClick={()=>share(active)}><Icon name="share"/>Share</button><button onClick={()=>remove([active.id])}><Icon name="trash"/>Remove</button><button aria-label="Close photo" onClick={()=>setActive(null)}><Icon name="close"/></button></div></div></div></dialog>}{toast&&<div className="toast" role="status"><Icon name="check"/>{toast}</div>}
-  </div>
+  const { photos, addPhoto, toggleFavorite, removePhotos } = useLibrary()
+  const [view, setView] = useState<View>('photos')
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const [active, setActive] = useState<Photo | null>(null)
+  const [toast, setToast] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 2600)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  const visible = useMemo(
+    () =>
+      photos.filter(
+        (p) =>
+          (view === 'photos' || (view === 'favorites' && p.favorite) || view === 'albums') &&
+          `${p.name} ${p.album}`.toLowerCase().includes(query.toLowerCase()),
+      ),
+    [photos, query, view],
+  )
+  const albums = useMemo(() => [...new Set(photos.map((p) => p.album))], [photos])
+
+  function importFiles(files: FileList | null) {
+    const count = addFiles(files, addPhoto)
+    if (!count) return
+    setToast(`${count} ${count === 1 ? 'photo' : 'photos'} added`)
+  }
+
+  function remove(ids: string[]) {
+    removePhotos(ids)
+    setSelected([])
+    setActive(null)
+    setToast('Moved out of your library')
+  }
+
+  async function share(p: Photo) {
+    if (navigator.share) {
+      await navigator.share({
+        title: p.name,
+        text: `A photo from OpenPhotos: ${p.name}`,
+        url: p.url,
+      })
+    } else {
+      await navigator.clipboard.writeText(p.url)
+      setToast('Photo link copied')
+    }
+  }
+
+  function toggleSelect(id: string) {
+    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        view={view}
+        photos={photos}
+        onSelectView={(next) => {
+          setView(next)
+          setSelected([])
+        }}
+      />
+      <main id="top">
+        <TopBar
+          query={query}
+          inputRef={inputRef}
+          onQueryChange={setQuery}
+          onFiles={importFiles}
+        />
+        <section className="content">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Your private library</p>
+              <h1>{headings[view]}</h1>
+            </div>
+            <p>
+              {visible.length} {visible.length === 1 ? 'memory' : 'memories'}
+            </p>
+          </div>
+          {view === 'albums' && (
+            <AlbumRow
+              albums={albums}
+              photos={photos}
+              onOpenAlbum={(album) => {
+                setView('photos')
+                setQuery(album)
+              }}
+            />
+          )}
+          {selected.length > 0 && (
+            <SelectionBar
+              count={selected.length}
+              onRemove={() => remove(selected)}
+              onClear={() => setSelected([])}
+            />
+          )}
+          {visible.length ? (
+            <PhotoGrid
+              photos={visible}
+              selected={selected}
+              onOpen={setActive}
+              onToggleSelect={toggleSelect}
+              onToggleFavorite={toggleFavorite}
+            />
+          ) : (
+            <EmptyState
+              query={query}
+              onClearSearch={() => setQuery('')}
+              onAddPhotos={() => inputRef.current?.click()}
+            />
+          )}
+        </section>
+      </main>
+      {active && (
+        <Viewer
+          photo={active}
+          onClose={() => setActive(null)}
+          onFavorite={toggleFavorite}
+          onShare={share}
+          onRemove={remove}
+        />
+      )}
+      {toast && <Toast message={toast} />}
+    </div>
+  )
 }
