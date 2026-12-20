@@ -197,6 +197,7 @@ describe('share (B5)', () => {
     URL.createObjectURL = create
     URL.revokeObjectURL = revoke
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const timer = vi.spyOn(globalThis, 'setTimeout')
     await openShare(setup())
     expect(share).not.toHaveBeenCalled()
     expect(write).not.toHaveBeenCalled()
@@ -205,7 +206,13 @@ describe('share (B5)', () => {
     const anchor = click.mock.contexts[0] as HTMLAnchorElement
     expect(anchor?.getAttribute('href')).toBe('blob:mock')
     expect(anchor?.download).toBe('Alpha.png')
+    // Revoked later, not synchronously: revoking at once can cancel the download.
+    expect(revoke).not.toHaveBeenCalled()
+    const later = timer.mock.calls.find(([, ms]) => ms === 30_000)
+    expect(later).toBeDefined()
+    ;(later![0] as () => void)()
     expect(revoke).toHaveBeenCalledWith('blob:mock')
+    timer.mockRestore()
     expect(await screen.findByText('Saved Alpha to your downloads')).toBeInTheDocument()
     expect(screen.queryByText('Photo link copied')).not.toBeInTheDocument()
   })

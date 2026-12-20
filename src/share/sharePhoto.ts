@@ -30,7 +30,8 @@ function download(file: File) {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  // Revoking synchronously can cancel the download in Firefox and Safari.
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 /** Shares the image file where the browser allows it, otherwise downloads it. */
