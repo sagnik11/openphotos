@@ -1,0 +1,62 @@
+# Development only. Credentials below are throwaway defaults for a local machine.
+# The production stack (Caddy, worker, GPU profile, secrets) is a later issue.
+#
+#   docker compose -f compose.dev.yml up --build
+#   curl http://localhost:8080/api/health
+
+name: openphotos-dev
+
+services:
+  db:
+    # VERIFY: pin and tag. pgvector 0.8.0 on Postgres 16 (03 section 3.2 wants Postgres 16+).
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_USER: openphotos
+      POSTGRES_PASSWORD: openphotos
+      POSTGRES_DB: openphotos
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openphotos -d openphotos"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    # VERIFY: pinned release tag exists and is still the one you want.
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: openphotos
+      MINIO_ROOT_PASSWORD: openphotos-dev-only
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # console
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    # Dev convenience: apply migrations on start. (Production runs them behind an advisory lock.)
+    command: ["sh", "-c", "alembic upgrade head && exec api"]
+    environment:
+      OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@db:5432/openphotos
+      OPENPHOTOS_LOG_FORMAT: console
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  minio-data:
