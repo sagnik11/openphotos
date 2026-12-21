@@ -99,7 +99,7 @@ async def test_rows_carry_placeholders_variants_and_video_status(
         app,
         lib,
         taken=T0,
-        roles=("original", "thumb256", "preview2048"),
+        roles=("original", "thumb256", "thumb_s", "thumb_m", "preview2048"),
         width=4000,
         height=3000,
         thumbhash=b"\x01\x02\x03",
@@ -122,7 +122,7 @@ async def test_rows_carry_placeholders_variants_and_video_status(
     assert (p["width"], p["height"]) == (4000, 3000)
     assert p["thumbhash"] == base64.b64encode(b"\x01\x02\x03").decode()
     assert p["color"] == "#1020ff"
-    assert set(p["variants"]) == {"original", "thumb", "preview"}
+    assert set(p["variants"]) == {"original", "thumb", "thumb_s", "thumb_m", "preview"}
     assert p["previewStatus"] == "ready"
     v = rows[str(video)]
     assert v["kind"] == "video" and v["durationMs"] == 4200
