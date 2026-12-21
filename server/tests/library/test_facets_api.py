@@ -938,6 +938,17 @@ async def phases(app: FastAPI, library: uuid.UUID, api: httpx.AsyncClient) -> st
     from openphotos.library import timeline
 
     out = []
+    flt = Filter(years=(2025,))
+    for label, prepare in (("prepared", 5), ("not prepared", None)):
+        runs = []
+        for _ in range(10):
+            async with app.state.sessionmaker() as db:
+                raw = await (await db.connection()).get_raw_connection()
+                raw.driver_connection.prepare_threshold = prepare  # pyright: ignore
+                started = time.perf_counter()
+                await timeline.index_rows(db, library, flt)
+                runs.append(f"{(time.perf_counter() - started) * 1000:.0f}")
+        out.append(f"year query x10 {label}: " + "/".join(runs))
     for years in ([2025], [2024, 2025], [2025]):
         started = time.perf_counter()
         r = await post(api, "/api/timeline/index", years=years)
