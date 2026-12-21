@@ -180,7 +180,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     }
     if (contributor && album !== null) {
       // A contributor takes out only what they added: enabled when every selected photo is theirs.
-      const foreign = selected.some((id) => store.photo(id)?.server?.ownerName)
+      const foreign = foreignSelected || selected.some((id) => store.photo(id)?.server?.ownerName)
       barActions.push({
         id: 'remove-from-album',
         label: t('selection.removeFromAlbum'),

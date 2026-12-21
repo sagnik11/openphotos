@@ -150,6 +150,8 @@ test('an invite with an old session: sign in again, come back to the album and t
 })
 
 test.describe('Shared with me', () => {
+  const olive = (n: number) => makeRow(n, { id: idOf(n, 'o'), fileName: `OLIVE_${n}.jpg`, mine: false, ownerName: 'Olive Owner' })
+
   async function recipient(page: Page, role: 'viewer' | 'contributor') {
     const m = await mockLibrary(page, [makeRow(1, { fileName: 'MINE_0001.jpg' })])
     const sharing = await mockSharing(page, m)
@@ -158,7 +160,8 @@ test.describe('Shared with me', () => {
       name: 'Wedding',
       ownerName: 'Olive Owner',
       role,
-      rows: [makeRow(12, { id: idOf(12, 'o'), fileName: 'OLIVE_12.jpg' }), makeRow(11, { id: idOf(11, 'o'), fileName: 'OLIVE_11.jpg' })],
+      // Olive's photos: in her library, not the recipient's (the index marks them foreign).
+      rows: [olive(12), olive(11)],
     })
     return { m, sharing }
   }
@@ -315,10 +318,11 @@ test.describe('Shared with me', () => {
     await expect(page.getByText('3 photos', { exact: true })).toBeVisible()
     expect(sharing.sharedWithMe[0]!.rows.map((r) => r.id)).toContain(idOf(1))
 
-    // Others' photos cannot be taken out: the server skips them and the toast says so.
+    // Others' photos cannot be taken out: with one of them selected, Remove says why instead.
     await page.getByRole('checkbox', { name: 'Select OLIVE_12' }).click()
-    await bar(page).getByRole('button', { name: 'Remove from album' }).click()
-    await expect(toast(page)).toContainText('Only photos you added can be removed from this album.')
+    const remove = bar(page).getByRole('button', { name: 'Remove from album' })
+    await expect(remove).toHaveAttribute('aria-disabled', 'true')
+    await expect(remove).toHaveAttribute('title', 'You can remove only photos you added. Select just your own.')
   })
 
   test('the share mail links to /albums/:id; it opens the shared album', async ({ page }) => {

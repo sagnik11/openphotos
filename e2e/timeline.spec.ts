@@ -204,7 +204,10 @@ test('a live insert above the viewport does not move what is on screen; a remova
   await page.evaluate(() => window.scrollTo(0, 5000))
   await page.waitForTimeout(300)
   const before = await anchorTile(page)
-  const id = await page.locator(`[role="gridcell"][data-index="${before.index}"]`).getAttribute('aria-label')
+  // (Its name, once its row is in.)
+  const tile = page.locator(`[role="gridcell"][data-index="${before.index}"]`)
+  await expect(tile).toHaveAttribute('aria-label', /^IMG_/)
+  const id = await tile.getAttribute('aria-label')
 
   // Another device uploads a newer photo: it goes in at the top, above the viewport.
   const fresh = makeRow(5000, { fileName: 'Fresh.jpg', sortKey: '2025-01-01T10:00:00.005000', takenAt: { local: '2025-01-01T10:00:00', tzOffsetMin: 0, source: 'exif' } })
