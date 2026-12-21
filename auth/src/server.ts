@@ -10,11 +10,12 @@ import { BASE_PATH, type Auth } from './auth.ts';
 import { setClientIpHeader } from './client-ip.ts';
 import type { Config } from './config.ts';
 import { BASE_ROUTES, guardRequest, routeTable, type RouteTable } from './guard.ts';
+import { PASSKEY_ROUTES } from './passkeys.ts';
 
 export const HEALTH_PATH = `${BASE_PATH}/health`;
 
 /** Better Auth's handler behind the guard. Tests call this directly with `Request` objects. */
-export function createHandler(auth: Auth, routes: RouteTable = routeTable(BASE_ROUTES)) {
+export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...BASE_ROUTES, ...PASSKEY_ROUTES })) {
   return async (request: Request): Promise<Response> => {
     const refused = guardRequest(request, BASE_PATH, routes);
     if (refused) return refused;

@@ -180,7 +180,7 @@ Per [03 section 7](./03-architecture.md#7-authentication-and-users).
 - [ ] A signed-in user can register, name and remove passkeys.
 - [ ] Sign-in with a passkey works without typing a password on Chrome, Firefox and Safari (macOS and iOS).
 - [ ] Challenges are single use and time limited; counters are checked where the authenticator provides them.
-- [ ] The library used (`py_webauthn`) has its license verified and recorded.
+- [ ] The library used (`@better-auth/passkey` on SimpleWebAuthn) has its license verified and recorded.
 
 ### Epic: Storage
 

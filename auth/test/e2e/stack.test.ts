@@ -12,6 +12,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool } from '../../src/db.ts';
 import { CSRF_HEADER } from '../../src/guard.ts';
+import { SoftAuthenticator } from '../webauthn.ts';
 
 const enabled = process.env.OPENPHOTOS_E2E === '1';
 const AUTH = process.env.OPENPHOTOS_E2E_AUTH_URL ?? 'http://127.0.0.1:8081';
@@ -27,8 +28,15 @@ async function auth(method: string, path: string, body?: unknown, cookie?: strin
   if (cookie) headers.cookie = cookie;
   const response = await fetch(`${AUTH}/api/auth${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await response.text();
-  const set = response.headers.getSetCookie().find((c) => c.startsWith(`${COOKIE}=`));
-  return { status: response.status, body: text ? JSON.parse(text) : null, cookie: set ? set.split(';')[0]! : null };
+  const all = response.headers.getSetCookie();
+  const set = all.find((c) => c.startsWith(`${COOKIE}=`));
+  const challenge = all.find((c) => c.split('=')[0]!.endsWith('.better-auth-passkey'));
+  return {
+    status: response.status,
+    body: text ? JSON.parse(text) : null,
+    cookie: set ? set.split(';')[0]! : null,
+    challenge: challenge ? challenge.split(';')[0]! : null,
+  };
 }
 
 async function api(method: string, path: string, cookie?: string | null, headers: Record<string, string> = {}, body?: unknown) {
@@ -99,11 +107,25 @@ describe.skipIf(!enabled)('auth service + FastAPI on one database', () => {
     expect((await api('GET', '/api/me', signIn.cookie)).status).toBe(200);
   });
 
+  it('a passkey sign-in through the auth service works for FastAPI too', async () => {
+    const authenticator = new SoftAuthenticator(ORIGIN, new URL(ORIGIN).hostname);
+    const options = await auth('GET', '/passkey/generate-register-options', undefined, owner);
+    expect(options.status).toBe(200);
+    const added = await auth('POST', '/passkey/verify-registration', { response: authenticator.register(options.body), name: 'CI' }, `${owner}; ${options.challenge}`);
+    expect(added.status).toBe(200);
+    const challenge = await auth('GET', '/passkey/generate-authenticate-options');
+    const signIn = await auth('POST', '/passkey/verify-authentication', { response: authenticator.authenticate(challenge.body) }, challenge.challenge!);
+    expect(signIn.status).toBe(200);
+    const me = await api('GET', '/api/me', signIn.cookie);
+    expect(me.status).toBe(200);
+    expect(me.body.id).toBe(ownerId);
+  });
+
   it('the owner reads the audit log the auth service wrote', async () => {
     const log = await api('GET', '/api/admin/audit-log', owner);
     expect(log.status).toBe(200);
     const actions = log.body.map((e: { action: string }) => e.action);
-    expect(actions).toEqual(expect.arrayContaining(['setup.complete', 'invite.create', 'invite.accept', 'auth.login.success']));
+    expect(actions).toEqual(expect.arrayContaining(['setup.complete', 'invite.create', 'invite.accept', 'auth.login.success', 'passkey.add']));
   });
 
   it('a member on an owner route is forbidden', async () => {

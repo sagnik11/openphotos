@@ -92,6 +92,8 @@ configure both services.
 | `OPENPHOTOS_SETUP_TOKEN_REQUIRED` | `true` | `false` skips the setup token (only on a machine nobody else can reach) |
 | `OPENPHOTOS_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-For` is trusted for the client address; `*` trusts every peer |
 | `OPENPHOTOS_RATE_LIMIT_ENABLED` | `true` | Better Auth's rate limiter |
+| `OPENPHOTOS_PASSKEY_RP_ID` | the host of `OPENPHOTOS_PUBLIC_URL` | WebAuthn relying party ID: the domain passkeys are bound to. Changing it later makes every registered passkey unusable |
+| `OPENPHOTOS_PASSKEY_ORIGINS` | `OPENPHOTOS_PUBLIC_URL` | Origins a passkey ceremony may come from, comma-separated. Each host must be the RP ID or a subdomain of it, and https in production |
 
 ## Routes
 
@@ -118,6 +120,13 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 | `POST /admin/set-role` | owner (fresh) | `{userId, role}`: exactly one of owner, admin, member |
 | `POST /admin/ban-user`, `/admin/unban-user` | owner (fresh) | disable (ends every session at once) or re-enable |
 | `POST /admin/create-reset-link` | owner (fresh) | `{userId}`: a single-use reset link (no email is sent) |
+| `GET /passkey/generate-register-options` | signed in (fresh) | WebAuthn creation options; sets the signed challenge cookie |
+| `POST /passkey/verify-registration` | signed in (fresh) | `{response, name?}`: store the passkey (name up to 64 characters) |
+| `GET /passkey/generate-authenticate-options` | anyone | WebAuthn request options (signed out: no `allowCredentials`, the browser offers its discoverable passkeys) |
+| `POST /passkey/verify-authentication` | challenge holder | `{response}`: sign in with a passkey |
+| `GET /passkey/list-user-passkeys` | signed in | own passkeys (no public keys) |
+| `POST /passkey/update-passkey` | signed in | `{id, name}`: rename an own passkey |
+| `POST /passkey/delete-passkey` | signed in (fresh) | `{id}`: remove an own passkey |
 | `GET /health` | anyone | liveness, no database |
 
 Roles: **owner** (everything; several are allowed), **admin** (manages member invites; cannot
@@ -150,6 +159,7 @@ voids the unused links they created that they could no longer create.
 | Allowlist | Only the routes above are reachable (`src/guard.ts`); `disabledPaths` also lists the unused password-reset, sign-up, deletion and email-change routes |
 | Audit log | The server's `audit_log`: setup (success and failure), sign-in success and failure, logout-all, invite create, revoke and accept, role change, disable, enable, password change (and wrong current password), reset-link create and use. Details hold ids, roles, reasons and the client address; a guard refuses keys that look like passwords, tokens, hashes, emails or cookies |
 | Admin plugin | Roles owner, admin, member with explicit permissions (`src/access.ts`); `adminRoles: ["owner"]`. Impersonation, user creation, deletion and password setting by admins are unreachable |
+| Passkeys | `@better-auth/passkey` (SimpleWebAuthn), configured in `src/passkeys.ts`. RP ID and allowed origins come from configuration and are checked at start-up. Resident keys and user verification are required (a passkey alone is a full sign-in, so it must also prove the user: PIN or biometric); attestation is `none`. Challenges live 5 minutes in `verifications`, bound to a signed cookie, and are deleted on use, so a replayed assertion fails; signature counters are checked when the authenticator keeps one. Registering or deleting a passkey needs a fresh session, so a stolen old cookie cannot add a backdoor credential; registration never creates a session; a user can only list, rename or delete their own passkeys. A disabled user cannot sign in with a passkey (the admin plugin refuses the session). Passkey sign-in is limited to 5 attempts a minute per address, option generation to 10. Added, renamed and removed passkeys and passkey sign-ins (success and failure) are audited without key material |
 | Telemetry | Off (`telemetry.enabled: false`) |
 
 ## Database
@@ -201,7 +211,8 @@ and checks sign-in through this service followed by authenticated FastAPI calls.
 
 ## Limits and follow-ups
 
-- Passkeys (OP-012) come with the passkey plugin; the `passkeys` table already exists.
+- Passkeys are an addition to the password, which stays as the fallback; there is no passwordless account yet. Removing the last passkey is allowed.
+- The RP ID is fixed at registration: moving the instance to another domain means registering passkeys again.
 - Rate limiting is per client address and route. There is no per-account lockout as in the Python
   server, so a distributed guesser is limited only per address.
 - Hashes are not re-hashed when the parameters change (they have not changed); add it with the
