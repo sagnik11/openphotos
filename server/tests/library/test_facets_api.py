@@ -7,6 +7,7 @@
 * a 100 000-asset library: the figures are in the CI log's warnings summary.
 """
 
+import gc
 import random
 import time
 import uuid
@@ -858,7 +859,8 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     facet_ms: list[float] = []
     index_ms: dict[str, list[float]] = {}
     for body_filter in filters_:
-        for run in range(12):
+        gc.collect()
+        for run in range(32):
             started = time.perf_counter()
             r = await post(api, "/api/facets", **body_filter)
             elapsed = (time.perf_counter() - started) * 1000
@@ -875,7 +877,8 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
         "album": {"albumIds": [str(albums[3])]},
     }.items():
         samples = index_ms.setdefault(name, [])
-        for run in range(12):
+        gc.collect()
+        for run in range(32):
             started = time.perf_counter()
             r = await post(api, "/api/timeline/index", **body_filter)
             elapsed = (time.perf_counter() - started) * 1000
