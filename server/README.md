@@ -229,7 +229,7 @@ Set `OPENPHOTOS_STORAGE_PROVIDER=s3` and:
 | `OPENPHOTOS_STORAGE_S3_REGION` | Region, for example `eu-west-1`. Use `auto` for R2 |
 | `OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID`, `OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY` | Static credentials (`SecretStr`, never logged or shown in reprs). Set both or neither; unset uses the AWS default chain (environment, shared config, instance or task role) |
 | `OPENPHOTOS_STORAGE_S3_PATH_STYLE` | `true` for SeaweedFS, MinIO and most self-hosted servers (`http://host:8333/bucket/key`) |
-| `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE` | `when_supported` (default, the SDK default) or `when_required` |
+| `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE` | `when_supported` (the SDK default) or `when_required`. Unset: `when_required` for Cloudflare R2 endpoints (host ending in `.r2.cloudflarestorage.com`), `when_supported` for everything else |
 
 ```sh
 # AWS
@@ -251,7 +251,17 @@ default (`when_supported`). Some S3-compatible services reject them: Cloudflare 
 have done so, as have older MinIO releases. If uploads fail with `XAmzContentSHA256Mismatch`,
 `InvalidRequest` or `NotImplemented` errors, set `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE=when_required`.
 This is flagged "verify": per-provider behaviour changes between provider releases and has not been
-confirmed against R2 or B2 here. CI runs SeaweedFS with the default.
+confirmed against B2 here. CI runs SeaweedFS with the default.
+
+**Cloudflare R2 gets `when_required` by default.** When no checksum mode is set (the environment
+variable unset, or no `checksumMode` in the wizard request) and the endpoint's host ends in
+`.r2.cloudflarestorage.com` (including the `.eu.` and `.fedramp.` jurisdiction hosts), the server
+uses `when_required` (`resolve_checksum_mode` in `storage/s3.py`). An explicit mode always wins, and
+connections saved before this default keep the mode they stored. Integrity does not rely on these
+checksums: originals and derivatives are AEAD-encrypted and authenticated when read back. The
+`Storage cloud conformance` workflow runs the conformance suite and the wizard's checks against a
+real R2 bucket with the mode unset, when the `OPENPHOTOS_CLOUD_R2_*` secrets exist. R2 setup step
+by step: [docs/deploy-cloudflare.md](../docs/deploy-cloudflare.md).
 
 Behaviour worth knowing: streams of unknown length upload as multipart with 8 MiB parts, so memory
 use is bounded by one part (large declared sizes get bigger parts to stay under 10,000 parts; an
@@ -300,8 +310,9 @@ export OPENPHOTOS_TEST_S3_ENDPOINT=http://127.0.0.1:8333 OPENPHOTOS_TEST_S3_BUCK
   OPENPHOTOS_TEST_S3_PATH_STYLE=1   # create the bucket first (boto3 create_bucket or any S3 client)
 ```
 
-The `Storage cloud conformance` workflow runs the same class against AWS S3 weekly and on demand
-when the `OPENPHOTOS_CLOUD_S3_*` repository secrets exist, and skips otherwise.
+The `Storage cloud conformance` workflow runs the same class against AWS S3 and Cloudflare R2 weekly
+and on demand when the `OPENPHOTOS_CLOUD_S3_*` or `OPENPHOTOS_CLOUD_R2_*` repository secrets exist,
+and skips otherwise.
 
 ```python
 store = create_store(get_settings())

@@ -64,6 +64,10 @@ needed. Building takes a few minutes the first time.
 HTTPS is required: the session cookie is `Secure` with the `__Host-` prefix, and passkeys only
 work in a secure context.
 
+Using Cloudflare for DNS (and R2 for the bucket)? Follow
+[deploy-cloudflare.md](./deploy-cloudflare.md): keep the record **DNS only** (grey cloud), so
+that Caddy terminates TLS on your host and Cloudflare never sees your traffic.
+
 ### 3.1 Public DNS (the default)
 
 1. Create an `A` record (and `AAAA` if the host has IPv6) for a host name such as
@@ -97,6 +101,9 @@ one machine; browsers will not trust it unless you import its root (`docker comp
 proxy:/data/caddy/pki/authorities/local/root.crt .`).
 
 ### 3.3 Another proxy in front
+
+Cloudflare's proxy (orange cloud) and Cloudflare Tunnel are this case; see
+[deploy-cloudflare.md](./deploy-cloudflare.md) for what they change and what Cloudflare then sees.
 
 If a CDN or another reverse proxy terminates TLS in front of Caddy, list its addresses under
 `servers { trusted_proxies static ... }` in `deploy/Caddyfile` (and consider
@@ -276,6 +283,9 @@ Server-side details are in `server/README.md`:
   and GCS.
 * [S3 and S3-compatible storage](../server/README.md#s3-and-s3-compatible-storage) (including the
   checksum note for R2 and B2) and [Google Cloud Storage](../server/README.md#google-cloud-storage).
+* **Cloudflare R2:** the wizard has a **Cloudflare R2** option (account ID, bucket and an R2 API
+  token); creating the bucket and a token scoped to it is step by step in
+  [deploy-cloudflare.md, option A](./deploy-cloudflare.md#2-option-a-recommended-vps-cloudflare-dns-dns-only-and-r2).
 
 To configure the bucket through the environment instead of the wizard, add the
 `OPENPHOTOS_STORAGE_*` variables to both `api` and `worker` in a `compose.override.yml`; the
