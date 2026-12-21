@@ -88,7 +88,21 @@ def _key_checks() -> tuple[CheckConstraint, ...]:
 ROLES = ("owner", "admin", "member")
 INVITE_PURPOSES = ("invite", "reset")
 ASSET_KINDS = ("photo", "video")
-TAKEN_AT_SOURCES = ("exif", "exif-no-tz", "video-meta", "file-mtime", "user")
+# Mirrors ``openphotos.media.dates.DateSource`` (0007 widened the set from OP-025's chain).
+TAKEN_AT_SOURCES = (
+    "exif",
+    "exif-no-tz",
+    "exif-other",
+    "xmp",
+    "iptc",
+    "video-meta",
+    "gps",
+    "filename",
+    "file-mtime",
+    "upload-time",
+    "user",
+)
+DATE_CONFIDENCES = ("high", "medium", "low")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
 KEY_STATES = ("active", "retiring", "retired")
 UPLOAD_STATES = ("created", "uploading", "completing", "complete", "aborted", "expired")
@@ -333,6 +347,7 @@ class Asset(Base):
         UniqueConstraint("library_id", "sha256"),
         _in("kind", ASSET_KINDS, "kind"),
         _in("taken_at_source", TAKEN_AT_SOURCES, "taken_at_source"),
+        _in("taken_at_confidence", DATE_CONFIDENCES, "taken_at_confidence"),
         CheckConstraint("orientation BETWEEN 1 AND 8", name="orientation"),
         CheckConstraint("length(sha256) = 64", name="sha256_hex"),
         Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
@@ -362,6 +377,7 @@ class Asset(Base):
     tz_offset_min: Mapped[int | None] = mapped_column(Integer)
     taken_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     taken_at_source: Mapped[str | None] = mapped_column(Text)
+    taken_at_confidence: Mapped[str | None] = mapped_column(Text)
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -386,7 +402,7 @@ class Asset(Base):
 
 
 class AssetMetadata(Base):
-    """Raw ExifTool JSON, kept so fields can be re-derived without reading the bucket."""
+    """Raw tag dump (JSON), kept so fields can be re-derived without reading the bucket."""
 
     __tablename__ = "asset_metadata"
 
@@ -396,6 +412,18 @@ class AssetMetadata(Base):
     library_id: Mapped[uuid.UUID] = _library_fk()
     raw: Mapped[Any] = mapped_column(JSONB)
     parser_version: Mapped[str] = mapped_column(Text)
+    # Fields lifted out of the dump for filters and the info panel (OP-025). Dimensions are as
+    # stored in the file, before orientation.
+    lens: Mapped[str | None] = mapped_column(Text)
+    software: Mapped[str | None] = mapped_column(Text)
+    exposure_time_s: Mapped[float | None] = mapped_column()
+    f_number: Mapped[float | None] = mapped_column()
+    iso: Mapped[int | None] = mapped_column(Integer)
+    focal_length_mm: Mapped[float | None] = mapped_column()
+    focal_length_35mm: Mapped[float | None] = mapped_column()
+    gps_direction: Mapped[float | None] = mapped_column()
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
 
 
 STORED_OBJECT_BYTES_COMMENT = "Ciphertext length in the bucket, for storage accounting"

@@ -26,7 +26,8 @@ server/
     crypto/                    envelope encryption, OPHE v1 objects, EncryptedStore (OP-018)
     keys/                      master key file, recovery kit, keyring, rotation (OP-019)
     backups/                   encrypted pg_dump backups and restore
-    jobs/                      Postgres job queue, handler registry, worker loop (OP-022)
+    jobs/                      Postgres job queue, handler registry, worker loop (OP-022), metadata stage
+    media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
     cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -841,3 +842,105 @@ reloaded after a save, and refreshed every 60 seconds so other API processes fol
 * The CLI (`openphotos backup`, `keys`) still builds its store from the `OPENPHOTOS_STORAGE_*` settings.
 * A public bucket cannot be overridden: fix the bucket and check again.
 * The anonymous read and the S3 bucket APIs assume the endpoint you enter is yours; the server contacts it.
+
+## Metadata
+
+The `metadata` stage (`jobs/metadata.py`, name in `jobs/stages.py`) reads an original once and
+fills in what the library needs to sort, group and map it. The parsers and the date rules live in
+`openphotos/media/` and have no database or network dependency.
+
+### What is read, and how much of the file
+
+The original is read through the decrypting store with ranged reads, so a multi-gigabyte video
+costs a few kilobytes of bucket traffic.
+
+| Format | Read | Gives |
+|---|---|---|
+| JPEG, WebP, TIFF-based RAW (DNG, NEF, ARW, CR2, ORF, RW2), Fuji RAF | the first 2 MiB | EXIF, XMP, IPTC, dimensions |
+| PNG | chunk headers up to the first `IDAT`, `eXIf` and XMP chunks | EXIF, XMP, dimensions |
+| HEIC, AVIF | the `meta` box (items, `iloc`, `ispe`, `irot`), then the Exif item | EXIF, XMP, dimensions, rotation |
+| MP4, MOV, 3GP | top-level box headers, then `moov` wherever it is (start or end) | creation time, Apple `creationdate`, location, duration, codec, audio, size and rotation |
+| GIF | the header | dimensions |
+
+Stored in `asset_metadata`: the tag dump as JSONB (binary values such as MakerNote dropped,
+serial numbers dropped, strings and lists capped, 48 KiB in total; `_truncated` names sections
+that were dropped), the parser version, and typed columns for lens, software, exposure time, f
+number, ISO, focal length (and 35 mm equivalent), GPS direction and stored dimensions.
+On `assets`: capture date (below), GPS latitude, longitude and altitude (`gps_source = 'exif'`),
+orientation, dimensions after orientation (only while the thumbnail stage has not set them),
+duration, video codec, audio flag and `camera_id`. Cameras are normalized (`NIKON CORPORATION` and
+`Nikon` are one camera; a model that repeats the make loses the repeat) and shared per library.
+Videos are not transcoded or probed with ffprobe here; OP-028 adds that.
+
+### Capture date
+
+`resolve_capture_date` (`media/dates.py`) is a pure function. The first plausible candidate wins:
+
+1. EXIF `DateTimeOriginal` with `SubSecTimeOriginal` and `OffsetTimeOriginal`: `exif`, or `exif-no-tz`
+2. other EXIF dates (`DateTimeDigitized`, `DateTime`): `exif-other`
+3. XMP (`exif:DateTimeOriginal`, `xmp:CreateDate`, `photoshop:DateCreated`): `xmp`
+4. IPTC `DateCreated` and `TimeCreated`: `iptc`
+5. QuickTime: Apple `creationdate` (local time and offset), then the UTC `mvhd`/`tkhd` creation time: `video-meta`
+6. GPS date and time (UTC): `gps`
+7. a date in the file name: `filename`
+8. the modified time the browser reported at upload (job payload `client_modified_at`, ISO 8601): `file-mtime`
+9. the upload time: `upload-time`
+
+File name patterns: `IMG_/VID_/PANO_/BURST…_YYYYMMDD_HHMMSS`, `PXL_YYYYMMDD_HHMMSSmmm` (Pixel, UTC),
+`Screenshot_YYYY-MM-DD-HH-MM-SS` and macOS `Screenshot … at HH.MM.SS`, Signal, `IMG-YYYYMMDD-WAnnnn`
+(WhatsApp: date only, noon), generic `YYYYMMDD_HHMMSS` or `YYYY-MM-DD HH.MM.SS`, and bare Unix
+epoch names. `DSC_0001.jpg` and `IMG_1234.HEIC` have no date.
+
+A candidate is skipped, with the reason kept, when it is an epoch default (1601, 1904, 1970, 1980
+or 2000-01-01), before 1900, or more than a day after the upload time. Dates before 1990 are
+kept (film scans) with `low` confidence.
+
+`taken_at_local` is the wall-clock time as written and is what the timeline groups by; it is never
+converted. The zone comes from `OffsetTime*`; if that is absent but the file has a GPS time, the
+offset is the camera clock minus the GPS clock, snapped to 15 minutes (accepted only when within
+4 minutes of a 15-minute step and between UTC-12 and UTC+14); otherwise it stays unknown and
+`tz_offset_min` and `taken_at_utc` stay null. An instant whose zone is unknown (container UTC, GPS
+time, mtime, Pixel file names) sets `taken_at_utc` and puts the UTC wall clock in
+`taken_at_local`, with `tz_offset_min` null. `taken_at_confidence` is `high` (camera clock with a
+known or inferred zone, Apple `creationdate`), `medium` (zone unknown, XMP, IPTC, container or
+GPS time, a file name with a time) or `low` (file name date only, mtime, upload time, pre-1990).
+
+A date edited by the user (`taken_at_source = 'user'`) is never overwritten when the stage reruns.
+There is no bundled time zone database: `timezonefinder` is about 50 MB with numpy. The hook
+`openphotos.jobs.metadata.tz_lookup(lat, lon, local) -> offset minutes` is where one would plug in.
+
+### Robustness
+
+Parsers are written for hostile input: every read is bounds-checked, IFD loops and sub-IFD depth
+are cut, entry, value and box counts are capped, boxes larger than 32 MiB are ignored, XMP is read
+with bounded regular expressions (no XML parser, so no entity expansion; packets with a DOCTYPE
+are refused), PNG XMP inflation is capped, and the whole extraction has a 90 second budget (the job
+timeout is 120 seconds). Corrupt metadata in a recognized format yields what could be read, and the
+problems are listed in the dump under `errors`. A file that is none of the supported formats gets
+the fallback date (file name, mtime or upload time), which is committed, and the job then fails
+permanently (`PermanentError`) so it is visible in the dead-letter list.
+
+### Choices and licences
+
+* No metadata library is used. The EXIF/TIFF, JPEG, PNG, WebP and ISO-BMFF readers are about 1,300
+  lines of this project's own code (AGPL-3.0-only): nothing new to ship, no native code, nothing
+  to add to the Docker image, and the limits above are enforced in one place.
+* ExifTool (Perl, Artistic-1.0 or GPL-1.0+) would cover more formats (maker notes, RAW makers, more
+  video containers) but needs Perl in the image and a subprocess per worker; it is not used. If
+  more coverage is needed, run it only as a fallback for formats that report `recognized = false`.
+* Considered and rejected: `exifread` (BSD-3, but no ranged reads and no QuickTime), Pillow with
+  `pillow-heif` (HPND and BSD-3, bundles LGPL libheif, large wheels, decodes pixels we do not
+  need), `hachoir` (GPL-2.0+, not compatible with AGPL-3.0-only), `pymediainfo` (native library),
+  `timezonefinder` (MIT, but about 50 MB).
+
+### Limits
+
+* MakerNote contents, lens corrections and RAW-specific data are not read.
+* PNG `eXIf` after the first `IDAT` is not read; HEIC uses the first image properties (`irot` yes,
+  `imir` no); Canon CR3 and other RAW containers beyond the TIFF-based ones are recognized but yield
+  no metadata yet.
+* Without GPS or `OffsetTime`, the zone of a camera photo is unknown, and a video's container date
+  is shown as UTC.
+* The queue does not yet pass `client_modified_at`; OP-023 (upload completion) should set it in the
+  payload when it enqueues `metadata`.
+* The `place` stage (OP-025's reverse geocoding bullet) is not part of this change.
