@@ -250,11 +250,11 @@ test('upload: photos, a RAW+JPEG pair, a video and a 60 MB file at once, then pr
       const paired = rows.find((r) => r.fileName === media.rawPair.jpeg.name)?.pair?.isRaw === true
       return rows.length === wanted.length && done && paired
     },
-    9 * 60_000,
+    4 * 60_000,
   )
-  await settled.catch(async (error: unknown) => {
-    await test.info().attach('assets', { body: JSON.stringify(rows, null, 2), contentType: 'application/json' })
-    throw error
+  await settled.catch((error: unknown) => {
+    const summary = rows.map((r) => `${r.fileName}: preview ${r.previewStatus}/${r.previewError}, video ${r.videoStatus}, pair ${r.pair?.fileName ?? '-'}, taken ${r.takenAt.local}`)
+    throw new Error(`${String(error)}\nassets (${rows.length}):\n${summary.join('\n')}`, { cause: error })
   })
   for (const row of rows) assetIds.set(row.fileName.replace(/\.[^.]+$/, ''), row.id)
   expect([...assetIds.keys()].sort()).toEqual([...wanted].sort())
