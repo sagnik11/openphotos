@@ -52,7 +52,9 @@ test.beforeAll(async ({ browser }) => {
   memberSession = await open(browser)
 })
 
-test.afterEach(async (_fixtures, testInfo) => {
+// Playwright needs the destructuring pattern, even an empty one.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, testInfo) => {
   if (testInfo.status !== testInfo.expectedStatus) {
     for (const [name, session] of [['owner', ownerSession], ['member', memberSession]] as const) {
       if (!session.page.isClosed()) {
