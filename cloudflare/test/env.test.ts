@@ -5,9 +5,9 @@ import { keepWorkerAlive } from '../src/index';
 
 const settings = {
   OPENPHOTOS_PUBLIC_URL: 'https://photos.example.com',
-  OPENPHOTOS_DATABASE_URL: 'postgresql://u:p@db.example.com:5432/openphotos?sslmode=verify-full',
+  OPENPHOTOS_DATABASE_URL: 'postgresql+psycopg://u:p@db.example.com:5432/openphotos?sslmode=verify-full',
   BETTER_AUTH_SECRET: 's'.repeat(40),
-  OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
+  OPENPHOTOS_MASTER_KEY: 'OPK1-AAAAA',
   OPENPHOTOS_SETUP_TOKEN: 't'.repeat(24),
   OPENPHOTOS_SMTP_HOST: 'smtp.example.com',
   OPENPHOTOS_SMTP_PASSWORD: 'mail-secret',
@@ -31,16 +31,17 @@ describe('container environments (compose.yml, per service)', () => {
     expect(env).not.toHaveProperty('OPENPHOTOS_SMTP_PASSWORD');
   });
 
-  it('api: master key, mail, ciphertext cache on the ephemeral disk', () => {
+  it('api: master key, mail; no ciphertext cache (no persistent disk)', () => {
     const env = apiEnv(settings);
     expect(env).toMatchObject({
-      OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
+      OPENPHOTOS_MASTER_KEY: 'OPK1-AAAAA',
       BETTER_AUTH_SECRET: settings.BETTER_AUTH_SECRET,
       OPENPHOTOS_SMTP_HOST: 'smtp.example.com',
       OPENPHOTOS_SMTP_PASSWORD: 'mail-secret',
-      OPENPHOTOS_CIPHERTEXT_CACHE_DIR: '/var/cache/openphotos',
       OPENPHOTOS_FORWARDED_ALLOW_IPS: '*',
     });
+    expect(env).not.toHaveProperty('OPENPHOTOS_CIPHERTEXT_CACHE_DIR');
+    expect(env).not.toHaveProperty('OPENPHOTOS_MASTER_KEY_FILE');
     expect(env).not.toHaveProperty('OPENPHOTOS_SETUP_TOKEN');
     // Empty settings are left out, so the server's defaults apply.
     expect(env).not.toHaveProperty('OPENPHOTOS_SMTP_PORT');
@@ -49,9 +50,9 @@ describe('container environments (compose.yml, per service)', () => {
   it('worker: master key, scratch on disk, health port; no auth secret, no listener settings', () => {
     const env = workerEnv(settings);
     expect(env).toMatchObject({
-      OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
-      OPENPHOTOS_SCRATCH_DIR: '/tmp/openphotos-scratch',
-      OPENPHOTOS_WORKER_HEALTH_PORT: '8081',
+      OPENPHOTOS_MASTER_KEY: 'OPK1-AAAAA',
+      OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
+      OPENPHOTOS_WORKER_HEALTH_PORT: '8082',
       OPENPHOTOS_WORKER_MAX_CONCURRENCY: '3',
     });
     expect(env).not.toHaveProperty('BETTER_AUTH_SECRET');
@@ -62,6 +63,10 @@ describe('container environments (compose.yml, per service)', () => {
     const tuned = { ...settings, OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2', OPENPHOTOS_DB_POOL_SIZE: '4' } as Env;
     expect(workerEnv(tuned)).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2', OPENPHOTOS_DB_POOL_SIZE: '4' });
     expect(apiEnv(tuned)).toMatchObject({ OPENPHOTOS_DB_POOL_SIZE: '4' });
+    // The auth service has a pool setting of its own and ignores the Python ones.
+    const auth = authEnv({ ...tuned, OPENPHOTOS_AUTH_DB_POOL_MAX: '3' } as Env);
+    expect(auth).toMatchObject({ OPENPHOTOS_AUTH_DB_POOL_MAX: '3' });
+    expect(auth).not.toHaveProperty('OPENPHOTOS_DB_POOL_SIZE');
   });
 
   it('names what is missing', () => {
@@ -75,7 +80,7 @@ describe('container specs', () => {
   it('size the instances: auth basic, api standard-2, worker standard-4', () => {
     const specs = [AUTH_SPEC, API_SPEC, WORKER_SPEC];
     expect(specs.map((spec) => spec.instance(settings))).toEqual(['basic', 'standard-2', 'standard-4']);
-    expect([AUTH_SPEC.port, API_SPEC.port, WORKER_SPEC.port]).toEqual([8081, 8080, 8081]);
+    expect([AUTH_SPEC.port, API_SPEC.port, WORKER_SPEC.port]).toEqual([8081, 8080, 8082]);
     expect(WORKER_SPEC.entrypoint).toEqual(['worker']);
     expect(AUTH_SPEC.image).toBe('auth');
     expect(API_SPEC.image).toBe(WORKER_SPEC.image);

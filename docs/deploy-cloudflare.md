@@ -108,10 +108,14 @@ Write the following down as you go; the steps say when to note each:
    **Create PlanetScale database** (labels as of this writing; **verify on first deploy**).
 2. **Engine**: **Postgres**. **Region**: the one closest to you; the containers run near the
    visitor, but the database stays where you put it, so close to you means faster pages for you.
-   Pick the smallest size; you can resize later.
+   **Size**: the smallest one whose **connection limit** is at least **30**. OpenPhotos opens at
+   most 26 connections (api 11, worker 10, auth 5, with the default pool settings), and a deploy
+   briefly adds one for the migrations. You can resize later, and lower the pools instead
+   ([section 15](#15-optional-settings)).
 3. Create it, and wait until it shows as ready.
 4. Create a password (also called a role or credentials) for OpenPhotos and copy the **connection
-   string**. It looks like:
+   string**. A normal role that owns the database is enough: the migrations need no superuser
+   and no extensions. It looks like:
 
    ```
    postgresql://<user>:<password>@<host>:5432/<database>?sslmode=verify-full
@@ -120,21 +124,18 @@ Write the following down as you go; the steps say when to note each:
 5. Change it in two places before you save it:
    * **The port must be 5432**, the direct Postgres port. **Not 6432**, PlanetScale's PgBouncer
      pooler: OpenPhotos uses `LISTEN/NOTIFY` for live updates and job wake-ups, and those need a
-     direct session.
+     direct session. (On 6432 it still works, but warns in its log and falls back to polling.)
    * **Start it with `postgresql+psycopg://`** instead of `postgresql://` (the same form as in
      `compose.yml`; the auth service accepts it too).
-   * The end must be `?sslmode=verify-full` (encrypted, and the server's certificate checked).
-     Add it if it is missing; replace `sslmode=require` if that is what you got.
+   * The end must be `?sslmode=verify-full` (encrypted, and the server's certificate and name
+     checked; the images bring the certificate authorities). Add it if it is missing; replace
+     `sslmode=require` if that is what you got.
 
    The result, which this guide calls **the database URL**:
 
    ```
    postgresql+psycopg://<user>:<password>@<host>:5432/<database>?sslmode=verify-full
    ```
-
-6. OpenPhotos needs the **pgvector** extension (`vector`). If the database's settings list
-   extensions, enable it there. The first migration runs `CREATE EXTENSION IF NOT EXISTS vector`,
-   which fails if PlanetScale has not made it available (**verify on first deploy**).
 
 ## 4. Create the R2 bucket
 
@@ -184,7 +185,8 @@ This token is for the bucket only. The deploy token (step 7) is a different one.
 ## 6. Create the master key
 
 The master key encrypts everything in your bucket. On Cloudflare it is created before the first
-deploy, as a **recovery kit** (a line of words and groups) that is the key itself.
+deploy, as a **recovery kit** that is the key itself: `OPK1-` followed by 12 groups of 5
+letters and digits.
 
 On a computer with Docker, in a copy of your fork:
 
@@ -195,8 +197,16 @@ docker build -t openphotos-server server
 docker run --rm openphotos-server openphotos keys init
 ```
 
-The last command prints the recovery kit, once. Nothing is stored anywhere: if you lose the
-output, run it again and use the new kit (before the first upload only).
+The last command prints the recovery kit, once. Its last line is
+`OPENPHOTOS_MASTER_KEY=OPK1-.....-.....-...`: the part after `=` is the kit, and the value of the
+secret in step 10. Nothing is stored anywhere: if you lose the output, run it again and use the
+new kit (before the first upload only).
+
+To check a kit you typed or copied without showing it on screen, paste it into:
+
+```sh
+docker run --rm -i openphotos-server openphotos keys check --stdin
+```
 
 **Keep the kit safe**:
 
@@ -289,7 +299,7 @@ them encrypted and passes them to the containers; nobody can read them back, not
 
 | Name | Value | Needed |
 |---|---|---|
-| `OPENPHOTOS_MASTER_KEY` | the recovery kit from step 6, exactly as printed | yes |
+| `OPENPHOTOS_MASTER_KEY` | the recovery kit from step 6 (`OPK1-...`, the part after `OPENPHOTOS_MASTER_KEY=`), exactly as printed. Only the api and worker containers get it, never auth | yes |
 | `BETTER_AUTH_SECRET` | at least 32 random characters (a password manager's generator, or `openssl rand -base64 32`). It signs the session cookie: changing it signs everyone out | yes |
 | `OPENPHOTOS_SETUP_TOKEN` | 16 to 256 random characters (`openssl rand -hex 24`). The first visitor needs it to create the owner account. Set it: otherwise a token is generated and printed in the auth container's log, which is harder to find | recommended |
 | `OPENPHOTOS_SMTP_HOST`, `OPENPHOTOS_SMTP_PORT`, `OPENPHOTOS_SMTP_USER`, `OPENPHOTOS_SMTP_PASSWORD`, `OPENPHOTOS_SMTP_FROM`, `OPENPHOTOS_SMTP_STARTTLS` | your mail provider's SMTP settings, for invite and sharing emails (as in [`.env.example`](../.env.example)). Without them OpenPhotos sends no mail and shows the links to pass on yourself | optional |
@@ -343,8 +353,9 @@ Open `https://photos.example.com` (your domain).
 1. **Setup token**: the `OPENPHOTOS_SETUP_TOKEN` you set in step 10.
 2. **Owner account**: your name, email and a password.
 3. **Recovery kit**: because the master key is already set on Cloudflare, the wizard does not
-   create one. It asks you to type two groups of the kit you saved in step 6, to check you have
-   it (the "external key" mode).
+   create one. It shows the key as **managed outside OpenPhotos**, with its key id, and asks you
+   to type two groups of the kit you saved in step 6, to check you have it (the "external key"
+   mode). Rotating the master key from the app is not available in this mode.
 4. **Storage**: **Connect your bucket**.
    1. **Provider**: **Cloudflare R2** (or S3 or Google Cloud Storage, if you made such a bucket).
    2. **Cloudflare account ID**: from step 5. The form checks it is 32 hexadecimal characters.
@@ -360,8 +371,7 @@ Object Read & Write token cannot read bucket settings, and the anonymous read of
 refused); versioning and lifecycle **Unknown** for the same reason. Unknown never blocks saving. A
 **Failed** step does: see [section 20](#20-troubleshooting).
 
-The screens of the external key mode come with the server change that adds it; **verify on first
-deploy** that they match the description above.
+**Verify on first deploy** that the screens match the description above.
 
 Then you land in your empty library. Day-to-day use is in the [user guide](./USER_GUIDE.md).
 
@@ -403,12 +413,12 @@ with the next deploy:
 | `OPENPHOTOS_MEMBERS_CAN_INVITE` | `false` | Members may share albums with new email addresses (which invites them) |
 | `OPENPHOTOS_WORKER_INSTANCE` | `standard-4` | Instance type of the worker container: `standard-1`, `standard-2`, `standard-3` or `standard-4`. The worker runs all the time, so this is the main cost lever. Smaller types process fewer files at once and have less disk for video (see below) |
 | `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Jobs the worker runs at once |
-| `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` | `2147483648` (2 GiB) | Size of the api container's cache of encrypted originals on its disk (a warm cache, lost when it stops) |
-| `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` | the server's defaults | Database connections per container. Lower them if PlanetScale reports too many connections |
+| `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` | `5`, `5` | Database connections of the api and the worker, each (at most the sum; the api adds one for live updates). Lower them if PlanetScale reports too many connections |
+| `OPENPHOTOS_AUTH_DB_POOL_MAX` | `5` | Database connections of the auth service |
 | `OPENPHOTOS_RESTART` | unset | Any new value (for example today's date) restarts every container after the next deploy |
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
-writes videos being transcoded to its scratch directory (`/tmp/openphotos-scratch` on the
+writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the
 container's disk, wiped when it stops). A transcode needs about twice the original's size on disk.
 The default, `standard-4` (4 vCPU, 12 GiB memory, 20 GB disk), handles multi-gigabyte videos and
 large RAW files three at a time. `standard-3` (2 vCPU, 8 GiB, 16 GB) suits a library of photos with
@@ -488,8 +498,8 @@ differs.
    containers and attach the custom domain (step 7).
 2. **The container images** build for Cloudflare's platform and fit its image and disk limits
    (the server image is 1 to 2 GB).
-3. **Migrations reach PlanetScale** with `sslmode=verify-full` on port 5432, and `CREATE EXTENSION
-   vector` works (step 3).
+3. **Migrations reach PlanetScale** with `sslmode=verify-full` on port 5432, with the role
+   PlanetScale gives you (step 3).
 4. **The api and auth containers answer**: `/api/health` and `/api/auth/health` (*smoke*). The
    first request after an idle period waits while the container starts; note how long.
 5. **Security headers** on `/`, a hashed asset and `/api/health` match the Compose stack
@@ -533,8 +543,8 @@ and worker containers (**verify on first deploy**).
 | "OPENPHOTOS_DOMAIN must be a host name" | Set the variable to `photos.example.com`, without `https://` or a trailing `/` |
 | Migrations fail: `password authentication failed` | The database URL's user or password is wrong: create a new password in PlanetScale and update the GitHub secret |
 | Migrations fail: connection timed out or refused | Port 6432 or a wrong host: use the direct host and port **5432** (step 3) |
-| Migrations fail: `root certificate file ... does not exist` or another certificate error | `sslmode=verify-full` needs the system's certificate authorities; report it in an issue with the full error. As a stopgap, `sslmode=require` still encrypts the connection, without checking the server's name |
-| Migrations fail: `extension "vector" is not available` | Enable pgvector for the database in PlanetScale (step 3) |
+| Migrations fail with a certificate error | `sslmode=verify-full` checks the server's name: the host in the URL must be the one PlanetScale gave you, not an IP address or an alias. The images bring the certificate authorities; if it still fails, open an issue with the full error |
+| Live updates only every 15 seconds, and the api log warns about port 6432 | The database URL uses the pooler: change the port to **5432** in the GitHub secret and deploy again |
 | `wrangler deploy`: `Authentication error`, code 10000, or a permission error | The API token lacks a permission (step 7): add the one the error names, or recreate the token from the template |
 | `wrangler deploy`: containers are not available, or a plan error | The account is not on **Workers Paid** (step 2) |
 | `wrangler deploy`: a DNS record already exists, or the zone was not found | Delete the existing record for the host name; the domain must be in the same Cloudflare account as the token (step 11) |
@@ -542,7 +552,7 @@ and worker containers (**verify on first deploy**).
 | `/api/...` answers 503 and the Worker's log says `not configured: set ...` | The secrets it names are missing on the Worker (step 10) |
 | The first request after a while takes a long time, or answers 503 with `Retry-After` | The api or auth container is starting (after 45 idle minutes, a deploy or a secret change). The browser retries; it should answer within a minute or two |
 | `/api/health/worker` says `fail` | The worker is starting (wait for the next 2-minute cron run), or it is not configured: the Worker's log says `worker not started: set ...`. Otherwise its own log shows why it stopped |
-| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: set it again exactly as printed |
+| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5) |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Open the app at `https://<OPENPHOTOS_DOMAIN>` exactly. If you changed the domain, run the workflow again so the Worker gets the new address |
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
 | The page loads without styles or scripts and the console shows CSP errors | A zone feature injects scripts: turn off Rocket Loader, Email Address Obfuscation and automatic Web Analytics for the host (step 11) |
@@ -550,7 +560,7 @@ and worker containers (**verify on first deploy**).
 | The map stays empty, or tiles fail with range errors | A Compression Rule or other transform applies to `/api/maps/*`: remove it ([self-hosting.md, section 15.5](./self-hosting.md#155-cloudflare-settings-that-must-stay-off)) |
 | Live updates stop; the page catches up only every 15 seconds | The event stream was cut and the app fell back to polling. Nothing is lost; please report how long streams last (section 19, item 7) |
 | Thumbnails for large RAW files or videos never appear; the worker log shows out-of-memory or no space left | The worker's instance is too small for the file: `OPENPHOTOS_WORKER_INSTANCE=standard-4` ([section 15](#15-optional-settings)) |
-| PlanetScale reports too many connections | Lower `OPENPHOTOS_DB_POOL_SIZE` and `OPENPHOTOS_DB_MAX_OVERFLOW`, or choose a larger database size |
+| PlanetScale reports too many connections | OpenPhotos needs up to 26 (step 3). Lower `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` and `OPENPHOTOS_AUTH_DB_POOL_MAX`, or choose a size with a higher connection limit |
 | The wizard says "Enter the account ID" | It must be the 32-character Account ID from the R2 overview page, not your email, the bucket name or a URL |
 | Test connection: `connectivity` **Failed**, access denied | The key pair is wrong, the token was deleted or rolled, or it is not scoped to this bucket. Create a new token (step 5) with **Object Read & Write** on this bucket |
 | `connectivity` **Failed**, bucket not found | Bucket name typo, or the wrong jurisdiction: a bucket created in the EU jurisdiction is only reachable at the `.eu.` endpoint. Choose **European Union (EU)** in the form |

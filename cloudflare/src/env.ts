@@ -19,9 +19,11 @@ export interface Env {
   OPENPHOTOS_PUBLIC_URL?: string;
   OPENPHOTOS_MEMBERS_CAN_INVITE?: string;
   OPENPHOTOS_WORKER_MAX_CONCURRENCY?: string;
-  OPENPHOTOS_CIPHERTEXT_CACHE_BYTES?: string;
+  /** Per process (api, worker): default 5 and 5, so at most 10 connections each (api 11 with LISTEN). */
   OPENPHOTOS_DB_POOL_SIZE?: string;
   OPENPHOTOS_DB_MAX_OVERFLOW?: string;
+  /** The auth service's pool (default 5). */
+  OPENPHOTOS_AUTH_DB_POOL_MAX?: string;
   /** Instance type of the worker container (standard-1 to standard-4; default standard-4). */
   OPENPHOTOS_WORKER_INSTANCE?: string;
   /** Any new value restarts every container at the next request or cron run (src/containers.ts). */
@@ -96,26 +98,28 @@ export function authEnv(env: Env): ContainerEnv {
   return {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_SETUP_TOKEN']),
+    // The auth service's pool: OPENPHOTOS_AUTH_DB_POOL_MAX (default 5), not the Python settings.
+    ...pick(env, ['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_AUTH_DB_POOL_MAX', 'BETTER_AUTH_SECRET', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_SETUP_TOKEN']),
   };
 }
 
-/** compose.yml service `api`. */
+/**
+ * compose.yml service `api`. OPENPHOTOS_CIPHERTEXT_CACHE_DIR stays unset on Cloudflare (no
+ * persistent disk; the server's CF-2 contract), so there is no ciphertext cache.
+ */
 export function apiEnv(env: Env): ContainerEnv {
   return {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
-    // Ciphertext cache of thumbnails on the container's ephemeral disk (the image creates the
-    // directory, owned by the service user). It is lost on restart, which is fine for a cache.
-    // standard-2 has 12 GB of disk; the image takes about 2 of it.
-    OPENPHOTOS_CIPHERTEXT_CACHE_DIR: '/var/cache/openphotos',
-    OPENPHOTOS_CIPHERTEXT_CACHE_BYTES: '2147483648',
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_CIPHERTEXT_CACHE_BYTES', ...SHARING_AND_MAIL]),
+    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', ...SHARING_AND_MAIL]),
   };
 }
 
-/** Port of the worker's health endpoint (GET /healthz), pinged by the Cron Trigger. */
-export const WORKER_HEALTH_PORT = 8081;
+/**
+ * Port of the worker's health endpoint (GET /healthz), pinged by the Cron Trigger. Not 8081, the
+ * auth service's default; the worker listens only when OPENPHOTOS_WORKER_HEALTH_PORT is set.
+ */
+export const WORKER_HEALTH_PORT = 8082;
 
 /**
  * Instance types the worker may run on (vCPU / memory / disk): standard-1 1/2 / 4 GiB / 8 GB,
@@ -142,8 +146,9 @@ export function workerEnv(env: Env): ContainerEnv {
     OPENPHOTOS_WORKER_MAX_CONCURRENCY: String(WORKER_INSTANCES[workerInstance(env)]),
     // Decrypted video and large originals while they are processed. On Compose this is a RAM tmpfs;
     // here it is the container's ephemeral disk (20 GB on standard-4), wiped when the instance
-    // stops. A transcode needs about twice the original's size.
-    OPENPHOTOS_SCRATCH_DIR: '/tmp/openphotos-scratch',
+    // stops. A transcode needs about twice the original's size. The image creates this directory
+    // (uid 10001, mode 0700); each job's subdirectory is removed when the job ends.
+    OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
     OPENPHOTOS_WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
     ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL]),
   };

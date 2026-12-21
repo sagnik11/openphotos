@@ -82,7 +82,7 @@
   // Plain settings. The deploy workflow overrides OPENPHOTOS_PUBLIC_URL with --var and adds the
   // optional repository variables it finds (docs/deploy-cloudflare.md, "Optional settings"):
   // OPENPHOTOS_MEMBERS_CAN_INVITE, OPENPHOTOS_WORKER_INSTANCE, OPENPHOTOS_WORKER_MAX_CONCURRENCY,
-  // OPENPHOTOS_CIPHERTEXT_CACHE_BYTES, OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_DB_MAX_OVERFLOW,
+  // OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_DB_MAX_OVERFLOW, OPENPHOTOS_AUTH_DB_POOL_MAX,
   // OPENPHOTOS_RESTART.
   "vars": {
     "OPENPHOTOS_PUBLIC_URL": "",
