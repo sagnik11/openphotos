@@ -95,7 +95,8 @@ export function withExifDate(jpeg: Buffer, taken: string): Buffer {
 /**
  * A NEF-shaped TIFF file: IFD0 with a thumbnail, an Exif IFD, a SubIFD with the "sensor data" and a SubIFD with
  * the full-size JPEG preview. The sensor data is noise, so LibRaw cannot develop it and the server takes the
- * preview (the embedded-JPEG path of server/README.md, "RAW").
+ * preview (the embedded-JPEG path of server/README.md, "RAW"). The IFDs are written last, so keep `sensorBytes`
+ * small: the server reads metadata from the first 2 MiB of a file.
  */
 export function makeNef(preview: { jpeg: Buffer; width: number; height: number }, thumb: Buffer, taken: string, sensorBytes: number): Buffer {
   const sensor = randomBytes(sensorBytes)
@@ -267,7 +268,7 @@ export async function makeMedia(browser: Browser, dir: string, clipPath: string,
   const stem = 'DSC_0100'
   const preview = { jpeg: await renderJpeg(browser, 2400, 1600, 200, 'raw preview'), width: 2400, height: 1600 }
   const thumb = await renderJpeg(browser, 160, 120, 200, 'thumb')
-  const raw = file(dir, `${stem}.NEF`, makeNef(preview, thumb, taken, 3 * 1024 * 1024))
+  const raw = file(dir, `${stem}.NEF`, makeNef(preview, thumb, taken, 256 * 1024))
   const pairedJpeg = file(dir, `${stem}.JPG`, withExifDate(await renderJpeg(browser, 1600, 1067, 200, 'pair'), taken))
 
   const video = file(dir, 'clip.mp4', readFileSync(clipPath))
