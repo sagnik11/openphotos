@@ -32,6 +32,10 @@ def test_expected_tables_exist() -> None:
         "uploads",
         "upload_parts",
         "jobs",
+        "albums",
+        "album_assets",
+        "library_sequences",
+        "library_changes",
     }
 
 

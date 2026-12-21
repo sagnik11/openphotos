@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     # Key lifecycle (OP-019); see server/README.md "Keys, recovery kit and backups". The master key
     # itself is never a setting: it is read from OPENPHOTOS_MASTER_KEY_FILE (or the discouraged
     # OPENPHOTOS_MASTER_KEY) by openphotos.crypto.master, outside this object.
+    # Live updates (OP-030): seconds between SSE keep-alive comments on /api/events. Proxies and
+    # load balancers often drop a response that is silent for 30 to 60 seconds.
+    events_heartbeat_seconds: float = Field(default=15.0, gt=0, le=300)
     key_cache_ttl_seconds: int = Field(default=600, ge=1)  # unwrapped library and system keys
     kit_reminder_days: int = Field(default=182, ge=1)  # remind owners to check the kit
     # Encrypted database backups (pg_dump -Fc through OPHE into backups/).

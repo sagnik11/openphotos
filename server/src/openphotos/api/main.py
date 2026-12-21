@@ -9,13 +9,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from openphotos import __version__
-from openphotos.api import admin, admin_jobs, admin_storage, assets, health, keys, me, uploads
+from openphotos.api import (
+    admin,
+    admin_jobs,
+    admin_storage,
+    assets,
+    events,
+    health,
+    keys,
+    library,
+    me,
+    uploads,
+)
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
 from openphotos.auth.session import SECURE_COOKIE_NAME
 from openphotos.config import Settings, get_settings
 from openphotos.db.session import create_engine, create_sessionmaker
+from openphotos.jobs.runner import listen_dsn
 from openphotos.keys.keyring import Keyring
+from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
 from openphotos.storage.runtime import StoreProvider
 from openphotos.uploads.runtime import UploadRuntime
@@ -40,6 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # refusal puts the API in key-error mode (see openphotos.api.keygate); it does not crash.
     await run_key_checks(app)
     yield
+    await app.state.events.aclose()
     await app.state.storage.aclose()
     await app.state.engine.dispose()
 
@@ -92,6 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     # Per-process upload state: running hashes, rate limits, the in-memory part bound (OP-023).
     app.state.uploads = UploadRuntime(settings)
+    # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
+    app.state.events = ChangeHub(listen_dsn(settings.database_url))
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
@@ -102,6 +118,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(uploads.router, prefix="/api")
+    # Before the media routes: /api/assets/query and /api/assets/trash are not asset ids.
+    app.include_router(library.router, prefix="/api")
+    app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app
 

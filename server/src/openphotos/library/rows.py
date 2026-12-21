@@ -1,0 +1,228 @@
+"""Compact asset rows: what a grid tile, the viewer and the sync feed need about one asset."""
+
+import base64
+import uuid
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Literal
+
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.api.schemas import ApiModel
+from openphotos.db.models import Asset, AssetVideo, StoredObject
+from openphotos.library.pairs import displayed
+from openphotos.media.access import ORIGINAL_PLAYS
+from openphotos.media.delivery import VARIANTS, etag_of
+
+PreviewStatus = Literal["pending", "ready", "failed", "unsupported"]
+VideoStatus = Literal["pending", "ready", "failed"]
+
+# Stored-object role -> variant name (``original``, ``thumb``, ``preview``, ``poster``, ``video``).
+VARIANT_OF_ROLE = {spec.role: spec.name for spec in VARIANTS.values()}
+
+
+class TakenAt(ApiModel):
+    """The capture time as read from the file: a wall clock, never converted to UTC."""
+
+    local: str | None  # YYYY-MM-DDTHH:MM:SS, null until the metadata stage has run
+    tz_offset_min: int | None
+    source: str | None
+
+
+class PairRef(ApiModel):
+    """The other file of a RAW+JPEG pair (openphotos.library.pairs)."""
+
+    id: uuid.UUID
+    file_name: str
+    mime: str
+    is_raw: bool
+    original: str | None  # version of its original, for ``/api/assets/{id}/original?v=``
+
+
+class AssetRow(ApiModel):
+    id: uuid.UUID
+    kind: str  # photo | video
+    mime: str
+    file_name: str
+    is_raw: bool
+    # Set on the displayed file of a RAW+JPEG pair (the JPEG): the RAW, which the listing leaves
+    # out. With ``includeRawPairs`` a listed RAW names its JPEG here.
+    pair: PairRef | None = None
+    taken_at: TakenAt
+    # The timeline key (``taken_at_sort``): rows are ordered by (sortKey desc, id desc). ISO
+    # wall clock with microseconds, so strings compare in the same order.
+    sort_key: str
+    uploaded_at: datetime
+    width: int | None  # after orientation; null until the thumbnail (or probe) has run
+    height: int | None
+    duration_ms: int | None
+    thumbhash: str | None  # base64 ThumbHash, the placeholder while the thumbnail loads
+    color: str | None  # dominant colour, #rrggbb
+    favorite: bool
+    rev: int  # for If-Match on edits
+    # pending: not processed yet; ready; failed (previewError says why); unsupported (no image
+    # can be made for this kind of file yet).
+    preview_status: PreviewStatus
+    preview_error: str | None
+    # Videos only: ready once ``GET /api/assets/{id}/video`` plays (the proxy, or the original
+    # when it plays as it is); pending while it is being made; failed when no proxy could be made.
+    video_status: VideoStatus | None
+    # Variant name -> version, for ``GET /api/assets/{id}/{variant}?v=<version>``. Only variants
+    # that exist are listed.
+    variants: dict[str, str]
+
+
+def row_select() -> Select[Asset, str]:
+    """Assets with their video proxy status (left join)."""
+    return (
+        select(Asset, AssetVideo.proxy_status)
+        .outerjoin(AssetVideo, AssetVideo.asset_id == Asset.id)
+        # Rows must reflect the database even if the session already holds these assets.
+        .execution_options(populate_existing=True)
+    )
+
+
+def sort_key_of(value: datetime) -> str:
+    return value.isoformat(timespec="microseconds")
+
+
+def _color(value: bytes | None) -> str | None:
+    if value is None or len(value) != 3:
+        return None
+    return "#" + bytes(value).hex()
+
+
+def _preview_status(value: str | None) -> PreviewStatus:
+    if value in ("ready", "failed", "unsupported"):
+        return value  # type: ignore[return-value]
+    return "pending"
+
+
+async def variant_versions(
+    db: AsyncSession, asset_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, str]]:
+    """The newest stored object per role for each asset, as variant name -> version."""
+    out: dict[uuid.UUID, dict[str, str]] = {i: {} for i in asset_ids}
+    if not asset_ids:
+        return out
+    rows = await db.execute(
+        select(
+            StoredObject.asset_id,
+            StoredObject.role,
+            StoredObject.id,
+            StoredObject.library_key_version,
+        )
+        .where(StoredObject.asset_id.in_(list(asset_ids)))
+        .order_by(StoredObject.created_at, StoredObject.id)
+    )
+    for asset_id, role, object_id, key_version in rows:
+        name = VARIANT_OF_ROLE.get(role)
+        if asset_id is not None and name is not None:
+            out[asset_id][name] = etag_of(object_id, key_version).strip('"')  # later rows win
+    return out
+
+
+def to_row(
+    asset: Asset,
+    proxy_status: str | None,
+    versions: dict[str, str],
+    pair: PairRef | None = None,
+) -> AssetRow:
+    variants = dict(versions)
+    video_status: VideoStatus | None = None
+    if asset.kind == "video":
+        if "video" not in variants and proxy_status in ORIGINAL_PLAYS and "original" in variants:
+            variants["video"] = variants["original"]  # the original plays as it is
+        if "video" in variants:
+            video_status = "ready"
+        elif proxy_status == "failed":
+            video_status = "failed"
+        else:
+            video_status = "pending"
+    local = asset.taken_at_local
+    return AssetRow(
+        id=asset.id,
+        kind=asset.kind,
+        mime=asset.mime,
+        file_name=asset.file_name,
+        is_raw=bool(asset.is_raw),
+        pair=pair,
+        taken_at=TakenAt(
+            local=local.replace(microsecond=0).isoformat() if local else None,
+            tz_offset_min=asset.tz_offset_min,
+            source=asset.taken_at_source,
+        ),
+        sort_key=sort_key_of(asset.taken_at_sort),
+        uploaded_at=asset.uploaded_at,
+        width=asset.width,
+        height=asset.height,
+        duration_ms=asset.duration_ms,
+        thumbhash=base64.b64encode(bytes(asset.thumbhash)).decode() if asset.thumbhash else None,
+        color=_color(asset.dominant_color),
+        favorite=asset.favorite,
+        rev=asset.rev,
+        preview_status=_preview_status(asset.preview_status),
+        preview_error=asset.preview_error,
+        video_status=video_status,
+        variants=variants,
+    )
+
+
+async def _pairs(db: AsyncSession, assets: Sequence[Asset]) -> dict[uuid.UUID, PairRef]:
+    """Asset id -> its live partner, for the assets that have one."""
+    partner_ids = [a.paired_with for a in assets if a.paired_with is not None]
+    if not partner_ids:
+        return {}
+    partners = (
+        await db.execute(
+            select(Asset.id, Asset.file_name, Asset.mime, Asset.is_raw).where(
+                Asset.id.in_(partner_ids), Asset.trashed_at.is_(None)
+            )
+        )
+    ).tuples()
+    found = {pid: (name, mime, raw) for pid, name, mime, raw in partners}
+    versions = await variant_versions(db, list(found))
+    out: dict[uuid.UUID, PairRef] = {}
+    for asset in assets:
+        partner = asset.paired_with
+        if partner is not None and partner in found:
+            name, mime, raw = found[partner]
+            out[asset.id] = PairRef(
+                id=partner,
+                file_name=name,
+                mime=mime,
+                is_raw=raw,
+                original=versions[partner].get("original"),
+            )
+    return out
+
+
+async def build_rows(db: AsyncSession, found: Sequence[tuple[Asset, str | None]]) -> list[AssetRow]:
+    versions = await variant_versions(db, [a.id for a, _ in found])
+    pairs = await _pairs(db, [a for a, _ in found])
+    return [
+        to_row(asset, status, versions[asset.id], pairs.get(asset.id)) for asset, status in found
+    ]
+
+
+async def load_rows(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    asset_ids: Sequence[uuid.UUID],
+    *,
+    include_hidden: bool = False,
+) -> list[AssetRow]:
+    """Rows for these assets of the library that are not in the trash (any order). The RAW of a
+    pair is left out unless ``include_hidden``, so the change feed reports it as removed."""
+    if not asset_ids:
+        return []
+    where = [
+        Asset.library_id == library_id,
+        Asset.id.in_(list(asset_ids)),
+        Asset.trashed_at.is_(None),
+    ]
+    if not include_hidden:
+        where.append(displayed())
+    result = await db.execute(row_select().where(*where))
+    return await build_rows(db, [(a, s) for a, s in result.tuples()])

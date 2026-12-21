@@ -1,0 +1,83 @@
+"""RAW+JPEG pairs in the library (OP-027 links them, OP-030 shows them).
+
+The metadata stage links a RAW and the JPEG (or HEIF) shot with it through ``assets.paired_with``
+on both rows. The library shows a pair as one item, the JPEG:
+
+* Listings, counts and the change feed leave out a RAW whose partner is live (not in the trash);
+  ``includeRawPairs`` on the listing puts them back. If the JPEG goes to the trash on its own, the
+  RAW shows again by itself.
+* The JPEG's row names its partner (``pair``), so the grid can badge it "RAW" and the viewer can
+  offer both originals.
+* Favorites and albums apply to the displayed asset: a write that names the hidden RAW lands on
+  its JPEG. Album membership recorded on either file counts for the pair (an album may have been
+  given the RAW before the pair was linked).
+* Moving a pair's displayed item to the trash moves both files.
+"""
+
+import uuid
+from collections.abc import Sequence
+
+from sqlalchemy import ColumnElement, and_, exists, not_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute, aliased
+
+from openphotos.db.models import AlbumAsset, Asset
+
+_Partner = aliased(Asset, name="partner")
+
+
+def hidden_twin() -> ColumnElement[bool]:
+    """True for a RAW whose paired JPEG is live: the pair shows as the JPEG."""
+    return and_(
+        Asset.is_raw.is_(True),
+        Asset.paired_with.is_not(None),
+        exists().where(_Partner.id == Asset.paired_with, _Partner.trashed_at.is_(None)),
+    )
+
+
+def displayed() -> ColumnElement[bool]:
+    return not_(hidden_twin())
+
+
+def in_album(
+    album_id: uuid.UUID | ColumnElement[uuid.UUID] | InstrumentedAttribute[uuid.UUID],
+) -> ColumnElement[bool]:
+    """The asset, or the other file of its pair, is in the album."""
+    return exists().where(
+        AlbumAsset.album_id == album_id,
+        or_(AlbumAsset.asset_id == Asset.id, AlbumAsset.asset_id == Asset.paired_with),
+    )
+
+
+async def display_ids(
+    db: AsyncSession, library_id: uuid.UUID, asset_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each id -> the id of the item the library shows for it (itself, or a hidden RAW's JPEG)."""
+    out = {i: i for i in asset_ids}
+    if not asset_ids:
+        return out
+    rows = await db.execute(
+        select(Asset.id, Asset.paired_with).where(
+            Asset.library_id == library_id, Asset.id.in_(list(asset_ids)), hidden_twin()
+        )
+    )
+    for asset_id, partner in rows.tuples():
+        if partner is not None:
+            out[asset_id] = partner
+    return out
+
+
+async def with_partners(
+    db: AsyncSession, library_id: uuid.UUID, asset_ids: Sequence[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The ids plus the other file of each pair among them (for the trash)."""
+    if not asset_ids:
+        return []
+    partners = await db.scalars(
+        select(Asset.paired_with).where(
+            Asset.library_id == library_id,
+            Asset.id.in_(list(asset_ids)),
+            Asset.paired_with.is_not(None),
+        )
+    )
+    return list(dict.fromkeys([*asset_ids, *(p for p in partners if p is not None)]))

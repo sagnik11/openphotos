@@ -1,0 +1,471 @@
+"""The library API (OP-030): listing, incremental sync, favorites, trash and albums.
+
+Routes (the client contract is in server/README.md, "Library API"):
+
+* ``GET /api/library``: counts and the current sync token.
+* ``GET /api/assets``: one page of the timeline (``favorite``, ``album``, ``limit``, ``cursor``).
+  ``POST /api/assets/query`` takes the same filter in a JSON body plus ``q`` (file-name search),
+  so search text does not end up in proxy access logs (03-architecture.md section 11).
+* ``GET /api/changes?since=n``: what changed after sync token ``n``, tombstones included.
+* ``PUT`` / ``DELETE /api/assets/{id}/favorite``: optional ``If-Match: "<rev>"``; a stale
+  revision answers 412 ``conflict`` with the current row.
+* ``POST /api/assets/trash``: moves assets to the trash (soft delete; the Trash page, restore and
+  purge are OP-031).
+* ``POST /api/assets/{id}/retry``: re-queues the failed processing of an asset.
+* ``/api/albums``: list, create, rename or set the cover, delete, add and remove assets.
+
+Every route needs a signed-in user and finished key setup, like the media routes. Everything is
+scoped to the user's library: an asset or album of another library answers 404, the same as one
+that does not exist.
+"""
+
+import uuid
+from dataclasses import dataclass
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from pydantic import Field, StringConstraints
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.api.errors import api_error, error_responses
+from openphotos.api.keys import require_keys_ready
+from openphotos.api.schemas import ApiModel, RequestModel
+from openphotos.api.uploads import UserId
+from openphotos.auth.deps import Db
+from openphotos.auth.library import library_of
+from openphotos.db.models import Album, Asset, Job
+from openphotos.jobs import queue
+from openphotos.library import albums as album_service
+from openphotos.library.albums import AlbumOut
+from openphotos.library.changes import CursorAhead, changes_since
+from openphotos.library.listing import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    BadCursor,
+    Filter,
+    count_assets,
+    last_seq,
+    list_assets,
+)
+from openphotos.library.pairs import display_ids, with_partners
+from openphotos.library.rows import AssetRow, load_rows
+
+router = APIRouter(
+    tags=["library"],
+    dependencies=[Depends(require_keys_ready)],
+    responses=error_responses(401, 404, 409),
+)
+
+MAX_IDS = 1000
+LOCK_TIMEOUT = "10s"  # a processing job holds the asset row while it decodes
+
+
+@dataclass(frozen=True)
+class LibraryRef:
+    user_id: uuid.UUID
+    library_id: uuid.UUID
+
+
+async def current_library(user_id: UserId, db: Db) -> LibraryRef:
+    library_id = await library_of(db, user_id)
+    if library_id is None:  # current_user_id has just made sure it exists
+        raise api_error(404, "not_found", "No library.")
+    return LibraryRef(user_id, library_id)
+
+
+Lib = Annotated[LibraryRef, Depends(current_library)]
+
+
+def _not_found(what: str = "file") -> HTTPException:
+    return api_error(404, "not_found", f"No such {what}.")
+
+
+def _parse_id(raw: str, what: str = "file") -> uuid.UUID:
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        raise _not_found(what) from None
+
+
+def _busy(exc: DBAPIError) -> HTTPException | None:
+    if getattr(exc.orig, "sqlstate", None) == "55P03":  # lock_not_available
+        return api_error(
+            503, "busy", "This item is being processed. Try again.", headers={"Retry-After": "2"}
+        )
+    return None
+
+
+async def _lock_timeout(db: AsyncSession) -> None:
+    await db.execute(select(func.set_config("lock_timeout", LOCK_TIMEOUT, True)))
+
+
+# --- Listing ----------------------------------------------------------------------------------
+
+
+class AssetPage(ApiModel):
+    items: list[AssetRow]
+    next_cursor: str | None  # null on the last page
+    # Pass to GET /api/changes?since= to get every change after this page was read.
+    sync_token: str
+
+
+class LibrarySummary(ApiModel):
+    assets: int  # not in the trash
+    favorites: int
+    albums: int
+    sync_token: str
+
+
+Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
+
+
+async def _page(db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None):
+    if (
+        flt.album_id is not None
+        and await album_service.get_album(db, lib.library_id, flt.album_id) is None
+    ):
+        raise _not_found("album")
+    try:
+        page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor)
+    except BadCursor:
+        raise api_error(400, "bad_cursor", "This page link is not valid. Reload.") from None
+    return AssetPage(
+        items=page.items, next_cursor=page.next_cursor, sync_token=str(page.sync_token)
+    )
+
+
+@router.get("/library", response_model=LibrarySummary)
+async def library_summary(lib: Lib, db: Db) -> LibrarySummary:
+    token = await last_seq(db, lib.library_id)
+    albums = await db.scalar(
+        select(func.count()).select_from(Album).where(Album.library_id == lib.library_id)
+    )
+    return LibrarySummary(
+        assets=await count_assets(db, lib.library_id, Filter()),
+        favorites=await count_assets(db, lib.library_id, Filter(favorite=True)),
+        albums=int(albums or 0),
+        sync_token=str(token),
+    )
+
+
+@router.get("/assets", response_model=AssetPage, responses=error_responses(400))
+async def list_library(
+    lib: Lib,
+    db: Db,
+    favorite: Annotated[bool, Query(description="Favorites only")] = False,
+    album: Annotated[uuid.UUID | None, Query(description="Assets of this album only")] = None,
+    limit: Limit = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query(max_length=512)] = None,
+    include_raw_pairs: Annotated[
+        bool,
+        Query(
+            alias="includeRawPairs",
+            description="Also list the RAW file of each RAW+JPEG pair (normally the JPEG only)",
+        ),
+    ] = False,
+) -> AssetPage:
+    """The timeline, newest capture first: (takenAt desc, id desc), 100 rows by default."""
+    flt = Filter(favorite=favorite, album_id=album, include_raw_pairs=include_raw_pairs)
+    return await _page(db, lib, flt, limit, cursor)
+
+
+class AssetQuery(RequestModel):
+    favorite: bool = False
+    album_id: uuid.UUID | None = None
+    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    cursor: Annotated[str, StringConstraints(max_length=512)] | None = None
+    include_raw_pairs: bool = False
+
+
+@router.post("/assets/query", response_model=AssetPage, responses=error_responses(400))
+async def query_library(body: AssetQuery, lib: Lib, db: Db) -> AssetPage:
+    flt = Filter(
+        favorite=body.favorite,
+        album_id=body.album_id,
+        q=body.q or None,
+        include_raw_pairs=body.include_raw_pairs,
+    )
+    return await _page(db, lib, flt, body.limit, body.cursor)
+
+
+class ChangesOut(ApiModel):
+    assets: list[AssetRow]  # added or changed: replace what you hold
+    removed_assets: list[uuid.UUID]  # deleted or moved to the trash
+    albums: list[AlbumOut]
+    removed_albums: list[uuid.UUID]
+    next: str  # the sync token to ask with next time
+    more: bool  # true: ask again right away with ``next``
+
+
+@router.get("/changes", response_model=ChangesOut, responses=error_responses(410))
+async def library_changes(
+    lib: Lib,
+    db: Db,
+    since: Annotated[int, Query(ge=0, description="A sync token from a page or a change")],
+    limit: Annotated[int, Query(ge=1, le=2000)] = 500,
+) -> ChangesOut:
+    try:
+        changes = await changes_since(db, lib.library_id, since, limit=limit)
+    except CursorAhead:
+        raise api_error(
+            410, "sync_reset", "The library has changed in a way that needs a reload."
+        ) from None
+    return ChangesOut(
+        assets=changes.assets,
+        removed_assets=changes.removed_assets,
+        albums=changes.albums,
+        removed_albums=changes.removed_albums,
+        next=str(changes.next),
+        more=changes.more,
+    )
+
+
+# --- Favorites, trash, retry ------------------------------------------------------------------
+
+
+def _matches(if_match: str | None, rev: int) -> bool:
+    if if_match is None:
+        return True
+    for tag in if_match.split(","):
+        tag = tag.strip()
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:]
+        if tag.strip('"') == str(rev):
+            return True
+    return False
+
+
+async def _row(db: AsyncSession, lib: LibraryRef, asset_id: uuid.UUID) -> AssetRow:
+    rows = await load_rows(db, lib.library_id, [asset_id], include_hidden=True)
+    if not rows:
+        raise _not_found()
+    return rows[0]
+
+
+async def _set_favorite(
+    db: AsyncSession, lib: LibraryRef, raw_id: str, value: bool, if_match: str | None, out: Response
+) -> AssetRow:
+    asset_id = _parse_id(raw_id)
+    # The RAW of a pair is not shown on its own: its favorite is the JPEG's.
+    asset_id = (await display_ids(db, lib.library_id, [asset_id]))[asset_id]
+    try:
+        await _lock_timeout(db)
+        rev = await db.scalar(
+            select(Asset.rev)
+            .where(
+                Asset.id == asset_id,
+                Asset.library_id == lib.library_id,
+                Asset.trashed_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if rev is None:
+            raise _not_found()
+        if not _matches(if_match, rev):
+            current = await _row(db, lib, asset_id)
+            await db.rollback()
+            detail: dict[str, Any] = {
+                "code": "conflict",
+                "message": "This photo changed on another device.",
+                "asset": current.model_dump(mode="json", by_alias=True),
+            }
+            raise HTTPException(status_code=412, detail=detail)
+        await db.execute(update(Asset).where(Asset.id == asset_id).values(favorite=value))
+        await db.commit()
+    except DBAPIError as exc:
+        await db.rollback()
+        raise _busy(exc) or exc from None
+    row = await _row(db, lib, asset_id)
+    out.headers["ETag"] = f'"{row.rev}"'
+    return row
+
+
+IfMatch = Annotated[str | None, Header(description='The row\'s rev, e.g. "3"')]
+
+
+@router.put("/assets/{asset_id}/favorite", response_model=AssetRow, responses=error_responses(412))
+async def add_favorite(
+    asset_id: str, lib: Lib, db: Db, response: Response, if_match: IfMatch = None
+) -> AssetRow:
+    return await _set_favorite(db, lib, asset_id, True, if_match, response)
+
+
+@router.delete(
+    "/assets/{asset_id}/favorite", response_model=AssetRow, responses=error_responses(412)
+)
+async def remove_favorite(
+    asset_id: str, lib: Lib, db: Db, response: Response, if_match: IfMatch = None
+) -> AssetRow:
+    return await _set_favorite(db, lib, asset_id, False, if_match, response)
+
+
+class AssetIds(RequestModel):
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_IDS)
+
+
+class Counted(ApiModel):
+    count: int
+
+
+@router.post("/assets/trash", response_model=Counted)
+async def trash_assets(body: AssetIds, lib: Lib, db: Db) -> Counted:
+    """Moves the assets to the trash, with the other file of each RAW+JPEG pair. Ids that are
+    not the user's, or already in the trash, are skipped; ``count`` says how many files moved."""
+    try:
+        await _lock_timeout(db)
+        ids = await with_partners(db, lib.library_id, body.asset_ids)
+        result = await db.execute(
+            update(Asset)
+            .where(
+                Asset.library_id == lib.library_id,
+                Asset.id.in_(ids),
+                Asset.trashed_at.is_(None),
+            )
+            .values(trashed_at=func.now())
+            .returning(Asset.id)
+        )
+        count = len(result.all())
+        await db.commit()
+    except DBAPIError as exc:
+        await db.rollback()
+        raise _busy(exc) or exc from None
+    return Counted(count=count)
+
+
+@router.post("/assets/{asset_id}/retry", response_model=AssetRow)
+async def retry_asset(asset_id: str, lib: Lib, db: Db) -> AssetRow:
+    """Runs the failed processing stages of the asset again (after limits were raised, or a
+    decoder was fixed). 409 ``nothing_to_retry`` when nothing failed."""
+    ident = _parse_id(asset_id)
+    exists = await db.scalar(
+        select(Asset.id).where(
+            Asset.id == ident, Asset.library_id == lib.library_id, Asset.trashed_at.is_(None)
+        )
+    )
+    if exists is None:
+        raise _not_found()
+    jobs = list(
+        await db.scalars(
+            select(Job.id).where(Job.asset_id == ident, Job.status.in_(("dead", "cancelled")))
+        )
+    )
+    retried = [job for job in jobs if await queue.retry(db, job)]
+    if not retried:
+        await db.rollback()
+        raise api_error(409, "nothing_to_retry", "Nothing failed for this file.")
+    await db.execute(
+        update(Asset)
+        .where(Asset.id == ident, Asset.preview_status == "failed")
+        .values(preview_status=None, preview_error=None)
+    )
+    await db.commit()
+    return await _row(db, lib, ident)
+
+
+# --- Albums -----------------------------------------------------------------------------------
+
+AlbumName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class AlbumCreate(RequestModel):
+    name: AlbumName
+    asset_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_IDS)
+
+
+class AlbumPatch(RequestModel):
+    name: AlbumName | None = None
+    # A photo of the album to use as its cover; null goes back to the newest photo.
+    cover_asset_id: uuid.UUID | None = None
+
+
+async def _album(db: AsyncSession, lib: LibraryRef, raw_id: str) -> Album:
+    album = await album_service.get_album(db, lib.library_id, _parse_id(raw_id, "album"))
+    if album is None:
+        raise _not_found("album")
+    return album
+
+
+async def _checked_assets(
+    db: AsyncSession, lib: LibraryRef, asset_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    wanted = list(dict.fromkeys(asset_ids))
+    owned = await album_service.owned_assets(db, lib.library_id, wanted)
+    if len(owned) != len(wanted):
+        raise _not_found()
+    # Albums hold the displayed file of a RAW+JPEG pair.
+    shown = await display_ids(db, lib.library_id, wanted)
+    return list(dict.fromkeys(shown[i] for i in wanted))
+
+
+@router.get("/albums", response_model=list[AlbumOut])
+async def list_albums(lib: Lib, db: Db) -> list[AlbumOut]:
+    return await album_service.list_albums(db, lib.library_id)
+
+
+@router.post("/albums", response_model=AlbumOut, status_code=201)
+async def create_album(body: AlbumCreate, lib: Lib, db: Db) -> AlbumOut:
+    ids = await _checked_assets(db, lib, body.asset_ids)
+    album = Album(library_id=lib.library_id, name=body.name, created_by=lib.user_id)
+    db.add(album)
+    await db.flush()
+    await album_service.add_assets(db, lib.library_id, album.id, ids)
+    await db.commit()
+    return await album_service.album_out(db, lib.library_id, album.id)
+
+
+@router.get("/albums/{album_id}", response_model=AlbumOut)
+async def get_album(album_id: str, lib: Lib, db: Db) -> AlbumOut:
+    album = await _album(db, lib, album_id)
+    return await album_service.album_out(db, lib.library_id, album.id)
+
+
+@router.patch("/albums/{album_id}", response_model=AlbumOut)
+async def update_album(album_id: str, body: AlbumPatch, lib: Lib, db: Db) -> AlbumOut:
+    album = await _album(db, lib, album_id)
+    values: dict[str, Any] = {}
+    if body.name is not None:
+        values["name"] = body.name
+    if "cover_asset_id" in body.model_fields_set:
+        if body.cover_asset_id is not None:
+            await _checked_assets(db, lib, [body.cover_asset_id])
+        values["cover_asset_id"] = body.cover_asset_id
+    if values:
+        values["updated_at"] = func.now()
+        await db.execute(update(Album).where(Album.id == album.id).values(**values))
+        await db.commit()
+    return await album_service.album_out(db, lib.library_id, album.id)
+
+
+@router.delete("/albums/{album_id}", status_code=204, response_class=Response)
+async def delete_album(album_id: str, lib: Lib, db: Db) -> Response:
+    """Deletes the album. The photos in it stay in the library."""
+    album = await _album(db, lib, album_id)
+    await db.delete(album)
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/albums/{album_id}/assets", response_model=Counted)
+async def add_to_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Counted:
+    """Adds assets to the album; ``count`` is how many were not in it already."""
+    album = await _album(db, lib, album_id)
+    ids = await _checked_assets(db, lib, body.asset_ids)
+    count = await album_service.add_assets(db, lib.library_id, album.id, ids)
+    await db.commit()
+    return Counted(count=count)
+
+
+@router.post("/albums/{album_id}/assets/remove", response_model=Counted)
+async def remove_from_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Counted:
+    """Takes assets out of the album (they stay in the library)."""
+    album = await _album(db, lib, album_id)
+    # Either file of a pair may hold the membership.
+    ids = await with_partners(db, lib.library_id, body.asset_ids)
+    count = await album_service.remove_assets(db, lib.library_id, album.id, ids)
+    await db.commit()
+    return Counted(count=count)
