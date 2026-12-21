@@ -562,6 +562,58 @@ def check_cache(stack: Stack) -> None:
     log(f"api ciphertext cache holds {out[2]} thumbnails, all still encrypted")
 
 
+def check_deep_zoom(stack: Stack, client: Client) -> None:
+    """A photo over the 4096 px threshold gets a deep-zoom pyramid (OP-039): thumb queues the
+    tiles stage, the worker streams the tiles into one encrypted pack, the asset lists a tiles
+    variant, and the manifest and a tile come back through the proxy with the API's own cache
+    headers."""
+    script = (
+        "import sys, pyvips\n"
+        "w, h = 5200, 3400\n"
+        "b = (pyvips.Image.xyz(w, h)[0] * 0.01).sin() * 100 + 128\n"
+        "n = pyvips.Image.gaussnoise(w, h, sigma=10, seed=1)\n"
+        "im = (b + n).bandjoin([b * 0.7, b * 0.4]).cast('uchar').copy(interpretation='srgb')\n"
+        "sys.stdout.buffer.write(im.jpegsave_buffer(Q=85))\n"
+    )
+    big = run(stack.compose("exec", "-T", "worker", "python", "-c", script), timeout=120).stdout
+    check(big[:3] == b"\xff\xd8\xff", f"pyvips did not write a JPEG ({len(big)} bytes)")
+    big_id, _ = upload_file(client, "smoke-large.jpg", big, "image/jpeg")
+    wait_for_stage(client, "tiles", timeout=420)
+    facts = psql(
+        stack,
+        "SELECT t.width, t.height, t.format, t.source, length(t.offsets) / 4 - 1"
+        f" FROM asset_tiles t WHERE t.asset_id = '{big_id}'",
+    )
+    check(facts.startswith("5200|3400|webp|image|"), f"asset_tiles: {facts!r}")
+    detail = expect(client.request("GET", f"/api/assets/{big_id}"), 200, "large asset").json()
+    version = detail["variants"].get("tiles", {}).get("version")
+    check(version, f"no tiles variant: {detail['variants']!r}")
+    manifest_url = f"/api/assets/{big_id}/tiles/manifest?v={version}"
+    manifest = expect(client.request("GET", manifest_url), 200, "tile manifest")
+    check(
+        manifest.header("Cache-Control") == "private, max-age=31536000, immutable",
+        f"manifest Cache-Control: {manifest.header('Cache-Control')}",
+    )
+    body = manifest.json()
+    check(
+        (body["width"], body["height"], body["tileSize"], body["format"])
+        == (5200, 3400, 512, "webp"),
+        f"manifest: {body!r}",
+    )
+    check(str(body["tileCount"]) == facts.split("|")[-1], f"tile count {body['tileCount']}")
+    tile_url = body["tileUrl"].format(level=body["maxLevel"], x=1, y=1)
+    for _ in range(2):  # the second is a ciphertext-cache hit
+        tile = expect(client.request("GET", tile_url, headers={"Accept": "*/*"}), 200, "tile")
+        check(tile.body[:4] == b"RIFF" and tile.body[8:12] == b"WEBP", "tile is not WebP")
+        check(tile.header("Content-Encoding") is None, "tile compressed")
+        check(
+            tile.header("Cache-Control") == "private, max-age=31536000, immutable",
+            f"tile Cache-Control: {tile.header('Cache-Control')}",
+        )
+        check_security_headers(tile, tile_url, MEDIA_HEADERS)
+    log(f"deep zoom: {body['tileCount']} tiles over {len(body['levels'])} levels ({facts})")
+
+
 def kit_groups(kit: str) -> list[str]:
     parts = kit.strip().split("-")
     check(parts[0] == "OPK1" and len(parts) == 13, f"unexpected kit format ({len(parts)} parts)")
@@ -743,6 +795,8 @@ def flow(
     check(video.header("Content-Encoding") is None, "video compressed")
     check_security_headers(video, "video (Range)", MEDIA_HEADERS)
     log(f"video probed and processed ({video_facts}); Range of the video served via the proxy")
+
+    check_deep_zoom(stack, client)
 
     backup = run(
         stack.compose("exec", "-T", "worker", "openphotos", "backup", "create"), timeout=300

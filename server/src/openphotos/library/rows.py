@@ -19,8 +19,10 @@ from openphotos.sharing.access import owner_names
 PreviewStatus = Literal["pending", "ready", "failed", "unsupported"]
 VideoStatus = Literal["pending", "ready", "failed"]
 
-# Stored-object role -> variant name (``original``, ``thumb``, ``preview``, ``poster``, ``video``).
-VARIANT_OF_ROLE = {spec.role: spec.name for spec in VARIANTS.values()}
+# Stored-object role -> variant name (``original``, ``thumb``, ``preview``, ``poster``, ``video``),
+# plus ``tiles``: the deep-zoom pyramid (OP-039), read through ``/api/assets/{id}/tiles/...``
+# rather than as one file. Its version goes into the tile URLs' ``?v=``.
+VARIANT_OF_ROLE = {spec.role: spec.name for spec in VARIANTS.values()} | {"tiles": "tiles"}
 
 
 class TakenAt(ApiModel):
@@ -70,7 +72,8 @@ class AssetRow(ApiModel):
     # when it plays as it is); pending while it is being made; failed when no proxy could be made.
     video_status: VideoStatus | None
     # Variant name -> version, for ``GET /api/assets/{id}/{variant}?v=<version>``. Only variants
-    # that exist are listed.
+    # that exist are listed. ``tiles`` (large photos, OP-039) means a deep-zoom pyramid exists:
+    # ``GET /api/assets/{id}/tiles/manifest?v=<version>``.
     variants: dict[str, str]
     # Whose file it is, for rows listed in a shared album. ``mine`` is false for another
     # person's file and ``ownerName`` is then that person's display name; own rows say

@@ -25,10 +25,16 @@ import os
 import signal
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 
 from openphotos.media.derive import Derived, SizedThumb
+from openphotos.media.pyramid import MAX_PACK_BYTES, Pyramid
+from openphotos.media.tiles import TileParams
+
+T = TypeVar("T")
+TILE_SOURCES = ("image", "embedded", "demosaic")
 
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_STDERR_BYTES = 16 * 1024
@@ -269,3 +275,220 @@ async def decode(
     except (KeyError, ValueError, TypeError, IndexError):
         raise SandboxError("output", "the decoder's response is incomplete") from None
     return SandboxResult(derived, str(header.get("network", "none")))
+
+
+# --- Deep-zoom tiles (OP-039) ---------------------------------------------------------------
+
+MAX_TILE_HEADER_BYTES = 1024 * 1024  # the JSON line: geometry and one length per tile
+MAX_TILE_BYTES = 4 * 1024 * 1024  # one encoded 512 px tile is ~50-100 KB
+STREAM_PIECE = 256 * 1024
+
+
+@dataclass(frozen=True)
+class TileHeader:
+    """What the child says about the pyramid it is sending (already checked)."""
+
+    width: int
+    height: int
+    source: str
+    tile_size: int
+    overlap: int
+    format: str
+    lengths: list[int]  # bytes of each tile, canonical order
+    network: str
+
+    @property
+    def total(self) -> int:
+        return sum(self.lengths)
+
+
+class _NoResponse(Exception):
+    """The child closed stdout before it wrote a response line."""
+
+
+def check_tile_header(header: Mapping[str, object], parts: list[int], params: TileParams) -> None:
+    """Refuse a response whose pyramid is not the one asked for or whose sizes are out of range.
+    The child processed hostile input: the parent trusts nothing it says without a check."""
+    try:
+        width, height = int(header["width"]), int(header["height"])  # type: ignore[call-overload]
+        same = (
+            int(header["tile_size"]) == params.tile_size  # type: ignore[call-overload]
+            and int(header["overlap"]) == params.overlap  # type: ignore[call-overload]
+            and header["format"] == params.format
+        )
+    except (KeyError, TypeError, ValueError):
+        raise SandboxError("output", "the decoder's tile response is incomplete") from None
+    if not same or width < 1 or height < 1 or header.get("source") not in TILE_SOURCES:
+        raise SandboxError("output", "the decoder made a different pyramid")
+    expected = Pyramid(width, height, params.tile_size, params.overlap).count
+    if len(parts) != expected or expected > params.max_tiles:
+        raise SandboxError("output", f"the decoder sent {len(parts)} tiles, expected {expected}")
+    if any(not 0 < n <= MAX_TILE_BYTES for n in parts) or sum(parts) > MAX_PACK_BYTES:
+        raise SandboxError("output", "a tile is empty or too large")
+
+
+async def make_tiles(
+    data: bytes | None,
+    limits: SandboxLimits,
+    params: TileParams,
+    sink: Callable[[TileHeader, AsyncIterator[bytes]], Awaitable[T]],
+    *,
+    mode: str = "image",
+    path: str | None = None,
+    hint: Mapping[str, object] | None = None,
+    command: Sequence[str] | None = None,
+) -> tuple[TileHeader, T]:
+    """Make the deep-zoom pyramid of ``data`` (or of the file at ``path``) in a child process
+    and stream its tiles, never holding them all, into ``sink(header, body)``: ``body`` yields
+    the pack (every tile, canonical order) and must be read to the end. Returns the checked
+    header and what ``sink`` returned. Raises ``SandboxError`` like ``decode``. If the child
+    fails after ``sink`` returned, what ``sink`` stored is the caller's to remove.
+    """
+    argv = (
+        [*CHILD_COMMAND, str(limits.memory_bytes), str(limits.cpu_seconds)]
+        if command is None
+        else list(command)
+    )
+    request = (
+        json.dumps(
+            {
+                "task": "tiles",
+                "mode": mode,
+                "max_pixels": limits.max_pixels,
+                "path": path,
+                "hint": hint,
+                "tiles": params.to_request(),
+            }
+        ).encode()
+        + b"\n"
+        + (b"" if path else data or b"")
+    )
+
+    async def consume(stdout: asyncio.StreamReader) -> tuple[TileHeader, T]:
+        try:
+            line = await stdout.readuntil(b"\n")
+        except asyncio.IncompleteReadError as exc:
+            if not exc.partial:
+                raise _NoResponse from None
+            raise SandboxError("output", "the decoder's response is truncated") from None
+        except asyncio.LimitOverrunError:
+            raise SandboxError("output", "the decoder's response line is too long") from None
+        try:
+            header = json.loads(line)
+            parts = [int(n) for n in header.get("parts", [])]
+        except (ValueError, AttributeError, TypeError):
+            raise SandboxError("output", "the decoder's response is not valid") from None
+        if not header.get("ok"):
+            raise SandboxError(
+                str(header.get("code", "internal")), str(header.get("message", "decoder failed"))
+            )
+        check_tile_header(header, parts, params)
+        info = TileHeader(
+            width=int(header["width"]),
+            height=int(header["height"]),
+            source=str(header["source"]),
+            tile_size=params.tile_size,
+            overlap=params.overlap,
+            format=params.format,
+            lengths=parts,
+            network=str(header.get("network", "none")),
+        )
+        remaining = info.total
+
+        async def body() -> AsyncIterator[bytes]:
+            nonlocal remaining
+            while remaining:
+                chunk = await stdout.read(min(STREAM_PIECE, remaining))
+                if not chunk:
+                    raise SandboxError("output", "the decoder's tiles are truncated")
+                remaining -= len(chunk)
+                yield chunk
+
+        result = await sink(info, body())
+        if remaining:
+            raise RuntimeError("the tile sink did not read the whole pack")
+        if await stdout.read(1):
+            raise SandboxError("output", "the decoder sent more than it announced")
+        return info, result
+
+    return await run_child_streaming(argv, request, timeout=limits.timeout, consume=consume)
+
+
+async def run_child_streaming(
+    command: Sequence[str],
+    request: bytes,
+    *,
+    timeout: float,  # noqa: ASYNC109
+    consume: Callable[[asyncio.StreamReader], Awaitable[T]],
+) -> T:
+    """Like ``run_child``, but stdout goes to ``consume`` while the child runs instead of into
+    memory. The deadline covers ``consume`` too. The child is killed on any error, and a child
+    that exits abnormally (or before writing a response) raises ``SandboxError`` even when
+    ``consume`` succeeded."""
+    with tempfile.TemporaryDirectory(prefix="openphotos-decode-") as cwd:
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_child_env(),
+            cwd=cwd,
+            start_new_session=os.name == "posix",
+            limit=MAX_TILE_HEADER_BYTES,
+        )
+        stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
+        if stdin is None or stdout is None or stderr is None:
+            raise RuntimeError("pipes were not created")
+
+        async def feed() -> None:
+            try:
+                stdin.write(request)
+                await stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the child exited early; its exit status says why
+            finally:
+                with contextlib.suppress(Exception):
+                    stdin.close()
+
+        async def main() -> T | _NoResponse:
+            try:
+                return await consume(stdout)
+            except _NoResponse as exc:
+                return exc
+
+        feeder = asyncio.ensure_future(feed())
+        errors = asyncio.ensure_future(_read_capped(stderr, MAX_STDERR_BYTES))
+        work = asyncio.ensure_future(main())
+        try:
+            async with asyncio.timeout(timeout):
+                outcome = await work
+                await feeder
+                returncode = await proc.wait()
+                err, _ = await errors
+        except BaseException as exc:
+            broken = isinstance(exc, SandboxError) and exc.code == "output"
+            if broken:  # a truncated stream: the child may be dying on its own (memory limit)
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(proc.wait()), 2)
+            exited = proc.returncode
+            _kill(proc)  # timeout, cancellation, a sink or output error: never outlive the job
+            for task in (work, feeder):
+                task.cancel()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), 10)
+            err = b""
+            with contextlib.suppress(Exception):
+                err, _ = await asyncio.wait_for(errors, 2)
+            errors.cancel()
+            if isinstance(exc, TimeoutError):
+                raise SandboxError(
+                    "timeout", f"the decoder did not finish in {timeout:g} s"
+                ) from None
+            if broken and exited not in (0, None):
+                raise _crash(exited, err) from None  # it died mid-stream: say why
+            raise
+        if returncode != 0:
+            raise _crash(returncode, err)
+        if isinstance(outcome, _NoResponse):
+            raise SandboxError("output", "the decoder wrote no response")
+        return outcome

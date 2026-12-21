@@ -63,6 +63,7 @@ class Role(IntEnum):
     FACECROP = 0x06
     THUMB_S = 0x07  # sized thumbnails (media/sizes.py): short edge 200 and 400 px
     THUMB_M = 0x08
+    TILES = 0x09  # deep-zoom tile pack (OP-039): every tile of a photo's pyramid, one object
     DB_BACKUP = 0x40
 
     @property

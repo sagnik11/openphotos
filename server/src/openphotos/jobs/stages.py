@@ -12,6 +12,10 @@ stage (``openphotos.jobs.video``, OP-028) makes the poster, thumbnails and proxy
 STAGE_METADATA = "metadata"
 STAGE_THUMB = "thumb"  # payload: {"kind": "photo" | "video", "raw": bool}
 STAGE_VIDEO = "video"
+# Deep zoom (OP-039, ``openphotos.jobs.tiles``): queued by ``thumb`` for photos above the size
+# threshold, and for existing ones by ``tiles-backfill`` (per library, periodic, no payload).
+STAGE_TILES = "tiles"
+STAGE_TILES_BACKFILL = "tiles-backfill"
 STAGE_UPLOAD_VERIFY = "upload-verify"  # payload: {"uploadId": str}
 STAGE_UPLOAD_CLEANUP = "upload-cleanup"  # payload: {"uploadId": str}
 

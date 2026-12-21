@@ -138,6 +138,22 @@ class Settings(BaseSettings):
     # (OPENPHOTOS_SCRATCH_DIR, same operator duty as video); above that: no preview (``too_large``).
     decode_max_original_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
     decode_max_scratch_bytes: int = Field(default=4 * 1024**3, ge=1024 * 1024)
+    # Deep zoom (OP-039); see server/README.md "Deep zoom". Photos whose long edge is above
+    # ``tiles_min_long_edge`` get a pyramid of 512 px WebP tiles, made by the ``tiles`` stage in
+    # the decoder sandbox (same memory limit as above). "off" makes no new pyramids; existing
+    # ones are still served.
+    tiles: Literal["on", "off"] = "on"
+    tiles_min_long_edge: int = Field(default=4096, ge=1024)
+    # A pyramid with more tiles is made from the image halved (top level dropped) until it fits.
+    tiles_max_tiles: int = Field(default=4096, ge=16, le=65536)
+    # Deadline: the base plus this many seconds per megapixel of the tiled picture.
+    tiles_timeout_seconds: float = Field(default=120.0, ge=10)
+    tiles_seconds_per_mp: float = Field(default=2.0, ge=0)
+    # Backfill of existing photos: every ``tiles_backfill_interval_minutes`` (0 = never), the
+    # ``tiles-backfill`` job tops each library up to ``tiles_backfill_batch`` queued ``tiles``
+    # jobs at backfill priority, so a large library is worked through without flooding the queue.
+    tiles_backfill_batch: int = Field(default=100, ge=1, le=10_000)
+    tiles_backfill_interval_minutes: int = Field(default=10, ge=0)
     # Video (OP-028); see server/README.md "Video". ffmpeg and ffprobe run as sandboxed children.
     # "off" stores and serves originals only (no transcode; the poster frame is still made).
     video_proxy: Literal["on", "off"] = "on"

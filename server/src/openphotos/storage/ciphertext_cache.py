@@ -27,6 +27,10 @@ Rules:
 * ``evict`` removes keys (purges and integrity failures call it); the API calls it when a purge
   is requested and the worker's purge job calls ``evict_files`` on the same directory once the
   objects are gone. Keys of replaced derivatives are never asked for again; they age out.
+* Deep-zoom tiles (OP-039) are entries of their own: a pack is too large to cache whole, so
+  ``EncryptedStore.get_range(..., cache_window=True)`` caches the window of ciphertext chunks one
+  tile was read from, under ``<pack key>#<first byte>-<last byte>`` (still under ``d/``, still
+  exactly the bucket's bytes; only a window that starts at chunk 0 begins with the header).
 
 One cache belongs to one process: the index is in memory. Do not share a directory between two API
 processes (the files stay safe, the byte bound would not be enforced across them).

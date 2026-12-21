@@ -375,6 +375,18 @@ async def thumb(ctx: JobContext) -> None:
         await _delete_quietly(ctx, store, [r.key for r in new_rows])
         raise
     await _delete_quietly(ctx, store, old_keys)  # after the switch; a failure leaves an orphan
+    from openphotos.jobs.tiles import queue_tiles  # (jobs.tiles imports this module)
+
+    # Deep zoom (OP-039) for large photos; committed with this job's completion.
+    await queue_tiles(
+        session,
+        settings,
+        library_id=asset.library_id,
+        asset_id=asset.id,
+        kind=asset.kind,
+        width=derived.width,
+        height=derived.height,
+    )
     ctx.log.info(
         "thumbnails made",
         extra={
