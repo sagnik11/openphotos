@@ -40,7 +40,8 @@ from openphotos.api.errors import api_error
 from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, Role
-from openphotos.crypto.store import EncryptedStore
+from openphotos.crypto.store import EncryptedStore, window_key
+from openphotos.media.pyramid import Pyramid, span
 from openphotos.storage.ciphertext_cache import CiphertextCache
 from openphotos.storage.errors import (
     InvalidRange,
@@ -508,3 +509,210 @@ async def deliver(
 
 def _plain(status: int, headers: dict[str, str]) -> Response:
     return Response(status_code=status, headers=headers)
+
+
+# --- Deep-zoom tiles (OP-039) -----------------------------------------------------------------
+#
+# A photo's tiles are one encrypted object, the pack (``jobs/tiles.py``). A tile is a byte range
+# of its plaintext, found with the index in ``asset_tiles`` (``media/pyramid.py``), read with one
+# ranged GET of the covering 64 KiB chunks, decrypted, verified and sent whole (a tile is small).
+# The ciphertext cache keeps that window of chunks (``cache_window``), so a tile seen before
+# costs no bucket request; without the cache everything still works, one GET per tile.
+
+TILES_VARIANT: Final = Variant("tiles", "tiles", None, "derivative", "")
+TILE_MIMES: Final = {"webp": "image/webp", "jpeg": "image/jpeg"}
+
+
+@dataclass(frozen=True, slots=True)
+class TilePack:
+    """An authorised asset's pack: ``stored_objects`` (the object) and ``asset_tiles`` (the
+    geometry and index)."""
+
+    asset_id: uuid.UUID
+    library_id: uuid.UUID
+    object_id: uuid.UUID
+    key: str
+    header: bytes
+    plaintext_bytes: int
+    key_version: int
+    width: int
+    height: int
+    tile_size: int
+    overlap: int
+    format: str
+    source: str
+    offsets: bytes
+
+    @property
+    def pyramid(self) -> Pyramid:
+        return Pyramid(self.width, self.height, self.tile_size, self.overlap)
+
+    @property
+    def etag(self) -> str:
+        return etag_of(self.object_id, self.key_version)
+
+    @property
+    def version(self) -> str:
+        """The ``tiles`` entry of the asset's ``variants``; the ``?v=`` of manifest and tiles."""
+        return self.etag.strip('"')
+
+    @property
+    def mime(self) -> str:
+        return TILE_MIMES.get(self.format, "application/octet-stream")
+
+    def target(self) -> Target:
+        return Target(
+            asset_id=self.asset_id,
+            library_id=self.library_id,
+            object_id=self.object_id,
+            key=self.key,
+            role="tiles",
+            header=self.header,
+            plaintext_bytes=self.plaintext_bytes,
+            key_version=self.key_version,
+            variant=TILES_VARIANT,
+            mime=self.mime,
+            file_name="",
+        )
+
+
+def manifest_of(pack: TilePack) -> dict[str, object]:
+    """The manifest body (camelCase), as documented in server/README.md "Deep zoom"."""
+    pyramid = pack.pyramid
+    base = f"/api/assets/{pack.asset_id}/tiles"
+    return {
+        "width": pack.width,
+        "height": pack.height,
+        "tileSize": pack.tile_size,
+        "overlap": pack.overlap,
+        "format": pack.format,
+        "mime": pack.mime,
+        "minLevel": pyramid.min_level,
+        "maxLevel": pyramid.max_level,
+        "levels": [
+            {
+                "level": lv.level,
+                "width": lv.width,
+                "height": lv.height,
+                "columns": lv.columns,
+                "rows": lv.rows,
+            }
+            for lv in pyramid.levels
+        ],
+        "tileCount": pyramid.count,
+        "version": pack.version,
+        "source": pack.source,
+        "tileUrl": f"{base}/{{level}}/{{x}}_{{y}}?v={pack.version}",
+    }
+
+
+def _versioned_cache(requested_version: str | None, version: str) -> str:
+    return CACHE_IMMUTABLE if requested_version == version else CACHE_REVALIDATE
+
+
+def deliver_manifest(
+    request: Request, pack: TilePack, *, requested_version: str | None = None
+) -> Response:
+    headers = {
+        "ETag": pack.etag,
+        "Cache-Control": _versioned_cache(requested_version, pack.version),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match is not None and etag_matches(if_none_match, pack.etag, weak=True):
+        response = _plain(304, headers)
+        del response.headers["content-length"]
+        return response
+    return JSONResponse(manifest_of(pack), headers=headers)
+
+
+def tile_etag(pack: TilePack, level: int, x: int, y: int) -> str:
+    return f'"{pack.object_id.hex}-{pack.key_version}-{level}-{x}-{y}"'
+
+
+async def deliver_tile(
+    request: Request,
+    pack: TilePack,
+    level: int,
+    x: int,
+    y: int,
+    estore: EncryptedStore,
+    kek: Kek,
+    *,
+    requested_version: str | None = None,
+    cache: CiphertextCache | None = None,
+) -> Response:
+    """Answer ``GET`` or ``HEAD`` for one tile of an authorised pack. 404 for a tile that is not
+    in the pyramid."""
+    index = pack.pyramid.index(level, x, y)
+    if index is None:
+        raise api_error(404, "not_found", "No such file.")
+    target = pack.target()
+    try:
+        start, end = span(pack.offsets, index)
+        if end > pack.plaintext_bytes:
+            raise ValueError("tile past the end of the pack")
+    except (ValueError, IndexError):
+        log.error("tile index of object %s is damaged", pack.object_id)
+        raise api_error(500, "integrity_error", "The stored file failed verification.") from None
+    etag = tile_etag(pack, level, x, y)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": _versioned_cache(requested_version, pack.version),
+        **SECURITY_HEADERS,
+    }
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match is not None and etag_matches(if_none_match, etag, weak=True):
+        response = _plain(304, headers)
+        del response.headers["content-length"]
+        return response
+    headers["Content-Type"] = pack.mime
+    headers["Content-Length"] = str(end - start)
+    if request.method == "HEAD":
+        return Response(status_code=200, headers=headers)
+    body = await _read_tile(estore, target, kek, start, end, cache)
+    return Response(content=body, status_code=200, headers=headers)
+
+
+async def _read_tile(
+    estore: EncryptedStore,
+    target: Target,
+    kek: Kek,
+    start: int,
+    end: int,
+    cache: CiphertextCache | None,
+) -> bytes:
+    """The decrypted bytes ``[start, end)`` of the pack. A cached window that fails
+    verification is dropped and read again from the bucket, once."""
+    for attempt in (1, 2):
+        try:
+            stream = await estore.get_range(
+                target.key,
+                ByteRange(start, end - 1),
+                kek=kek,
+                expect=target.expect,
+                header=target.header,
+                plaintext_bytes=target.plaintext_bytes,
+                cache=cache,
+                cache_window=True,
+            )
+            try:
+                body = b"".join([chunk async for chunk in stream])
+            finally:
+                await _aclose(stream)
+            if len(body) != end - start:
+                raise SizeMismatch(f"tile is {len(body)} bytes, expected {end - start}")
+            return body
+        except (CryptoError, StorageError) as exc:
+            if cache is not None and isinstance(exc, CryptoError | SizeMismatch):
+                log2 = target.header[6]
+                cache.evict(
+                    [
+                        target.key,
+                        window_key(target.key, start, end - 1, target.plaintext_bytes, log2),
+                    ]
+                )
+                if attempt == 1:
+                    continue
+            raise _storage_failure(exc, target) from None
+    raise AssertionError("unreachable")  # pragma: no cover

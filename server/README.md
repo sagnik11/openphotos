@@ -1248,6 +1248,121 @@ Measured on the development machine (Windows, 12-core x86-64, libvips 8.18 from 
 decoder child included, one image at a time; Linux timings are in the PR): see the pull request
 for OP-027.
 
+## Deep zoom
+
+Photos whose long edge is over `OPENPHOTOS_TILES_MIN_LONG_EDGE` (4096 px) get a tile pyramid
+(OP-039) so the viewer can zoom to full resolution without the original. The format decision and
+measurements are in `docs/design/codecs.md` section 10; storage overhead for operators in
+`docs/self-hosting.md` section 15.
+
+### Format
+
+Deep Zoom (DZI) geometry, as libvips `dzsave` writes it: 512 px tiles, 1 px overlap on inner
+edges, WebP q82. Level `L` of a `W x H` picture is `ceil(W / 2^(max - L)) x ceil(H / 2^(max -
+L))` with `max = ceil(log2(max(W, H)))`; the levels stored are from the first that fits in one
+tile (`minLevel`) up to full size (`maxLevel`). Tile `(x, y)` of a level covers
+`[x*512 - (x > 0), min((x+1)*512 + 1, width))` horizontally, likewise vertically.
+`media/pyramid.py` is the reference implementation; it is checked against `dzsave` in the tests.
+
+### Storage: one encrypted pack per photo
+
+All tiles of a photo are **one object**, the pack: the tiles concatenated in canonical order
+(smallest level first, then rows top to bottom, then columns left to right), encrypted as one
+OPHE object (role `tiles`, `0x09`; key `d/<2 hex>/<object id>`, like the other derivatives). Its
+index is in the database, `asset_tiles` (one row per photo: geometry, format, source, version,
+and `offsets`, `count + 1` big-endian u32 byte offsets into the plaintext).
+
+Why not one object per tile: a 50 MP photo has 282 tiles and a 100 MP one 566. As objects that
+is 282 PUTs (a cost on S3 and R2, where writes are the expensive class), 282 `stored_objects` rows
+(every row runs the change-feed triggers, and access checks load an asset's objects), and a bucket
+listing that grows by an order of magnitude. The pack is one PUT (streamed, multipart when
+large), one row, and a tile is **one ranged GET** of the 64 KiB chunks that cover it (a tile is
+about 55 KB, so usually one or two chunks): OPHE's chunking gives random access without
+splitting the object. Re-tiling writes a new pack and swaps rows in one transaction; the old pack
+is deleted after the commit (a crash leaves an orphan for the sweep, never a broken pyramid).
+
+### Endpoints
+
+Same access rules as the other variants: the owner, or a recipient of a shared album containing
+the photo (`media.access.readable_asset`). A trashed photo is readable by its owner only (the
+trash view), and not at all once a purge is requested; photos without a pyramid are 404, with
+the same body as a missing asset. The asset row and `GET /api/assets/{id}` list `variants.tiles` (its `version`) once the
+pyramid exists.
+
+* `GET /api/assets/{id}/tiles/manifest?v=<version>`:
+
+  ```json
+  {
+    "width": 6000, "height": 4000, "tileSize": 512, "overlap": 1,
+    "format": "webp", "mime": "image/webp",
+    "minLevel": 9, "maxLevel": 13,
+    "levels": [{"level": 9, "width": 375, "height": 250, "columns": 1, "rows": 1}, "..."],
+    "tileCount": 129, "version": "<version>", "source": "image",
+    "tileUrl": "/api/assets/<id>/tiles/{level}/{x}_{y}?v=<version>"
+  }
+  ```
+
+  `source` is `image`, `embedded` (a RAW's full-size camera JPEG) or `demosaic` (developed by
+  LibRaw). `width`/`height` are the tiled picture's (upright, after EXIF orientation).
+* `GET|HEAD /api/assets/{id}/tiles/{level}/{x}_{y}` (also `{x}_{y}.webp`): one tile,
+  `image/webp`, with the media security headers. A tile outside the pyramid is 404.
+
+Caching comes from the API itself: with `?v=` equal to the current version, the manifest and
+tiles are `private, max-age=31536000, immutable`; otherwise `private, no-cache`.
+Strong ETags (per pack, and per tile) answer `If-None-Match` with 304.
+
+The ciphertext cache keeps tiles as the **window of chunks** each was read from (key
+`<pack key>#<first byte>-<last byte>`, still ciphertext, at most 512 KiB), never the whole pack. It
+is an optional speed-up: without it each tile is one ranged GET. A window that fails
+verification is dropped and read again from the bucket once.
+
+### The worker
+
+`thumb` queues `tiles` (priority 35) when it finishes a photo over the threshold. The `tiles`
+stage sends the original to the decoder child (in memory up to
+`OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES`, else decrypted to a per-job scratch file that is removed
+when the job ends; for a RAW with a full-size embedded JPEG, only that JPEG, by ranged reads). The
+child streams the tiles back after a JSON header; the worker checks the header against the
+geometry it computes, and encrypts the tiles into the pack as they arrive. Limits: the decoder's
+address space (`OPENPHOTOS_DECODE_MEMORY_MB` plus a mapped scratch file), a deadline of
+`OPENPHOTOS_TILES_TIMEOUT_SECONDS` (120) plus `OPENPHOTOS_TILES_SECONDS_PER_MP` (2) per
+megapixel, at most `OPENPHOTOS_TILES_MAX_TILES` (4096) tiles (a bigger picture is tiled at half
+size, or less, until it fits), at most 4 MiB a tile. Pictures that are rotated by EXIF (5 to 8,
+3 and 4) are held in memory once at 8 bits per channel, halved until they fit the budget.
+
+A picture the decoder cannot read dead-letters the job (`PermanentError`); the photo just has no
+pyramid. A RAW with nothing large enough to tile succeeds without one.
+
+`tiles-backfill` (periodic, every `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES`, 10; 0 = off)
+keeps up to `OPENPHOTOS_TILES_BACKFILL_BATCH` (100) `tiles` jobs queued per library, at backfill
+priority (90), newest photos first, for photos that have no `tiles` job at the current version.
+A dead job is not retried by the backfill; bumping `TILES_VERSION` re-tiles everything, a batch
+at a time.
+
+Purge and trash-empty delete the pack with the photo's other objects (its `asset_tiles` row goes
+by `ON DELETE CASCADE`) and evict its tile windows from the ciphertext cache. The orphan sweep
+covers packs (they are under `d/`).
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OPENPHOTOS_TILES` | `on` | `off`: make no new pyramids (existing ones are still served) |
+| `OPENPHOTOS_TILES_MIN_LONG_EDGE` | 4096 | photos with a longer long edge get a pyramid |
+| `OPENPHOTOS_TILES_MAX_TILES` | 4096 | tiles per photo, at most |
+| `OPENPHOTOS_TILES_TIMEOUT_SECONDS` | 120 | decoder deadline, plus the next line |
+| `OPENPHOTOS_TILES_SECONDS_PER_MP` | 2 | per megapixel of the photo |
+| `OPENPHOTOS_TILES_BACKFILL_BATCH` | 100 | queued `tiles` jobs per library the backfill keeps |
+| `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES` | 10 | how often the backfill runs; 0 = never |
+
+### For the client viewer (OP-039 web)
+
+Fetch the manifest from `variants.tiles`, then build tile URLs from `tileUrl` (they carry `?v=`,
+so the browser caches them for good). The geometry is OpenSeadragon's `DziTileSource` with
+`tileSize`, `overlap` and the level numbers as given (levels below `minLevel` do not exist; use
+the 2048 px preview, `variants.preview`, as the placeholder below them). Requests are
+same-origin and cookie-authenticated: use `fetch`/`<img>` with credentials, not a CDN.
+
 ## Video
 
 The `video` stage (OP-028, `jobs/video.py`) turns an uploaded video into what the grid and the

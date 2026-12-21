@@ -527,3 +527,82 @@ What follows for people who publish or run images:
 6. **ExifTool**, when it is added: Artistic or GPL, used as an executable; its HEIC, AVIF, PNG and
    MP4/MOV metadata *stripping* behaviour (a technical, not a licence, item in the risk register
    section 4) is still to be verified.
+
+## 10. Deep-zoom tiles (OP-039)
+
+Large photos (long edge over 4096 px) get a Deep Zoom (DZI-compatible) pyramid of 512 px tiles
+with a 1 px overlap, made by libvips `dzsave` in the decoder child (no new library, no new
+licence). Delivery and storage are in `server/README.md`, "Deep zoom"; this section records the
+tile format decision and what it costs.
+
+### 10.1 Format: WebP, quality 82, effort 2
+
+Measured on the development machine (Windows, libvips 8.18 from `pyvips-binary`,
+`VIPS_CONCURRENCY=1`, so one core; the machine was otherwise busy, so the times are upper bounds).
+No camera files are committed or downloaded: the test pictures are landscape renders, upscaled,
+with fractal texture and sensor-like grain added until a quality-92 JPEG of them has the entropy
+of a camera JPEG (0.41 bytes per pixel at 24 MP: 9.9 MB; 0.40 at 60 MP: 24.0 MB). Sizes are of
+every tile of every stored level (the one-tile level up to full size), before encryption (which
+adds 16 bytes per 64 KiB).
+
+| 24 MP, 6000 x 4000, 129 tiles | Time | Size |
+|---|---|---|
+| JPEG q85 | 1.3 s | 8.4 MB |
+| JPEG q85, optimised Huffman | 1.9 to 2.6 s | 8.2 MB |
+| JPEG q90 | 1.5 s | 12.4 MB |
+| WebP q75 effort 2 | 5.7 s | 5.3 MB |
+| WebP q80 effort 0 | 3.9 s | 6.6 MB |
+| WebP q80 effort 2 | 6.0 s | 6.6 MB |
+| WebP q80 effort 4 | 9.7 s | 6.3 MB |
+| **WebP q82 effort 2 (chosen)** | **6.1 s** | **7.1 MB** (median tile 55 KB, largest 87 KB) |
+| WebP q82 effort 3 | 11.5 s | 6.9 MB |
+| WebP q82 effort 4 | 15.0 s | 6.9 MB |
+| WebP q85 effort 2 | 6.9 s | 8.1 MB |
+
+| 60 MP, 9504 x 6336, 346 tiles | Time | Size |
+|---|---|---|
+| JPEG q85, optimised Huffman | 5.0 s | 19.8 MB |
+| **WebP q82 effort 2 (chosen)** | **18.1 s** | **17.1 MB** (median 54 KB, largest 98 KB) |
+| WebP q82 effort 3 | 35 s | 16.5 MB |
+| WebP q82 effort 4 | 34 s | 16.5 MB |
+
+Quality at equal size, on a 2048 px crop at full resolution (luma PSNR and SSIM against the
+source): WebP q80 effort 2 reaches 36.5 dB / 0.943 at 0.21 bytes per pixel; JPEG needs q85 and
+0.31 bytes per pixel for the same (36.8 dB / 0.953), and JPEG q80 at WebP's size is visibly worse
+(35.6 dB / 0.921). **WebP is about 30% smaller than JPEG at the same quality**, and every browser
+the web client supports decodes it (the thumbnails and previews are WebP already).
+
+Why not JPEG: three to four times faster to encode, but tiles are made once and stored for
+years; a third more bucket space on every large photo costs more than a few seconds of one core
+per photo. Why effort 2: efforts 3 and 4 take about twice as long for 3 to 4% fewer bytes. Why
+q82: tiles are seen at 100% zoom, where q80 starts to smear grain; q85 costs 14% more for little
+visible gain. AVIF would be smaller again but is far slower to encode (not measured here), and
+its encoder in the Debian image (libaom through libheif) is a larger attack surface to run on every large photo.
+
+Peak working set of the child: 87 MB at 24 MP and 143 MB at 60 MP (the JPEG decoder streams the
+source; `dzsave` holds a few rows of tiles per level). The CI test
+`tests/media/test_tiles.py::test_a_96_megapixel_photo_tiles_within_the_worker_limit` tiles
+12000 x 8000 under the enforced `RLIMIT_AS` of the decoder (3 GiB plus the mapped file) and
+prints the child's peak RSS.
+
+### 10.2 Which picture of a RAW is tiled
+
+1. The camera's own full-size JPEG, if the RAW embeds one at least 0.9 times the sensor's long
+   edge (most Canon, Nikon, Sony, Fuji and Panasonic bodies): found by ranged reads as for the
+   preview, so only that JPEG is decrypted and sent to the child. Its colours match the preview
+   and the thumbnails, which are made from the same JPEG. Manifest `source: "embedded"`.
+2. Otherwise LibRaw develops the sensor data at full resolution (half size if the full-size
+   buffer, 16 bytes per pixel during development, would not fit the memory budget).
+   `source: "demosaic"`.
+3. Otherwise the largest embedded JPEG, if it is itself over the threshold; else the RAW gets no
+   pyramid (the viewer stops at the 2048 px preview), and the job succeeds.
+
+### 10.3 Safety
+
+Tiles come out of the same sandboxed child, under the same address-space, CPU and pixel limits
+as thumbnails, with a deadline of 120 s plus 2 s per megapixel. Metadata is not copied into tiles
+(`keep=none`): no EXIF, GPS, XMP or ICC profile. The child streams the tiles to the worker after a
+JSON header that the worker checks against the pyramid geometry it computes itself (count, size
+of each tile, at most 4 MiB a tile); the worker encrypts as it reads, so the pyramid is never
+whole in memory and never on disk in plaintext. A picture whose pyramid would exceed 4096 tiles
+(over about 1 gigapixel) is tiled at half size, or quarter, until it fits.

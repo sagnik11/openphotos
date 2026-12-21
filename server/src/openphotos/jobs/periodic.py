@@ -13,6 +13,9 @@ Stages (OP-031):
 * ``orphan-sweep``: every ``OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS`` (weekly by default, 0 =
   off), once per server. A job needs a library, so its row belongs to the oldest one; the sweep
   itself covers the whole bucket.
+* ``tiles-backfill`` (OP-039): every ``OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES`` (10 by
+  default, 0 = off), for each library: queues deep-zoom tiles for large photos that have none,
+  a batch at a time (``openphotos.jobs.tiles.backfill``).
 
 Only stages the calling worker has a handler for are armed.
 """
@@ -28,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.config import Settings
 from openphotos.db.models import Job, Library
 from openphotos.jobs import queue
-from openphotos.jobs.stages import STAGE_ORPHAN_SWEEP, STAGE_TRASH_SWEEP
+from openphotos.jobs.stages import STAGE_ORPHAN_SWEEP, STAGE_TILES_BACKFILL, STAGE_TRASH_SWEEP
 
 ADVISORY_LOCK = 0x4F50_5053  # "OPPS": one scheduler round at a time across workers
 
@@ -43,6 +46,14 @@ class Periodic:
 
 def periodic_stages(settings: Settings) -> list[Periodic]:
     stages = [Periodic(STAGE_TRASH_SWEEP, timedelta(hours=1), per_library=True)]
+    if settings.tiles == "on" and settings.tiles_backfill_interval_minutes > 0:
+        stages.append(
+            Periodic(
+                STAGE_TILES_BACKFILL,
+                timedelta(minutes=settings.tiles_backfill_interval_minutes),
+                per_library=True,
+            )
+        )
     if settings.orphan_sweep_interval_hours > 0:
         stages.append(
             Periodic(

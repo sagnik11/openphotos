@@ -129,6 +129,7 @@ OBJECT_ROLES = (
     "facecrop",
     "thumb_s",
     "thumb_m",
+    "tiles",  # the deep-zoom tile pack of a large photo (OP-039, table asset_tiles)
 )
 KEY_STATES = ("active", "retiring", "retired")
 # "uploading": parts accepted. "verifying": assembled, the whole-file hash is computed by an
@@ -660,6 +661,48 @@ class StoredObject(Base):
     # Must equal the KEK version in crypto_header.
     library_key_version: Mapped[int] = mapped_column(Integer)
     format_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    created_at: Mapped[datetime] = _created_at()
+
+
+TILE_FORMATS = ("webp", "jpeg")
+
+
+class AssetTile(Base):
+    """The deep-zoom pyramid of a large photo (OP-039, ``openphotos.jobs.tiles``).
+
+    The tiles live in one encrypted object, the pack (``stored_objects`` row with role
+    ``tiles``); this row says how to find a tile in it. ``offsets`` is the pack index of
+    ``openphotos.media.pyramid``: ``count + 1`` big-endian u32 offsets into the pack plaintext,
+    tiles in canonical order. Deleting the pack's row (purge, a newer pyramid) deletes this one.
+    A re-key (OP-067) that copies the pack must point ``object_id`` at the copy; the plaintext and
+    so the offsets do not change.
+    """
+
+    __tablename__ = "asset_tiles"
+    __table_args__ = (
+        _in("format", TILE_FORMATS, "format"),
+        _in("source", PREVIEW_SOURCES, "source"),
+        CheckConstraint("width > 0 AND height > 0", name="size_positive"),
+        CheckConstraint("tile_size > 0 AND overlap >= 0", name="tiling"),
+    )
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    object_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("stored_objects.id", ondelete="CASCADE"),
+        unique=True,
+    )
+    width: Mapped[int] = mapped_column(Integer)  # of the tiled picture (the top level)
+    height: Mapped[int] = mapped_column(Integer)
+    tile_size: Mapped[int] = mapped_column(SmallInteger)
+    overlap: Mapped[int] = mapped_column(SmallInteger)
+    format: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)  # image, embedded or demosaic
+    offsets: Mapped[Blob] = mapped_column(LargeBinary)
+    version: Mapped[str] = mapped_column(Text)  # the ``tiles`` handler version that made it
     created_at: Mapped[datetime] = _created_at()
 
 

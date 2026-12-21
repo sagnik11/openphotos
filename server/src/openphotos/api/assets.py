@@ -11,16 +11,21 @@ Routes (the client contract and header rules are in server/README.md, "Media del
   size and type, plus the compact row the library listing returns (``row``, OP-030: the
   viewer opens a deep link with it), and ``thumbs``: the thumbnails with their pixel sizes, for
   ``srcset``. Listing is ``GET /api/assets`` (``openphotos.api.library``).
+* ``GET /api/assets/{id}/tiles/manifest`` and ``GET|HEAD /api/assets/{id}/tiles/{level}/{x}_{y}``:
+  the deep-zoom pyramid of a large photo (OP-039; README "Deep zoom"), under the same access
+  rules. A photo has one once its row's ``variants`` lists ``tiles``.
 
 Every route needs a signed-in user (``current_user_id``, shared with the upload routes: it also
 makes sure the library exists) and finished key setup. An asset that does not exist, is not the
 user's, or has no such variant answers 404 with the same body.
 """
 
+import re
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from sqlalchemy import select
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import get_store, require_keys_ready
@@ -29,13 +34,24 @@ from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
 from openphotos.auth.library import library_of
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset
+from openphotos.db.models import Asset, AssetTile, StoredObject
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.rows import AssetRow, load_rows, to_row
 from openphotos.media import access
-from openphotos.media.delivery import VARIANTS, VIDEO_ORIGINAL, Target, deliver, etag_of
+from openphotos.media.delivery import (
+    TILE_MIMES,
+    VARIANTS,
+    VIDEO_ORIGINAL,
+    Target,
+    TilePack,
+    deliver,
+    deliver_manifest,
+    deliver_tile,
+    etag_of,
+)
 from openphotos.media.sizes import thumb_entries
+from openphotos.media.tiles import FORMAT
 from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
@@ -67,6 +83,137 @@ async def _store(request: Request) -> ObjectStore:
             headers={"Retry-After": "30"},
         )
     return store
+
+
+_TILE = re.compile(r"^(\d{1,6})_(\d{1,6})(?:\.(webp|jpeg|jpg))?$")
+_VERSION_QUERY = Query(
+    max_length=128,
+    description="The `tiles` variant's version (asset row `variants.tiles`). With it the "
+    "response is cached as immutable.",
+)
+
+
+async def _tile_pack(db: Db, user_id: uuid.UUID, raw_id: str) -> TilePack:
+    """The pack of an asset the user may read, or 404 (no such asset, not readable, in the
+    purge, or no pyramid yet: the same answer for all)."""
+    asset = await access.readable_asset(db, user_id, _asset_id(raw_id))
+    if asset is None:
+        raise _not_found()
+    row = (
+        await db.execute(
+            select(AssetTile, StoredObject)
+            .join(StoredObject, StoredObject.id == AssetTile.object_id)
+            .where(AssetTile.asset_id == asset.id, StoredObject.library_id == asset.library_id)
+        )
+    ).first()
+    if row is None:
+        raise _not_found()
+    tiles, stored = row.tuple()
+    return TilePack(
+        asset_id=asset.id,
+        library_id=asset.library_id,
+        object_id=stored.id,
+        key=stored.key,
+        header=bytes(stored.crypto_header),
+        plaintext_bytes=stored.plaintext_bytes,
+        key_version=stored.library_key_version,
+        width=tiles.width,
+        height=tiles.height,
+        tile_size=tiles.tile_size,
+        overlap=tiles.overlap,
+        format=tiles.format,
+        source=tiles.source,
+        offsets=bytes(tiles.offsets),
+    )
+
+
+class TileLevelOut(ApiModel):
+    level: int  # Deep Zoom level number
+    width: int
+    height: int
+    columns: int
+    rows: int
+
+
+class TileManifestOut(ApiModel):
+    """A deep-zoom pyramid (server/README.md "Deep zoom"). Coordinates are those of the tiled
+    picture, ``width`` x ``height`` (the asset's own size unless it was halved to fit)."""
+
+    width: int
+    height: int
+    tile_size: int
+    overlap: int
+    format: str  # webp
+    mime: str
+    min_level: int
+    max_level: int
+    levels: list[TileLevelOut]  # smallest first; min_level..max_level
+    tile_count: int
+    version: str
+    source: str  # image, embedded (a RAW's camera JPEG) or demosaic (LibRaw)
+    tile_url: str  # template: replace {level}, {x} and {y}
+
+
+@router.get(
+    "/{asset_id}/tiles/manifest",
+    response_model=TileManifestOut,
+    responses={304: {"description": "Not modified (If-None-Match)"}},
+)
+async def tile_manifest(
+    request: Request,
+    asset_id: str,
+    user_id: UserId,
+    db: Db,
+    v: Annotated[str | None, _VERSION_QUERY] = None,
+) -> Response:
+    pack = await _tile_pack(db, user_id, asset_id)
+    await db.rollback()
+    return deliver_manifest(request, pack, requested_version=v)
+
+
+@router.api_route(
+    "/{asset_id}/tiles/{level}/{tile}",
+    methods=["GET", "HEAD"],
+    response_class=Response,
+    responses={
+        200: {"description": "One tile (WebP)", "content": {"image/webp": {}}},
+        304: {"description": "Not modified (If-None-Match)"},
+    },
+)
+async def get_tile(
+    request: Request,
+    asset_id: str,
+    level: str,
+    tile: str,
+    user_id: UserId,
+    db: Db,
+    v: Annotated[str | None, _VERSION_QUERY] = None,
+) -> Response:
+    """``{tile}`` is ``{x}_{y}``, optionally with the format's extension (``3_2.webp``)."""
+    m = _TILE.match(tile)
+    if m is None or not level.isdigit() or len(level) > 3:
+        raise _not_found()
+    pack = await _tile_pack(db, user_id, asset_id)
+    if m.group(3) is not None and m.group(3).replace("jpg", "jpeg") != pack.format:
+        raise _not_found()
+    try:
+        kek = await request.app.state.keyring.library_kek(
+            SqlKeyRepository(db), pack.library_id, pack.key_version
+        )
+    except KeyLifecycleError as exc:
+        raise api_error(exc.status, exc.code, exc.message) from None
+    await db.rollback()
+    return await deliver_tile(
+        request,
+        pack,
+        int(level),
+        int(m.group(1)),
+        int(m.group(2)),
+        EncryptedStore(await _store(request)),
+        kek,
+        requested_version=v,
+        cache=getattr(request.app.state, "ciphertext_cache", None),
+    )
 
 
 @router.api_route(
@@ -198,6 +345,12 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
         for spec in VARIANTS.values()
         if (row := stored.get(spec.role)) is not None
     }
+    pack = stored.get("tiles")
+    if pack is not None:  # deep zoom (OP-039): GET /api/assets/{id}/tiles/manifest?v=<version>
+        tag = etag_of(pack.id, pack.library_key_version)
+        variants["tiles"] = VariantOut(
+            etag=tag, size=pack.plaintext_bytes, mime=TILE_MIMES[FORMAT], version=tag.strip('"')
+        )
     original = stored.get("original")
     if (
         "video" not in variants

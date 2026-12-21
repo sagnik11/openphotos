@@ -36,10 +36,13 @@ from pathlib import Path
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.db.models import Asset, Job, StoredObject
+from openphotos.crypto.store import window_key
+from openphotos.db.models import Asset, AssetTile, Job, StoredObject
 from openphotos.jobs import queue
 from openphotos.jobs.stages import STAGE_TRASH_PURGE
+from openphotos.media.pyramid import offsets_count, span
 from openphotos.storage.ciphertext_cache import CACHEABLE_PREFIX, evict_files
+from openphotos.storage.errors import StorageError
 from openphotos.storage.protocol import ObjectStore
 
 log = logging.getLogger("openphotos.purge")
@@ -116,10 +119,13 @@ async def purge_batch(
         if shared:
             log.warning("purge keeps %d object(s) another row still uses", len(shared))
     doomed, doomed_bytes = deletable_keys(rows, shared)
+    windows = await tile_window_keys(db, ids) if cache_dir is not None else []
     if doomed:
         await store.delete(doomed)  # a missing object is already gone
         if cache_dir is not None:
             evict_files(cache_dir, (k for k in doomed if k.startswith(CACHEABLE_PREFIX)))
+    if windows and cache_dir is not None:
+        evict_files(cache_dir, windows)
     if after_objects is not None:
         after_objects()
     if object_ids:
@@ -147,7 +153,7 @@ async def derivative_keys(
     ciphertext cache when a purge is requested)."""
     if not asset_ids:
         return []
-    return list(
+    keys = list(
         await db.scalars(
             select(StoredObject.key).where(
                 StoredObject.library_id == library_id,
@@ -156,6 +162,34 @@ async def derivative_keys(
             )
         )
     )
+    return keys + await tile_window_keys(db, asset_ids, library_id=library_id)
+
+
+async def tile_window_keys(
+    db: AsyncSession, asset_ids: list[uuid.UUID], *, library_id: uuid.UUID | None = None
+) -> list[str]:
+    """The ciphertext cache names of every tile of the assets' deep-zoom packs (OP-039): the
+    API caches a tile as the window of pack chunks it was read from, not as the whole pack."""
+    if not asset_ids:
+        return []
+    query = (
+        select(StoredObject.key, StoredObject.crypto_header, StoredObject.plaintext_bytes)
+        .add_columns(AssetTile.offsets)
+        .join(AssetTile, AssetTile.object_id == StoredObject.id)
+        .where(AssetTile.asset_id.in_(asset_ids))
+    )
+    if library_id is not None:
+        query = query.where(AssetTile.library_id == library_id)
+    out: list[str] = []
+    for key, header, plaintext_bytes, offsets in (await db.execute(query)).tuples():
+        log2 = bytes(header)[6]  # OPHE header byte 6: log2 of the chunk size
+        for i in range(offsets_count(bytes(offsets))):
+            try:
+                start, end = span(bytes(offsets), i)
+                out.append(window_key(key, start, end - 1, plaintext_bytes, log2))
+            except (ValueError, IndexError, StorageError):
+                break  # a damaged index: nothing more to name
+    return out
 
 
 async def enqueue_purge(db: AsyncSession, library_id: uuid.UUID) -> bool:

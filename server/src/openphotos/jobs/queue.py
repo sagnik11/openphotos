@@ -44,6 +44,7 @@ NOTIFY_CHANNEL = "openphotos_jobs"
 PRIORITY_FRESH = 10  # store, metadata, thumb for a new upload
 PRIORITY_DERIVED = 20  # place, event
 PRIORITY_ML = 30  # embed, tag, faces
+PRIORITY_TILES = 35  # deep-zoom tiles of a new upload: after its thumbnails, before video
 PRIORITY_VIDEO = 40
 PRIORITY_BACKFILL = 90  # re-index after a version change, or a feature switched on
 DEFAULT_PRIORITY = PRIORITY_DERIVED

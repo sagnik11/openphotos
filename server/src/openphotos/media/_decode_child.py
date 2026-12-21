@@ -19,6 +19,9 @@ to end of input. ``image`` is any ordinary image; ``raw`` is a whole RAW file (e
 first, LibRaw second, see ``openphotos.media.raw``); ``embedded`` is a JPEG the server cut out of
 a RAW with ranged reads, decoded with the RAW's orientation and size in ``hint``.
 
+With ``"task": "tiles"`` (OP-039) the child makes a deep-zoom pyramid instead
+(``openphotos.media.tiles``, parameters in ``"tiles"``) and the parts are the tiles.
+
 Response on the saved stdout: one JSON line, then the binary parts
 whose lengths the line lists (``parts``), in order.
 
@@ -131,7 +134,7 @@ def main(argv: list[str]) -> int:
     try:
         import pyvips  # noqa: F401
 
-        from openphotos.media import derive, raw
+        from openphotos.media import derive, raw, tiles  # noqa: F401  (tiles: zipfile)
 
         if mode == "raw":
             import rawpy  # noqa: F401  (loads LibRaw before the audit hook closes dlopen)
@@ -141,6 +144,8 @@ def main(argv: list[str]) -> int:
     install_audit_hook()
     source: bytes | str = request["path"] if request.get("path") else data
     max_pixels = int(request["max_pixels"])
+    if request.get("task") == "tiles":
+        return _tiles(out, network, mode, source, data, request)
     want_preview = bool(request.get("want_preview", True))
     try:
         if mode == "raw":
@@ -176,6 +181,44 @@ def main(argv: list[str]) -> int:
         "sized": [{"name": t.name, "size": t.size} for t in result.sized],
     }
     _respond(out, header, [result.thumb, result.preview or b"", *(t.data for t in result.sized)])
+    return 0
+
+
+def _tiles(
+    out: Any, network: str, mode: str, source: "bytes | str", data: bytes, request: dict[str, Any]
+) -> int:
+    """The ``tiles`` task (OP-039): a deep-zoom pyramid. Response: the geometry and source, then
+    the encoded tiles as parts, in canonical order (``openphotos.media.pyramid``)."""
+    from openphotos.media import derive, tiles
+
+    max_pixels = int(request["max_pixels"])
+    params = tiles.TileParams.from_request(request.get("tiles") or {})
+    try:
+        if mode == "raw":
+            result = tiles.raw_tiles(source, max_pixels=max_pixels, params=params)
+        elif mode == "embedded":
+            result = tiles.embedded_tiles(
+                data, request.get("hint") or {}, max_pixels=max_pixels, params=params
+            )
+        else:
+            result = tiles.image_tiles(source, max_pixels=max_pixels, params=params)
+    except derive.DeriveError as exc:
+        _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
+        return 0
+    except MemoryError:
+        _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
+        return 0
+    header = {
+        "ok": True,
+        "network": network,
+        "width": result.width,
+        "height": result.height,
+        "source": result.source,
+        "tile_size": params.tile_size,
+        "overlap": params.overlap,
+        "format": params.format,
+    }
+    _respond(out, header, result.tiles)
     return 0
 
 

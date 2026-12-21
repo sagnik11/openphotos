@@ -28,12 +28,14 @@ from openphotos.crypto.ophe import (
     Expect,
     ObjectEncryptor,
     OpenedObject,
+    RangePlan,
     Role,
     check_plaintext_len,
     ciphertext_length,
     decrypt_stream,
     plan_range,
 )
+from openphotos.media.pyramid import window_cache_key
 from openphotos.storage.ciphertext_cache import CiphertextCache
 from openphotos.storage.errors import InvalidRange, SizeMismatch
 from openphotos.storage.protocol import ObjectStore
@@ -154,6 +156,7 @@ class EncryptedStore:
         header: bytes,
         plaintext_bytes: int,
         cache: CiphertextCache | None = None,
+        cache_window: bool = False,
     ) -> AsyncIterator[bytes]:
         """Stream exactly the plaintext bytes of ``byte_range`` (inclusive; ``end=None`` means to
         the end, an ``end`` past the end is clamped, a ``start`` at or past the end raises
@@ -161,19 +164,37 @@ class EncryptedStore:
 
         Fetches only the covering chunks, in one ranged GET; ``header`` and ``plaintext_bytes``
         come from ``stored_objects``, never from the bucket.
+
+        ``cache_window`` (deep-zoom tiles, OP-039): when the whole object is too large for the
+        cache, the fetched window of chunks itself is cached (still ciphertext, exactly as the
+        bucket returned it) under ``media.pyramid.window_cache_key``, if the cache accepts its
+        size. The same tile always maps to the same window, so a repeated tile is a hit.
         """
         check_key_names_object(key, expect.object_id)
         opened = OpenedObject(header, kek, expect)
         start, stop = byte_range.resolve(plaintext_bytes)
-        plan = plan_range(start, stop - 1, plaintext_bytes, opened.header.log2_chunk)
+        plan, fetch = fetch_window(start, stop - 1, plaintext_bytes, opened.header.log2_chunk)
         with_header = plan.first_chunk == 0
-        fetch = ByteRange(0 if with_header else plan.ct_start, plan.ct_end)
         if cache is not None:
             size = ciphertext_length(plaintext_bytes, opened.header.chunk_size)
             if cache.accepts(key, size):  # the whole small object is cached; slice it
                 data = await cache.read(key, size, lambda: self._store.get(key))
                 begin, stop = fetch.resolve(size)
                 piece = data[begin:stop]
+                return opened.decrypt_range(
+                    _one(piece), plan, plaintext_len=plaintext_bytes, source_has_header=with_header
+                )
+            begin, stop = fetch.resolve(size)
+            window = window_cache_key(key, begin, stop - 1)
+            if cache_window and cache.accepts(window, stop - begin):  # one tile's chunks
+
+                async def get_window() -> AsyncIterator[bytes]:
+                    try:
+                        return await self._store.get(key, byte_range=fetch)
+                    except InvalidRange:
+                        raise FormatError(f"object {expect.object_id} is truncated") from None
+
+                piece = await cache.read(window, stop - begin, get_window)
                 return opened.decrypt_range(
                     _one(piece), plan, plaintext_len=plaintext_bytes, source_has_header=with_header
                 )
@@ -185,6 +206,24 @@ class EncryptedStore:
         return opened.decrypt_range(
             source, plan, plaintext_len=plaintext_bytes, source_has_header=with_header
         )
+
+
+def fetch_window(
+    start: int, end: int, plaintext_bytes: int, log2_chunk: int = DEFAULT_LOG2_CHUNK
+) -> tuple[RangePlan, ByteRange]:
+    """The chunk plan for plaintext ``[start, end]`` and the ciphertext ``get_range`` fetches
+    for it (from byte 0 when it starts at chunk 0, so the stored header is compared too)."""
+    plan = plan_range(start, end, plaintext_bytes, log2_chunk)
+    return plan, ByteRange(0 if plan.first_chunk == 0 else plan.ct_start, plan.ct_end)
+
+
+def window_key(
+    key: str, start: int, end: int, plaintext_bytes: int, log2_chunk: int = DEFAULT_LOG2_CHUNK
+) -> str:
+    """The cache name ``get_range(..., cache_window=True)`` uses for plaintext ``[start, end]``
+    of the object at ``key`` (a purge evicts a pack's tiles with it)."""
+    plan, fetch = fetch_window(start, end, plaintext_bytes, log2_chunk)
+    return window_cache_key(key, fetch.start, plan.ct_end)
 
 
 async def _one(data: bytes) -> AsyncIterator[bytes]:

@@ -24,6 +24,8 @@ is in [docs/design/security.md](./design/security.md).
 11. [Operator responsibilities](#11-operator-responsibilities)
 12. [Hardening reference](#12-hardening-reference)
 13. [Troubleshooting](#13-troubleshooting)
+14. [Maps](#14-maps)
+15. [Deep zoom for large photos](#15-deep-zoom-for-large-photos)
 
 ## 1. What runs where
 
@@ -584,3 +586,39 @@ map costs 16 MB of the image. Map files are **not encrypted** (public data, no p
 
 **Reverse proxy.** `/api/maps/*.pmtiles` is served with `Range` support and must not be compressed or
 buffered by a proxy in front of Caddy (the shipped Caddyfile does neither).
+
+## 15. Deep zoom for large photos
+
+Photos whose long edge is over 4096 px (most cameras from 16 MP up, 48 and 50 MP phone modes,
+panoramas and scans; not 12 MP phone photos) get a **tile pyramid**, so the viewer can zoom to
+full resolution without downloading the original. The worker makes it after the thumbnails, in
+the same decoder sandbox and memory limits, and stores it in your bucket as **one encrypted object
+per photo** (under `d/`, like the thumbnails). Nothing is kept on the server's disk: the scratch
+space is used only while a job runs.
+
+**Storage overhead.** The tiles are WebP at about 0.3 bytes per pixel, all levels included:
+
+| Photo | Tiles | Pack size | Compared with the original |
+|---|---|---|---|
+| 24 MP (6000 x 4000) | 129 | about 7 MB | about 70% of a good JPEG, 25% of a RAW |
+| 60 MP (9504 x 6336) | 346 | about 17 MB | about 70% of a good JPEG, 25% of a RAW |
+| 100 MP (11648 x 8736) | 566 | about 30 MB (estimated) | |
+
+As a rule of thumb, budget **+70% of bucket space for large JPEG originals and +25% for RAW
+files**. A library of 50,000 photos from a 24 MP camera needs about 350 GB more. Each pack is one
+object and one upload, so the object count grows by one per large photo, and viewing a tile costs
+one ranged read of your bucket the first time (the `api` container's cache keeps recently seen
+tiles, still encrypted; see [section 7](#7-the-bucket), "Thumbnail cache"; cached tiles are pieces
+of a pack, so only the first piece of each pack starts with `OPHE`).
+
+**Existing libraries.** After an upgrade, large photos that predate deep zoom are tiled in the
+background, newest first, `OPENPHOTOS_TILES_BACKFILL_BATCH` (100) at a time per library, checked
+every `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES` (10; 0 = no backfill). Tiling takes about 6
+seconds of one core for a 24 MP photo and 18 seconds for 60 MP, so 100,000 large photos keep one
+worker core busy for one to three weeks; new uploads always go first.
+
+**Settings** (in the `worker` service's environment, for example in a `compose.override.yml`):
+`OPENPHOTOS_TILES=off` stops making pyramids (existing ones stay
+and are still served); `OPENPHOTOS_TILES_MIN_LONG_EDGE` (4096) raises the size threshold, which
+is the simplest way to save space. Trashed photos lose their pyramid with the rest of their files
+when they are purged.
