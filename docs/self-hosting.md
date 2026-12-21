@@ -204,6 +204,35 @@ alias op='curl -fsS -b jar.txt -c jar.txt -H "X-OpenPhotos-CSRF: 1" -H "Origin: 
 `scripts/deploy_smoke.py` runs exactly these steps in CI, plus an upload, so it is a working
 reference if a step fails.
 
+### Sharing albums and email
+
+Members can share an album with other people by email; recipients view and download it, and
+contributors can add their own photos. Everyone needs an account: nothing in a shared album can be
+seen without signing in as the person it was shared with. The details are in
+[docs/design/security.md, section 5](./design/security.md#5-album-sharing).
+
+* **Sharing with someone who has no account** creates a member invite, like **Invite** in the
+  admin page. The sharer gets the link (`https://<domain>/invite#...`) to pass on. When the person
+  signs up with the email the album was shared with, the album appears for them. By default only
+  the owner and admins can do this; a member gets "ask an admin to invite them first". Set
+  `OPENPHOTOS_MEMBERS_CAN_INVITE=true` in `.env` to let every member bring new people onto your
+  instance this way, then `docker compose up -d api worker`.
+* **Links** use `OPENPHOTOS_PUBLIC_URL`, which `compose.yml` sets to `https://${OPENPHOTOS_DOMAIN}`
+  for the auth service, the api and the worker. If you run the server yourself, set it on the api
+  and the worker to the address people open.
+* **Email (optional).** With `OPENPHOTOS_SMTP_HOST` and `OPENPHOTOS_SMTP_FROM` set (and usually
+  `OPENPHOTOS_SMTP_USER` and `OPENPHOTOS_SMTP_PASSWORD`), each share sends one plain-text mail
+  from the worker: "<name> shared the album <title> with you: <link>", with the invite link for a
+  new person. Port 587 uses STARTTLS and 465 implicit TLS (`OPENPHOTOS_SMTP_PORT`,
+  `OPENPHOTOS_SMTP_STARTTLS`). A mail error never fails the share: it is retried twice, then
+  logged as `share mail for share ... not sent` in `docker compose logs worker`. Without SMTP nothing is sent
+  and the sharer passes the link on. Any SMTP relay works (your mail provider's, or a
+  transactional service); the worker needs outbound access to it.
+* **Downloads.** A whole album or a selection downloads as one ZIP, up to
+  `OPENPHOTOS_DOWNLOAD_MAX_FILES` files (default 10,000). Files are not recompressed, so the
+  archive is as large as the originals and streams as it is read from the bucket.
+* **Revoking** a share stops access at once, but a recipient keeps what they already downloaded.
+
 ## 6. Secrets and the master key
 
 | Secret | Where | Notes |
@@ -404,7 +433,7 @@ Running an instance for other people means holding their photos. These are yours
    but Docker's port publishing bypasses some host firewalls (ufw): bind to a specific address if
    the host has interfaces you do not want to listen on. Restrict outbound traffic from the host
    to what it needs (your bucket, ACME, package mirrors) if you can; the worker parses untrusted
-   files ([docs/design/security.md](./design/security.md#5-known-gaps)).
+   files ([docs/design/security.md](./design/security.md#6-known-gaps)).
 4. **Updates.** Keep the host OS and Docker patched, and upgrade OpenPhotos when a release fixes a
    security issue (watch the repository's releases and advisories).
 5. **The bucket.** Least-privilege credentials, public access blocked, billing alerts at your

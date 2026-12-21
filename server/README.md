@@ -1555,9 +1555,10 @@ lists only variants that exist.
 
 A signed-in user (`current_user_id`, the same dependency as the upload routes, which also makes sure the
 library exists) and finished key setup (409 `setup_incomplete`). Only the owner of the asset's library may
-read it. Another user's asset, an unknown id, a malformed id and a missing variant all answer the same 404
-`not_found`. The rule is in `media/access.py::can_read_filter`, the one place shared-album viewers (OP-06x)
-will be added. The database connection is released before streaming starts.
+read it, plus a recipient of a shared album for the album's assets that are not in the trash (and their
+RAW+JPEG partners; see "Album sharing"). Another user's asset, an unknown id, a malformed id and a missing
+variant all answer the same 404 `not_found`. The rule is in `media/access.py::can_read_filter`. The database
+connection is released before streaming starts.
 
 ### Headers and rules
 
@@ -1862,6 +1863,130 @@ days (OP-031's other bullet) needs request accounting in the storage layer and i
 Settings: `OPENPHOTOS_TRASH_RETENTION_DAYS` (30), `OPENPHOTOS_ORPHAN_GRACE_HOURS` (48),
 `OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS` (168). Migration 0015 adds `assets.purge_requested_at` and
 the three indexes.
+## Album sharing
+
+An album's owner shares it by email with another person (SHR-5). **Everyone needs an account:**
+there is no anonymous or link-only access. Recipients see a shared album only while signed in as
+the account the album is shared with. An invite link creates an account and nothing else. The
+security notes are in `docs/design/security.md`, "Album sharing".
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/albums/{id}/shares` | owner | `{email, role?}` (`role` `viewer`, the default, or `contributor`). 201 for a new share, 200 when the email already had one (its role is updated). Body `{status, share, inviteUrl, inviteExpiresAt, emailSent}` |
+| `GET /api/albums/{id}/shares` | owner | `[share]`, oldest first, pending ones included |
+| `PATCH /api/albums/{id}/shares/{shareId}` | owner | `{role}`; returns the share |
+| `DELETE /api/albums/{id}/shares/{shareId}` | owner | Revoke, 204 |
+| `GET /api/shared-albums` | anyone | Albums shared with the signed-in user, newest share first (`AlbumOut` with `role`, `ownerName`, `sharedAt`) |
+| `DELETE /api/shared-albums/{id}` | recipient | Leave the album, 204 |
+
+A `share` is `{id, email, name, userId, role, status, createdAt, acceptedAt, inviteExpiresAt}`.
+`status` is `active` (the person has an account and can see the album) or `pending` (waiting for
+sign-up). `name` and `userId` are null while pending. `inviteExpiresAt` is set while a pending
+share's link still works.
+
+`POST /api/albums/{id}/shares`:
+
+- The email is trimmed and lowercased. If an account has that email, the share is active at once
+  (`status: "shared"`).
+- Otherwise the owner and admins get an invite (`status: "invited"`). `inviteUrl` is the auth
+  service's normal invite link (`<OPENPHOTOS_PUBLIC_URL>/invite#<token>`, member role, valid
+  `OPENPHOTOS_INVITE_TTL_DAYS`, default 7). It is shown this once; only its hash is stored. The
+  server writes the `invites` row itself, in the same transaction as the share, following the
+  link contract of `auth/src/tokens.ts`. It does not call the auth service; see
+  `sharing/invites.py` for why. Sharing again gives a fresh link and deletes the old one.
+- Creating an account needs a recent sign-in: the session must be younger than
+  `OPENPHOTOS_ELEVATED_SESSION_HOURS` (default 12), else 403 `reauth_required`. This is the same
+  rule as the admin routes.
+- A member sharing with an unknown email gets 403 `invite_required`, unless the operator sets
+  `OPENPHOTOS_MEMBERS_CAN_INVITE=true`.
+- When the invitee signs up through that link **with the same email**, the auth service attaches
+  every pending share for the email to the new account in the sign-up transaction
+  (`auth/src/accounts.ts::attachPendingShares`). Other unused invites made for those shares are
+  deleted. A different email, or an invite that was not made for a share with that email,
+  attaches nothing.
+  Sharing again with an email that has an account by then also activates the share.
+- Errors: 400 `cannot_share_with_self`; 403 `owner_only` (a recipient), `invite_required`,
+  `reauth_required`; 404 (album not visible); 422 (bad email or role); 429 `rate_limited` with
+  `Retry-After`. The limit is `OPENPHOTOS_SHARE_RATE_PER_MINUTE` (default 20) per user, burst
+  included.
+- `emailSent` is true when a notification mail was queued (SMTP configured, see below).
+
+**Roles.** A viewer reads. A contributor also adds assets of their own library
+(`POST /api/albums/{id}/assets`) and removes their own (`.../assets/remove` skips the others'
+ids). Contributed assets stay in the contributor's library and count against it. The owner sees
+them in the album and may take them out. Everything else on the album (rename, cover, delete,
+shares) is the owner's: 403 `owner_only`. A viewer adding or removing gets 403 `read_only`.
+
+**What a recipient can read.**
+
+- `GET /api/albums/{id}`, `GET /api/assets?album={id}` and `POST /api/assets/query {albumId}`
+  work as for the owner. The album's `role` says `viewer` or `contributor`.
+- Rows of other people's assets carry `favorite: false`: favorites are per user, and
+  `?favorite=true` lists only the viewer's own.
+- `PUT /api/assets/{id}/favorite` and trash act on the user's own library only (404 or
+  `count: 0` for the owner's assets).
+- Media (`/api/assets/{id}`, thumbnails, previews, video, originals) is readable for assets of
+  albums shared with the user that are not in the trash, and for their RAW+JPEG partners.
+  Nothing else of the owner's library is readable or listed: `/api/assets` without `album`,
+  `/api/changes` and `/api/albums` stay the user's own library.
+- A RAW+JPEG pair is one item, as in the library. Both originals download.
+
+**Revoke and leave.** The share row is deleted. From that commit on, the recipient's media and
+listing requests answer 404, a download link they hold stops working, and their event streams
+stop following the album. The ciphertext cache sits below the access check, so a cached
+thumbnail is not served either. What a contributor added leaves the album (it stays in their
+library). A pending share's unused invite is deleted. Deleting the album deletes its shares.
+Changing a contributor to a viewer keeps what they added. Each change writes an audit entry
+(`album.share`, `album.share.role`, `album.share.revoke`, `album.share.leave`, `invite.create`).
+
+**Mail (optional).** With `OPENPHOTOS_SMTP_HOST` and `OPENPHOTOS_SMTP_FROM` set, a share queues a
+`share-email` job on the worker. It sends one plain-text mail: "<name> shared the album <title>
+with you: <link>". The link is the invite link for a new person, else
+`<OPENPHOTOS_PUBLIC_URL>/albums/<id>`, which still needs signing in. The job tries 3 times. Mail
+errors are logged and never fail the share. A share revoked before the job runs sends nothing.
+The invite token sits in the job's payload until the job finishes, then it is removed. Without
+SMTP nothing is sent and the API returns the link for the sharer to pass on. Settings:
+`OPENPHOTOS_SMTP_HOST`, `_PORT` (587; 465 means implicit TLS), `_USER`, `_PASSWORD`, `_FROM`,
+`_STARTTLS` (true), `_TIMEOUT_SECONDS` (30). Set them on the api and the worker, with
+`OPENPHOTOS_PUBLIC_URL`.
+
+## Downloads
+
+Several files as one ZIP (SHR-5), with the same access rules as media delivery.
+
+| Route | What |
+|---|---|
+| `POST /api/downloads` | `{albumId}` or `{assetIds}` (exactly one, up to 10 000 ids); the archive as the body |
+| `POST /api/downloads/links` | Same body; 201 `{url, expiresAt}`, a link valid for `OPENPHOTOS_DOWNLOAD_LINK_SECONDS` (default 300) |
+| `GET /api/downloads/{token}` | The archive for a link |
+
+- The archive is `application/zip` with `Content-Disposition: attachment` (`<album name>.zip`,
+  else `OpenPhotos (<n>).zip`), an exact `Content-Length` and `Cache-Control: no-store`.
+- Entries are stored, not compressed: photos and videos do not shrink. Entries use data
+  descriptors and UTF-8 names. ZIP64 is used per entry where a size or offset needs it.
+- The writer is our own (`sharing/zipstream.py`, about 200 lines), so no dependency and no
+  notice. It streams from decryption with flat memory, one 64 KiB chunk at a time.
+- An album archive holds the album's assets that are not in the trash, contributors' included,
+  and the RAW of every RAW+JPEG pair. A selection holds the named assets and their partners. If
+  any named id is not readable, the answer is 404 `not_found` and nothing is sent.
+- File names are the originals', made unique without regard to case (`IMG_1.JPG`,
+  `img_1 (2).jpg`). Path separators become `_`.
+- **File cap:** `OPENPHOTOS_DOWNLOAD_MAX_FILES` (default 10 000), else 413 `too_many_files`.
+  There is no byte cap: the archive streams.
+
+**CSRF and native downloads.** `POST /api/downloads` needs `X-OpenPhotos-CSRF: 1`, like every
+POST, so it suits clients that stream `fetch` to disk. A browser's own download manager needs a
+plain navigation. The client therefore asks `POST /api/downloads/links` (CSRF header, JSON) and
+navigates to the returned `url`.
+
+- The link is a random token (only its hash is stored, in `download_links`), tied to the user
+  who made it and to what it names.
+- It works only with that user's session cookie, so it is not a bearer credential. A leaked URL
+  is useless without the session.
+- It lasts five minutes and may be used again within that time (browsers retry).
+- Access is checked again when it is used.
+- A GET that only reads is not a CSRF risk. A cross-site page cannot mint a link without the
+  header, and cannot read the archive.
 
 ## Live updates
 
@@ -1904,3 +2029,26 @@ allow long-lived connections (no short read timeout).
 
 When the stream cannot be opened, the web client polls `GET /api/changes` instead (root README,
 "Library on a server").
+
+## Live updates (shared albums)
+
+Streams of signed-in users also carry `album` events for the albums shared with them, without an
+`id` (`Last-Event-ID` stays the user's own library number):
+
+```
+event: album
+data: {"album":"0194...","entity":"asset","id":"0194...","op":"upsert"}
+```
+
+- `entity` is `share` (the user's share was created or changed, `upsert`, or ended, `delete`),
+  `album` (renamed, cover changed, deleted), or `asset` (added, removed, changed, trashed).
+- Refetch the album with `GET /api/albums/{id}` and `GET /api/assets?album=`.
+- The owner's streams get the `share` events of their albums, and `asset` events for
+  contributors' assets (those live in another library, so the library feed does not carry them).
+- Deferred constraint triggers (migration 0016) `NOTIFY openphotos_album` at commit time. They
+  fire only for albums with an active share.
+- The hub keeps, per stream, the set of shared albums it follows. It loads the set when the
+  stream opens and changes it on `share` notifications, before routing anything after them. A
+  revoke therefore stops the stream's album events at once.
+- If a stream falls behind or the LISTEN connection drops, the stream gets `shared-reset`
+  (`data: {}`). The client then refetches `GET /api/shared-albums` and the albums it shows.

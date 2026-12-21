@@ -1,6 +1,6 @@
 # Security model (threat model, lite)
 
-Status: Phase 1 baseline (OP-021). This page summarizes who is trusted with what in a deployed
+Status: Phase 1 baseline (OP-021), plus album sharing (SHR-5). This page summarizes who is trusted with what in a deployed
 instance and where the known gaps are. The encryption design has its own, detailed attacker
 table ([encryption.md section 3](./encryption.md)); deployment details are in
 [docs/self-hosting.md](../self-hosting.md). Report vulnerabilities as described in
@@ -70,7 +70,77 @@ What a thief of each piece learns:
 | A powered-off disk with full-disk encryption | Nothing |
 | A running host | Everything |
 
-## 5. Known gaps
+## 5. Album sharing
+
+An album's owner can share it by email with other people (SHR-5; API in
+[server/README.md, "Album sharing"](../../server/README.md#album-sharing)).
+
+**Everyone needs an account.** No album, thumbnail, original or download is readable without a
+signed-in session whose user is a recipient of the album. There is no anonymous access and no
+link-only access, and no media URL works with a token alone.
+
+* **Invite links create an account and nothing else.** The link (`/invite#<token>`, the auth
+  service's normal member invite) can only be used to create an account. The acceptance page
+  learns nothing about the album from it: `POST /link/inspect` returns the invite's purpose,
+  role and expiry, and no album title, cover or id. Server routes never accept an invite token.
+* **Pending shares attach only to the same email.** A pending share becomes active only when
+  someone signs up through a link made for a share with that email, using that email.
+  The auth service does this in the sign-up transaction. Until then the share grants nothing
+  (`user_id` is null).
+* **Download links need the session too.** `POST /api/downloads/links` returns a five-minute URL
+  for a native browser download. It works only with the session cookie of the user who made it,
+  and access is checked again when it is used. A leaked URL is useless on its own.
+
+**Who can see what.**
+
+* **The operator can read everything**, shared or not (section 4). Sharing does not change that,
+  and the encryption does not protect a shared album from the operator.
+* **Recipients see only what is shared with them.** They can read the shared album's assets that
+  are not in the trash, and their RAW+JPEG partners: rows, thumbnails, previews, video,
+  originals and ZIP downloads. They cannot read or list anything else of the owner's library:
+  timeline, other albums, favorites, trash or change feed. The rule is one SQL predicate
+  (`media/access.py::can_read_filter`), and the listing and download code reuses it. Favorites
+  are per user, and the owner's favorite flags are not shown to recipients.
+* **Contributors** add assets of their own library. Those stay in the contributor's library and
+  become readable to the album's owner and other recipients while they are in the album.
+
+**Revoke semantics.**
+
+* Revoking (or a recipient leaving, or deleting the album) deletes the share row.
+* Every request after that commit is checked against the database: media requests, listings and
+  download links answer 404. The recipient's open event streams stop following the album when
+  the revoke's notification arrives, normally within milliseconds.
+* The api's ciphertext cache sits below the access check, so a cached thumbnail is not served to
+  a revoked recipient.
+* A revoked contributor's assets leave the album.
+* A revoked pending share's invite is deleted, so its link stops working.
+* **A file that was downloaded cannot be un-shared.** Originals, ZIP archives and anything the
+  browser cached while the share was active stay with the recipient. Revoke prevents further
+  access only. Share with people you would trust with a copy.
+
+**Other notes.**
+
+* **Whether an email has an account** is revealed to a member who shares with it: an unknown
+  email answers 403 `invite_required` instead of creating an invite. This is necessary for the
+  member to know that an admin must invite the person. Owners and admins, who can see the account
+  list anyway, get an invite instead. Share creation is rate-limited per user
+  (`OPENPHOTOS_SHARE_RATE_PER_MINUTE`, default 20), so this cannot be used as a fast oracle.
+* **Creating an invite through a share** needs a session younger than
+  `OPENPHOTOS_ELEVATED_SESSION_HOURS`, as the admin invite route does. A stolen old session
+  cannot mint accounts.
+* **Members creating invites** is off by default. `OPENPHOTOS_MEMBERS_CAN_INVITE=true` lets any
+  member bring new people onto the instance through a share. Turn it on only if every member may
+  decide who gets an account.
+* **Mail.** The optional notification mail carries the invite link for new people. With SMTP
+  configured, the invite token sits in the `share-email` job's payload in Postgres until the job
+  finishes, then it is removed. The mail itself crosses your SMTP provider. As with any invite
+  link, whoever holds it can create the account; signing up with the invited email (which is in
+  the mail) also attaches the album. Use STARTTLS or port 465, and revoke the share if a link
+  went astray (that deletes the invite).
+* **Audit.** Shares, role changes, revokes, leaves and share invites are written to the audit
+  log, without tokens.
+
+## 6. Known gaps
 
 * **No seccomp filter for the decoder child.** Docker's default seccomp profile blocks `unshare`,
   so in a container the child cannot drop into an empty network namespace; it relies on the Python
