@@ -28,18 +28,23 @@ async function openShare(page: Page) {
 
 test('share with someone who has an account, change their role, and remove them after a confirmation', async ({ page }) => {
   const { sharing } = await ownerWithAlbum(page)
+  await page.goto('/albums/al1')
+  // The owner can upload straight into the album.
+  await expect(page.getByRole('button', { name: 'Upload to this album' })).toBeVisible()
   await openShare(page)
   await expect(people(page)).toContainText('Not shared with anyone yet.')
   await expectNoSeriousViolations(page)
 
   await shareDialog(page).getByLabel('Email address').fill('Ana@Example.com')
-  await shareDialog(page).getByLabel('What they can do').selectOption({ label: 'Can view and download' })
+  // Viewer is the default; the contributor choice says what it is for.
+  await expect(shareDialog(page).getByRole('radio', { name: 'Can view' })).toBeChecked()
+  await expect(shareDialog(page).getByRole('radio', { name: 'Can add photos' })).toHaveAccessibleDescription(/Good for colleagues/)
   await shareDialog(page).getByRole('button', { name: 'Share', exact: true }).click()
   await expect(shareDialog(page).locator('.share-result')).toHaveText('Shared with Ana Lima')
   await expect(people(page).getByText('Ana Lima', { exact: true })).toBeVisible()
   expect(sharing.shares.get('al1')!.map((s) => [s.email, s.role, s.status])).toEqual([['ana@example.com', 'viewer', 'active']])
 
-  await people(page).getByLabel('What Ana Lima can do').selectOption({ label: 'Can also add photos' })
+  await people(page).getByLabel('What Ana Lima can do').selectOption({ label: 'Can add photos' })
   await expect.poll(() => sharing.shares.get('al1')![0]!.role).toBe('contributor')
 
   await shareDialog(page).getByRole('button', { name: 'Done' }).click()
@@ -63,7 +68,7 @@ test('share with a new email: the invite link to copy, its expiry, and a new lin
   if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await openShare(page)
   await shareDialog(page).getByLabel('Email address').fill('new@example.com')
-  await shareDialog(page).getByLabel('What they can do').selectOption({ label: 'Can also add photos' })
+  await shareDialog(page).getByRole('radio', { name: 'Can add photos' }).check()
   await shareDialog(page).getByRole('button', { name: 'Share', exact: true }).click()
 
   const link = shareDialog(page).getByRole('textbox', { name: 'Sign-up link for new@example.com' })
@@ -176,7 +181,7 @@ test.describe('Shared with me', () => {
     await expect(page).toHaveURL(/\/shared\/sh1$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Wedding' })).toBeVisible()
     await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(2)
-    for (const name of ['Rename album', 'Delete album', 'Share']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+    for (const name of ['Rename album', 'Delete album', 'Share', 'Upload to this album']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
     await expect(page.getByRole('link', { name: 'Add photos' })).toHaveCount(0)
     await expectNoSeriousViolations(page)
 
@@ -221,6 +226,77 @@ test.describe('Shared with me', () => {
     await expect(toast(page)).toContainText('You left Lisbon')
     await expect(page.getByText('Nothing shared with you yet')).toBeVisible()
     expect(sharing.sharedWithMe).toEqual([])
+  })
+
+  test('a contributor uploads straight into the shared album, by the picker and by dropping; the owner sees the photos live', async ({ page, browser }) => {
+    const { sharing } = await recipient(page, 'contributor')
+
+    // The owner, in another browser with its own mocked server holding the same album.
+    const ownerContext = await browser.newContext({ baseURL: test.info().project.use.baseURL })
+    const ownerPage = await ownerContext.newPage()
+    const om = await mockLibrary(ownerPage, [makeRow(12, { id: 'o00012', fileName: 'OLIVE_12.jpg' }), makeRow(11, { id: 'o00011', fileName: 'OLIVE_11.jpg' })])
+    om.albums.push({ id: 'sh1', name: 'Wedding', members: new Set(['o00012', 'o00011']) })
+    const ownerSharing = await mockSharing(ownerPage, om)
+    // What the contributor adds reaches the owner as the server would send it: an `album` event on the live stream.
+    sharing.onContributed = (albumId, rows) => {
+      for (const row of rows) {
+        om.rows.push({ ...row })
+        om.albums[0]!.members.add(row.id)
+        ownerSharing.events.push({ album: albumId, entity: 'asset', id: row.id, op: 'upsert' })
+      }
+    }
+    await ownerPage.goto('/albums/sh1')
+    const ownerTiles = ownerPage.getByRole('button', { name: /^Open / })
+    await expect(ownerTiles).toHaveCount(2)
+
+    await page.goto('/shared/sh1')
+    const tiles = page.getByRole('button', { name: /^Open / })
+    await expect(tiles).toHaveCount(2)
+    await expectNoSeriousViolations(page)
+
+    // The picker: two files. (The mocked server knows every file already, so both finish as duplicates of an
+    // asset in the contributor's library, which is what goes into the album.)
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Upload to this album' }).click()
+    await (await chooser).setFiles([
+      { name: 'TEAM_1.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, 1) },
+      { name: 'TEAM_2.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, 2) },
+    ])
+    // Leaving the album at once does not stop the adds.
+    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos' }).click()
+    await expect.poll(() => sharing.contributed.flatMap((c) => c.assetIds).length).toBe(2)
+    // Both in one request.
+    expect(sharing.contributed).toHaveLength(1)
+    await expect(ownerTiles).toHaveCount(4)
+    await expect(ownerPage.getByRole('button', { name: 'Open TEAM_1' })).toBeVisible()
+
+    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Shared with me' }).click()
+    await page.getByRole('link', { name: /Wedding/ }).click()
+    await expect(tiles).toHaveCount(4)
+
+    // Dropping files on the album page uploads into the album.
+    const dropped = await page.evaluateHandle(() => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(1000)], 'TEAM_3.jpg', { type: 'image/jpeg' }))
+      return data
+    })
+    await page.dispatchEvent('body', 'dragenter', { dataTransfer: dropped })
+    await expect(page.getByRole('status').filter({ hasText: 'Drop to upload to Wedding' })).toBeVisible()
+    await page.dispatchEvent('body', 'dragover', { dataTransfer: dropped })
+    await page.dispatchEvent('body', 'drop', { dataTransfer: dropped })
+    await expect(tiles).toHaveCount(5)
+    await expect(ownerTiles).toHaveCount(5)
+    expect(sharing.contributed).toHaveLength(2)
+
+    // Elsewhere, a drop goes to the library only.
+    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos' }).click()
+    await page.dispatchEvent('body', 'dragenter', { dataTransfer: dropped })
+    await expect(page.getByRole('status').filter({ hasText: 'Drop to upload' })).not.toContainText('Wedding')
+    await page.dispatchEvent('body', 'drop', { dataTransfer: dropped })
+    await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible()
+    await page.waitForTimeout(1_000)
+    expect(sharing.contributed).toHaveLength(2)
+    await ownerContext.close()
   })
 
   test('a contributor adds photos from their own library; counts update', async ({ page }) => {

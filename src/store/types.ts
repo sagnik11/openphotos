@@ -56,6 +56,8 @@ export interface LibraryStore {
   refreshShared(): Promise<void>
   /** Leaves an album shared with the user; it disappears from Shared with me. */
   leaveAlbum(albumId: string): Promise<void>
+  /** Photos went into the album outside this store (an album upload): refresh its list, count and cover. */
+  albumAdded(albumId: string): void
   /**
    * Changes when the shares of one of the user's albums changed elsewhere (a live `share` event), so a list of the
    * people it is shared with can fetch again.

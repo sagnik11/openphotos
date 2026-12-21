@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { loadState } from '../lib/stack'
-import { makeMedia, sha256, type Media } from '../lib/media'
+import { makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
 import { readZip } from '../lib/zip'
 
 // One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
@@ -456,7 +456,7 @@ test('sign out and sign in again, with the right session cookie flags', async ()
 
 // --- 8. album sharing through the UI ----------------------------------------------------------------------
 
-test('album sharing: the owner shares an album by email, the member sees it under "Shared with me", downloads it, and loses it on revoke', async () => {
+test('album sharing: the owner shares an album by email, the member sees it under "Shared with me", downloads it, uploads into it, and loses it on revoke', async ({ browser }) => {
   const op = ownerSession.page
   const mp = memberSession.page
   const inAlbum = [media.exifJpeg, media.rawPair.jpeg, media.rawPair.raw]
@@ -475,11 +475,12 @@ test('album sharing: the owner shares an album by email, the member sees it unde
   await expect(op.getByRole('button', { name: /^Open / })).toHaveCount(2)
   const albumId = new URL(op.url()).pathname.split('/').pop()!
 
-  // Owner: Share, by email, to someone with an account.
+  // Owner: Share, by email, to someone with an account, who may add photos.
   await op.getByRole('button', { name: 'Share', exact: true }).click()
   const dialog = op.getByRole('dialog', { name: 'Share “Trip”' })
   await dialog.getByLabel('Email address').fill(member.email)
-  await dialog.getByLabel('What they can do').selectOption({ label: 'Can view and download' })
+  await expect(dialog.getByRole('radio', { name: 'Can view' })).toBeChecked()
+  await dialog.getByRole('radio', { name: 'Can add photos' }).check()
   await dialog.getByRole('button', { name: 'Share', exact: true }).click()
   await expect(dialog.locator('.share-result')).toHaveText(`Shared with ${member.name}`)
   const people = dialog.getByRole('region', { name: 'People with access' })
@@ -525,6 +526,26 @@ test('album sharing: the owner shares an album by email, the member sees it unde
 
   // Photos not in the album stay closed.
   expect((await mp.request.get(`/api/assets/${assetIds.get('big-scan')}/original`)).status()).toBe(404)
+
+  // Member, as a contributor: "Upload to this album" uploads a new photo and adds it; the owner sees it in the album.
+  const teamPhoto = join(mkdtempSync(join(tmpdir(), 'openphotos-e2e-team-')), 'team-photo.jpg')
+  writeFileSync(teamPhoto, await renderJpeg(browser, 800, 600, 120, 'team'))
+  const [chooser] = await Promise.all([mp.waitForEvent('filechooser'), mp.getByRole('button', { name: 'Upload to this album' }).click()])
+  await chooser.setFiles(teamPhoto)
+  await expect(tile(mp, 'team-photo')).toBeVisible({ timeout: 60_000 })
+  await expect
+    .poll(
+      async () => {
+        const listing = await op.request.get(`/api/assets?album=${albumId}`)
+        return ((await listing.json()) as { items: AssetRow[] }).items.map((r) => r.fileName).sort()
+      },
+      { message: 'the owner lists the member’s photo in the album', timeout: 60_000 },
+    )
+    .toEqual(['DSC_0100.JPG', 'sunset-exif.jpg', 'team-photo.jpg'])
+  // It stays in the member's library (contributed photos count against the contributor).
+  expect((await listAssets(mp)).map((r) => r.fileName)).toEqual(['team-photo.jpg'])
+  // The owner's open album page shows it too, through the live stream (a reload is the fallback).
+  await waitFor(op, 'the owner sees the member’s photo', () => tile(op, 'team-photo').isVisible(), 30_000)
 
   // Owner: remove the member's access, after the confirmation.
   await op.getByRole('button', { name: 'Shared with 1 person' }).click()

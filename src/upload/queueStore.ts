@@ -16,6 +16,8 @@ export type QueueRecord = {
   /** Milliseconds since the epoch, or null when the server did not say. */
   expiresAt: number | null
   createdAt: number
+  /** The album the file goes into when it finishes (absent in records written before albums could be targeted). */
+  albumId?: string | null
 }
 
 export interface QueueStore {

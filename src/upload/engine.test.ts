@@ -459,3 +459,47 @@ describe('classify', () => {
     expect(http(409, 'parts_missing', { missingParts: [3] })).toEqual({ action: 'missing', parts: [3] })
   })
 })
+
+describe('uploading into an album', () => {
+  it('reports each finished file with its album, the existing asset for a duplicate', async () => {
+    const { engine, transport } = setup({ checkBatchMs: 20 })
+    transport.known = { 'sha-a.jpg': 'asset-9' }
+    const finished: unknown[] = []
+    engine.onFinished((f) => finished.push(f))
+    engine.add([makeFile('a.jpg', 40), makeFile('b.jpg', 40)], { albumId: 'al1' })
+    engine.add([makeFile('c.jpg', 40)])
+    await tick(30)
+    await drain(transport)
+    expect(finished).toEqual(
+      expect.arrayContaining([
+        { id: 'id-1', assetId: 'asset-9', albumId: 'al1', state: 'duplicate' },
+        expect.objectContaining({ id: 'id-2', albumId: 'al1', state: 'done' }),
+        expect.objectContaining({ id: 'id-3', albumId: null, state: 'done' }),
+      ]),
+    )
+    expect(engine.getSnapshot().items.map((i) => i.albumId)).toEqual(['al1', 'al1', null])
+  })
+
+  it('keeps the album with the saved queue record, so an upload resumed after a reload still goes there', async () => {
+    const first = setup()
+    first.transport.hold = true
+    first.transport.partSize = 10
+    first.engine.add([makeFile('a.jpg', 40)], { albumId: 'al1' })
+    await settle()
+    expect([...first.store.records.values()][0]).toMatchObject({ albumId: 'al1' })
+
+    const transport = new FakeTransport()
+    transport.seed('s1', 40, [1, 2])
+    transport.open = [transport.info('s1')]
+    const engine = new UploadEngine({ transport, hasher: new FakeHasher(), store: first.store, options: { checkBatchMs: 0 }, online: true })
+    const finished: Array<{ albumId: string | null }> = []
+    engine.onFinished((f) => finished.push(f))
+    await engine.restore()
+    expect(engine.getSnapshot().items[0]).toMatchObject({ state: 'interrupted', albumId: 'al1' })
+    // Re-selected from the top bar (no album given): it still goes to the album it was meant for.
+    engine.add([makeFile('a.jpg', 40)])
+    await settle()
+    expect(engine.getSnapshot().items[0].state).toBe('done')
+    expect(finished).toEqual([expect.objectContaining({ albumId: 'al1' })])
+  })
+})

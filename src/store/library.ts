@@ -156,6 +156,7 @@ export class LocalLibraryStore implements LibraryStore {
   albumPhotos = unsupported
   refreshShared = () => Promise.resolve()
   leaveAlbum = unsupported
+  albumAdded() {}
   restorePhotos = unsupported
   purgePhotos = unsupported
   emptyTrash = unsupported

@@ -72,7 +72,7 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     const dialog = await openDialog(user)
     expect(within(dialog).getByText('Not shared with anyone yet.')).toBeInTheDocument()
     await user.type(within(dialog).getByLabelText('Email address'), '  Max@Example.com ')
-    await user.selectOptions(within(dialog).getByLabelText('What they can do'), 'Can also add photos')
+    await user.click(within(dialog).getByRole('radio', { name: 'Can add photos' }))
     await user.click(within(dialog).getByRole('button', { name: 'Share' }))
     await waitFor(() => expect(within(dialog).getAllByText('Shared with Max Mustermann').length).toBeGreaterThan(0))
     expect(server.find('POST', '/api/albums/al1/shares')[0]!.body).toEqual({ email: 'Max@Example.com', role: 'contributor' })
@@ -80,7 +80,7 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     const people = within(dialog).getByRole('region', { name: 'People with access' })
     expect(await within(people).findByText('Max Mustermann')).toBeInTheDocument()
 
-    await user.selectOptions(within(people).getByLabelText('What Max Mustermann can do'), 'Can view and download')
+    await user.selectOptions(within(people).getByLabelText('What Max Mustermann can do'), 'Can view')
     await waitFor(() => expect(server.find('PATCH', '/api/albums/al1/shares/s1')[0]?.body).toEqual({ role: 'viewer' }))
 
     await user.click(within(people).getByRole('button', { name: 'Remove Max Mustermann' }))

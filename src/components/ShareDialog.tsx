@@ -20,7 +20,7 @@ import {
 import type { AlbumSummary } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
-import { SelectField, TextField } from '../ui/Form'
+import { TextField } from '../ui/Form'
 
 const ROLES: ShareRole[] = ['viewer', 'contributor']
 
@@ -250,13 +250,24 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
               setEmailError(undefined)
             }}
           />
-          <SelectField
-            label={t('share.role')}
-            value={role}
-            onChange={(value) => setRole(value as ShareRole)}
-            options={ROLES.map((value) => ({ value, label: t(`share.roles.${value}`) }))}
-            disabled={busy}
-          />
+          <fieldset className="share-roles" disabled={busy}>
+            <legend>{t('share.role')}</legend>
+            {ROLES.map((value) => (
+              <label key={value} className="share-role">
+                <input
+                  type="radio"
+                  name={`${titleId}-role`}
+                  value={value}
+                  checked={role === value}
+                  onChange={() => setRole(value)}
+                  aria-labelledby={`${titleId}-${value}-name`}
+                  aria-describedby={`${titleId}-${value}-hint`}
+                />
+                <b id={`${titleId}-${value}-name`}>{t(`share.roles.${value}`)}</b>
+                <span id={`${titleId}-${value}-hint`}>{t(`share.roleHints.${value}`)}</span>
+              </label>
+            ))}
+          </fieldset>
           <Button type="submit" variant="primary" disabled={busy}>
             {busy ? t('share.submitting') : t('share.submit')}
           </Button>

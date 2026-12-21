@@ -65,8 +65,8 @@ export type Uploads = {
   actions: UploadActions | null
   snapshot: UploadSnapshot
   notice: UploadNotice | null
-  /** Filters unsupported files (reported in `notice`) and queues the rest. */
-  addFiles: (inputs: UploadInput[]) => void
+  /** Filters unsupported files (reported in `notice`) and queues the rest; with `albumId`, into that album. */
+  addFiles: (inputs: UploadInput[], albumId?: string | null) => void
   dismissNotice: () => void
 }
 
@@ -85,10 +85,10 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   }, [engine])
 
   const addFiles = useCallback(
-    (inputs: UploadInput[]) => {
+    (inputs: UploadInput[], albumId: string | null = null) => {
       if (!engine || inputs.length === 0) return
       const { accepted, skipped } = filterUploadable(inputs)
-      const { added, resumed } = engine.add(accepted)
+      const { added, resumed } = engine.add(accepted, { albumId })
       setNotice({ id: ++noticeId.current, added, resumed, skipped })
     },
     [engine],

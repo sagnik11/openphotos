@@ -448,6 +448,12 @@ export class ServerLibraryStore implements LibraryStore {
     this.scheduleAlbumWork()
   }
 
+  albumAdded(albumId: string) {
+    this.albumsToReload.add(albumId)
+    if (this.albumRows.some((a) => a.id === albumId)) this.albumMetaStale = true
+    this.scheduleAlbumWork()
+  }
+
   private scheduleAlbumWork() {
     if (this.disposed) return
     clearTimeout(this.albumTimer)

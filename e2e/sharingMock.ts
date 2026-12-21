@@ -44,6 +44,10 @@ export type Sharing = {
    */
   zips: Array<{ token: string }>
   invites: number
+  /** Bodies of `POST /api/albums/{shared id}/assets` (a contributor adding), in order. */
+  contributed: Array<{ albumId: string; assetIds: string[] }>
+  /** Called with the rows a contributor added, to show them to the owner in another page. */
+  onContributed: ((albumId: string, rows: Row[]) => void) | null
   /** Ends a share from the owner's side (revoke), as another session would. */
   revoke(albumId: string): void
 }
@@ -85,6 +89,8 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
     links: [],
     zips: [],
     invites: 0,
+    contributed: [],
+    onContributed: null,
     revoke(albumId: string) {
       const gone = s.sharedWithMe.find((a) => a.id === albumId)
       s.sharedWithMe = s.sharedWithMe.filter((a) => a.id !== albumId)
@@ -190,8 +196,11 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
       if (shared.role !== 'contributor') return apiError(route, 403, 'read_only')
       const ids = (body.assetIds as string[]) ?? []
       if (sharedOne[2] === '/assets') {
+        s.contributed.push({ albumId: shared.id, assetIds: ids })
+        if (!ids.every((id) => m.rows.some((r) => r.id === id))) return apiError(route, 404, 'not_found')
         const mine = m.rows.filter((r) => ids.includes(r.id) && !shared.rows.includes(r))
         shared.rows.push(...mine)
+        s.onContributed?.(shared.id, mine)
         return json(route, 200, { count: mine.length })
       }
       const mine = shared.rows.filter((r) => ids.includes(r.id) && m.rows.includes(r))

@@ -207,6 +207,26 @@
   display: none;
 }
 
+/* Uploads going into the album ("Upload to this album"), with the upload panel's bar. */
+.album-upload {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-end: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-paper-2);
+}
+
+.album-upload p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.album-upload .upload-bar--overall {
+  margin-inline: 0;
+}
+
 .album-tools .btn .icon,
 .album-choices .btn .icon {
   width: 1.1rem;

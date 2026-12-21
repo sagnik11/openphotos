@@ -5,6 +5,7 @@ import { usePhotoActions } from '../actions/usePhotoActions'
 import { DeleteAlbum, LeaveAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
 import { AlbumRow } from '../components/AlbumRow'
 import { AlbumShareSlot } from '../components/AlbumShareSlot'
+import { AlbumUploadButton, AlbumUploadProgress, type AlbumUploads } from '../components/AlbumUpload'
 import { EmptyState } from '../components/EmptyState'
 import { Icon } from '../components/Icon'
 import { PhotoGrid } from '../components/PhotoGrid'
@@ -30,13 +31,15 @@ export type LibraryContext = {
   onClearSearch: () => void
   /** Shown above the grid (the offer to upload a 0.1.0 library). */
   banner?: ReactNode
+  /** Uploading straight into an album (with a server). */
+  albumUploads?: AlbumUploads
 }
 
 type Props = LibraryContext & { view: View }
 
 type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | null
 
-export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
+export function LibraryPage({ view, store, query, banner, albumUploads, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -253,6 +256,7 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
       {store.canEditAlbums && albumInfo && (
         <div className="album-header">
           <div className="album-tools">
+            {addPhotos && albumUploads && <AlbumUploadButton uploads={albumUploads} album={albumInfo} />}
             {addPhotos && (
               <Link className="btn btn--secondary" to={{ pathname: `${albumBase}/${encodeURIComponent(albumInfo.id)}/add`, search }}>
                 <Icon name="plus" />
@@ -291,6 +295,7 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           </div>
         </div>
       )}
+      {albumInfo && albumUploads && <AlbumUploadProgress uploads={albumUploads} albumId={albumInfo.id} />}
       {albumList && <AlbumRow albums={albums} detailed={server} />}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}

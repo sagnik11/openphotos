@@ -347,6 +347,7 @@
     "keepOpen": "Keep this tab open while files upload. On an iPhone or iPad, uploads pause when the screen locks or you switch apps; reopen this page and select the files again to continue.",
     "drop": {
       "title": "Drop to upload",
+      "titleAlbum": "Drop to upload to {name}",
       "body": "Photos and videos, or whole folders, are added to your library."
     },
     "announce": {
@@ -696,6 +697,14 @@
     "failed": "Couldn’t start the download. Try again.",
     "notFound": "Some of these photos are no longer available. Refresh the page and try again."
   },
+  "albumUpload": {
+    "button": "Upload to this album",
+    "progress": "Uploading to this album: {done, number} of {total, plural, one {# file} other {# files}} done",
+    "progressLabel": "Upload progress for this album",
+    "adding": "Adding {count, plural, one {# photo} other {# photos}} to this album…",
+    "gone": "{count, plural, one {# uploaded photo} other {# uploaded photos}} could not be added: the album is gone or no longer shared with you. They are in your library.",
+    "readOnly": "{count, plural, one {# uploaded photo} other {# uploaded photos}} could not be added to {name}: you can no longer add photos to it. They are in your library."
+  },
   "share": {
     "button": "Share",
     "title": "Share “{name}”",
@@ -705,8 +714,12 @@
     "emailInvalid": "Enter an email address like name@example.com.",
     "role": "What they can do",
     "roles": {
-      "viewer": "Can view and download",
-      "contributor": "Can also add photos"
+      "viewer": "Can view",
+      "contributor": "Can add photos"
+    },
+    "roleHints": {
+      "viewer": "See the photos and download them.",
+      "contributor": "Also upload and add their own photos. Good for colleagues, or anyone who was there too."
     },
     "submit": "Share",
     "submitting": "Sharing…",

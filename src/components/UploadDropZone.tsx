@@ -9,7 +9,7 @@ import { Icon } from './Icon'
  * says so; it is a polite status message, so it is spoken too. Dropping is a pointer feature: the Upload menu
  * in the top bar does the same thing from the keyboard.
  */
-export function UploadDropZone({ onInputs }: { onInputs: (inputs: UploadInput[]) => void }) {
+export function UploadDropZone({ onInputs, albumName = null }: { onInputs: (inputs: UploadInput[]) => void; albumName?: string | null }) {
   const { t } = useTranslation()
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
@@ -59,7 +59,7 @@ export function UploadDropZone({ onInputs }: { onInputs: (inputs: UploadInput[])
     <div className="drop-overlay" role="status">
       <div className="drop-overlay__card">
         <Icon name="upload" />
-        <strong>{t('upload.drop.title')}</strong>
+        <strong>{albumName ? t('upload.drop.titleAlbum', { name: albumName }) : t('upload.drop.title')}</strong>
         <span>{t('upload.drop.body')}</span>
       </div>
     </div>

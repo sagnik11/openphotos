@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
@@ -26,6 +27,9 @@ import { useLibraryStore } from './store/useLibrary'
 import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
+import { useAlbumAdds } from './upload/useAlbumAdds'
+import type { AlbumUploads } from './components/AlbumUpload'
+import type { UploadInput } from './upload/engine'
 
 // Account, admin and auth screens (and the Better Auth client they use) load on demand, so local mode downloads none of it.
 const SignInPage = lazy(() => import('./pages/auth/SignInPage').then((m) => ({ default: m.SignInPage })))
@@ -83,7 +87,10 @@ function AuthedApp() {
   return <AuthGate>{isPublicAuthPath(pathname) || isSetupPath(pathname) ? <AuthRoutes /> : <Shell />}</AuthGate>
 }
 
+const noSubscribe = () => () => {}
+
 function Shell() {
+  const { t } = useTranslation()
   const [params, setParams] = useSearchParams()
   const [toast, setToast, dismissToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -97,7 +104,22 @@ function Shell() {
   const addPhotos = useCallback((photos: Photo[]) => store.addPhotos(photos), [store])
   const importFiles = useImport(addPhotos, setToast)
   const uploads = useUploads(serverUploads)
-  useKeepTabOpen(uploads.snapshot.summary.busy)
+  const albumAdds = useAlbumAdds(uploads.engine, store, auth.status === 'signed-in' ? auth.user.id : null, (albumId, reason, count) =>
+    setToast(reason === 'gone' ? t('albumUpload.gone', { count }) : t('albumUpload.readOnly', { count, name: store.albumName(albumId) ?? '' })),
+  )
+  // Adds still waiting to go into an album keep the tab-close warning up too.
+  const addsWaiting = useSyncExternalStore(albumAdds ? albumAdds.subscribe : noSubscribe, () => albumAdds?.pendingTotal() ?? 0)
+  useKeepTabOpen(uploads.snapshot.summary.busy || addsWaiting > 0)
+  // An album page that takes uploads sets itself as the target of files dropped on the window.
+  const [dropTarget, setDropTarget] = useState<{ id: string; name: string } | null>(null)
+  const { addFiles } = uploads
+  const dropInto = useCallback(
+    (inputs: UploadInput[]) => addFiles(inputs, dropTarget?.id ?? null),
+    [addFiles, dropTarget],
+  )
+  const albumUploads: AlbumUploads | undefined = uploads.engine
+    ? { add: (inputs, albumId) => addFiles(inputs, albumId), setDropTarget, snapshot: uploads.snapshot, adds: albumAdds }
+    : undefined
 
   // A finished upload shows up in the grid at once (the live stream would bring it too, a moment later).
   const finished = uploads.snapshot.summary.done + uploads.snapshot.summary.duplicate
@@ -136,6 +158,7 @@ function Shell() {
       ) : undefined,
     onAddPhotos: () => inputRef.current?.click(),
     onClearSearch: () => setQuery(''),
+    albumUploads,
   }
   const page = (view: View) => (
     <RouteBoundary>
@@ -198,7 +221,7 @@ function Shell() {
       {toast && <Toast message={toast.message} action={toast.action} onDismiss={dismissToast} />}
       {uploads.engine && uploads.actions && (
         <>
-          <UploadDropZone onInputs={uploads.addFiles} />
+          <UploadDropZone onInputs={dropInto} albumName={dropTarget?.name ?? null} />
           <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} />
           <UploadPanel
             snapshot={uploads.snapshot}
