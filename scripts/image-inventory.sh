@@ -46,7 +46,7 @@ server)
     echo "::error::ffmpeg in the image is a nonfree build and cannot be redistributed"
     exit 1
   fi
-  banned='^(libheif-plugin-(x265|aomenc|rav1e|svtenc|kvazaar)|imagemagick|libmagick)'
+  banned='^(libheif-plugin-(x265|aomenc|rav1e|svtenc|kvazaar))[:[:space:]]|^imagemagick[[:space:]]'
   if grep -qE "$banned" "$out/dpkg-packages.tsv"; then
     echo "::error::an encoder plugin or ImageMagick is installed that the image must not ship"
     grep -E "$banned" "$out/dpkg-packages.tsv"
@@ -81,9 +81,8 @@ auth)
   run node -p 'process.version + " " + JSON.stringify(process.versions)' > "$out/node-versions.txt"
   ;;
 web)
-  # Alpine (Caddy image). `apk info -a` prints description, licence, size and files per package.
+  # Alpine (Caddy image). `apk list --installed` prints version, origin and licence per package.
   run apk list --installed > "$out/apk-installed.txt"
-  run apk info -a > "$out/apk-info-all.txt"
   run caddy version > "$out/caddy-version.txt"
   run caddy build-info > "$out/caddy-build-info.txt" 2>&1 || true
   ;;

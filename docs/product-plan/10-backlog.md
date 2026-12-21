@@ -437,10 +437,12 @@ Per [03 section 6](./03-architecture.md#6-serving-bytes-signed-urls-versus-encry
 **Labels:** `phase:2` `type:research` `legal` `area:media` · **Size:** S · **Depends on:** OP-021
 
 **Acceptance criteria**
-- [ ] The licenses of ExifTool, libvips, libheif, libde265, LibRaw, rawpy and the exact ffmpeg build in the image are recorded with sources.
-- [ ] The ffmpeg build configuration is captured in the image and in `THIRD_PARTY_NOTICES.md`.
-- [ ] The patent position on H.264, AAC and HEVC is described for operators in plain language, with the switch that disables proxies.
-- [ ] The related "verify" items in [09 section 4](./09-risks-and-open-questions.md#4-facts-flagged-verify) are closed.
+- [x] The licenses of ExifTool, libvips, libheif, libde265, LibRaw, rawpy and the exact ffmpeg build in the image are recorded with sources. (`docs/design/codecs.md` section 9.3, from the `Image inventory` workflow's artifacts. ExifTool is not in the image yet; its licence is noted for when it is.)
+- [x] The ffmpeg build configuration is captured in the image and in `THIRD_PARTY_NOTICES.md`. (`/usr/share/openphotos-native-components.txt` has the `configuration:` line; the notices carry it; the workflow stores the full `-buildconf`.)
+- [x] The patent position on H.264, AAC and HEVC is described for operators in plain language, with the switch that disables proxies. (`docs/design/codecs.md` section 9.7 and the "Licences of bundled codecs" section of `docs/self-hosting.md`; the switch is `OPENPHOTOS_VIDEO_PROXY=off`. A VP9 proxy option is designed there but not built. Not legal advice.)
+- [x] The related "verify" items in [09 section 4](./09-risks-and-open-questions.md#4-facts-flagged-verify) are closed. (The licence parts of the "Media tools" row are closed; ExifTool's ability to strip location from HEIC, AVIF, PNG and MP4/MOV is a technical check, not a licence one, and stays listed there.)
+
+**Also done under this item:** a GPL and LGPL written offer of source in the image and the notices, CI checks that fail on a nonfree ffmpeg, a libheif encoder plugin or LibRaw with GPL packs, and `check-notices` now covers the Python dependencies and the offer text. Open legal questions for the owner: `docs/design/codecs.md` section 9.8.
 
 #### OP-033 · Synthetic library generator and performance CI
 

@@ -68,18 +68,22 @@ Native components of the server image (Debian packages, dynamically linked, not 
 | `glib`, `lcms2`, `libexif`, `orc` | LGPL-2.1-or-later, MIT, LGPL-2.1-or-later, BSD-2-Clause | libvips dependencies (colour management, utilities) | https://www.libvips.org/install.html |
 | `LibRaw` (inside the `rawpy` wheel as a shared library, built without the GPL demosaic packs and without RawSpeed; OP-027) | LGPL-2.1-only terms chosen from the LGPL-2.1 / CDDL-1.0 dual licence (the wheel ships the LGPL-2.1 text as `LICENSE.LibRaw`) | RAW demosaicing and thumbnail extraction | https://www.libraw.org/ |
 
-Not installed, on purpose: `x265` (GPL-2.0-or-later, an HEVC encoder), `libaom` and `rav1e` encoder plugins, ImageMagick. The server never encodes HEIC or AVIF.
+Not installed, on purpose: the libheif encoder plugins (`libheif-plugin-x265`, `-aomenc`, `-rav1e`, `-svtenc`) and the `imagemagick` package; CI fails if one appears (`scripts/image-inventory.sh`). The server never encodes HEIC or AVIF. Two things in the image are easy to miss: `libvips42t64` depends on ImageMagick's `libmagickcore`, poppler, librsvg and others, among them GPL-2.0-or-later and GPL-3.0-or-later libraries (`libfftw3`, `libimagequant`, `liblqr`, `libpoppler`), and a second copy of LibRaw (Debian's `libraw23t64`, LGPL-2.1 or CDDL-1.0, used only by ImageMagick). All are dynamically linked system packages with their licence files in `/usr/share/doc/<package>/copyright`; see `docs/design/codecs.md` section 9.4.
 
-Video (OP-028). Debian's `ffmpeg` package is installed in the image and run **only as a separate executable** (one `ffprobe` or `ffmpeg` process per call, no linking); the server's own code is not a combined work with it. The Debian build is a GPL build (`--enable-gpl --enable-version3`), so the binary as a whole is GPL-3.0-or-later. Distributing the image conveys these packages as object code: their source is the Debian 13 source packages of the versions listed in `/usr/share/openphotos-native-components.txt` (`apt-get source ffmpeg x264 x265`), and each package's licence text stays in `/usr/share/doc/<package>/copyright`. Analysis, patent notes and the LGPL-only alternative: `docs/design/codecs.md` section 6.
+Video (OP-028). Debian's `ffmpeg` package is installed in the image and run **only as a separate executable** (one `ffprobe` or `ffmpeg` process per call, no linking); the server's own code is not a combined work with it. The Debian build is a GPL build (`--enable-gpl`, without `--enable-version3` and without `--enable-nonfree`, verified in the published-image inventory), so the binary as a whole is GPL-2.0-or-later. Distributing the image conveys these packages as object code: their source is the Debian 13 source packages of the versions listed in `/usr/share/openphotos-native-components.txt` (`apt-get source ffmpeg x264 x265`), and each package's licence text stays in `/usr/share/doc/<package>/copyright`. Analysis, patent notes and the LGPL-only alternative: `docs/design/codecs.md` section 6.
 
 | Component | License | Used for | Homepage |
 |---|---|---|---|
-| `ffmpeg` and `ffprobe` (Debian 13, 7.1 series; libavformat, libavcodec, libavfilter, libswscale, libswresample, libavutil) | GPL-3.0-or-later as built by Debian (the source files are LGPL-2.1-or-later and GPL-2.0-or-later) | probing videos, one poster frame, H.264/AAC proxies; decodes HEVC and other source codecs | https://ffmpeg.org/ |
+| `ffmpeg` and `ffprobe` (Debian 13, 7.1 series; libavformat, libavcodec, libavfilter, libswscale, libswresample, libavutil) | GPL-2.0-or-later as built by Debian (the source files are LGPL-2.1-or-later and GPL-2.0-or-later) | probing videos, one poster frame, H.264/AAC proxies; decodes HEVC and other source codecs | https://ffmpeg.org/ |
 | `x264` (`libx264`) | GPL-2.0-or-later | H.264 encoder for the proxy (patent note in `docs/design/codecs.md`) | https://www.videolan.org/developers/x264.html |
-| `x265` (`libx265`) | GPL-2.0-or-later | linked into Debian's ffmpeg, never invoked by OpenPhotos | https://www.videolan.org/developers/x265.html |
+| `x265` (`libx265`) | GPL-2.0-or-later | linked into Debian's ffmpeg (a hard dependency of `libavcodec61`, so it cannot be removed without replacing ffmpeg), never invoked by OpenPhotos | https://www.videolan.org/developers/x265.html |
 | `zimg` (`libzimg`) | WTFPL-2.0 | colour conversion and HDR tone mapping of poster frames and proxies | https://github.com/sekrit-twc/zimg |
 | Other codec and filter libraries Debian links into ffmpeg (`libvpx`, `libaom`, `dav1d`, `libopus`, `libmp3lame`, ...) | BSD-3-Clause, BSD-2-Clause, LGPL-2.1-or-later (per package) | decoding source files | listed in `/usr/share/openphotos-native-components.txt` |
 
+
+The ffmpeg build in the published image is recorded in the image itself, in `/usr/share/openphotos-native-components.txt` (package versions, the `ffmpeg version` line and the full `configuration:` line), and in CI: the `Image inventory` workflow (`.github/workflows/image-inventory.yml`) stores `ffmpeg -version`, `-buildconf`, `-encoders`, `-decoders`, the package list with each package's licence fields and the Python licence metadata as build artifacts. For the Debian 13 image built on 2026-12-21 the ffmpeg is `7:7.1.6-0+deb13u1`, configured with `--enable-gpl` and, among others, `--enable-libx264 --enable-libx265 --enable-libvpx --enable-libaom --enable-libdav1d --enable-libopus --enable-libmp3lame --enable-libzimg --enable-gnutls` (no `--enable-version3`, no `--enable-nonfree`; the native `aac` encoder is used for AAC).
+
+Wheels in the Python environment that bundle native libraries: `rawpy` (LibRaw 0.22.0 as `rawpy.libs/libraw_r-*.so`, with JasPer, libjpeg-turbo, Little CMS and libgomp: LGPL-2.1 or CDDL-1.0, JasPer-2.0, IJG and BSD-3-Clause, MIT, GPL-3.0 with the GCC Runtime Library Exception), `psycopg-binary` (libpq, OpenSSL 3, Cyrus SASL, MIT Kerberos, OpenLDAP, libxcrypt, keyutils), `numpy` (OpenBLAS) and `cryptography` (statically linked OpenSSL). Their licence files stay in the wheels' `*.dist-info` directories.
 
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx, moto) are not distributed and are not listed.
 
@@ -109,6 +113,107 @@ The images built from this repository (`compose.yml`; nothing is published yet) 
 | PostgreSQL 16 client tools (`postgresql-client-16`, `libpq5` from apt.postgresql.org) | PostgreSQL License | `server` (`pg_dump`, `pg_restore` for backups) | https://www.postgresql.org/ |
 
 Third-party images used unchanged: `pgvector/pgvector` (PostgreSQL License; pgvector is PostgreSQL License) for `db`, and `chrislusf/seaweedfs` (Apache-2.0) for the optional `seaweedfs` service.
+
+## Licences of bundled codecs: texts and source offer
+
+Operators' summary: [docs/self-hosting.md](./docs/self-hosting.md#licences-of-bundled-codecs). Analysis, the inventory table and the patent notes: [docs/design/codecs.md](./docs/design/codecs.md) section 9. Nothing in this repository is legal advice.
+
+**Licence texts.** These licences require their text to accompany the binaries, and it does: the images keep each Debian package's `/usr/share/doc/<package>/copyright` and the full texts in `/usr/share/common-licenses/` (GPL-2, GPL-3, LGPL-2.1, LGPL-3, Apache-2.0, MPL-2.0 and others). The Python wheels keep theirs in `*.dist-info`. Online: GPL-2.0 https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt, GPL-3.0 https://www.gnu.org/licenses/gpl-3.0.txt, LGPL-2.1 https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt, LGPL-3.0 https://www.gnu.org/licenses/lgpl-3.0.txt, CDDL-1.0 https://opensource.org/license/cddl-1-0.
+
+The two permissive codec licences for the AV1 decoders in the image:
+
+```
+dav1d: BSD-2-Clause. Copyright (c) 2018-2019, VideoLAN and dav1d authors. All rights reserved.
+libaom: BSD-2-Clause plus the AOMedia Patent License 1.0.
+        Copyright (c) 2016, Alliance for Open Media. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions
+   and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of
+   conditions and the following disclaimer in the documentation and/or other materials provided
+   with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The AOMedia Patent License 1.0 is at https://aomedia.org/license/patent-license/. The other BSD, MIT, IJG, zlib and similar licences of the libraries in the images (libvpx, opus, libwebp, libjpeg-turbo, libpng, lcms2, OpenSSL and so on) are in their packages' copyright files, which the images keep.
+
+**Written offer of source code for the server image.** The text below is `server/docker/SOURCE-OFFER.txt`, which the image installs as `/usr/share/doc/openphotos/SOURCE-OFFER.txt`. `scripts/check-notices.mjs` fails if the two differ.
+
+```
+OpenPhotos server image: written offer of source code
+=====================================================
+
+This image contains free software that is licensed under the GNU General Public License
+(GPL), the GNU Lesser General Public License (LGPL) and similar licences. Among others:
+
+  * ffmpeg and ffprobe (as built by Debian: GPL-3.0-or-later), with libx264 and libx265
+    (GPL-2.0-or-later) and other codec libraries linked into it;
+  * libheif, libde265 (LGPL-3.0-or-later), libvips, glib and other LGPL libraries;
+  * LibRaw (LGPL-2.1 or CDDL-1.0), bundled as a shared library in the "rawpy" Python wheel;
+  * psycopg (LGPL-3.0), and the other Debian packages of the base image.
+
+Nothing in this image has been modified by the OpenPhotos project. The Debian packages are
+installed unchanged from Debian 13 ("trixie"); the Python packages are installed unchanged
+from PyPI at the versions in server/uv.lock.
+
+1. Where the licence texts are
+   Each Debian package's licence terms are in /usr/share/doc/<package>/copyright in this
+   image. The full texts of the GPL, LGPL, Apache and other common licences are in
+   /usr/share/common-licenses/. Python packages keep their licence files in the
+   *.dist-info directories under /app/.venv/lib/python3.12/site-packages/ (the rawpy wheel
+   ships LibRaw's licence text next to the library, in rawpy.libs/ or the dist-info directory).
+
+2. Which versions are in this image
+   /usr/share/openphotos-native-components.txt lists the installed versions of the media
+   packages and the "ffmpeg -version" configuration line (the configure flags). The complete
+   package list is `dpkg-query -W`.
+
+3. How to get the corresponding source (GPL-3.0 section 6, LGPL-3.0 section 4)
+   The complete corresponding source code of every Debian package in this image, for the
+   exact versions installed, is published by the Debian project:
+
+     * On a Debian 13 system with a deb-src line:   apt-get source <source-package>=<version>
+     * By version, permanently:   https://snapshot.debian.org/   (search for the source package)
+     * Browse:   https://sources.debian.org/   and   https://tracker.debian.org/pkg/<source>
+
+   Source packages relevant here: ffmpeg, x264, x265, libheif, libde265, libvips, libaom,
+   dav1d, libvpx, opus, lame, zimg, glib2.0.
+
+   The source of LibRaw is https://www.libraw.org/ (the version rawpy reports, see
+   `python -c "import rawpy; print(rawpy.libraw_version)"`), and of the rawpy wheel the sdist
+   on https://pypi.org/project/rawpy/ and https://github.com/letmaik/rawpy at the version in
+   server/uv.lock.
+
+   The source of OpenPhotos itself is https://github.com/sagnik11/openphotos (AGPL-3.0).
+
+4. Written offer
+   If you received this image from the OpenPhotos project and cannot get the source in the way
+   described in section 3, the OpenPhotos project will, for at least three (3) years after it
+   last distributes this image version, send you the complete corresponding source code of the
+   GPL- and LGPL-licensed components in it on a physical medium or by download, for a charge no
+   more than the cost of performing the distribution. Open an issue at
+   https://github.com/sagnik11/openphotos/issues and name the image tag and digest.
+
+5. Replacing the libraries (LGPL)
+   The LGPL libraries are used as shared libraries (system packages, and the LibRaw shared
+   object in rawpy.libs/), so you can replace them with your own build: derive your own image
+   from this one, or build the server image yourself from server/Dockerfile.
+
+6. Patents
+   This offer is a copyright-licence matter only. It grants no patent licence for H.264, HEVC,
+   AAC or any other codec; see "Licences of bundled codecs" in docs/self-hosting.md.
+```
 
 ## Not listed
 

@@ -444,6 +444,44 @@ Running an instance for other people means holding their photos. These are yours
    [06 section 7](./product-plan/06-faces-and-people.md#7-operator-responsibilities) before turning
    it on.
 
+### Licences of bundled codecs
+
+The server image bundles free-software decoders and, for video proxies, an encoder. This is
+information, **not legal advice**; the details and sources are in
+[docs/design/codecs.md section 9](./design/codecs.md#9-licence-review-of-the-published-images-op-032).
+
+* **ffmpeg** (Debian 13's build) is under the GPL (version 2 or later), together with libx264 and
+  libx265. OpenPhotos runs it only as a separate program, so its licence does not apply to
+  OpenPhotos' own code. The image also carries LGPL libraries (libvips, libheif, libde265, LibRaw
+  inside the `rawpy` wheel, `psycopg`) as replaceable shared libraries, and the usual Debian
+  packages. All licence texts are in the image (`/usr/share/doc/<package>/copyright`,
+  `/usr/share/common-licenses/`).
+* **Source code.** If you only build or run the image yourself, you receive the sources from Debian
+  and PyPI and owe nothing further. If you publish or hand the image to others, the GPL and LGPL
+  oblige you to give them the corresponding source. The image contains a written offer for this
+  (`/usr/share/doc/openphotos/SOURCE-OFFER.txt`, also in `THIRD_PARTY_NOTICES.md`); keep it in the
+  image, and keep the image's package list (`/usr/share/openphotos-native-components.txt`, which also
+  records the ffmpeg build configuration). Nothing in the image is modified; the sources are the
+  Debian 13 source packages of those versions (`apt-get source`, `snapshot.debian.org`).
+* **Replacing a library** (LGPL): derive your image from ours and install other packages, or build
+  from `server/Dockerfile`. For LibRaw, install `rawpy` from source against your own LibRaw
+  (`uv sync --no-binary-package rawpy`).
+* **Patents are a separate matter.** A free-software licence does not grant patent rights. H.264
+  (AVC), HEVC (H.265, which HEIC photos use) and AAC are covered by patents that are licensed
+  through pools (Via LA, Access Advance) and by some holders outside them. Whether you need a
+  licence depends on your country and on whether you distribute the software or only run it for
+  yourself; this project has not obtained one. Using it at home for your own photos is the usual
+  case. If you run it for a business or distribute images, ask a lawyer. AV1 (AVIF), VP9, Opus
+  and WebP are offered royalty-free by their authors, though some outsiders have asserted claims.
+* **Ways to reduce the exposure,** from smallest to largest: set `OPENPHOTOS_VIDEO_PROXY=off` on
+  the worker (no H.264 or AAC is ever produced; videos that browsers cannot play are served as the
+  original, see [Video scratch space](#video-scratch-space)); point `OPENPHOTOS_FFMPEG_PATH` and
+  `OPENPHOTOS_FFPROBE_PATH` at your own ffmpeg build, for instance an LGPL-only one; build the image
+  without `libheif-plugin-libde265` (HEIC photos are then stored but get no thumbnail); or build
+  ffmpeg yourself without libx264 and libx265. A royalty-free (VP9) proxy setting is described in the
+  design notes but not implemented; the default proxy stays H.264 because Safari plays it
+  everywhere.
+
 ## 12. Hardening reference
 
 What `compose.yml` and the images do, and how CI checks it (`.github/workflows/deploy-smoke.yml`):
