@@ -1,0 +1,21 @@
+// The Worker under test (vitest.config.ts): wrangler.jsonc without the containers (the tests pass
+// fake upstreams to handle()), with a small fixture build as the static assets and placeholder
+// settings so the edge forwards /api requests.
+{
+  "name": "openphotos-test",
+  "main": "../src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./fixtures/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "vars": {
+    "OPENPHOTOS_PUBLIC_URL": "https://photos.example.com",
+    "OPENPHOTOS_DATABASE_URL": "postgresql://test@db.example.com:5432/openphotos?sslmode=verify-full",
+    "BETTER_AUTH_SECRET": "test-secret-test-secret-test-secret-00",
+    "OPENPHOTOS_MASTER_KEY": "test-kit"
+  }
+}

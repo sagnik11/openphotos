@@ -30,18 +30,19 @@ This guide shows you how to use OpenPhotos day to day: uploading, browsing, albu
 OpenPhotos runs on a server you control. The person who installs it is the **owner**. Everyone else joins by invitation. You need:
 
 - **To use it:** a modern browser (Chrome, Edge, Firefox or Safari, on a computer or phone) and an account on the server.
-- **To run it:** a server with Docker, a domain name, and a storage bucket (S3, Google Cloud Storage or any S3-compatible store). Follow [self-hosting.md](./self-hosting.md).
+- **To run it:** a domain name, a storage bucket (S3, Google Cloud Storage or any S3-compatible store such as Cloudflare R2), and either a server with Docker ([self-hosting.md](./self-hosting.md)) or a Cloudflare account on the Workers Paid plan ([deploy-cloudflare.md](./deploy-cloudflare.md)).
 
 ## 2. First-time setup (owner)
 
-After `docker compose up`, open your domain in a browser. The setup wizard walks you through four steps:
+After the first start (`docker compose up`, or the first deploy on Cloudflare), open your domain in a browser. The setup wizard walks you through four steps:
 
-1. **Setup token.** Paste the one-time token from your server's `.env` (`OPENPHOTOS_SETUP_TOKEN`). This proves you are the person who installed it.
+1. **Setup token.** Paste the one-time token from your server's `.env` (`OPENPHOTOS_SETUP_TOKEN`; on Cloudflare, the Worker secret of that name). This proves you are the person who installed it.
 2. **Owner account.** Enter your name, email and a password.
 3. **Recovery kit.** OpenPhotos creates the master key that encrypts your photos and shows a **recovery kit** once.
    - Save it somewhere safe and offline, such as a password manager or a printed copy in a drawer.
    - Type back the groups it asks for to confirm you saved it.
    - **Without the recovery kit and the key file on your server, your photos cannot be decrypted. Nobody can recover them for you.**
+   - On Cloudflare the kit was created before the first deploy ([deploy-cloudflare.md, step 6](./deploy-cloudflare.md#6-create-the-master-key)), so the wizard only asks you to type back two of its groups.
 4. **Storage.** Connect your bucket.
    - Enter the provider, bucket name, region or endpoint, and access keys.
    - The wizard tests reading, writing, deleting and common misconfigurations before it saves anything.

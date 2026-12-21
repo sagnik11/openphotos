@@ -1,5 +1,5 @@
 # Edge mode "cloudflare-proxy" (OPENPHOTOS_EDGE=cloudflare-proxy in .env): the DNS record is
-# proxied by Cloudflare (orange cloud). Guide: docs/deploy-cloudflare.md, option C; read its
+# proxied by Cloudflare (orange cloud). Guide: docs/self-hosting.md, section 15.4; read its
 # caveats first. Cloudflare terminates TLS and sees every request and response in plain text,
 # including photos and session cookies.
 #

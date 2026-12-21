@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import { API_SPEC, AUTH_SPEC, configFingerprint, WORKER_SPEC } from '../src/containers';
+import { apiEnv, authEnv, missingSettings, workerEnv, type Env } from '../src/env';
+import { keepWorkerAlive } from '../src/index';
+
+const settings = {
+  OPENPHOTOS_PUBLIC_URL: 'https://photos.example.com',
+  OPENPHOTOS_DATABASE_URL: 'postgresql://u:p@db.example.com:5432/openphotos?sslmode=verify-full',
+  BETTER_AUTH_SECRET: 's'.repeat(40),
+  OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
+  OPENPHOTOS_SETUP_TOKEN: 't'.repeat(24),
+  OPENPHOTOS_SMTP_HOST: 'smtp.example.com',
+  OPENPHOTOS_SMTP_PASSWORD: 'mail-secret',
+  OPENPHOTOS_SMTP_PORT: '',
+  OPENPHOTOS_MEMBERS_CAN_INVITE: 'false',
+} as unknown as Env;
+
+describe('container environments (compose.yml, per service)', () => {
+  it('auth: database, auth secret, public URL, setup token; never the master key', () => {
+    const env = authEnv(settings);
+    expect(env).toMatchObject({
+      OPENPHOTOS_ENVIRONMENT: 'production',
+      OPENPHOTOS_DATABASE_URL: settings.OPENPHOTOS_DATABASE_URL,
+      BETTER_AUTH_SECRET: settings.BETTER_AUTH_SECRET,
+      OPENPHOTOS_PUBLIC_URL: 'https://photos.example.com',
+      OPENPHOTOS_SETUP_TOKEN: settings.OPENPHOTOS_SETUP_TOKEN,
+      OPENPHOTOS_FORWARDED_ALLOW_IPS: '*',
+      OPENPHOTOS_LOG_FORMAT: 'json',
+    });
+    expect(env).not.toHaveProperty('OPENPHOTOS_MASTER_KEY');
+    expect(env).not.toHaveProperty('OPENPHOTOS_SMTP_PASSWORD');
+  });
+
+  it('api: master key, mail, ciphertext cache on the ephemeral disk', () => {
+    const env = apiEnv(settings);
+    expect(env).toMatchObject({
+      OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
+      BETTER_AUTH_SECRET: settings.BETTER_AUTH_SECRET,
+      OPENPHOTOS_SMTP_HOST: 'smtp.example.com',
+      OPENPHOTOS_SMTP_PASSWORD: 'mail-secret',
+      OPENPHOTOS_CIPHERTEXT_CACHE_DIR: '/var/cache/openphotos',
+      OPENPHOTOS_FORWARDED_ALLOW_IPS: '*',
+    });
+    expect(env).not.toHaveProperty('OPENPHOTOS_SETUP_TOKEN');
+    // Empty settings are left out, so the server's defaults apply.
+    expect(env).not.toHaveProperty('OPENPHOTOS_SMTP_PORT');
+  });
+
+  it('worker: master key, scratch on disk, health port; no auth secret, no listener settings', () => {
+    const env = workerEnv(settings);
+    expect(env).toMatchObject({
+      OPENPHOTOS_MASTER_KEY: 'KIT1-AAAA',
+      OPENPHOTOS_SCRATCH_DIR: '/tmp/openphotos-scratch',
+      OPENPHOTOS_WORKER_HEALTH_PORT: '8081',
+      OPENPHOTOS_WORKER_MAX_CONCURRENCY: '3',
+    });
+    expect(env).not.toHaveProperty('BETTER_AUTH_SECRET');
+    expect(env).not.toHaveProperty('OPENPHOTOS_FORWARDED_ALLOW_IPS');
+  });
+
+  it('lets repository variables override the tuning defaults', () => {
+    const tuned = { ...settings, OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2', OPENPHOTOS_DB_POOL_SIZE: '4' } as Env;
+    expect(workerEnv(tuned)).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2', OPENPHOTOS_DB_POOL_SIZE: '4' });
+    expect(apiEnv(tuned)).toMatchObject({ OPENPHOTOS_DB_POOL_SIZE: '4' });
+  });
+
+  it('names what is missing', () => {
+    expect(missingSettings({} as Env, 'worker')).toEqual(['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_MASTER_KEY']);
+    expect(missingSettings(settings, 'api')).toEqual([]);
+    expect(missingSettings({ ...settings, BETTER_AUTH_SECRET: ' ' } as Env, 'auth')).toEqual(['BETTER_AUTH_SECRET']);
+  });
+});
+
+describe('container specs', () => {
+  it('size the instances: auth basic, api standard-2, worker standard-4', () => {
+    const specs = [AUTH_SPEC, API_SPEC, WORKER_SPEC];
+    expect(specs.map((spec) => spec.instance(settings))).toEqual(['basic', 'standard-2', 'standard-4']);
+    expect([AUTH_SPEC.port, API_SPEC.port, WORKER_SPEC.port]).toEqual([8081, 8080, 8081]);
+    expect(WORKER_SPEC.entrypoint).toEqual(['worker']);
+    expect(AUTH_SPEC.image).toBe('auth');
+    expect(API_SPEC.image).toBe(WORKER_SPEC.image);
+    // The worker never idles out between cron runs; the platform maximum is 6 hours.
+    expect(WORKER_SPEC.idleMs).toBe(6 * 3_600_000);
+    expect(API_SPEC.idleMs).toBeGreaterThanOrEqual(30 * 60_000);
+  });
+
+  it('fingerprint the start options, so a changed secret or image restarts the container', async () => {
+    const base: ContainerStartupOptions = { image: 'registry/x@sha256:1', instance: 'basic', env: { A: '1', B: '2' }, enableInternet: true };
+    const same = await configFingerprint({ ...base, env: { B: '2', A: '1' }, labels: { x: 'y' } });
+    expect(same).toBe(await configFingerprint(base));
+    expect(same).toMatch(/^[0-9a-f]{32}$/);
+    expect(await configFingerprint({ ...base, env: { A: '1', B: '3' } })).not.toBe(same);
+    expect(await configFingerprint({ ...base, image: 'registry/x@sha256:2' })).not.toBe(same);
+    // OPENPHOTOS_RESTART: a new value restarts the containers without any other change.
+    expect(await configFingerprint(base, '2026-12-22')).not.toBe(same);
+  });
+
+  it('let the owner size the worker, with job slots that fit the instance', () => {
+    const sized = (type?: string) => ({ ...settings, OPENPHOTOS_WORKER_INSTANCE: type }) as Env;
+    expect(WORKER_SPEC.instance(sized('standard-2'))).toBe('standard-2');
+    expect(workerEnv(sized('standard-2'))).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '1' });
+    expect(workerEnv(sized('standard-3'))).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2' });
+    // Unknown or empty: the default. basic is too small for RAW decoding and is not offered.
+    expect(WORKER_SPEC.instance(sized('basic'))).toBe('standard-4');
+    expect(WORKER_SPEC.instance(sized(''))).toBe('standard-4');
+    // An explicit slot count still wins.
+    const pinned = { ...sized('standard-3'), OPENPHOTOS_WORKER_MAX_CONCURRENCY: '1' } as Env;
+    expect(workerEnv(pinned)).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '1' });
+  });
+});
+
+describe('the Cron Trigger', () => {
+  function namespace(result: boolean | Error) {
+    const names: string[] = [];
+    return {
+      names,
+      WORKER: {
+        getByName(name: string) {
+          names.push(name);
+          return {
+            keepAlive: async () => {
+              if (result instanceof Error) throw result;
+              return result;
+            },
+          };
+        },
+      },
+    };
+  }
+
+  it('keeps the single worker instance up and reports its health', async () => {
+    const ns = namespace(true);
+    expect(await keepWorkerAlive({ ...settings, WORKER: ns.WORKER } as unknown as Env)).toBe(true);
+    expect(ns.names).toEqual(['main']);
+    expect(await keepWorkerAlive({ ...settings, WORKER: namespace(false).WORKER } as unknown as Env)).toBe(false);
+  });
+
+  it('does not start the worker before the secrets are set', async () => {
+    const ns = namespace(true);
+    expect(await keepWorkerAlive({ WORKER: ns.WORKER } as unknown as Env)).toBe(false);
+    expect(ns.names).toEqual([]);
+  });
+});

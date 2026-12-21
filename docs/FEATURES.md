@@ -5,7 +5,7 @@
 OpenPhotos is a self-hosted, open-source photo library for people and small teams who want to keep their photos, including very large DSLR and RAW files, in storage they own, and share albums with the people they choose. It is licensed under AGPL-3.0.
 
 - New to OpenPhotos? Start with the [user guide](./USER_GUIDE.md).
-- Setting up a server? Read [self-hosting](./self-hosting.md).
+- Setting up a server? Read [self-hosting](./self-hosting.md), or [deploy-cloudflare](./deploy-cloudflare.md) to run it on Cloudflare.
 
 Status labels used below:
 
@@ -43,6 +43,7 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Feature | Status |
 |---|---|
 | Self-hosted with Docker Compose: Caddy with automatic HTTPS, web app, auth service, API, background worker, Postgres | Available |
+| Runs on Cloudflare with no server of your own: an edge Worker, Containers for auth, API and worker, PlanetScale Postgres, deployed from GitHub Actions ([guide](./deploy-cloudflare.md)). Cloudflare then runs the code that decrypts photos | Planned (the Worker and the deploy workflow are built; it needs the external key mode and a first real deploy) |
 | Originals and all derived files stored in **your own bucket**: Amazon S3, Google Cloud Storage, or any S3-compatible store (SeaweedFS, MinIO, Cloudflare R2, Backblaze B2 and others) | Available |
 | Bucket connection wizard that tests credentials, permissions and common misconfigurations before saving | Available |
 | Bucket credentials encrypted at rest on the server | Available |

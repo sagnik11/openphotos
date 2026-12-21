@@ -1,0 +1,157 @@
+name: Deploy to Cloudflare
+# Deploys OpenPhotos to the owner's Cloudflare account (docs/deploy-cloudflare.md): builds the web
+# client, applies the database migrations to PlanetScale, runs `wrangler deploy` (the edge Worker,
+# and the auth, api and worker container images, built here with Docker and pushed to Cloudflare's
+# registry), then smoke-tests the live site (cloudflare/scripts/smoke.mjs).
+#
+# Runs by hand (Actions > Deploy to Cloudflare > Run workflow), and on every push to main once the
+# repository variable OPENPHOTOS_CLOUDFLARE_DEPLOY is "true". Without the settings below it does
+# nothing but say so, so forks and Compose-only installs are not affected.
+#
+# Repository secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, OPENPHOTOS_DATABASE_URL
+#   (copied to the Worker as a secret on every deploy, so migrations and the app always use the
+#   same database); optional OPENPHOTOS_SMOKE_EMAIL and OPENPHOTOS_SMOKE_PASSWORD (a test account
+#   for the signed-in smoke checks).
+# Repository variables: OPENPHOTOS_DOMAIN (photos.example.com, a zone in the same account);
+#   optional OPENPHOTOS_CLOUDFLARE_DEPLOY, OPENPHOTOS_MEMBERS_CAN_INVITE, OPENPHOTOS_WORKER_INSTANCE,
+#   OPENPHOTOS_WORKER_MAX_CONCURRENCY, OPENPHOTOS_CIPHERTEXT_CACHE_BYTES, OPENPHOTOS_DB_POOL_SIZE,
+#   OPENPHOTOS_DB_MAX_OVERFLOW, OPENPHOTOS_RESTART.
+# Worker secrets set by the owner after the first run, with `wrangler secret put` or in the
+# dashboard (never in GitHub): OPENPHOTOS_MASTER_KEY, BETTER_AUTH_SECRET, and the optional
+# OPENPHOTOS_SETUP_TOKEN and SMTP ones. Until the first two are set, the run ends with a warning.
+#
+# Third-party actions are pinned by commit SHA (tag in the comment, checked 2026-12-22).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+# One deploy at a time, and a running deploy is never cancelled halfway (migrations, image pushes).
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+  WRANGLER_HIDE_BANNER: "true"
+
+jobs:
+  settings:
+    # A push deploys only when the owner turned that on; a manual run always checks the settings.
+    if: github.event_name == 'workflow_dispatch' || vars.OPENPHOTOS_CLOUDFLARE_DEPLOY == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check the deploy settings
+        id: check
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_DATABASE: ${{ secrets.OPENPHOTOS_DATABASE_URL != '' }}
+          DOMAIN: ${{ vars.OPENPHOTOS_DOMAIN }}
+        run: |
+          missing=()
+          [ "$HAS_TOKEN" = true ] || missing+=("secret CLOUDFLARE_API_TOKEN")
+          [ "$HAS_ACCOUNT" = true ] || missing+=("secret CLOUDFLARE_ACCOUNT_ID")
+          [ "$HAS_DATABASE" = true ] || missing+=("secret OPENPHOTOS_DATABASE_URL")
+          [ -n "$DOMAIN" ] || missing+=("variable OPENPHOTOS_DOMAIN")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::notice title=Cloudflare deploy skipped::Not set up: ${missing[*]}. See docs/deploy-cloudflare.md."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$'; then
+            echo "::error title=OPENPHOTOS_DOMAIN::must be a host name such as photos.example.com (no https://, no path)"
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: settings
+    if: needs.settings.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    # The first deploy builds both images and waits for the containers to be provisioned.
+    timeout-minutes: 120
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      OPENPHOTOS_DOMAIN: ${{ vars.OPENPHOTOS_DOMAIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            cloudflare/package-lock.json
+
+      - name: Build the web client
+        run: npm ci && npm run build
+      - name: Install the deploy tooling
+        working-directory: cloudflare
+        run: npm ci
+
+      # The same image the api and worker containers run; wrangler's own build below reuses its
+      # layers from the local Docker cache.
+      - name: Build the server image
+        run: docker build -t openphotos-server:deploy server
+      - name: Apply database migrations
+        env:
+          OPENPHOTOS_DATABASE_URL: ${{ secrets.OPENPHOTOS_DATABASE_URL }}
+        # The URL reaches the container through the environment, never the command line. Alembic
+        # takes a Postgres advisory lock (server/migrations/env.py), so a concurrent run waits.
+        run: docker run --rm -e OPENPHOTOS_DATABASE_URL openphotos-server:deploy alembic upgrade head
+
+      - name: Deploy the Worker and the containers
+        working-directory: cloudflare
+        env:
+          OPENPHOTOS_DATABASE_URL: ${{ secrets.OPENPHOTOS_DATABASE_URL }}
+          OPENPHOTOS_MEMBERS_CAN_INVITE: ${{ vars.OPENPHOTOS_MEMBERS_CAN_INVITE }}
+          OPENPHOTOS_WORKER_INSTANCE: ${{ vars.OPENPHOTOS_WORKER_INSTANCE }}
+          OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${{ vars.OPENPHOTOS_WORKER_MAX_CONCURRENCY }}
+          OPENPHOTOS_CIPHERTEXT_CACHE_BYTES: ${{ vars.OPENPHOTOS_CIPHERTEXT_CACHE_BYTES }}
+          OPENPHOTOS_DB_POOL_SIZE: ${{ vars.OPENPHOTOS_DB_POOL_SIZE }}
+          OPENPHOTOS_DB_MAX_OVERFLOW: ${{ vars.OPENPHOTOS_DB_MAX_OVERFLOW }}
+          OPENPHOTOS_RESTART: ${{ vars.OPENPHOTOS_RESTART }}
+        run: |
+          args=(--var "OPENPHOTOS_PUBLIC_URL:https://$OPENPHOTOS_DOMAIN" --domain "$OPENPHOTOS_DOMAIN"
+                --message "deploy ${GITHUB_SHA::12} (run $GITHUB_RUN_ID)")
+          for name in OPENPHOTOS_MEMBERS_CAN_INVITE OPENPHOTOS_WORKER_INSTANCE OPENPHOTOS_WORKER_MAX_CONCURRENCY \
+                      OPENPHOTOS_CIPHERTEXT_CACHE_BYTES OPENPHOTOS_DB_POOL_SIZE OPENPHOTOS_DB_MAX_OVERFLOW \
+                      OPENPHOTOS_RESTART; do
+            if [ -n "${!name}" ]; then args+=(--var "$name:${!name}"); fi
+          done
+          # The Worker's database URL is the one the migrations just ran against. Written to a
+          # private temporary file (secrets in arguments show up in process lists), removed after.
+          # Secrets not in the file (the master key, the auth secret, SMTP) stay as they are.
+          secrets="$RUNNER_TEMP/worker-secrets.json"
+          (umask 077 && jq -n --arg url "$OPENPHOTOS_DATABASE_URL" '{OPENPHOTOS_DATABASE_URL: $url}' > "$secrets")
+          trap 'rm -f "$secrets"' EXIT
+          npx wrangler deploy "${args[@]}" --secrets-file "$secrets"
+
+      # The master key and the auth secret are set on the Worker by the owner, once it exists (after
+      # the first run of this workflow). Until then the site cannot work, so say what to do instead
+      # of failing the smoke test.
+      - name: Check the Worker's secrets
+        id: secrets
+        working-directory: cloudflare
+        run: |
+          missing=$(npx wrangler secret list --format json \
+            | jq -r '[.[].name] as $have | ["OPENPHOTOS_MASTER_KEY", "BETTER_AUTH_SECRET"] - $have | join(" ")')
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          if [ -n "$missing" ]; then
+            echo "::warning title=Set the Worker's secrets, then run this workflow again::Deployed, but these secrets are not set yet: $missing. See docs/deploy-cloudflare.md, step 10. The smoke test is skipped until then."
+          fi
+
+      - name: Smoke test the live site
+        if: steps.secrets.outputs.missing == ''
+        env:
+          OPENPHOTOS_SMOKE_EMAIL: ${{ secrets.OPENPHOTOS_SMOKE_EMAIL }}
+          OPENPHOTOS_SMOKE_PASSWORD: ${{ secrets.OPENPHOTOS_SMOKE_PASSWORD }}
+        run: node cloudflare/scripts/smoke.mjs "https://$OPENPHOTOS_DOMAIN"

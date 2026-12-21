@@ -1,0 +1,128 @@
+name: Cloudflare Worker
+# The Cloudflare-native edge (cloudflare/, docs/deploy-cloudflare.md), without a Cloudflare account:
+#   worker  typecheck, lint, the Vitest suite in the Workers runtime (routing, headers, client
+#           address, body limits, static fallback, streaming) and `wrangler deploy --dry-run`
+#           (bundles the Worker and validates wrangler.jsonc; container images are built by
+#           deploy-smoke.yml and by the real deploy, not here)
+#   parity  runs the real proxy image (deploy/web/Dockerfile, OPENPHOTOS_EDGE=direct) in front of a
+#           stub upstream, records its answers, and checks that the Worker sends the same security
+#           headers for the same requests (cloudflare/test/parity/)
+#
+# Third-party actions are pinned by commit SHA (tag in the comment, checked 2026-12-22).
+on:
+  pull_request:
+    paths:
+      - "cloudflare/**"
+      - "deploy/**"
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tsconfig*.json"
+      - "scripts/check-csp.mjs"
+      - ".github/workflows/cloudflare-worker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cloudflare/**"
+      - "deploy/**"
+      - "src/**"
+      - "index.html"
+      - "vite.config.ts"
+      - "scripts/check-csp.mjs"
+      - ".github/workflows/cloudflare-worker.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-worker-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with deploy/web/Dockerfile.
+  CADDY_IMAGE: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+  WRANGLER_SEND_METRICS: "false"
+  WRANGLER_HIDE_BANNER: "true"
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            cloudflare/package-lock.json
+      - name: Build the web client (the Worker's static assets)
+        run: npm ci && npm run build
+      - name: The CSP agrees everywhere (Caddyfile, vite.config.ts, index.html, the Worker)
+        run: npm run check:csp
+      - name: Install
+        working-directory: cloudflare
+        run: npm ci
+      - name: Typecheck
+        working-directory: cloudflare
+        run: npm run typecheck
+      - name: Lint
+        working-directory: cloudflare
+        run: npm run lint
+      - name: Test
+        working-directory: cloudflare
+        run: npm test
+      - name: wrangler deploy --dry-run
+        working-directory: cloudflare
+        run: npm run check
+
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - name: Build the proxy image
+        run: docker build -f deploy/web/Dockerfile -t openphotos-web:parity .
+      - name: Start the proxy (direct mode) in front of a stub upstream
+        run: |
+          docker network create parity
+          # One stub answers as both services: api on 8080, auth on 8081.
+          docker run -d --name upstream --network parity --network-alias api --network-alias auth \
+            -v "$PWD/cloudflare/test/parity/upstream.Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$PWD/cloudflare/test/parity/upstream:/srv:ro" \
+            "$CADDY_IMAGE"
+          docker run -d --name proxy --network parity -p 127.0.0.1:8443:443 \
+            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+            -e OPENPHOTOS_DOMAIN=localhost -e OPENPHOTOS_EDGE=direct \
+            openphotos-web:parity
+          for i in $(seq 1 60); do
+            if curl -ksf -o /dev/null https://localhost:8443/api/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs proxy; docker logs upstream
+          exit 1
+      - name: Record Caddy's answers
+        run: node cloudflare/scripts/collect-headers.mjs https://localhost:8443 | tee "$RUNNER_TEMP/caddy-headers.json"
+      - name: Use the build Caddy served as the Worker's assets
+        run: |
+          mkdir -p dist
+          docker cp proxy:/srv/. dist/
+          ls -R dist | head -20
+      - name: Install
+        working-directory: cloudflare
+        run: npm ci
+      - name: The Worker sends the same headers
+        working-directory: cloudflare
+        run: CADDY_HEADERS_FILE="$RUNNER_TEMP/caddy-headers.json" npm run test:parity
+      - name: Logs
+        if: failure()
+        run: docker logs proxy; docker logs upstream

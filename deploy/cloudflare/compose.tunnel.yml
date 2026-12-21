@@ -1,4 +1,4 @@
-# Cloudflare Tunnel overlay for compose.yml. Guide: docs/deploy-cloudflare.md, option B (read its
+# Cloudflare Tunnel overlay for compose.yml. Guide: docs/self-hosting.md, section 15.3 (read its
 # "Trust" section first: Cloudflare terminates TLS and sees photos and session cookies).
 #
 #   # .env: OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN=<the token of your tunnel>
@@ -57,13 +57,13 @@ services:
     image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     user: "65532:65532"
     # A remotely managed tunnel: its public hostname and origin settings live in the Cloudflare
-    # Zero Trust dashboard (docs/deploy-cloudflare.md), not in a local config file. The image's
+    # Zero Trust dashboard (docs/self-hosting.md, section 15.3), not in a local config file. The image's
     # entrypoint is `cloudflared`; updates come with a new image, never from inside the container.
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       # Read by `cloudflared tunnel run` (same as --token). It lets anyone holding it run this
       # tunnel: keep .env private (chmod 600) and rotate the token in the dashboard if it leaks.
-      TUNNEL_TOKEN: ${OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN:?set OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN in .env (docs/deploy-cloudflare.md)}
+      TUNNEL_TOKEN: ${OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN:?set OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN in .env (docs/self-hosting.md, section 15.3)}
     networks:
       # Outbound to Cloudflare (TCP and UDP 7844). Nothing is published.
       edge: {}

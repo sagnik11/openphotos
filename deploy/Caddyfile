@@ -12,7 +12,7 @@
 #                      the image at /etc/caddy/edge/). "direct" (the default): nothing, Caddy is the
 #                      edge. "cloudflare-tunnel": cloudflared (deploy/cloudflare/compose.tunnel.yml).
 #                      "cloudflare-proxy": Cloudflare's proxy (orange cloud). An unknown name stops
-#                      Caddy at start. docs/deploy-cloudflare.md explains the Cloudflare modes.
+#                      Caddy at start. docs/self-hosting.md, section 15, explains the Cloudflare modes.
 #
 # Checked in CI with `caddy validate`, once per edge mode (.github/workflows/deploy-smoke.yml).
 
