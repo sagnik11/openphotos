@@ -40,6 +40,19 @@ npm run build
 npm test
 ```
 
+## Uploading
+
+When the page is served next to an OpenPhotos server, the top bar shows an **Upload** menu (files, or a whole folder where the browser allows it) and files can also be dropped anywhere on the window. Without a server the button is the old **Add photos**, which keeps photos in this browser only. At startup the app asks `GET /api/health`; a JSON `{"status": "ok"}` means a server is there. Set `VITE_OPENPHOTOS_UPLOADS=on` or `off` at build time to force the answer.
+
+- **Queue.** Three files upload at once, each sending two 8 MiB parts at a time (`UploadEngine` options `maxFiles`, `partsPerFile`, `maxParts`). Photos (including HEIC, AVIF and RAW) and videos are accepted; other files are skipped and listed.
+- **Duplicates.** Each file is hashed (SHA-256, in a Web Worker) and checked with the server first, so a file already in your library is never sent. Files up to 64 MiB are hashed with Web Crypto, larger ones in 4 MiB chunks up to 4 GiB; above that no hash is sent and the server hashes alone.
+- **Failures.** Dropped connections, 5xx and 429 are retried with exponential backoff and jitter (`Retry-After` is honoured). A session the server has lost or cancelled is replaced by a new one. Going offline pauses uploads and they continue when the connection returns. A file the server refuses (too large, wrong type) shows the reason.
+- **Controls.** Pause, resume, cancel and retry per file, or for all; progress, speed and time left per file and overall.
+- **Resume after a reload.** The queue (session id, name, size, modified time, a fingerprint of the file's first and last 64 KiB) is kept in IndexedDB. A browser cannot keep a `File`, so after a reload the panel says how many uploads were interrupted; select the same files again and only the parts the server is missing are sent. A file that looks the same but has different content starts over. Files that had not started uploading before the reload are not remembered.
+- **Keep the tab open.** The page asks the browser to warn before closing and holds a screen wake lock while uploading. On iPhone and iPad, uploads still stop when the screen locks or the app is left.
+
+The client talks to the server only through `src/upload/api.ts`; the contract is in `server/README.md` ("Uploads").
+
 ## Principles
 
 1. **Private by default.** A feature should not require a cloud account when a local solution works.
