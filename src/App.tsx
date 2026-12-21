@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
@@ -16,8 +16,10 @@ import { isPublicAuthPath, isSetupPath } from './auth/guard'
 import { AuthProvider } from './auth/AuthProvider'
 import { useAuth, type Bootstrap } from './auth/session'
 import { Splash } from './pages/auth/StatusPages'
-import { useLibrary } from './store/library'
-import type { View } from './types'
+import { MigrationPrompt } from './migrate/MigrationPrompt'
+import { createLibraryApi } from './store/api'
+import { useLibraryStore } from './store/useLibrary'
+import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
 
@@ -78,19 +80,33 @@ function AuthedApp() {
 }
 
 function Shell() {
-  const { photos, saveError, addPhotos, toggleFavorite, removePhotos } = useLibrary()
   const [params, setParams] = useSearchParams()
   const [toast, setToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   useSearchShortcut(searchRef)
-  const importFiles = useImport(addPhotos, setToast)
-  // With an OpenPhotos server behind this page, files go to the upload queue; otherwise they stay in the
-  // browser-only library as before (see README, "Uploading").
+  // With an OpenPhotos server behind this page and someone signed in, the library and the upload queue are the
+  // server's; otherwise everything stays in the browser-only library as in 0.1.0 (see README, "Uploading").
   const { state: auth } = useAuth()
   const serverUploads = auth.status === 'signed-in' && auth.keys === 'ready'
+  const { store, version } = useLibraryStore(serverUploads && auth.status === 'signed-in' ? auth.user.id : null)
+  const addPhotos = useCallback((photos: Photo[]) => store.addPhotos(photos), [store])
+  const importFiles = useImport(addPhotos, setToast)
   const uploads = useUploads(serverUploads)
   useKeepTabOpen(uploads.snapshot.summary.busy)
+
+  // A finished upload shows up in the grid at once (the live stream would bring it too, a moment later).
+  const finished = uploads.snapshot.summary.done + uploads.snapshot.summary.duplicate
+  const lastFinished = useRef(finished)
+  useEffect(() => {
+    if (finished > lastFinished.current) void store.sync()
+    lastFinished.current = finished
+  }, [finished, store])
+
+  const migrationDeps = useMemo(
+    () => (uploads.engine ? { engine: uploads.engine, api: createLibraryApi() } : null),
+    [uploads.engine],
+  )
 
   // The search text is URL state (`q`), replaced rather than pushed so typing leaves no history.
   const query = params.get('q') ?? ''
@@ -106,12 +122,14 @@ function Shell() {
     )
 
   const ctx: LibraryContext = {
-    photos,
+    store,
+    version,
     query,
-    saveError,
-    toggleFavorite,
-    removePhotos,
     setToast,
+    banner:
+      store.mode === 'server' && migrationDeps ? (
+        <MigrationPrompt deps={migrationDeps} onFinished={() => void store.sync()} />
+      ) : undefined,
     onAddPhotos: () => inputRef.current?.click(),
     onClearSearch: () => setQuery(''),
   }
@@ -123,7 +141,7 @@ function Shell() {
 
   return (
     <div className="app-shell">
-      <Sidebar photos={photos} />
+      <Sidebar counts={store.counts()} mode={store.mode} />
       <main id="top">
         <TopBar
           query={query}

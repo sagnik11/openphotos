@@ -1,0 +1,173 @@
+import { vi } from 'vitest'
+import { ApiError } from '../api/http'
+import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery } from '../store/api'
+
+/** A valid ThumbHash (a flat orange 4x3 image), base64. */
+export const THUMBHASH = 'IosCBYBoZluJiIiEd5iIgFiMoLUH'
+
+let counter = 0
+
+/** A list row; ids sort with the date so tests read naturally. */
+export function row(over: Partial<AssetRow> & { id?: string } = {}): AssetRow {
+  const n = ++counter
+  const id = over.id ?? `a${String(n).padStart(4, '0')}`
+  const local = over.takenAt?.local ?? `2024-01-${String((n % 28) + 1).padStart(2, '0')}T12:00:00`
+  return {
+    id,
+    kind: 'photo',
+    mime: 'image/jpeg',
+    fileName: `${id}.jpg`,
+    isRaw: false,
+    pair: null,
+    takenAt: { local, tzOffsetMin: 0, source: 'exif' },
+    sortKey: over.sortKey ?? `${local}.000000`,
+    uploadedAt: '2024-02-01T00:00:00Z',
+    width: 400,
+    height: 300,
+    durationMs: null,
+    thumbhash: THUMBHASH,
+    color: '#cc8844',
+    favorite: false,
+    rev: 1,
+    previewStatus: 'ready',
+    previewError: null,
+    videoStatus: null,
+    variants: { original: 'o1', thumb: 't1', preview: 'p1' },
+    ...over,
+  }
+}
+
+const order = (a: AssetRow, b: AssetRow) =>
+  a.sortKey !== b.sortKey ? (a.sortKey < b.sortKey ? 1 : -1) : a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+
+/**
+ * An in-memory server library behind `LibraryApi`: keyset pages, a change log with tombstones, favorites with
+ * revisions, albums. Every method is a spy.
+ */
+export function fakeLibrary(initial: AssetRow[] = []) {
+  const rows = new Map(initial.map((r) => [r.id, r]))
+  const albums = new Map<string, { row: AlbumRow; members: Set<string> }>()
+  let seq = 0
+  const log: Array<{ seq: number; kind: 'asset' | 'album'; id: string }> = []
+  const touch = (kind: 'asset' | 'album', id: string) => log.push({ seq: ++seq, kind, id })
+
+  const filtered = (q: PageQuery) =>
+    [...rows.values()]
+      .filter((r) => (!q.favorite || r.favorite) && (!q.albumId || albums.get(q.albumId)?.members.has(r.id)))
+      .filter((r) => !q.q || r.fileName.toLowerCase().includes(q.q.toLowerCase()))
+      .sort(order)
+
+  const albumRow = (id: string): AlbumRow => {
+    const a = albums.get(id)!
+    return { ...a.row, count: [...a.members].filter((m) => rows.has(m)).length }
+  }
+
+  const api = {
+    summary: vi.fn(async () => ({
+      assets: rows.size,
+      favorites: [...rows.values()].filter((r) => r.favorite).length,
+      albums: albums.size,
+      syncToken: String(seq),
+    })),
+    page: vi.fn(async (q: PageQuery) => {
+      const all = filtered(q)
+      const start = q.cursor ? all.findIndex((r) => r.id === q.cursor) + 1 : 0
+      const limit = q.limit ?? 100
+      const items = all.slice(start, start + limit)
+      const more = start + limit < all.length
+      return { items, nextCursor: more ? items[items.length - 1]!.id : null, syncToken: String(seq) }
+    }),
+    changes: vi.fn(async (since: string): Promise<Changes> => {
+      const after = log.filter((c) => c.seq > Number(since))
+      const assetIds = new Set(after.filter((c) => c.kind === 'asset').map((c) => c.id))
+      const albumIds = new Set(after.filter((c) => c.kind === 'album').map((c) => c.id))
+      return {
+        assets: [...assetIds].filter((id) => rows.has(id)).map((id) => rows.get(id)!),
+        removedAssets: [...assetIds].filter((id) => !rows.has(id)),
+        albums: [...albumIds].filter((id) => albums.has(id)).map(albumRow),
+        removedAlbums: [...albumIds].filter((id) => !albums.has(id)),
+        next: String(seq),
+        more: false,
+      }
+    }),
+    asset: vi.fn(async (id: string) => {
+      const r = rows.get(id)
+      if (!r) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })
+      return r
+    }),
+    setFavorite: vi.fn(async (id: string, favorite: boolean, rev?: number) => {
+      const r = rows.get(id)
+      if (!r) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })
+      if (rev !== undefined && rev !== r.rev) throw new ApiError({ status: 412, code: 'conflict', message: 'Changed.', detail: { asset: r } })
+      const next = { ...r, favorite, rev: r.favorite === favorite ? r.rev : r.rev + 1 }
+      rows.set(id, next)
+      touch('asset', id)
+      return next
+    }),
+    trash: vi.fn(async (ids: string[]) => {
+      for (const id of ids) {
+        rows.delete(id)
+        touch('asset', id)
+      }
+      return ids.length
+    }),
+    retry: vi.fn(async (id: string) => {
+      const next = { ...rows.get(id)!, previewStatus: 'pending' as const, previewError: null }
+      rows.set(id, next)
+      return next
+    }),
+    albums: vi.fn(async () => [...albums.keys()].map(albumRow)),
+    createAlbum: vi.fn(async (name: string, assetIds: string[]) => {
+      const id = `al${albums.size + 1}`
+      const now = '2024-03-01T00:00:00Z'
+      albums.set(id, {
+        row: { id, name, count: 0, cover: null, coverAssetId: null, createdAt: now, updatedAt: now },
+        members: new Set(assetIds),
+      })
+      touch('album', id)
+      return albumRow(id)
+    }),
+    renameAlbum: vi.fn(async (id: string, name: string) => {
+      albums.get(id)!.row.name = name
+      touch('album', id)
+      return albumRow(id)
+    }),
+    deleteAlbum: vi.fn(async (id: string) => {
+      albums.delete(id)
+      touch('album', id)
+    }),
+    addToAlbum: vi.fn(async (id: string, assetIds: string[]) => {
+      const members = albums.get(id)!.members
+      const before = members.size
+      for (const a of assetIds) members.add(a)
+      touch('album', id)
+      return members.size - before
+    }),
+    removeFromAlbum: vi.fn(async (id: string, assetIds: string[]) => {
+      const members = albums.get(id)!.members
+      for (const a of assetIds) members.delete(a)
+      touch('album', id)
+      return assetIds.length
+    }),
+  } satisfies LibraryApi
+
+  return {
+    api,
+    rows,
+    albums,
+    /** Server-side changes (another device, an upload finishing). */
+    upsert(r: AssetRow) {
+      rows.set(r.id, r)
+      touch('asset', r.id)
+    },
+    remove(id: string) {
+      rows.delete(id)
+      touch('asset', id)
+    },
+  }
+}
+
+/** Lets queued promise callbacks run. */
+export const flush = async (times = 5) => {
+  for (let i = 0; i < times; i++) await Promise.resolve()
+}

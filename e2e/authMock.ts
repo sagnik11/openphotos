@@ -257,6 +257,11 @@ export async function mockServer(page: Page, world: World): Promise<World> {
     if (path.startsWith('/api/') && !path.startsWith('/api/auth/')) {
       if (!user) return apiError(route, 401, 'unauthenticated', 'Sign in first.')
       if (path === '/api/me') return json(route, 200, meBody(user))
+      // An empty server library (OP-030; e2e/library.spec.ts covers a full one).
+      if (path === '/api/library') return json(route, 200, { assets: 0, favorites: 0, albums: 0, syncToken: '0' })
+      if (path === '/api/assets') return json(route, 200, { items: [], nextCursor: null, syncToken: '0' })
+      if (path === '/api/albums') return json(route, 200, [])
+      if (path === '/api/changes') return json(route, 200, { assets: [], removedAssets: [], albums: [], removedAlbums: [], next: '0', more: false })
       if (path === '/api/uploads') return world.keys === 'ready' ? json(route, 200, []) : apiError(route, 409, 'setup_incomplete', 'Finish setup first.')
       if (path.startsWith('/api/admin/')) {
         if (user.role !== 'owner') return apiError(route, 403, 'forbidden', 'Owner only.')

@@ -18,7 +18,9 @@
   "sidebar": {
     "storedOnDevice": "Stored on this device",
     "localCount": "{count, plural, one {# photo} other {# photos}} in your local library",
-    "openSource": "Open source ↗"
+    "openSource": "Open source ↗",
+    "storedOnServer": "Stored on your server",
+    "serverCount": "{count, plural, one {# photo} other {# photos}} in your library"
   },
   "search": {
     "label": "Search photos",
@@ -38,7 +40,9 @@
     "continue": "Continue",
     "back": "Back",
     "save": "Save",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "retry": "Retry",
+    "download": "Download"
   },
   "chip": {
     "remove": "Remove {label}"
@@ -57,23 +61,48 @@
     "eyebrow": "Your private library",
     "backToAlbums": "← All albums",
     "photoCount": "{count, plural, one {# photo} other {# photos}}",
-    "albumCount": "{count, plural, one {# album} other {# albums}}"
+    "albumCount": "{count, plural, one {# album} other {# albums}}",
+    "loading": "Loading your library…",
+    "loadFailed": "Your library could not be loaded.",
+    "loadMore": "Show more photos",
+    "notice": {
+      "favoriteFailed": "Couldn’t change the favorite. Try again.",
+      "conflict": "This photo was changed somewhere else, so it now shows the latest version.",
+      "removeFailed": "Couldn’t remove those photos. They are back in your library.",
+      "albumFailed": "Couldn’t change the album. Try again.",
+      "retryFailed": "Couldn’t start processing again. Try later."
+    }
   },
   "selection": {
     "count": "{count, number} selected",
-    "clear": "Clear selection"
+    "clear": "Clear selection",
+    "addToAlbum": "Add to album",
+    "removeFromAlbum": "Remove from album"
   },
   "photo": {
     "open": "Open {name}",
     "select": "Select {name}",
     "addFavorite": "Add to favorites",
-    "removeFavorite": "Remove from favorites"
+    "removeFavorite": "Remove from favorites",
+    "processing": "Processing…",
+    "failed": "No preview could be made",
+    "noPreview": "No preview for this file type yet",
+    "video": "Video",
+    "videoProcessing": "Preparing…",
+    "raw": "RAW"
   },
   "viewer": {
     "previous": "Previous photo",
     "next": "Next photo",
     "close": "Close photo",
-    "meta": "{album} · {date}"
+    "meta": "{album} · {date}",
+    "original": "Download original",
+    "processing": "This photo is still being processed. It will appear here shortly.",
+    "noPreview": "There is no preview of this file. You can download the original.",
+    "videoProcessing": "This video is still being prepared for playback.",
+    "videoFailed": "This video could not be prepared for playback. You can download the original.",
+    "originalNamed": "Download {name}",
+    "originalRaw": "Download RAW ({name})"
   },
   "error": {
     "title": "Something went wrong",
@@ -549,5 +578,33 @@
       "noneBody": "Photos cannot be uploaded until a bucket is connected.",
       "connect": "Connect a bucket"
     }
+  },
+  "albums": {
+    "addTitle": "Add {count, plural, one {# photo} other {# photos}} to an album",
+    "newName": "New album name",
+    "name": "Album name",
+    "nameRequired": "Enter a name for the album.",
+    "create": "Create album",
+    "added": "Added {count, plural, one {# photo} other {# photos}} to {name}",
+    "rename": "Rename album",
+    "renameTitle": "Rename album",
+    "delete": "Delete album",
+    "deleteTitle": "Delete “{name}”?",
+    "deleteBody": "The album goes away; its photos stay in your library."
+  },
+  "migration": {
+    "title": "Photos saved in this browser",
+    "offer": "This browser holds {count, plural, one {# photo} other {# photos}} from before you used a server. Upload {count, plural, one {it} other {them}} to your library, with favorites and albums?",
+    "upload": "Upload to my library",
+    "notNow": "Not now",
+    "progress": "Uploading {done, number} of {total, number}…",
+    "done": "{count, plural, one {# photo is} other {All # photos are}} in your library. Remove the copies saved in this browser?",
+    "partial": "{failed, plural, =0 {Some favorites or albums could not be set} one {# photo could not be uploaded} other {# photos could not be uploaded}} (of {total, number}). Nothing was removed from this browser.",
+    "tryAgain": "Try again",
+    "keep": "Keep them",
+    "clear": "Remove from this browser",
+    "accountTitle": "Photos on this device",
+    "accountBody": "This browser still holds {count, plural, one {# photo} other {# photos}} from before you used a server.",
+    "accountAgain": "Upload again"
   }
 }

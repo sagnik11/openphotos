@@ -22,3 +22,22 @@
     columns: 5;
   }
 }
+
+/* Server library (OP-030): square tiles in rows, newest first, reading order. */
+.photo-grid--rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.65rem;
+  columns: auto;
+}
+
+.photo-grid--rows .photo-card {
+  margin: 0;
+}
+
+@media (min-width: 60rem) {
+  .photo-grid--rows {
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: var(--space-4);
+  }
+}

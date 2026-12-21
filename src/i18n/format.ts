@@ -21,3 +21,12 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
 export function formatList(items: string[]): string {
   return new Intl.ListFormat(activeLocale(), { style: 'long', type: 'unit' }).format(items)
 }
+
+/** "1:05", "12:00:03" */
+export function formatDuration(ms: number): string {
+  const total = Math.round(ms / 1000)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = String(total % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}

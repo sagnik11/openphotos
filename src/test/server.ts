@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 
-export type Call = { method: string; path: string; headers: Record<string, string>; body: unknown }
+export type Call = { method: string; path: string; query: URLSearchParams; headers: Record<string, string>; body: unknown }
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> }
 type Handler = Reply | ((call: Call) => Reply)
 
@@ -20,7 +20,7 @@ export function mockServer(routes: Record<string, Handler>) {
     let body: unknown = undefined
     const raw = init?.body ?? (request ? await request.clone().text() : undefined)
     if (typeof raw === 'string' && raw) body = JSON.parse(raw)
-    const call = { method, path: url.pathname, headers, body }
+    const call = { method, path: url.pathname, query: url.searchParams, headers, body }
     calls.push(call)
     const handler = routes[`${method} ${url.pathname}`]
     const reply = typeof handler === 'function' ? handler(call) : (handler ?? { status: 404, body: { code: 'NOT_FOUND', message: 'Not found.' } })
@@ -48,5 +48,10 @@ export function signedInRoutes(user: typeof owner = owner): Record<string, Handl
     'GET /api/me': { body: user },
     'GET /api/admin/keys': { body: { status: 'ready', message: 'ok', keyFile: null, kitConfirmedAt: null, challenge: null } },
     'GET /api/uploads': { body: [] },
+    // An empty server library (OP-030).
+    'GET /api/library': { body: { assets: 0, favorites: 0, albums: 0, syncToken: '0' } },
+    'GET /api/assets': { body: { items: [], nextCursor: null, syncToken: '0' } },
+    'GET /api/albums': { body: [] },
+    'GET /api/changes': { body: { assets: [], removedAssets: [], albums: [], removedAlbums: [], next: '0', more: false } },
   }
 }

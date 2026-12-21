@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatDate } from '../i18n/format'
-import type { Photo } from '../types'
+import { browserCanShow } from '../store/rows'
+import type { Photo, ServerMedia } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Icon } from './Icon'
@@ -20,6 +22,54 @@ type Props = {
   onRemove: (ids: string[]) => void
 }
 
+/**
+ * A server photo: the preview (a large JPEG the server made), falling back to the original when the browser can
+ * show it, then to the thumbnail; the tile's placeholder shows underneath while it loads. Videos play the proxy
+ * (or the original when it plays as is) with the poster frame, or say they are still being prepared.
+ */
+function ServerMediaView({ photo, media }: { photo: Photo; media: ServerMedia }) {
+  const { t } = useTranslation()
+  const sources = [media.previewUrl, browserCanShow(media.mime) ? media.originalUrl : null, media.thumbUrl].filter(
+    (s): s is string => !!s,
+  )
+  const [failed, setFailed] = useState(0)
+  const backdrop = media.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
+  if (media.kind === 'video') {
+    if (media.videoStatus === 'ready' && media.videoUrl) {
+      return (
+        <video
+          className="lightbox-media"
+          src={media.videoUrl}
+          poster={media.posterUrl ?? media.previewUrl ?? undefined}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label={photo.name}
+        />
+      )
+    }
+    return (
+      <div className="lightbox-media lightbox-state" style={backdrop}>
+        {media.posterUrl && <img src={media.posterUrl} alt="" />}
+        <p role="status">{media.videoStatus === 'failed' ? t('viewer.videoFailed') : t('viewer.videoProcessing')}</p>
+      </div>
+    )
+  }
+  const src = sources[failed]
+  if (!src) {
+    return (
+      <div className="lightbox-media lightbox-state" style={backdrop}>
+        <p role="status">{media.status === 'pending' ? t('viewer.processing') : t('viewer.noPreview')}</p>
+      </div>
+    )
+  }
+  return (
+    <div className="lightbox-media" style={backdrop}>
+      <img key={src} src={src} alt={photo.name} decoding="async" onError={() => setFailed((n) => n + 1)} />
+    </div>
+  )
+}
+
 export function Viewer({
   photo,
   hasPrev,
@@ -36,6 +86,8 @@ export function Viewer({
   const { t } = useTranslation()
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    // Keys belong to the video controls while they have focus.
+    if (e.target instanceof HTMLVideoElement && e.key !== 'Escape') return
     const actions: Record<string, () => void> = {
       Escape: onClose,
       ArrowLeft: onPrev,
@@ -59,11 +111,34 @@ export function Viewer({
       onKeyDown={onKeyDown}
     >
       <div className="lightbox-card">
-        <img src={photo.url} alt={photo.name} />
+        {photo.server ? (
+          <ServerMediaView key={photo.id} photo={photo} media={photo.server} />
+        ) : (
+          <img src={photo.url} alt={photo.name} />
+        )}
         <div className="lightbox-info">
           <div>
             <h2>{photo.name}</h2>
-            <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
+            {photo.server ? (
+              <p>
+                {formatDate(photo.createdAt)} ·{' '}
+                <a href={photo.server.downloadUrl} download>
+                  {photo.server.pair ? t('viewer.originalNamed', { name: photo.server.fileName }) : t('viewer.original')}
+                </a>
+                {photo.server.pair && (
+                  <>
+                    {' · '}
+                    <a href={photo.server.pair.downloadUrl} download>
+                      {photo.server.pair.isRaw
+                        ? t('viewer.originalRaw', { name: photo.server.pair.fileName })
+                        : t('viewer.originalNamed', { name: photo.server.pair.fileName })}
+                    </a>
+                  </>
+                )}
+              </p>
+            ) : (
+              <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
+            )}
           </div>
           <div className="lightbox-actions">
             <Button

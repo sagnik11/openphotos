@@ -14,6 +14,7 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 | `@fontsource-variable/manrope` | ^5.3.2 | OFL-1.1 (SIL Open Font License 1.1) | https://fontsource.org/fonts/manrope |
 | `better-auth` (the browser client `better-auth/client` and its admin plugin; brings `@better-fetch/fetch` and `nanostores`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
 | `@better-auth/passkey` (the passkey client plugin; brings `@simplewebauthn/browser`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
+| `thumbhash` (decodes the tile placeholders the server computes) | ^0.1.1 | MIT | https://github.com/evanw/thumbhash |
 
 ## Fonts
 
