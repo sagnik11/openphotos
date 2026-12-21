@@ -23,7 +23,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from sqlalchemy import (
-    BigInteger,
     ColumnElement,
     Integer,
     Text,
@@ -152,50 +151,24 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         .cte("r")
     )
     c = r.c
-    # The flag counts need only a handful of distinct combinations of the flags, not 100 000 rows:
-    # collapse first (one hash aggregate), then count the few groups.
-    g = (
-        select(
-            c.miss,
-            c.kind,
-            c.raw,
-            c.shot,
-            c.gps,
-            c.landscape,
-            c.portrait,
-            c.square,
-            c.panorama,
-            c.fav,
-            func.count().label("n"),
-        )
-        .group_by(
-            c.miss, c.kind, c.raw, c.shot, c.gps, c.landscape, c.portrait, c.square, c.panorama,
-            c.fav,
-        )
-        .cte("g")
-    )  # fmt: skip
-    gc = g.c
 
     def counted(facet: str, *extra: ColumnElement[bool]):
         """Rows that satisfy every facet but ``facet`` (and ``extra``)."""
-        return cast(
-            func.coalesce(func.sum(gc.n).filter(and_(gc.miss.in_((0, BIT[facet])), *extra)), 0),
-            BigInteger,
-        )
+        return func.count().filter(and_(c.miss.in_((0, BIT[facet])), *extra))
 
     flags: dict[tuple[str, str], ColumnElement[int]] = {
-        ("kind", "photo"): counted("kind", gc.kind == "photo"),
-        ("kind", "video"): counted("kind", gc.kind == "video"),
-        ("kind", "raw"): counted("kind", gc.raw.is_(True)),
-        ("kind", "screenshot"): counted("kind", gc.shot.is_(True)),
-        ("orientation", "landscape"): counted("orientation", gc.landscape.is_(True)),
-        ("orientation", "portrait"): counted("orientation", gc.portrait.is_(True)),
-        ("orientation", "square"): counted("orientation", gc.square.is_(True)),
-        ("orientation", "panorama"): counted("orientation", gc.panorama.is_(True)),
-        ("location", "with"): counted("location", gc.gps.is_(True)),
-        ("location", "without"): counted("location", gc.gps.is_(False)),
-        ("favorite", ""): counted("favorite", gc.fav.is_(True)),
-        ("total", ""): cast(func.coalesce(func.sum(gc.n).filter(gc.miss == 0), 0), BigInteger),
+        ("kind", "photo"): counted("kind", c.kind == "photo"),
+        ("kind", "video"): counted("kind", c.kind == "video"),
+        ("kind", "raw"): counted("kind", c.raw.is_(True)),
+        ("kind", "screenshot"): counted("kind", c.shot.is_(True)),
+        ("orientation", "landscape"): counted("orientation", c.landscape.is_(True)),
+        ("orientation", "portrait"): counted("orientation", c.portrait.is_(True)),
+        ("orientation", "square"): counted("orientation", c.square.is_(True)),
+        ("orientation", "panorama"): counted("orientation", c.panorama.is_(True)),
+        ("location", "with"): counted("location", c.gps.is_(True)),
+        ("location", "without"): counted("location", c.gps.is_(False)),
+        ("favorite", ""): counted("favorite", c.fav.is_(True)),
+        ("total", ""): func.count().filter(c.miss == 0),
     }
     names = list(flags)
     s = select(*(expr.label(f"f{i}") for i, expr in enumerate(flags.values()))).cte("s")

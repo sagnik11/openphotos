@@ -30,12 +30,14 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    union,
+    union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
-from openphotos.db.models import Asset, Camera
-from openphotos.library.pairs import album_scope, displayed
+from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library
+from openphotos.library.pairs import displayed
 
 Sort = Literal[
     "taken-desc",
@@ -289,10 +291,31 @@ def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, Column
     return out
 
 
+def album_members(album_id: uuid.UUID) -> ColumnElement[bool]:
+    """The assets of an album, wherever they live (the album's library, or a recipient's: a
+    contributor adds assets of their own). Same set as ``pairs.album_scope``, written as a
+    semi-join on the album's few thousand ids at most (an asset, or the other file of its
+    RAW+JPEG pair, is a member) rather than a membership test per asset of the library."""
+    partner = aliased(Asset, name="member_partner")
+    members = union(
+        select(AlbumAsset.asset_id).where(AlbumAsset.album_id == album_id),
+        select(partner.id)
+        .join(AlbumAsset, AlbumAsset.asset_id == partner.paired_with)
+        .where(AlbumAsset.album_id == album_id),
+    )
+    recipients = (
+        select(Library.id)
+        .join(AlbumShare, AlbumShare.user_id == Library.owner_id)
+        .where(AlbumShare.album_id == album_id)
+    )
+    libraries = union_all(select(Album.library_id).where(Album.id == album_id), recipients)
+    return and_(Asset.library_id.in_(libraries), Asset.id.in_(members))
+
+
 def scope_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool]:
     """The viewer's library, or the members of the selected albums (one of them: OR)."""
     if flt.albums:
-        return or_(*(album_scope(a) for a in dict.fromkeys(flt.albums)))
+        return or_(*(album_members(a) for a in dict.fromkeys(flt.albums)))
     return Asset.library_id == viewer_library
 
 
@@ -324,8 +347,10 @@ def conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[boo
 async def no_jit(db: AsyncSession) -> None:
     """These statements are cheap per row but their estimated cost is high (they scan a
     library), which makes Postgres JIT-compile them: about 0.6 s at 100 000 assets, more than
-    the query itself. Off for the current transaction."""
+    the query itself. Off for the current transaction. Also room for the facet statement's
+    row set (100 000 narrow rows) so it stays in memory instead of spilling to a temp file."""
     await db.execute(text("SET LOCAL jit = off"))
+    await db.execute(text("SET LOCAL work_mem = '64MB'"))
 
 
 # --- Sort -------------------------------------------------------------------------------------
