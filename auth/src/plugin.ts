@@ -8,6 +8,7 @@ import type pg from 'pg';
 import * as z from 'zod';
 import {
   RANK,
+  attachPendingShares,
   createUser,
   deletePendingResets,
   insertLink,
@@ -297,10 +298,12 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
             if ((taken.rowCount ?? 0) > 0) throw errors.emailTaken();
             const user = await createUser(client, { email, name, role: link.role, passwordHash });
             await client.query('UPDATE invites SET used_at = now(), used_by = $2 WHERE id = $1', [link.id, user.userId]);
+            // Albums shared with this email before the account existed (server: album sharing).
+            const sharesAttached = await attachPendingShares(client, { inviteId: link.id, userId: user.userId, email });
             await audit(client, 'invite.accept', {
               actorId: user.userId,
               target: user.userId,
-              detail: { invite_id: link.id, role: link.role, ip },
+              detail: { invite_id: link.id, role: link.role, ip, ...(sharesAttached > 0 ? { album_shares_attached: sharesAttached } : {}) },
             });
             return user;
           });

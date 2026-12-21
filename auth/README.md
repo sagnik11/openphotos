@@ -185,6 +185,18 @@ changes tables. When you upgrade Better Auth or add a plugin, run
 Setup and invite acceptance write `users` and `accounts` (provider `credential`) directly, in one
 transaction with the audit entry, matching the rows Better Auth writes itself.
 
+### Pending album shares
+
+When an album is shared with an email that has no account, the server writes a member invite
+(same token format and hash as `/invite/create`) and a pending `album_shares` row that points at
+it (server/README.md, "Album sharing"). Invite acceptance then calls `attachPendingShares`
+(`src/accounts.ts`) in its transaction. Only when the invite used was made for a pending share
+whose email equals the new account's (lowercased and trimmed) does it set `user_id` and
+`accepted_at` on every pending share for that email. It also deletes the other
+unused invites made for those shares and records `album_shares_attached` in the `invite.accept`
+audit entry. Acceptance shows nothing of the album: `/link/inspect` answers only the invite's
+purpose, role and expiry.
+
 ### Libraries
 
 This service never creates libraries. Once key setup is complete, a library must get its library

@@ -152,6 +152,45 @@ export async function voidLinksBeyondRole(db: Pick<pg.PoolClient, 'query'>, user
   return result.rowCount ?? 0;
 }
 
+/**
+ * Album sharing (SHR-5): when an invite that the server created for a pending album share is
+ * accepted, every pending share for the new user's email becomes theirs, in the transaction
+ * that creates the user. The other unused invites made for those shares are deleted: they were
+ * created for this email, which now has an account.
+ *
+ * Only an invite made for a pending share *with the same email* attaches anything. Emails are
+ * not verified, so signing up through some other invite (even one made for another person's
+ * share) with an address that has pending shares does not claim them; the sharer shares again
+ * instead (the server then attaches to the existing account).
+ * Returns how many shares were attached.
+ */
+export async function attachPendingShares(
+  client: Pick<pg.PoolClient, 'query'>,
+  { inviteId, userId, email }: { inviteId: string; userId: string; email: string },
+): Promise<number> {
+  const normalised = email.trim().toLowerCase();
+  // The invite used must have been made for a share with this very email. Otherwise anyone holding
+  // some share invite could sign up with another person's email and claim their pending shares.
+  const linked = await client.query('SELECT 1 FROM album_shares WHERE invite_id = $1 AND email = $2 AND user_id IS NULL LIMIT 1', [
+    inviteId,
+    normalised,
+  ]);
+  if ((linked.rowCount ?? 0) === 0) return 0;
+  const others = await client.query<{ invite_id: string }>(
+    `SELECT DISTINCT invite_id FROM album_shares
+     WHERE email = $1 AND user_id IS NULL AND invite_id IS NOT NULL AND invite_id <> $2`,
+    [normalised, inviteId],
+  );
+  const attached = await client.query(
+    `UPDATE album_shares SET user_id = $1, accepted_at = now(), updated_at = now(), invite_id = NULL
+     WHERE email = $2 AND user_id IS NULL`,
+    [userId, normalised],
+  );
+  const stale = others.rows.map((row) => row.invite_id);
+  if (stale.length > 0) await client.query('DELETE FROM invites WHERE id = ANY($1::uuid[]) AND used_at IS NULL', [stale]);
+  return attached.rowCount ?? 0;
+}
+
 export async function deletePendingResets(db: Pick<pg.PoolClient, 'query'>, userId: string): Promise<void> {
   await db.query(`DELETE FROM invites WHERE user_id = $1 AND purpose = 'reset' AND used_at IS NULL`, [userId]);
 }
