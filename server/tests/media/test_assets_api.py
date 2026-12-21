@@ -4,9 +4,11 @@ themselves (ranges, validators, safety headers, streaming) are tested in test_de
 
 import hashlib
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -26,6 +28,8 @@ from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage import MemoryStore
+from openphotos.storage.ciphertext_cache import CiphertextCache
+from openphotos.storage.types import ByteRange
 
 CHUNK = 64 * 1024
 L = 2 * CHUNK + 777
@@ -121,7 +125,8 @@ async def add_object(
     app: FastAPI, library_id: uuid.UUID, asset_id: uuid.UUID, role: str, data: bytes
 ) -> uuid.UUID:
     object_id = uuid7()
-    key = f"o/{object_id.hex[-2:]}/{object_id}"
+    prefix = "o" if role == "original" else "d"  # as the upload and thumb stages name them
+    key = f"{prefix}/{object_id.hex[-2:]}/{object_id}"
     async with app.state.sessionmaker() as db:
         kek = await app.state.keyring.library_kek(SqlKeyRepository(db), library_id)
         written = await EncryptedStore(app.state.store).put(
@@ -419,3 +424,90 @@ async def test_a_proxy_wins_over_a_stale_direct_status_and_photos_never_fall_bac
 
     photo = await add_asset(app, library)
     assert (await api.get(f"/api/assets/{photo}/video")).status_code == 404
+
+
+class CountingStore(MemoryStore):
+    """A MemoryStore that counts the reads of every key."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: Counter[str] = Counter()
+
+    async def get(self, key: str, *, byte_range: ByteRange | None = None) -> AsyncIterator[bytes]:
+        self.reads[key] += 1
+        return await super().get(key, byte_range=byte_range)
+
+
+async def set_size(app: FastAPI, asset: uuid.UUID, width: int, height: int) -> None:
+    async with app.state.sessionmaker() as db:
+        await db.execute(update(Asset).where(Asset.id == asset).values(width=width, height=height))
+        await db.commit()
+
+
+@pytest.mark.anyio
+async def test_detail_lists_the_thumbnails_with_their_sizes_for_srcset(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library)
+    assert (await api.get(f"/api/assets/{asset}")).json()["thumbs"] == []  # nothing made yet
+    await set_size(app, asset, 6000, 4000)
+    webp = b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(300)
+    await add_object(app, library, asset, "thumb256", webp)
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    assert [t["variant"] for t in detail["thumbs"]] == ["thumb"]  # a library not regenerated yet
+
+    await add_object(app, library, asset, "thumb_m", webp + b"m")
+    await add_object(app, library, asset, "thumb_s", webp + b"s")
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    assert set(detail["variants"]) == {"original", "thumb", "thumb_s", "thumb_m"}
+    assert [(t["variant"], t["width"], t["height"]) for t in detail["thumbs"]] == [
+        ("thumb", 256, 171),
+        ("thumb_s", 300, 200),
+        ("thumb_m", 600, 400),
+    ]
+    for entry in detail["thumbs"]:
+        assert entry["version"] == detail["variants"][entry["variant"]]["version"]
+        assert entry["url"] == f"/api/assets/{asset}/{entry['variant']}?v={entry['version']}"
+        reply = await api.get(entry["url"])
+        assert reply.status_code == 200 and reply.headers["content-type"] == "image/webp"
+        assert reply.headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert reply.headers["etag"] == f'"{entry["version"]}"'
+    assert (await api.get(f"/api/assets/{asset}/thumb_s")).headers["cache-control"] == (
+        "private, no-cache"
+    )
+
+
+@pytest.mark.anyio
+async def test_small_derivatives_come_through_the_ciphertext_cache_and_originals_never_do(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    store = CountingStore()
+    app.state.store = store
+    cache = CiphertextCache(tmp_path / "cache", max_bytes=50 * 1024 * 1024)
+    app.state.ciphertext_cache = cache
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library)
+    webp = b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(range(256)) * 50
+    await add_object(app, library, asset, "thumb_s", webp)
+    stored = (await api.get(f"/api/assets/{asset}")).json()["variants"]
+
+    for _ in range(4):
+        reply = await api.get(
+            f"/api/assets/{asset}/thumb_s", params={"v": stored["thumb_s"]["version"]}
+        )
+        assert reply.status_code == 200 and reply.content == webp
+        original = await api.get(f"/api/assets/{asset}/original")
+        assert original.status_code == 200 and original.content == DATA
+    by_role = {key[0]: n for key, n in Counter(k[:1] for k in store.reads.elements()).items()}
+    assert by_role == {"d": 1, "o": 4}  # the thumbnail once, the original every time
+    assert cache.stats.entries == 1 and cache.stats.hits == 3
+    for path in cache.directory.rglob("*"):
+        if path.is_file():
+            raw = path.read_bytes()
+            assert raw[:4] == b"OPHE" and b"WEBP" not in raw  # ciphertext, as in the bucket
+
+
+@pytest.mark.anyio
+async def test_the_cache_is_off_by_default(app: FastAPI) -> None:
+    assert app.state.ciphertext_cache is None

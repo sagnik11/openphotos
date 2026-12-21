@@ -173,8 +173,9 @@ def main(argv: list[str]) -> int:
         "thumbhash": result.thumbhash.hex(),
         "color": result.color.hex(),
         "source": result.source,
+        "sized": [{"name": t.name, "size": t.size} for t in result.sized],
     }
-    _respond(out, header, [result.thumb, result.preview or b""])
+    _respond(out, header, [result.thumb, result.preview or b"", *(t.data for t in result.sized)])
     return 0
 
 

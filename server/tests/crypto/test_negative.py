@@ -355,7 +355,7 @@ async def test_wrong_database_length_is_rejected() -> None:
 
 @pytest.mark.parametrize(
     ("offset", "value"),
-    [(4, 2), (5, 2), (6, 11), (6, 21), (7, 0x07), (7, 0x00), (44, 0x03), (44, 0x80), (47, 1)],
+    [(4, 2), (5, 2), (6, 11), (6, 21), (7, 0x09), (7, 0x00), (44, 0x03), (44, 0x80), (47, 1)],
     ids=[
         "version",
         "algorithm",

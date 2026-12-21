@@ -152,6 +152,13 @@ class Settings(BaseSettings):
     # system temp dir, which is only a tmpfs or an encrypted volume if the operator made it one
     # (README "Video"). One 0700 directory per job, removed when the job ends.
     scratch_dir: Path | None = None
+    # Ciphertext cache of the API server (server/README.md "Thumbnail delivery"): small derivatives
+    # (thumbnails, small previews) kept on local disk exactly as the bucket stores them, still
+    # encrypted, so a grid does not make a bucket request per tile. Off while the directory is
+    # unset (development); compose.yml sets it. Originals and large files are never cached.
+    ciphertext_cache_dir: Path | None = None
+    ciphertext_cache_bytes: int = Field(default=2 * 1024**3, ge=1024 * 1024)
+    ciphertext_cache_max_object_bytes: int = Field(default=512 * 1024, ge=1024)
 
 
 @lru_cache

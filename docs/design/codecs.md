@@ -41,6 +41,18 @@ and AVIF; it never encodes them. CI additionally installs `libheif-plugin-x265` 
 `libheif-plugin-aomenc` on the test runner only, to generate HEIC and AVIF fixtures; they are not in
 the image.
 
+**AVIF thumbnails: decided against (thumbnail delivery, `server/README.md` "Thumbnail sizes").**
+The image installs AV1 *decoders* only (`libheif-plugin-dav1d`, `-aomdec`), so libvips cannot
+encode AVIF there. The encoder is available without GPL code (`libheif-plugin-aomenc`, libaom,
+BSD-2-Clause plus the AOM patent licence; `-svtenc` likewise), so licensing is not what stops it.
+Measured size is: at equal PSNR to the WebP thumbnails (generated photo-like pictures, 3:2, 2:3,
+1:1 and 3:1, libaom effort 4 against libwebp effort 6) AVIF saved 1 % on average at short edge 200
+and 7.5 % at 400 (3 to 10 %), against the 20 % that would justify a second format, and it took 5
+to 10 times longer to encode (400 to 1300 ms per thumbnail against 40 to 520 ms). A second format
+would also double the thumbnail objects to store, cache and migrate. Revisit if a client
+needs less than the WebP files give (it would add an `Accept`-negotiated variant, not replace
+these).
+
 Debian's `libvips42t64` can pull in loaders for formats OpenPhotos never accepts (PDF through
 poppler, SVG through librsvg, OpenSlide, ImageMagick and others). They are never reached from
 user data: the decoder sniffs the magic bytes first and refuses anything but JPEG, PNG, WebP,

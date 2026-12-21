@@ -28,7 +28,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from openphotos.media.derive import Derived
+from openphotos.media.derive import Derived, SizedThumb
 
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_STDERR_BYTES = 16 * 1024
@@ -240,7 +240,14 @@ async def decode(
             stderr=stderr.decode("utf-8", "replace")[-300:],
         )
     try:
-        thumb, preview = parts
+        thumb, preview, *sized_parts = parts
+        sized_meta = header.get("sized", [])
+        if len(sized_meta) != len(sized_parts):  # type: ignore[arg-type]
+            raise ValueError("sized thumbnails and their sizes disagree")
+        sized = tuple(
+            SizedThumb(str(m["name"]), data, (int(m["size"][0]), int(m["size"][1])))
+            for m, data in zip(sized_meta, sized_parts, strict=True)  # type: ignore[attr-defined, arg-type, index]
+        )
         thumb_size = header["thumb_size"]
         preview_size = header["preview_size"]
         derived = Derived(
@@ -257,6 +264,7 @@ async def decode(
             thumbhash=bytes.fromhex(str(header["thumbhash"])),
             color=bytes.fromhex(str(header["color"])),
             source=str(header.get("source", "image")),
+            sized=sized,
         )
     except (KeyError, ValueError, TypeError, IndexError):
         raise SandboxError("output", "the decoder's response is incomplete") from None

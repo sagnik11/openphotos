@@ -9,9 +9,9 @@ transcode ends:
    duration, codecs, size with the rotation applied, frame rate, bitrate, HDR and audio. They go to
    ``assets`` (width, height, duration_ms, video_codec, has_audio) and ``asset_videos``.
 3. One frame at 10 % of the duration, upright and tone-mapped to SDR if the video is HDR, goes
-   through the photo pipeline (``openphotos.media.sandbox.decode``): ``thumb256``, ``poster``
-   (WebP, 2048 px), ``preview2048`` (eager mode), ThumbHash, dHash and colour. ``preview_status``
-   becomes ``ready``. This is the first commit.
+   through the photo pipeline (``openphotos.media.sandbox.decode``): ``thumb256``, ``thumb_s``,
+   ``thumb_m``, ``poster`` (WebP, 2048 px), ``preview2048`` (eager mode), ThumbHash, dHash and
+   colour. ``preview_status`` becomes ``ready``. This is the first commit.
 4. The proxy: skipped when the original already plays in a browser (``direct``), when
    ``OPENPHOTOS_VIDEO_PROXY=off`` or when the video is longer than the limit (``skipped``);
    otherwise ``ffmpeg`` makes an H.264 High/AAC MP4 with ``+faststart`` and no metadata, which is
@@ -476,6 +476,7 @@ async def _process(
     kek = await ctx.keyring.library_kek(SqlKeyRepository(session), asset.library_id)
     new_rows: list[StoredObject] = []
     roles = [(Role.THUMB256, derived.thumb), (Role.POSTER, derived.preview)]
+    roles += [(Role.from_label(t.name), t.data) for t in derived.sized]
     if settings.previews == "eager":
         roles.append((Role.PREVIEW2048, derived.preview))
     try:

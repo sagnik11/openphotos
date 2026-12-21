@@ -181,7 +181,7 @@ async def test_encrypted_original_becomes_encrypted_webp_derivatives(world: Worl
     assert asset.dominant_color is not None and len(asset.dominant_color) == 3
 
     derived = await world.derivatives(asset_id)
-    assert set(derived) == {"thumb256", "preview2048"}
+    assert set(derived) == {"thumb256", "thumb_s", "thumb_m", "preview2048"}
     for role, longest in (("thumb256", 256), ("preview2048", 2048)):
         row = derived[role]
         assert row.key.startswith("d/") and row.key.endswith(str(row.id))
@@ -204,7 +204,7 @@ async def test_rerun_replaces_derivatives_and_deletes_the_old_objects(world: Wor
     first = await world.derivatives(asset_id)
     await world.run(asset_id)
     second = await world.derivatives(asset_id)
-    assert set(second) == {"thumb256", "preview2048"}
+    assert set(second) == {"thumb256", "thumb_s", "thumb_m", "preview2048"}
     for role in second:
         assert second[role].id != first[role].id
         assert second[role].key != first[role].key
@@ -212,7 +212,7 @@ async def test_rerun_replaces_derivatives_and_deletes_the_old_objects(world: Wor
         assert await world.store.head(second[role].key) is not None
     async with world.sm() as db:
         count = len((await db.execute(select(StoredObject))).scalars().all())
-    assert count == 3  # the original and the two current derivatives
+    assert count == 5  # the original and the four current derivatives
 
 
 async def test_lazy_previews_make_the_thumbnail_first_and_the_preview_on_request(
@@ -221,10 +221,15 @@ async def test_lazy_previews_make_the_thumbnail_first_and_the_preview_on_request
     lazy = Settings(log_format="console", previews="lazy")
     asset_id = await world.add(ik.oriented_jpeg(1))
     await world.run(asset_id, lazy)
-    assert set(await world.derivatives(asset_id)) == {"thumb256"}
+    assert set(await world.derivatives(asset_id)) == {"thumb256", "thumb_s", "thumb_m"}
     assert (await world.asset(asset_id)).preview_status == "ready"
     await world.run(asset_id, lazy, preview=True)
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "preview2048",
+    }
 
 
 async def test_corrupt_original_is_recorded_and_fails_permanently(world: World) -> None:

@@ -512,6 +512,23 @@ def check_scratch(stack: Stack) -> None:
     log("worker video scratch is a 2 GiB tmpfs, mode 0700, owned by uid 10001")
 
 
+def check_cache(stack: Stack) -> None:
+    """The API's ciphertext cache holds the thumbnails just served, as the bucket stores them
+    (OPHE objects, no WebP bytes), in a private directory owned by the service user."""
+    script = (
+        "import os, pathlib\n"
+        "p = pathlib.Path(os.environ['OPENPHOTOS_CIPHERTEXT_CACHE_DIR'])\n"
+        "s = p.stat()\n"
+        "held = [f.read_bytes() for f in p.rglob('*') if f.is_file()]\n"
+        "print(oct(s.st_mode & 0o777), s.st_uid, len(held),\n"
+        "      all(h[:4] == b'OPHE' for h in held), any(b'WEBP' in h for h in held))\n"
+    )
+    out = run(stack.compose("exec", "-T", "api", "python", "-c", script)).stdout.decode().split()
+    check(out[:2] == ["0o700", "10001"], f"api cache directory: {out}")
+    check(int(out[2]) >= 2 and out[3:] == ["True", "False"], f"api cache contents: {out}")
+    log(f"api ciphertext cache holds {out[2]} thumbnails, all still encrypted")
+
+
 def kit_groups(kit: str) -> list[str]:
     parts = kit.strip().split("-")
     check(parts[0] == "OPK1" and len(parts) == 13, f"unexpected kit format ({len(parts)} parts)")
@@ -603,7 +620,8 @@ def flow(
     rows = psql(
         stack, f"SELECT role FROM stored_objects WHERE asset_id = '{asset_id}' ORDER BY role"
     ).split()
-    check({"original", "thumb256", "preview2048"} <= set(rows), f"stored objects: {rows}")
+    wanted = {"original", "thumb256", "thumb_s", "thumb_m", "preview2048"}
+    check(wanted <= set(rows), f"stored objects: {rows}")
     status = psql(
         stack, f"SELECT preview_status, width, height FROM assets WHERE id = '{asset_id}'"
     )
@@ -623,6 +641,16 @@ def flow(
     check(thumb.body[:4] == b"RIFF" and thumb.body[8:12] == b"WEBP", "thumbnail is not WebP")
     check(thumb.header("Content-Encoding") is None, "media response compressed")
     check_security_headers(thumb, thumb_url, MEDIA_HEADERS)
+    # The sized thumbnails; the second request for thumb_s is answered from the API's ciphertext
+    # cache.
+    for variant in ("thumb_s", "thumb_m", "thumb_s"):
+        sized = expect(
+            client.request("GET", f"/api/assets/{asset_id}/{variant}", headers={"Accept": "*/*"}),
+            200,
+            variant,
+        )
+        check(sized.body[:4] == b"RIFF" and sized.body[8:12] == b"WEBP", f"{variant} is not WebP")
+    check_cache(stack)
     ranged = expect(
         client.request(
             "GET",

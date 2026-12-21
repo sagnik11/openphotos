@@ -61,6 +61,8 @@ class Role(IntEnum):
     VIDEO720 = 0x04
     POSTER = 0x05
     FACECROP = 0x06
+    THUMB_S = 0x07  # sized thumbnails (media/sizes.py): short edge 200 and 400 px
+    THUMB_M = 0x08
     DB_BACKUP = 0x40
 
     @property

@@ -205,7 +205,7 @@ async def test_a_video_becomes_a_poster_thumbnails_and_an_encrypted_proxy(
     assert facts.fps is not None and 14 <= facts.fps <= 16
 
     derived = await world.derivatives(asset_id)
-    assert set(derived) == {"thumb256", "poster", "preview2048", "video720"}
+    assert set(derived) == {"thumb256", "thumb_s", "thumb_m", "poster", "preview2048", "video720"}
     for row in derived.values():
         assert row.key.startswith("d/") and len(row.crypto_header) == 108
         raw = b"".join([c async for c in await world.store.get(row.key)])
@@ -254,7 +254,11 @@ async def test_rerun_replaces_everything_and_deletes_the_old_objects(
     first = await world.derivatives(asset_id)
     await world.run(asset_id)
     second = await world.derivatives(asset_id)
-    assert set(second) == set(first) == {"thumb256", "poster", "preview2048", "video720"}
+    assert (
+        set(second)
+        == set(first)
+        == {"thumb256", "thumb_s", "thumb_m", "poster", "preview2048", "video720"}
+    )
     for role in second:
         assert second[role].id != first[role].id
         assert await world.store.head(first[role].key) is None
@@ -272,7 +276,13 @@ async def test_an_mp4_that_already_plays_is_not_transcoded(
     await world.run(asset_id)
     facts = await world.facts(asset_id)
     assert (facts.proxy_status, facts.proxy_reason) == ("direct", "browser_playable")
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "poster", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "poster",
+        "preview2048",
+    }
     assert (await world.asset(asset_id)).preview_status == "ready"
 
 
@@ -295,7 +305,13 @@ async def test_switching_the_proxy_off_keeps_poster_and_probe(
     await world.run(asset_id, world.settings(video_proxy="off"))
     facts = await world.facts(asset_id)
     assert (facts.proxy_status, facts.proxy_reason) == ("off", "disabled")
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "poster", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "poster",
+        "preview2048",
+    }
     assert (await world.asset(asset_id)).duration_ms is not None
 
 
@@ -306,7 +322,13 @@ async def test_a_video_over_the_duration_limit_keeps_its_poster_but_gets_no_prox
     await world.run(asset_id, world.settings(video_max_duration_seconds=60))
     facts = await world.facts(asset_id)
     assert (facts.proxy_status, facts.proxy_reason) == ("skipped", "duration")
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "poster", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "poster",
+        "preview2048",
+    }
     assert (await world.asset(asset_id)).preview_status == "ready"
 
 
@@ -412,7 +434,13 @@ async def test_a_proxy_that_cannot_be_made_keeps_the_poster_and_says_why(
     facts = await world.facts(asset_id)
     assert (facts.proxy_status, facts.proxy_reason) == ("failed", "timeout")
     assert (await world.asset(asset_id)).preview_status == "ready"
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "poster", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "poster",
+        "preview2048",
+    }
     assert world.leftovers() == []
 
 
@@ -428,4 +456,10 @@ async def test_a_missing_ffmpeg_retries_instead_of_marking_the_file(
 async def test_lazy_previews_still_give_a_poster(world: World, clips: dict[str, Path]) -> None:
     asset_id = await world.add(clips["plain"].read_bytes())
     await world.run(asset_id, world.settings(previews="lazy"))
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "poster", "video720"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "poster",
+        "video720",
+    }

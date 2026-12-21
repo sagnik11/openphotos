@@ -281,6 +281,30 @@ and never reaches a disk. Swap can still page it out: keep swap encrypted or off
 `OPENPHOTOS_VIDEO_PROXY=off` (on the worker) skips transcoding; probing and the poster frame still
 use the scratch space.
 
+### Thumbnail cache
+
+A photo grid asks for hundreds of thumbnails at a time, and each one is a request to your bucket.
+The `api` container keeps the small ones (thumbnails and small previews, at most 512 KiB each;
+never originals, never video) on its own disk, in the `api-cache` volume at
+`/var/cache/openphotos`, so a thumbnail is read from the bucket once. A bucket request costs tens
+of milliseconds and, on a cloud bucket, a little money; a cache hit costs neither.
+
+* **It holds ciphertext only.** Each cached file is an encrypted object exactly as the bucket
+  stores it (it starts with `OPHE`, and without the library key it is as unreadable as the bucket
+  itself). The API decrypts and verifies it on every request, as it does for a bucket read.
+  Plaintext is never cached on the server. A copy of the volume is no more useful to a thief than a
+  copy of the bucket, but it is still your data: keep it on the same encrypted disk as the rest
+  ([section 11](#11-operator-responsibilities)).
+* **Size.** `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` (in `.env`, default 2 GiB; at least 1 MiB). The
+  least recently used files are removed to stay under it. About 2 GiB holds roughly 100,000
+  thumbnails of the two sizes at 10 and 30 KB. The volume needs that much free space.
+* **Safe to delete.** It is only a copy: `docker compose stop api && docker volume rm
+  openphotos_api-cache` loses nothing. A damaged file is detected and replaced from the bucket.
+* **Off.** Remove `OPENPHOTOS_CIPHERTEXT_CACHE_DIR` and `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` from
+  the `api` service in a `compose.override.yml` (or leave `OPENPHOTOS_CIPHERTEXT_CACHE_DIR` unset
+  when running the server yourself, as in development).
+* Run one `api` container per cache volume.
+
 ## 8. Backups and restore
 
 **What to back up.**
@@ -399,7 +423,7 @@ What `compose.yml` and the images do, and how CI checks it (`.github/workflows/d
 |---|---|
 | Only the proxy publishes ports; db, auth, api, SeaweedFS on internal networks | `compose.yml` networks; the smoke test checks published ports and that the proxy cannot resolve `db` and `auth` cannot reach the internet |
 | Every container non-root (web 10002, server 10001, auth 1000, Postgres 999, SeaweedFS 1000) | Dockerfiles `USER`, `user:` in compose |
-| Read-only root filesystem, `/tmp` on tmpfs, decrypted video only on a size-limited tmpfs in the worker; writable state only in named volumes | `read_only`, `tmpfs`; the smoke test checks the worker's scratch directory is a tmpfs |
+| Read-only root filesystem, `/tmp` on tmpfs, decrypted video only on a size-limited tmpfs in the worker; writable state only in named volumes (the API's thumbnail cache is ciphertext) | `read_only`, `tmpfs`; the smoke test checks the worker's scratch directory is a tmpfs and that the API's cache holds only `OPHE` objects |
 | All capabilities dropped, `no-new-privileges` | `cap_drop: [ALL]`, `security_opt`; Caddy binds 80/443 through the namespaced `net.ipv4.ip_unprivileged_port_start` sysctl, with its file capability removed |
 | Memory, CPU and PID limits; restart policies; log rotation | `deploy.resources.limits`, `restart`, `logging` |
 | Base images pinned by digest, multi-stage builds, no compilers or package managers in the runtime images (pip, npm, corepack removed), code owned by root | Dockerfiles |

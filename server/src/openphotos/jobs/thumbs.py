@@ -17,8 +17,10 @@ How the original reaches the decoder depends on its size and kind:
 
 The child's answer is written as:
 
-* two encrypted derived objects, ``thumb256`` (256 px WebP) and ``preview2048`` (2048 px WebP),
-  each under a fresh data key with its own ``stored_objects`` row; metadata is stripped, so there
+* encrypted derived objects: ``thumb256`` (256 px WebP, the original thumbnail), the sized set
+  ``thumb_s`` and ``thumb_m`` (WebP, short edge 200 and 400 px, ``media/sizes.py``) and, when a
+  preview is wanted, ``preview2048`` (2048 px WebP), each under a fresh data key with its own
+  ``stored_objects`` row; metadata is stripped, so there
   is no EXIF or GPS in a derivative;
 * on ``assets``: ``width`` and ``height`` after orientation, ``thumbhash`` (placeholder),
   ``phash`` (64-bit dHash, signed bigint), ``dominant_color``, ``preview_status`` and
@@ -319,6 +321,7 @@ async def thumb(ctx: JobContext) -> None:
     kek = await ctx.keyring.library_kek(SqlKeyRepository(session), asset.library_id)
     new_rows: list[StoredObject] = []
     roles = [(Role.THUMB256, derived.thumb)]
+    roles += [(Role.from_label(t.name), t.data) for t in derived.sized]
     if derived.preview is not None:
         roles.append((Role.PREVIEW2048, derived.preview))
     try:

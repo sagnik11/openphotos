@@ -11,15 +11,26 @@ Pipeline (libvips, shrink-on-load, one thread):
 2. Read the header and refuse images over ``max_pixels`` before any pixel is decoded.
 3. Decode to the preview size (2048 px, long edge, never enlarged) with EXIF orientation applied
    and colours converted to sRGB; the first frame or primary image of animated and multi-image
-   files. The thumbnail (256 px) is made from that image.
-4. Encode both as WebP (quality 80) with every metadata block stripped: no EXIF, GPS, XMP or ICC
-   profile (the pixels are already sRGB).
+   files. Without a preview the decoder shrinks only as far as the largest thumbnail needs.
+   The thumbnails are made from that image: ``thumb256`` (256 px long edge, kept for clients that
+   predate the sized set) and the sized set of ``media/sizes.py``, ``thumb_s`` and ``thumb_m``
+   (short edge 200 and 400 px, long edge capped at 3x, for ``srcset``).
+4. Encode all of them as WebP (the preview at quality 80, the sized thumbnails at the quality of
+   their spec) with every metadata block stripped: no EXIF, GPS, XMP or ICC profile (the pixels
+   are already sRGB).
 5. From the oriented thumbnail: a 64-bit dHash (9 x 8 grey), the mean colour and a ThumbHash.
 """
 
 from dataclasses import dataclass
 from typing import Any
 
+from openphotos.media.sizes import (
+    THUMB_SPECS,
+    WEBP_EFFORT,
+    ThumbSpec,
+    longest_edge_needed,
+    thumb_dimensions,
+)
 from openphotos.media.thumbhash import MAX_SIDE, rgba_to_thumbhash
 
 THUMB_SIZE = 256
@@ -27,7 +38,9 @@ PREVIEW_SIZE = 2048
 WEBP_QUALITY = 80
 # Bump when the output of the pipeline changes (sizes, quality, hash algorithm) and call
 # ``openphotos.jobs.rerun_stale(stage="thumb")``: the version is the ``thumb`` handler's version.
-DERIVE_VERSION = f"2:t{THUMB_SIZE}:p{PREVIEW_SIZE}:q{WEBP_QUALITY}"
+DERIVE_VERSION = (
+    f"3:t{THUMB_SIZE}:{','.join(spec.tag for spec in THUMB_SPECS)}:p{PREVIEW_SIZE}:q{WEBP_QUALITY}"
+)
 
 FORMATS = ("jpeg", "png", "webp", "gif", "tiff", "heif", "avif")
 _HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1"}
@@ -44,6 +57,15 @@ class DeriveError(Exception):
 
 
 @dataclass(frozen=True)
+class SizedThumb:
+    """One file of the sized thumbnail set (``media/sizes.py``)."""
+
+    name: str  # thumb_s or thumb_m
+    data: bytes  # WebP
+    size: tuple[int, int]
+
+
+@dataclass(frozen=True)
 class Derived:
     format: str
     width: int  # of the original, after orientation
@@ -56,6 +78,7 @@ class Derived:
     thumbhash: bytes
     color: bytes  # 3 bytes, mean sRGB colour
     source: str = "image"  # image (ordinary decoder), embedded (RAW's JPEG) or demosaic (LibRaw)
+    sized: tuple[SizedThumb, ...] = ()  # thumb_s and thumb_m, WebP
 
 
 def sniff_format(data: bytes) -> str | None:
@@ -165,49 +188,91 @@ def derive_from_image(
     """Derivatives of an upright image (any size, any colour space). ``width`` and ``height``
     are what is recorded as the original's size."""
     vips = _vips()
-    first = PREVIEW_SIZE if want_preview else THUMB_SIZE
+    first = _base_edge(image.width, image.height, want_preview)
     try:
         base = _to_srgb8(
             image.thumbnail_image(first, height=first, size="down", no_rotate=True)
         ).copy_memory()
-        thumb_image, thumb_bytes, preview_bytes, placeholder, phash, color = _outputs(
-            base, want_preview
-        )
+        out = _outputs(base, want_preview, (width, height))
     except vips.Error as exc:
         raise _classify(exc, fmt) from None
     return Derived(
         format=fmt,
         width=width,
         height=height,
-        thumb=thumb_bytes,
-        thumb_size=(thumb_image.width, thumb_image.height),
-        preview=preview_bytes,
+        thumb=out.thumb,
+        thumb_size=(out.thumb_image.width, out.thumb_image.height),
+        preview=out.preview,
         preview_size=(base.width, base.height) if want_preview else None,
-        phash=phash,
-        thumbhash=placeholder,
-        color=color,
+        phash=out.phash,
+        thumbhash=out.placeholder,
+        color=out.color,
         source=source,
+        sized=out.sized,
     )
 
 
-def _outputs(base: Any, want_preview: bool) -> tuple[Any, bytes, bytes | None, bytes, int, bytes]:
-    """Thumbnail, WebP files, ThumbHash, dHash and mean colour of the upright ``base``."""
+def _base_edge(width: int, height: int, want_preview: bool) -> int:
+    """Long edge of the picture the outputs are made from: the preview size, or just what the
+    largest thumbnail needs (the decoder shrinks on load, so this is what the work costs)."""
     if want_preview:
-        thumb_image = _to_srgb8(
-            base.thumbnail_image(THUMB_SIZE, height=THUMB_SIZE, size="down", no_rotate=True)
+        return PREVIEW_SIZE
+    return max(THUMB_SIZE, longest_edge_needed(width, height))
+
+
+@dataclass(frozen=True)
+class _Outputs:
+    thumb_image: Any
+    thumb: bytes
+    preview: bytes | None
+    placeholder: bytes
+    phash: int
+    color: bytes
+    sized: tuple[SizedThumb, ...]
+
+
+def _sized_thumbs(base: Any, size: tuple[int, int]) -> tuple[SizedThumb, ...]:
+    """The sized set from the upright ``base``. ``size`` is the original's size after orientation
+    (what ``assets.width`` and ``assets.height`` will say), so the dimensions match what
+    ``thumb_dimensions`` tells a client; a ``base`` that is smaller than that (a RAW's small
+    embedded preview) gives smaller files instead of enlarged ones."""
+    out = []
+    for spec in THUMB_SPECS:
+        tw, th = thumb_dimensions(size[0], size[1], spec)
+        if tw > base.width or th > base.height:
+            tw, th = thumb_dimensions(base.width, base.height, spec)
+        image = _to_srgb8(
+            base
+            if (tw, th) == (base.width, base.height)
+            else base.thumbnail_image(tw, height=th, size="force", no_rotate=True)
         )
-    else:
-        thumb_image = base
+        out.append(SizedThumb(spec.name, _webp(image, spec), (image.width, image.height)))
+    return tuple(out)
+
+
+def _webp(image: Any, spec: ThumbSpec) -> bytes:
+    return image.webpsave_buffer(Q=spec.quality, effort=WEBP_EFFORT, strip=True)
+
+
+def _outputs(base: Any, want_preview: bool, size: tuple[int, int]) -> _Outputs:
+    """Thumbnails, WebP files, ThumbHash, dHash and mean colour of the upright ``base``."""
+    thumb_image = _to_srgb8(
+        base.thumbnail_image(THUMB_SIZE, height=THUMB_SIZE, size="down", no_rotate=True)
+    )
     small = _to_srgb8(
         thumb_image.thumbnail_image(MAX_SIDE, height=MAX_SIDE, size="down", no_rotate=True)
     )
     rgba = small if small.bands == 4 else small.bandjoin(255)
     placeholder = rgba_to_thumbhash(rgba.width, rgba.height, bytes(rgba.write_to_memory()))
-    phash = dhash(thumb_image)
-    color = mean_color(thumb_image)
-    thumb_bytes = thumb_image.webpsave_buffer(Q=WEBP_QUALITY, strip=True)
-    preview_bytes = base.webpsave_buffer(Q=WEBP_QUALITY, strip=True) if want_preview else None
-    return thumb_image, thumb_bytes, preview_bytes, placeholder, phash, color
+    return _Outputs(
+        thumb_image=thumb_image,
+        thumb=thumb_image.webpsave_buffer(Q=WEBP_QUALITY, strip=True),
+        preview=base.webpsave_buffer(Q=WEBP_QUALITY, strip=True) if want_preview else None,
+        placeholder=placeholder,
+        phash=dhash(thumb_image),
+        color=mean_color(thumb_image),
+        sized=_sized_thumbs(base, size),
+    )
 
 
 def read_head(source: "bytes | str", n: int = 64) -> bytes:
@@ -251,7 +316,7 @@ def make_derivatives(
             )
         file_orientation = header.get("orientation") if header.get_typeof("orientation") else 1
         original = (header.width, header.height)
-        first = PREVIEW_SIZE if want_preview else THUMB_SIZE
+        first = _base_edge(header.width, header.height, want_preview)
         override = orientation is not None
         options: dict[str, Any] = {
             "height": first,
@@ -267,25 +332,24 @@ def make_derivatives(
         if override:
             base = apply_orientation(base, int(orientation or 1))
         base = _to_srgb8(base).copy_memory()  # render once: several consumers follow
-        thumb_image, thumb_bytes, preview_bytes, placeholder, phash, color = _outputs(
-            base, want_preview
-        )
+        applied = int(orientation) if override else int(file_orientation)
+        width, height = size or oriented_size(original, (base.width, base.height), applied)
+        out = _outputs(base, want_preview, (width, height))
     except vips.Error as exc:
         raise _classify(exc, fmt) from None
-    applied = int(orientation) if override else int(file_orientation)
-    width, height = size or oriented_size(original, (base.width, base.height), applied)
     return Derived(
         format=fmt,
         width=width,
         height=height,
-        thumb=thumb_bytes,
-        thumb_size=(thumb_image.width, thumb_image.height),
-        preview=preview_bytes,
+        thumb=out.thumb,
+        thumb_size=(out.thumb_image.width, out.thumb_image.height),
+        preview=out.preview,
         preview_size=(base.width, base.height) if want_preview else None,
-        phash=phash,
-        thumbhash=placeholder,
-        color=color,
+        phash=out.phash,
+        thumbhash=out.placeholder,
+        color=out.color,
         source=source,
+        sized=out.sized,
     )
 
 

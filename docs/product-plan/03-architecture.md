@@ -379,7 +379,7 @@ Naive EXIF times are never converted to UTC. `takenAtLocal` is stored as read, a
 | `Invite` | `tokenHash`, `purpose` (`invite` \| `reset`), `role`, `userId?`, `createdBy`, `expiresAt`, `usedAt`, `usedBy` | [Section 7](#7-authentication-and-users) |
 | `Library` | `id`, `ownerId`, `name`, `keyVersion`, `wrappedKey` | |
 | `StorageConfig` | `provider`, `bucket`, `region`, `endpoint`, `pathStyle`, `credentialsEnc`, `lastCheck` | One per instance in v1.0 |
-| `StoredObject` | `id`, `assetId?`, `role` (`original` \| `thumb256` \| `preview2048` \| `video720` \| `poster` \| `facecrop`), `key`, `bytes`, `wrappedDataKey`, `libraryKeyVersion`, `formatVersion` | Source of truth for what is in the bucket; purge deletes by this table |
+| `StoredObject` | `id`, `assetId?`, `role` (`original` \| `thumb256` \| `preview2048` \| `video720` \| `poster` \| `facecrop` \| `thumb_s` \| `thumb_m`), `key`, `bytes`, `wrappedDataKey`, `libraryKeyVersion`, `formatVersion` | Source of truth for what is in the bucket; purge deletes by this table |
 | `Upload` | `id`, `userId`, `fileName`, `bytes`, `receivedBytes`, `multipartId`, `state`, `expiresAt` | Resumable upload sessions |
 | `Metadata` | `assetId`, `raw` (ExifTool JSON), `parserVersion` | Kept so fields can be re-derived without reading the bucket |
 | `Camera` | `id`, `make`, `model`, `lens` | Normalized ("NIKON CORPORATION" → "Nikon") |

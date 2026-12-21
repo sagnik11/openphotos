@@ -30,6 +30,7 @@ from openphotos.jobs.runner import listen_dsn
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
+from openphotos.storage.ciphertext_cache import open_ciphertext_cache
 from openphotos.storage.runtime import StoreProvider
 from openphotos.uploads.runtime import UploadRuntime
 
@@ -104,6 +105,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker,
         lambda: app.state.keyring.require_master(allow_unconfirmed=True),
     )
+    # Local ciphertext cache for small derivatives; None (off) unless a directory is configured.
+    app.state.ciphertext_cache = open_ciphertext_cache(settings)
     # Per-process upload state: running hashes, rate limits, the in-memory part bound (OP-023).
     app.state.uploads = UploadRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.

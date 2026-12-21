@@ -270,6 +270,37 @@ async def test_derivative_is_immutable_only_at_its_current_version() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("variant", ["thumb", "thumb_s", "thumb_m", "preview", "poster"])
+async def test_every_image_derivative_is_immutable_at_its_version_and_varies_by_nothing(
+    variant: str,
+) -> None:
+    """The thumbnail variants (and the other image derivatives) answer ``private, max-age=1y,
+    immutable`` at ``?v=<version>``, revalidate without it, and send no ``Vary``: nothing in the
+    answer depends on a request header, so a shared URL is one cache entry."""
+    w = World()
+    target = await w.add("d", b"RIFF\x00\x00\x00\x00WEBP" + bytes(500), variant=variant)
+    app = w.app()
+    assert target.variant.name == variant and target.variant.cache == "derivative"
+    versioned = await call(app, "/m/d", query=f"v={target.version}")
+    assert versioned.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert versioned.headers["content-type"] == "image/webp"
+    assert versioned.headers["etag"] == target.etag
+    assert versioned.headers["x-content-type-options"] == "nosniff"
+    for headers in ({}, {"accept": "image/avif,image/webp", "accept-encoding": "gzip, br"}):
+        reply = await call(app, "/m/d", query=f"v={target.version}", headers=headers)
+        assert reply.body == versioned.body and "vary" not in reply.headers
+        assert reply.headers["cache-control"] == versioned.headers["cache-control"]
+    assert (await call(app, "/m/d")).headers["cache-control"] == "private, no-cache"
+    head = await call(app, "/m/d", method="HEAD", query=f"v={target.version}")
+    assert head.headers["cache-control"] == versioned.headers["cache-control"]
+    not_modified = await call(
+        app, "/m/d", query=f"v={target.version}", headers={"if-none-match": target.etag}
+    )
+    assert not_modified.status == 304
+    assert not_modified.headers["cache-control"] == "private, max-age=31536000, immutable"
+
+
+@pytest.mark.anyio
 async def test_inline_and_attachment_dispositions(world: World) -> None:
     inline = await call(world.app(), "/m/img")
     assert inline.headers["content-disposition"].startswith("inline;")

@@ -355,4 +355,4 @@ async def test_a_cr3_preview_is_found_with_few_ranged_reads() -> None:
 
 
 def test_derive_version_changed_for_raw() -> None:
-    assert derive.DERIVE_VERSION.startswith("2:")
+    assert derive.DERIVE_VERSION.startswith("3:")

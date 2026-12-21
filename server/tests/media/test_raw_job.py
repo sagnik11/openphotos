@@ -59,7 +59,12 @@ async def test_a_raw_with_a_big_embedded_jpeg_is_read_by_ranges_only(
     asset = await world.asset(asset_id)
     assert (asset.preview_status, asset.preview_source) == ("ready", "embedded")
     assert (asset.width, asset.height) == (6048, 4024)
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "preview2048",
+    }
 
 
 async def test_the_raw_original_is_not_touched(world: World) -> None:
@@ -157,7 +162,12 @@ async def test_an_original_over_the_memory_cap_is_decoded_from_scratch(
     asset = await world.asset(asset_id)
     assert (asset.width, asset.height) == (4000, 3000)
     assert asset.preview_status == "ready"
-    assert set(await world.derivatives(asset_id)) == {"thumb256", "preview2048"}
+    assert set(await world.derivatives(asset_id)) == {
+        "thumb256",
+        "thumb_s",
+        "thumb_m",
+        "preview2048",
+    }
     assert _leftovers(tmp_path) == []  # the decrypted copy is gone
 
 
