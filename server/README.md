@@ -29,6 +29,7 @@ server/
     jobs/                      Postgres job queue, handler registry, worker loop (OP-022), metadata stage
     media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
     uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
+    api/assets.py, media/delivery.py   decrypting media delivery: Range, ETag, caching (OP-029)
     cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -1168,3 +1169,92 @@ under "Connecting your bucket".
   more completions hash by reading back.
 * No presigned direct-to-bucket uploads: parts pass through the server, which encrypts them.
 * No per-user storage quota; `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES` bounds a single file only.
+
+## Media delivery
+
+Decrypting media delivery (OP-029). The browser talks to this server only: it reads each object from the
+bucket, decrypts and verifies it chunk by chunk, and streams plaintext (encryption design 7.2). No
+endpoint returns a bucket URL, a credential or a key. Code: `api/assets.py` (routes), `media/delivery.py`
+(ranges, validators, headers, streaming), `media/access.py` (who may read).
+
+### Endpoints
+
+| Method and path | Answer |
+|---|---|
+| `GET` or `HEAD /api/assets/{id}/{variant}` | the decrypted file |
+| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, variants}`; `variants` maps each variant that exists to `{etag, size, mime, version}` |
+
+Query: `download=1` sends an attachment; `v=<version>` (see Caching).
+
+The variant is a URL name; one table (`VARIANTS` in `media/delivery.py`) maps it to the `stored_objects.role`:
+
+| Variant | Role | Type | Cache |
+|---|---|---|---|
+| `original` | `original` | the asset's own type | `private, no-cache, no-transform` |
+| `thumb` | `thumb256` | `image/webp` | immutable at its version |
+| `preview` | `preview2048` | `image/webp` | immutable at its version |
+| `poster` | `poster` | `image/webp` | immutable at its version |
+| `video` | `video720` | `video/mp4` | `private, max-age=86400` at its version |
+
+`facecrop` is not served here (a crop belongs to a face, not an asset). Roles are looked up per asset, newest
+row wins, so a regenerated derivative takes over. A variant that does not exist yet (a lazy preview, a video
+proxy not made, RAW or video before their stages exist) is 404, and so is an unknown variant. The detail
+lists only variants that exist.
+
+### Authorization
+
+A signed-in user (`current_user_id`, the same dependency as the upload routes, which also makes sure the
+library exists) and finished key setup (409 `setup_incomplete`). Only the owner of the asset's library may
+read it. Another user's asset, an unknown id, a malformed id and a missing variant all answer the same 404
+`not_found`. The rule is in `media/access.py::can_read_filter`, the one place shared-album viewers (OP-06x)
+will be added. The database connection is released before streaming starts.
+
+### Headers and rules
+
+* `Content-Type` and exact `Content-Length` (plaintext); `Accept-Ranges: bytes`.
+* **Range** (RFC 9110): a single range gives `206` with `Content-Range`; suffix (`-500`) and open-ended
+  (`1000-`) forms work; an end past the file is clamped. A start past the end, or `bytes=-0`, gives `416`
+  with `Content-Range: bytes */size`. **Several ranges, a malformed `Range` or another unit are ignored and the
+  whole body is sent with `200`**: RFC 9110 14.2 allows it, and no target browser needs `multipart/byteranges`
+  for media. Only the covering 64 KiB chunks are read from the bucket (one ranged `GET`).
+* **ETag**: strong, `"<object id hex>-<library key version>"`. Objects are write-once, so the id names the
+  bytes; it is not derived from the content, so it says nothing about plaintext equality across users. A
+  regenerated derivative has a new object, and so a new ETag. Re-keying also gives a new ETag (one
+  revalidation). `If-None-Match` (weak comparison, lists and `*`) gives `304`; `If-Match` that does not match
+  gives `412`; `If-Range` is honoured only with the current strong ETag (a date or another tag sends `200`
+  and the whole body). There is no `Last-Modified`.
+* **Caching** (always `private`, never `public`): originals `private, no-cache, no-transform`. A derivative is
+  `private, max-age=31536000, immutable` **only when the request carries `?v=<version>` equal to the current
+  one** (`version` from the asset detail, which is the ETag without quotes), so a regenerated file has a new
+  URL; otherwise (no `v`, or an old one) it is `private, no-cache` and revalidates by ETag (a cheap `304`). A
+  video proxy is `private, max-age=86400` at its version. Decrypted plaintext is never cached on the server
+  (design 7.3), so there is no in-process thumbnail cache; the optional ciphertext cache from the backlog is
+  not built in this issue.
+* **Safety**: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
+  `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy: no-referrer` on every answer (including
+  304 and 416). A file is shown inline only if its type is an image (not SVG), video or audio type; anything
+  else, SVG and HTML included, is sent as `attachment` with `Content-Type: application/octet-stream`. The
+  `Content-Disposition` is RFC 6266: an ASCII `filename=` fallback and an RFC 8187 `filename*`, with control
+  characters, bidi marks, path separators and quotes removed. Inline responses name the file only for
+  originals. Derivative downloads are named `<stem>-thumb.webp` and so on.
+
+### Streaming
+
+Memory is bounded (one or two chunks, plus the decryptor's read-ahead window; a 48 MiB object stays under
+10 MiB of Python allocations in the tests). The first chunk is decrypted before the status line is sent, so a
+missing object (502 `object_missing`), an unreachable bucket (503) or a damaged first chunk (500
+`integrity_error`) are proper errors. A failure after that **resets the connection**, never ends it cleanly,
+so the browser cannot take a cut-off file for a complete one (the length was promised). Writes are awaited,
+so a slow client slows the bucket read (backpressure), and when the client goes away the upstream read is
+closed immediately. Decryption runs on the event loop: AES-GCM in `cryptography` costs about 36 microseconds (design 7.4 benchmark)
+per 64 KiB chunk and releases the GIL, so a thread hop would cost more than it saves.
+
+### Limits
+
+* A video opened directly in a tab is subject to the response CSP (`default-src 'none'` also blocks the
+  browser's media element on a media document); `<img>` and `<video>` embedded in the app are not affected,
+  and `?download=1` works.
+* The server-side ciphertext cache for thumbnails (backlog OP-029) and "clear cached photos on sign-out"
+  are not part of this change.
+* No `/api/assets` listing yet (OP-030); the detail is per asset.
+* `Last-Modified` and `If-Modified-Since` are not supported.

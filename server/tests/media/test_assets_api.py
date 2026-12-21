@@ -1,0 +1,332 @@
+"""``/api/assets`` against Postgres (OP-029): ownership, variants, detail, and the headers over the
+real routes. Needs a database (skipped without one, required in CI). The delivery rules
+themselves (ranges, validators, safety headers, streaming) are tested in test_delivery.py."""
+
+import hashlib
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import select, update
+
+from openphotos.api.main import create_app
+from openphotos.auth.csrf import CSRF_HEADER
+from openphotos.auth.deps import Principal, current_principal
+from openphotos.config import Settings
+from openphotos.crypto import MasterKey
+from openphotos.crypto.ophe import Role
+from openphotos.crypto.store import EncryptedStore
+from openphotos.db.models import Asset, Library, StoredObject, User
+from openphotos.db.models import Session as AuthSession
+from openphotos.ids import uuid7
+from openphotos.keys import lifecycle
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.storage import MemoryStore
+
+CHUNK = 64 * 1024
+L = 2 * CHUNK + 777
+DATA = bytes((i * 31 + i // 97) % 256 for i in range(L))
+
+
+@dataclass
+class Who:
+    user_id: uuid.UUID
+    users: dict[str, tuple[uuid.UUID, uuid.UUID]] = field(default_factory=dict)
+
+    def be(self, name: str) -> None:
+        self.user_id = self.users[name][0]
+
+
+@pytest.fixture
+async def app(migrated_url: str) -> AsyncIterator[FastAPI]:
+    application = create_app(Settings(database_url=migrated_url, log_format="console"))
+    master, _kit = MasterKey.generate()
+    application.state.keyring.adopt(master, uuid7(), confirmed=True)
+    application.state.store = MemoryStore()
+    yield application
+    await application.state.storage.aclose()
+    await application.state.engine.dispose()
+
+
+@pytest.fixture
+async def who(app: FastAPI) -> Who:
+    users: dict[str, tuple[uuid.UUID, uuid.UUID]] = {}
+    async with app.state.sessionmaker() as db:
+        for name, role in (("alice", "owner"), ("bob", "member")):
+            user = User(id=uuid7(), email=f"{name}@example.test", display_name=name, role=role)
+            db.add(user)
+            await db.flush()
+            library = Library(id=uuid7(), owner_id=user.id, name=f"{name}'s library")
+            db.add(library)
+            await db.flush()
+            await lifecycle.create_library_key(
+                app.state.keyring, SqlKeyRepository(db), library.id, actor_id=None
+            )
+            users[name] = (user.id, library.id)
+        await db.commit()
+    state = Who(users["alice"][0], users)
+
+    async def principal() -> Principal:
+        user = User(id=state.user_id, role="member", email="x", display_name="x")
+        session = AuthSession(user_id=state.user_id, created_at=datetime.now(UTC))
+        return Principal(user=user, session=session)
+
+    app.dependency_overrides[current_principal] = principal
+    return state
+
+
+@pytest.fixture
+async def api(app: FastAPI, who: Who) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("203.0.113.10", 50000)),
+        base_url="https://testserver",
+        headers={CSRF_HEADER: "1"},
+        timeout=60,
+    ) as client:
+        yield client
+
+
+async def add_asset(
+    app: FastAPI,
+    library_id: uuid.UUID,
+    data: bytes = DATA,
+    *,
+    mime: str = "image/jpeg",
+    file_name: str = "IMG_0001.jpg",
+) -> uuid.UUID:
+    asset_id = uuid7()
+    async with app.state.sessionmaker() as db:
+        db.add(
+            Asset(
+                id=asset_id,
+                library_id=library_id,
+                sha256=hashlib.sha256(asset_id.bytes).hexdigest(),
+                file_name=file_name,
+                mime=mime,
+                kind="photo",
+                bytes=len(data),
+            )
+        )
+        await db.commit()
+    await add_object(app, library_id, asset_id, "original", data)
+    return asset_id
+
+
+async def add_object(
+    app: FastAPI, library_id: uuid.UUID, asset_id: uuid.UUID, role: str, data: bytes
+) -> uuid.UUID:
+    object_id = uuid7()
+    key = f"o/{object_id.hex[-2:]}/{object_id}"
+    async with app.state.sessionmaker() as db:
+        kek = await app.state.keyring.library_kek(SqlKeyRepository(db), library_id)
+        written = await EncryptedStore(app.state.store).put(
+            key, data, kek=kek, role=Role.from_label(role), object_id=object_id
+        )
+        db.add(
+            StoredObject(
+                id=object_id,
+                library_id=library_id,
+                asset_id=asset_id,
+                role=role,
+                key=key,
+                bytes=written.ciphertext_bytes,
+                crypto_header=written.header,
+                plaintext_bytes=written.plaintext_bytes,
+                library_key_version=kek.version,
+                format_version=1,
+            )
+        )
+        await db.commit()
+    return object_id
+
+
+def code(r: httpx.Response) -> str:
+    return r.json()["detail"]["code"]
+
+
+@pytest.mark.anyio
+async def test_owner_reads_the_original(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    r = await api.get(f"/api/assets/{asset}/original")
+    assert r.status_code == 200
+    assert r.content == DATA
+    assert r.headers["content-type"] == "image/jpeg"
+    assert r.headers["content-length"] == str(L)
+    assert r.headers["cache-control"] == "private, no-cache, no-transform"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert r.headers["content-disposition"].startswith("inline;")
+    assert r.headers["accept-ranges"] == "bytes"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("spec", "start", "end"),
+    [
+        ("0-0", 0, 0),
+        (f"{CHUNK - 1}-{CHUNK}", CHUNK - 1, CHUNK),
+        (f"{L - 1}-", L - 1, L - 1),
+        ("-500", L - 500, L - 1),
+        ("1000-", 1000, L - 1),
+    ],
+)
+async def test_ranges(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, spec: str, start: int, end: int
+) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    r = await api.get(f"/api/assets/{asset}/original", headers={"Range": f"bytes={spec}"})
+    assert r.status_code == 206
+    assert r.content == DATA[start : end + 1]
+    assert r.headers["content-range"] == f"bytes {start}-{end}/{L}"
+
+
+@pytest.mark.anyio
+async def test_unsatisfiable_range_and_if_range_and_304(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    url = f"/api/assets/{asset}/original"
+    r = await api.get(url, headers={"Range": f"bytes={L}-"})
+    assert r.status_code == 416
+    assert r.headers["content-range"] == f"bytes */{L}"
+    etag = (await api.head(url)).headers["etag"]
+    full = await api.get(url, headers={"Range": "bytes=0-9", "If-Range": '"stale"'})
+    assert full.status_code == 200 and full.content == DATA
+    part = await api.get(url, headers={"Range": "bytes=0-9", "If-Range": etag})
+    assert part.status_code == 206
+    cached = await api.get(url, headers={"If-None-Match": etag})
+    assert cached.status_code == 304
+    assert cached.content == b""
+
+
+@pytest.mark.anyio
+async def test_head_has_no_body(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    r = await api.head(f"/api/assets/{asset}/original")
+    assert r.status_code == 200
+    assert r.content == b""
+    assert r.headers["content-length"] == str(L)
+
+
+@pytest.mark.anyio
+async def test_another_users_asset_is_a_404_like_a_missing_one(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    await add_object(app, who.users["alice"][1], asset, "thumb256", b"thumb")
+    who.be("bob")
+    missing = await api.get(f"/api/assets/{uuid.uuid4()}/original")
+    for path in ("original", "thumb"):
+        for method in (api.get, api.head):
+            r = await method(f"/api/assets/{asset}/{path}")
+            assert r.status_code == 404
+    other = await api.get(f"/api/assets/{asset}/original")
+    assert other.status_code == missing.status_code == 404
+    assert other.json() == missing.json()
+    detail = await api.get(f"/api/assets/{asset}")
+    assert detail.status_code == 404
+    assert (await api.get("/api/assets/not-a-uuid/original")).status_code == 404
+    who.be("alice")
+    assert (await api.get(f"/api/assets/{asset}/original")).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_unknown_variant_and_missing_variant_are_404(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    for variant in ("thumb", "preview", "video", "poster", "nope", "thumb256", "facecrop"):
+        r = await api.get(f"/api/assets/{asset}/{variant}")
+        assert r.status_code == 404, variant
+        assert code(r) == "not_found"
+
+
+@pytest.mark.anyio
+async def test_unauthenticated_is_401(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    app.dependency_overrides.pop(current_principal)
+    r = await api.get(f"/api/assets/{asset}/original")
+    assert r.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_derivatives_are_immutable_at_their_version_and_regeneration_changes_it(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library)
+    webp = b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(300)
+    first = await add_object(app, library, asset, "thumb256", webp)
+    await add_object(app, library, asset, "preview2048", webp + bytes(50))
+
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    assert set(detail["variants"]) == {"original", "thumb", "preview"}
+    thumb = detail["variants"]["thumb"]
+    assert thumb["size"] == len(webp) and thumb["mime"] == "image/webp"
+    assert detail["variants"]["original"]["mime"] == "image/jpeg"
+    assert detail["fileName"] == "IMG_0001.jpg"
+
+    versioned = await api.get(f"/api/assets/{asset}/thumb", params={"v": thumb["version"]})
+    assert versioned.status_code == 200 and versioned.content == webp
+    assert versioned.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert versioned.headers["etag"] == thumb["etag"]
+    assert versioned.headers["content-type"] == "image/webp"
+    plain = await api.get(f"/api/assets/{asset}/thumb")
+    assert plain.headers["cache-control"] == "private, no-cache"
+
+    # The thumbnail job replaces the object: a new row (and a new etag) for the same role.
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(StoredObject)
+            .where(StoredObject.id == first)
+            .values(created_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        await db.commit()
+    await add_object(app, library, asset, "thumb256", webp[::-1])
+    newer = await api.get(f"/api/assets/{asset}/thumb", params={"v": thumb["version"]})
+    assert newer.content == webp[::-1]
+    assert newer.headers["etag"] != thumb["etag"]
+    assert newer.headers["cache-control"] == "private, no-cache"  # the old URL is not immutable
+    assert (await api.get(f"/api/assets/{asset}")).json()["variants"]["thumb"]["etag"] == (
+        newer.headers["etag"]
+    )
+
+
+@pytest.mark.anyio
+async def test_svg_original_is_never_inline(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+    asset = await add_asset(
+        app, who.users["alice"][1], svg, mime="image/svg+xml", file_name="x.svg"
+    )
+    r = await api.get(f"/api/assets/{asset}/original")
+    assert r.content == svg
+    assert r.headers["content-disposition"].startswith("attachment;")
+    assert r.headers["content-type"] == "application/octet-stream"
+
+
+@pytest.mark.anyio
+async def test_download_flag(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    asset = await add_asset(app, who.users["alice"][1], file_name='we"ird\nname.jpg')
+    r = await api.get(f"/api/assets/{asset}/original", params={"download": "1"})
+    assert r.headers["content-disposition"].startswith("attachment;")
+    assert "\n" not in r.headers["content-disposition"]
+
+
+@pytest.mark.anyio
+async def test_nothing_in_the_answers_names_the_bucket(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    asset = await add_asset(app, who.users["alice"][1])
+    async with app.state.sessionmaker() as db:
+        key = await db.scalar(select(StoredObject.key).limit(1))
+    assert key is not None
+    for r in (
+        await api.get(f"/api/assets/{asset}"),
+        await api.get(f"/api/assets/{asset}/original"),
+    ):
+        assert key.encode() not in r.content
+        assert not any(key in v for v in r.headers.values())

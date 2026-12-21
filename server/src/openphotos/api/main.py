@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from openphotos import __version__
-from openphotos.api import admin, admin_jobs, admin_storage, health, keys, me, uploads
+from openphotos.api import admin, admin_jobs, admin_storage, assets, health, keys, me, uploads
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
 from openphotos.auth.session import SECURE_COOKIE_NAME
@@ -102,6 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(uploads.router, prefix="/api")
+    app.include_router(assets.router, prefix="/api")
     return app
 
 
