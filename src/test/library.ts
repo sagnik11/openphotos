@@ -51,13 +51,15 @@ export function fakeLibrary(initial: AssetRow[] = []) {
   const daysLeft = new Map<string, number>()
   const retentionDays = 30
   const albums = new Map<string, { row: AlbumRow; members: Set<string> }>()
+  /** Albums other people shared with this user (SHR-5), with their photos. */
+  const shared = new Map<string, { row: AlbumRow; rows: AssetRow[] }>()
   let seq = 0
   const log: Array<{ seq: number; kind: 'asset' | 'album'; id: string }> = []
   const touch = (kind: 'asset' | 'album', id: string) => log.push({ seq: ++seq, kind, id })
 
   const filtered = (q: PageQuery) =>
-    [...rows.values()]
-      .filter((r) => (!q.favorite || r.favorite) && (!q.albumId || albums.get(q.albumId)?.members.has(r.id)))
+    (q.albumId && shared.has(q.albumId) ? shared.get(q.albumId)!.rows : [...rows.values()])
+      .filter((r) => (!q.favorite || r.favorite) && (!q.albumId || shared.has(q.albumId) || albums.get(q.albumId)?.members.has(r.id)))
       .filter((r) => !q.q || r.fileName.toLowerCase().includes(q.q.toLowerCase()))
       .sort(order)
 
@@ -202,6 +204,16 @@ export function fakeLibrary(initial: AssetRow[] = []) {
       touch('album', id)
       return assetIds.length
     }),
+    album: vi.fn(async (id: string) => {
+      const s = shared.get(id)
+      if (s) return { ...s.row, count: s.rows.length }
+      if (!albums.has(id)) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })
+      return albumRow(id)
+    }),
+    sharedAlbums: vi.fn(async () => [...shared.values()].map((s) => ({ ...s.row, count: s.rows.length }))),
+    leaveAlbum: vi.fn(async (id: string) => {
+      shared.delete(id)
+    }),
   } satisfies LibraryApi
 
   return {
@@ -210,6 +222,15 @@ export function fakeLibrary(initial: AssetRow[] = []) {
     trashed,
     daysLeft,
     albums,
+    shared,
+    /** Someone shares an album with this user. */
+    share(id: string, name: string, role: 'viewer' | 'contributor', albumRows: AssetRow[] = [], ownerName = 'Olive') {
+      const now = '2024-03-01T00:00:00Z'
+      shared.set(id, {
+        row: { id, name, count: albumRows.length, cover: null, coverAssetId: null, createdAt: now, updatedAt: now, role, ownerName, sharedWith: null, sharedAt: now },
+        rows: albumRows,
+      })
+    },
     /** Server-side changes (another device, an upload finishing). */
     upsert(r: AssetRow) {
       rows.set(r.id, r)

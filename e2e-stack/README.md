@@ -17,7 +17,7 @@ One serial story in `tests/journey.spec.ts`:
 
 There is no HEIC: the repository has no HEIC and encoding one needs an HEVC encoder. The media is generated
 in the test (`lib/media.ts`); nothing binary is committed, and the 61 MiB file is made at run time.
-The album sharing steps are a `test.skip` placeholder at the end of the journey.
+The last step shares an album through the UI: the owner makes an album and shares it by email in the Share dialog, the member opens it under Shared with me and downloads it as a ZIP (every file checked by SHA-256, the RAW too), and the owner removes the member's access, after which the album is gone for them and its photos answer 404.
 
 ## Run it
 

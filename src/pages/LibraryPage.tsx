@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import { usePhotoActions } from '../actions/usePhotoActions'
-import { DeleteAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
+import { DeleteAlbum, LeaveAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
 import { AlbumRow } from '../components/AlbumRow'
 import { AlbumShareSlot } from '../components/AlbumShareSlot'
 import { EmptyState } from '../components/EmptyState'
@@ -34,14 +34,15 @@ export type LibraryContext = {
 
 type Props = LibraryContext & { view: View }
 
-type AlbumDialog = 'new' | 'rename' | 'delete' | null
+type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | null
 
 export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { albumId } = useParams()
-  const album = view === 'albums' && albumId !== undefined ? albumId : null
+  // `/shared/:albumId` is an album someone else shared with the user (SHR-5): the same grid, with what they may do.
+  const album = (view === 'albums' || view === 'shared') && albumId !== undefined ? albumId : null
   const search = useQuerySearch()
   const viewer = useViewerParam()
   const [dialog, setDialog] = useState<AlbumDialog>(null)
@@ -55,7 +56,12 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
   const list = store.list(listQuery)
   const visible = list.photos
   const albums = store.albums()
-  const albumInfo = album !== null ? albums.find((a) => a.id === album) : undefined
+  const albumInfo = album !== null ? store.album(album) : undefined
+  // Until a shared album's details arrive, offer only what every recipient may do.
+  const role = albumInfo?.role ?? (view === 'shared' ? 'viewer' : 'owner')
+  const owned = role === 'owner'
+  const contributor = role === 'contributor'
+  const shared = store.sharedAlbums()
   // The viewer shows whatever the library says about this id, so it can never go stale.
   // If the photo is removed (or the id is unknown), `active` is undefined and no viewer shows.
   const active = viewer.openId ? store.photo(viewer.openId) : undefined
@@ -94,24 +100,38 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
     }
   }
 
-  const title = album !== null ? (store.albumName(album) ?? t('nav.albums')) : t(`nav.${view}`)
+  const title = album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : (list.total ?? visible.length)
   const server = store.mode === 'server'
-  const editAlbums = store.canEditAlbums
+  // Renaming, the cover, deleting and sharing are the owner's; a contributor adds and removes their own photos.
+  const editAlbums = store.canEditAlbums && owned
+  const addPhotos = store.canEditAlbums && (owned || contributor)
+  const albumBase = view === 'shared' ? '/shared' : '/albums'
 
   const selected = selection.ids
   const clear = selection.clear
   const barActions: BarAction[] = []
   if (selected.length > 0) {
     const allFavorite = photoActions.allFavorite(selected)
-    barActions.push({
-      id: 'favorite',
-      label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
-      icon: 'heart',
-      onSelect: () => photoActions.favorite(selected),
-    })
+    // Someone else's photos cannot be favorited, filed in the user's albums or moved to the trash.
+    if (owned) {
+      barActions.push({
+        id: 'favorite',
+        label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
+        icon: 'heart',
+        onSelect: () => photoActions.favorite(selected),
+      })
+    }
     if (editAlbums) {
       barActions.push({ id: 'album', label: t('selection.addToAlbum'), icon: 'album', onSelect: () => photoActions.addToAlbum(selected, clear) })
+    }
+    if (contributor && album !== null) {
+      barActions.push({
+        id: 'remove-from-album',
+        label: t('selection.removeFromAlbum'),
+        icon: 'album-remove',
+        onSelect: () => void photoActions.removeFromAlbum(album, selected, clear),
+      })
     }
     if (editAlbums && album !== null) {
       barActions.push({
@@ -127,13 +147,15 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
     }
-    barActions.push({
-      id: 'trash',
-      label: server ? t('trash.move') : t('action.remove'),
-      icon: 'trash',
-      danger: true,
-      onSelect: () => photoActions.moveToTrash(selected, clear),
-    })
+    if (owned) {
+      barActions.push({
+        id: 'trash',
+        label: server ? t('trash.move') : t('action.remove'),
+        icon: 'trash',
+        danger: true,
+        onSelect: () => photoActions.moveToTrash(selected, clear),
+      })
+    }
   }
 
   let body: ReactNode = null
@@ -146,8 +168,8 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           selection={selection}
           selecting={selected.length > 0}
           onOpen={(p) => viewer.open(p.id)}
-          onToggleFavorite={(id) => store.toggleFavorite(id)}
-          onRetry={server ? (id) => void store.retry(id) : undefined}
+          onToggleFavorite={owned ? (id) => store.toggleFavorite(id) : undefined}
+          onRetry={server && owned ? (id) => void store.retry(id) : undefined}
           paging={server ? { hasMore: list.hasMore, onLoadMore: () => store.loadMore(listQuery) } : undefined}
         />
       )
@@ -164,17 +186,38 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           {t('library.loading')}
         </p>
       )
-    } else if (album !== null && editAlbums && !query) {
+    } else if (album !== null && (editAlbums || (server && !owned)) && !query) {
       body = (
         <div className="empty">
           <Icon name="album" />
           <h2>{t('albums.empty.title')}</h2>
-          <p>{t('albums.empty.body')}</p>
+          <p>{addPhotos ? t('albums.empty.body') : t('shared.emptyViewer')}</p>
         </div>
       )
     } else {
       body = <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} />
     }
+  }
+
+  // An album shared with the user opened by its plain address (the share mail links to /albums/:id), or the other way
+  // round: the address that matches what it is, so the navigation shows where the user is.
+  if (album !== null && albumInfo && server) {
+    if (view === 'albums' && !owned) return <Navigate to={{ pathname: `/shared/${encodeURIComponent(album)}`, search }} replace />
+    if (view === 'shared' && owned) return <Navigate to={{ pathname: `/albums/${encodeURIComponent(album)}`, search }} replace />
+  }
+  if (view === 'shared' && album !== null && !albumInfo && shared.loaded && !shared.loading) {
+    return (
+      <section className="content">
+        <div className="empty" role="status">
+          <Icon name="shared" />
+          <h2>{t('shared.gone.title')}</h2>
+          <p>{t('shared.gone.body')}</p>
+          <Link className="btn btn--secondary" to={{ pathname: '/shared', search }}>
+            {t('shared.gone.back')}
+          </Link>
+        </div>
+      </section>
+    )
   }
 
   return (
@@ -184,11 +227,13 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
       <div className="section-heading">
         <div>
           {album !== null && (
-            <Link className="back-link" to={{ pathname: '/albums', search }}>
-              {t('library.backToAlbums')}
+            <Link className="back-link" to={{ pathname: view === 'shared' ? '/shared' : '/albums', search }}>
+              {view === 'shared' ? t('shared.back') : t('library.backToAlbums')}
             </Link>
           )}
-          <p className="eyebrow">{t('library.eyebrow')}</p>
+          <p className="eyebrow">
+            {view === 'shared' && albumInfo?.ownerName ? t('shared.by', { name: albumInfo.ownerName }) : t('library.eyebrow')}
+          </p>
           <h1>{title}</h1>
         </div>
         <p>
@@ -205,28 +250,44 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           </Button>
         </div>
       )}
-      {editAlbums && albumInfo && (
+      {store.canEditAlbums && albumInfo && (
         <div className="album-header">
           <div className="album-tools">
-            <Link className="btn btn--secondary" to={{ pathname: `/albums/${encodeURIComponent(albumInfo.id)}/add`, search }}>
-              <Icon name="plus" />
-              {t('albums.addPhotos')}
-            </Link>
+            {addPhotos && (
+              <Link className="btn btn--secondary" to={{ pathname: `${albumBase}/${encodeURIComponent(albumInfo.id)}/add`, search }}>
+                <Icon name="plus" />
+                {t('albums.addPhotos')}
+              </Link>
+            )}
             {albumInfo.count > 0 && (
               <Button variant="ghost" onClick={() => void photoActions.download({ albumId: albumInfo.id })}>
                 <Icon name="download" />
                 {t('albums.download')}
               </Button>
             )}
-            <Button variant="ghost" onClick={() => setDialog('rename')}>
-              {t('albums.rename')}
-            </Button>
-            <Button variant="ghost" onClick={() => setDialog('delete')}>
-              {t('albums.delete')}
-            </Button>
+            {editAlbums && (
+              <>
+                <Button variant="ghost" onClick={() => setDialog('rename')}>
+                  {t('albums.rename')}
+                </Button>
+                <Button variant="ghost" onClick={() => setDialog('delete')}>
+                  {t('albums.delete')}
+                </Button>
+              </>
+            )}
+            {!owned && (
+              <Button variant="ghost" onClick={() => setDialog('leave')}>
+                {t('shared.leave')}
+              </Button>
+            )}
           </div>
           <div className="album-header__share">
-            <AlbumShareSlot album={albumInfo} />
+            {owned && store.canShare && <AlbumShareSlot album={albumInfo} revision={store.shareRevision(albumInfo.id)} />}
+            {!owned && (
+              <span className={contributor ? 'badge badge--accent' : 'badge'}>
+                {t(`shared.roles.${contributor ? 'contributor' : 'viewer'}`)}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -245,6 +306,17 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
       )}
       {dialog === 'rename' && albumInfo && (
         <RenameAlbum album={albumInfo} onClose={() => setDialog(null)} onRename={(name) => store.renameAlbum(albumInfo.id, name)} />
+      )}
+      {dialog === 'leave' && albumInfo && (
+        <LeaveAlbum
+          album={albumInfo}
+          onClose={() => setDialog(null)}
+          onLeave={async () => {
+            await store.leaveAlbum(albumInfo.id)
+            setToast(t('shared.left', { name: albumInfo.name }))
+            void navigate({ pathname: '/shared', search })
+          }}
+        />
       )}
       {dialog === 'delete' && albumInfo && (
         <DeleteAlbum
@@ -266,10 +338,10 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           onFirst={() => visible[0] && viewer.step(visible[0].id)}
           onLast={() => visible.length > 0 && viewer.step(visible[visible.length - 1].id)}
           onClose={viewer.close}
-          onFavorite={(id) => store.toggleFavorite(id)}
+          onFavorite={owned ? (id) => store.toggleFavorite(id) : undefined}
           onShare={share}
           trash={server}
-          onRemove={(ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close())}
+          onRemove={owned ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
           onAddToAlbum={editAlbums ? (p) => photoActions.addToAlbum([p.id]) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />

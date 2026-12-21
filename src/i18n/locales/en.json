@@ -9,7 +9,9 @@
     "account": "Account",
     "users": "Users",
     "storage": "Storage",
-    "trash": "Trash"
+    "trash": "Trash",
+    "shared": "Shared with me",
+    "sharedShort": "Shared"
   },
   "landmark": {
     "library": "Library",
@@ -75,7 +77,8 @@
       "albumFailed": "Couldn’t change the album. Try again.",
       "retryFailed": "Couldn’t start processing again. Try later.",
       "restoreFailed": "Couldn’t restore those photos. Try again.",
-      "purgeFailed": "Couldn’t delete those photos. They are back in the Trash."
+      "purgeFailed": "Couldn’t delete those photos. They are back in the Trash.",
+      "leaveFailed": "Couldn’t leave the album. Try again."
     }
   },
   "selection": {
@@ -158,7 +161,12 @@
       "storage_not_configured": "No bucket is connected yet.",
       "validation_error": "Check the values you entered.",
       "invalid_passkey_name": "A passkey name has at most 64 characters.",
-      "last_owner": "There must always be one active owner."
+      "last_owner": "There must always be one active owner.",
+      "cannot_share_with_self": "That is your own email address. Enter the email of the person you want to share with.",
+      "owner_only": "Only the album’s owner can do this.",
+      "read_only": "This album is shared with you to view only.",
+      "invite_required": "No account uses this email yet. Ask an admin of this server to invite them, then share again.",
+      "too_many_files": "That is more files than this server allows in one download. Select fewer photos."
     }
   },
   "notFound": {
@@ -682,9 +690,88 @@
   "download": {
     "started": {
       "one-at-a-time": "Downloading {count, number} files one at a time. Your browser may ask you to allow multiple downloads.",
-      "archive": "Preparing a ZIP of {count, number} files…"
+      "archive": "Preparing a ZIP of {count, plural, one {# photo} other {# photos}}. Your browser saves it when it is ready."
     },
     "tooMany": "That is {count, number} files. For now, up to {limit, number} can be downloaded at once; select fewer photos.",
-    "failed": "Couldn’t start the download. Try again."
+    "failed": "Couldn’t start the download. Try again.",
+    "notFound": "Some of these photos are no longer available. Refresh the page and try again."
+  },
+  "share": {
+    "button": "Share",
+    "title": "Share “{name}”",
+    "lead": "People you share with need an account on this server to see the album. There are no public links.",
+    "email": "Email address",
+    "emailRequired": "Enter the email address of the person to share with.",
+    "emailInvalid": "Enter an email address like name@example.com.",
+    "role": "What they can do",
+    "roles": {
+      "viewer": "Can view and download",
+      "contributor": "Can also add photos"
+    },
+    "submit": "Share",
+    "submitting": "Sharing…",
+    "shared": "Shared with {who}",
+    "invited": "{email} doesn’t have an account yet.",
+    "inviteBody": "They’ll need to create an account with this email; the link expires {date}.",
+    "inviteBodyNoDate": "They’ll need to create an account with this email.",
+    "inviteLink": "Sign-up link for {email}",
+    "emailSent": "Email sent.",
+    "sendYourself": "Send them this link yourself.",
+    "newLinkReady": "New sign-up link for {email}",
+    "newLinkNote": "This is a new link; the one you sent before no longer works.",
+    "albumGone": "This album is no longer available.",
+    "people": "People with access",
+    "nobody": "Not shared with anyone yet.",
+    "loadFailed": "Couldn’t load who this album is shared with.",
+    "accessFor": "What {who} can do",
+    "pending": "Invited",
+    "expires": "Link expires {date}.",
+    "expired": "The link has expired; copy a new one.",
+    "copyAgain": "Copy link again",
+    "copyAgainLabel": "Copy a new sign-up link for {who}",
+    "remove": "Remove",
+    "removeLabel": "Remove {who}",
+    "removeTitle": "Remove {who}?",
+    "removeBody": "They lose access immediately. Files they already downloaded stay with them.",
+    "removeConfirm": "Remove access",
+    "removed": "{who} no longer has access.",
+    "roleChanged": "{who}: {role}",
+    "reauthBody": "Inviting someone new needs a recent sign-in. Sign in again and the invite is sent when you are back.",
+    "done": "Done",
+    "avatars": "Shared with {count, plural, one {# person} other {# people}}",
+    "more": "+{count, number}"
+  },
+  "shared": {
+    "eyebrow": "From other people",
+    "by": "Shared by {name}",
+    "roles": {
+      "viewer": "Can view",
+      "contributor": "Can add photos"
+    },
+    "back": "← Shared with me",
+    "loading": "Loading the albums shared with you…",
+    "loadFailed": "The albums shared with you could not be loaded.",
+    "empty": {
+      "title": "Nothing shared with you yet",
+      "body": "When someone shares an album with you, it shows up here."
+    },
+    "emptyViewer": "Nothing has been added to it yet.",
+    "hint": {
+      "title": "Albums people share with you",
+      "body": "You can look through them and download the photos. Where you can add photos, you pick them from your own library and they stay yours.",
+      "dismiss": "Got it"
+    },
+    "gone": {
+      "title": "This album is no longer shared with you",
+      "body": "The owner stopped sharing it, or you left it.",
+      "back": "Go to Shared with me"
+    },
+    "leave": "Leave album",
+    "leaveTitle": "Leave “{name}”?",
+    "leaveBody": "It disappears from Shared with me. {owner} can share it with you again.",
+    "leaveBodyAnon": "It disappears from Shared with me. The owner can share it with you again.",
+    "left": "You left {name}",
+    "removeNoneOwn": "Only photos you added can be removed from this album.",
+    "removeSomeOwn": "Removed {count, plural, one {# photo} other {# photos}} you added from {name}. Photos other people added stay."
   }
 }

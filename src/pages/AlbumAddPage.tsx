@@ -15,8 +15,10 @@ import type { LibraryContext } from './LibraryPage'
  * "Add photos" of an album (`/albums/:albumId/add`): the library's timeline in selection mode, where a tap or Space
  * selects, and the selection bar's Add puts the chosen photos in the album and goes back to it. A page rather than a
  * dialog, so the windowed grid scrolls with the window as everywhere else; Back (or the back link) cancels.
+ * `/shared/:albumId/add` (`shared`) is the same for a contributor to someone else's album: they add from their own
+ * library, and the photos stay theirs.
  */
-export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhotos }: LibraryContext) {
+export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhotos, shared = false }: LibraryContext & { shared?: boolean }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const search = useQuerySearch()
@@ -29,9 +31,10 @@ export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhoto
   const selection = useSelection(order, `add\u0000${albumId}\u0000${query}`)
   useSelectionShortcuts(selection, list.photos.length > 0)
 
-  if (!store.canEditAlbums) return <NotFound />
+  const info = store.album(albumId)
+  if (!store.canEditAlbums || info?.role === 'viewer') return <NotFound />
   const name = store.albumName(albumId)
-  const back = { pathname: `/albums/${encodeURIComponent(albumId)}`, search }
+  const back = { pathname: `/${shared ? 'shared' : 'albums'}/${encodeURIComponent(albumId)}`, search }
 
   async function add() {
     if (busy || selection.count === 0) return
@@ -39,7 +42,7 @@ export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhoto
     const ids = selection.ids
     try {
       const album = await store.addToAlbum({ albumId }, ids)
-      setToast(t('albums.added', { count: ids.length, name: album.name }))
+      setToast(t('albums.added', { count: ids.length, name: album.name || name || '' }))
       void navigate(back)
     } catch {
       // The store showed a notice; the selection stays for another try.

@@ -29,6 +29,13 @@ export const acceptInvite = (body: { token: string; email: string; name: string;
 export const resetPassword = (body: { token: string; newPassword: string }) =>
   postJson<{ user: unknown }>('/api/auth/link/reset-password', body, { emit: false })
 
+/** Whether any album is shared with the signed-in user (a new account from a share invite); false on any error. */
+export const hasSharedAlbums = () =>
+  getJson<unknown[]>('/api/shared-albums', { emit: false }).then(
+    (albums) => Array.isArray(albums) && albums.length > 0,
+    () => false,
+  )
+
 export type CreatedLink = { id: string; purpose: 'invite' | 'reset'; role: Role; token: string; link: string; expiresAt: string }
 export const createInvite = (role: Role) => postJson<CreatedLink>('/api/auth/invite/create', { role })
 export const createResetLink = (userId: string) => postJson<CreatedLink>('/api/auth/admin/create-reset-link', { userId })

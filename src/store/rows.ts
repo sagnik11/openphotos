@@ -98,6 +98,10 @@ export function albumToSummary(album: AlbumRow): AlbumSummary {
     name: album.name,
     count: album.count,
     coverUrl: album.cover ? (album.cover.thumb ? mediaUrl(album.cover.assetId, 'thumb', album.cover.thumb) : null) : null,
+    role: album.role ?? 'owner',
+    ownerName: album.ownerName ?? null,
+    sharedWith: album.sharedWith ?? 0,
+    sharedAt: album.sharedAt ?? null,
   }
 }
 

@@ -268,3 +268,41 @@ export function DeleteAlbum({
     </Dialog>
   )
 }
+
+/** Leaving an album someone shared with the user: it disappears from Shared with me until they share it again. */
+export function LeaveAlbum({
+  album,
+  onLeave,
+  onClose,
+}: {
+  album: AlbumSummary
+  onLeave: () => Promise<void>
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const [pending, setPending] = useState(false)
+  return (
+    <Dialog open onClose={onClose} labelledBy="album-leave-title" className="album-dialog">
+      <h2 id="album-leave-title">{t('shared.leaveTitle', { name: album.name })}</h2>
+      <p>{album.ownerName ? t('shared.leaveBody', { owner: album.ownerName }) : t('shared.leaveBodyAnon')}</p>
+      <div className="dialog-actions">
+        <Button variant="ghost" onClick={onClose}>
+          {t('action.cancel')}
+        </Button>
+        <Button
+          variant="danger"
+          disabled={pending}
+          onClick={() => {
+            setPending(true)
+            void onLeave().then(
+              () => onClose(),
+              () => setPending(false),
+            )
+          }}
+        >
+          {t('shared.leave')}
+        </Button>
+      </div>
+    </Dialog>
+  )
+}

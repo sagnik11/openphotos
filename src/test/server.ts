@@ -31,7 +31,7 @@ export function mockServer(routes: Record<string, Handler>) {
     })
   }
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(impl as typeof fetch)
-  return { calls, spy, find: (method: string, path: string) => calls.filter((c) => c.method === method && c.path === path) }
+  return { calls, spy, routes, find: (method: string, path: string) => calls.filter((c) => c.method === method && c.path === path) }
 }
 
 export const owner = { id: 'u1', email: 'owner@example.com', displayName: 'Olive', role: 'owner', libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' }

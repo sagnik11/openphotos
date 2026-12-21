@@ -496,3 +496,112 @@ describe('rows', () => {
     expect(photo.server!.status).toBe('pending')
   })
 })
+
+describe('ServerLibraryStore: albums shared with the user (SHR-5)', () => {
+  const sharedAlbum: LibraryQuery = { view: 'shared', album: 'sh1', query: '' }
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+  function liveAlbums() {
+    const handlers: Parameters<EventsConnector>[0] = { onChange: () => {}, onOpen: () => {}, onFail: () => {} }
+    const connector: EventsConnector = (h) => {
+      Object.assign(handlers, h)
+      return () => {}
+    }
+    return { connector, handlers }
+  }
+
+  it('lists them with role and owner, and loads one through the album list', async () => {
+    const lib = fakeLibrary(rows(2))
+    lib.share('sh1', 'Goa trip', 'viewer', [row({ id: 'o1' }), row({ id: 'o2' })], 'Olive')
+    const store = makeStore(lib)
+    await flush()
+    const shared = store.sharedAlbums()
+    expect(shared.loaded).toBe(true)
+    expect(shared.albums.map((a) => [a.id, a.name, a.role, a.ownerName, a.count])).toEqual([['sh1', 'Goa trip', 'viewer', 'Olive', 2]])
+    expect(store.album('sh1')?.role).toBe('viewer')
+    expect(store.albumName('sh1')).toBe('Goa trip')
+    store.open(sharedAlbum)
+    await flush()
+    expect(store.list(sharedAlbum).photos.map((p) => p.id).sort()).toEqual(['o1', 'o2'])
+    expect(store.list(sharedAlbum).total).toBe(2)
+    expect(lib.api.page).toHaveBeenCalledWith(expect.objectContaining({ albumId: 'sh1' }))
+  })
+
+  it('follows album events: a new share appears, photos added reload the list, a revoke removes it', async () => {
+    const lib = fakeLibrary()
+    const live = liveAlbums()
+    const store = makeStore(lib, live.connector)
+    await flush()
+    expect(store.sharedAlbums().albums).toEqual([])
+
+    lib.share('sh1', 'Goa', 'contributor', [row({ id: 'o1' })])
+    live.handlers.onAlbum!({ album: 'sh1', entity: 'share', id: 's1', op: 'upsert' })
+    await wait()
+    expect(store.sharedAlbums().albums.map((a) => a.id)).toEqual(['sh1'])
+    store.open(sharedAlbum)
+    await flush()
+    expect(store.list(sharedAlbum).photos).toHaveLength(1)
+
+    lib.shared.get('sh1')!.rows.push(row({ id: 'o2' }))
+    live.handlers.onAlbum!({ album: 'sh1', entity: 'asset', id: 'o2', op: 'upsert' })
+    await wait()
+    await flush()
+    expect(store.list(sharedAlbum).photos).toHaveLength(2)
+    expect(store.album('sh1')?.count).toBe(2)
+
+    lib.shared.delete('sh1')
+    live.handlers.onAlbum!({ album: 'sh1', entity: 'share', id: 's1', op: 'delete' })
+    await wait()
+    expect(store.sharedAlbums().albums).toEqual([])
+    expect(store.album('sh1')).toBeUndefined()
+  })
+
+  it('bumps the share revision of an own album on a share event, and shared-reset refetches the list', async () => {
+    const lib = fakeLibrary()
+    const live = liveAlbums()
+    const created = await lib.api.createAlbum('Mine', [])
+    const store = makeStore(lib, live.connector)
+    await flush()
+    expect(store.shareRevision(created.id)).toBe(0)
+    live.handlers.onAlbum!({ album: created.id, entity: 'share', id: 's9', op: 'upsert' })
+    expect(store.shareRevision(created.id)).toBe(1)
+    await wait()
+    expect(lib.api.albums).toHaveBeenCalledTimes(2)
+
+    lib.share('sh2', 'Later', 'viewer')
+    live.handlers.onSharedReset!()
+    await wait()
+    expect(store.sharedAlbums().albums.map((a) => a.id)).toEqual(['sh2'])
+  })
+
+  it('leaves an album, and says so when leaving fails', async () => {
+    const lib = fakeLibrary()
+    lib.share('sh1', 'Goa', 'viewer')
+    const store = makeStore(lib)
+    const notices: StoreNotice[] = []
+    store.onNotice((n) => notices.push(n))
+    await flush()
+    await store.leaveAlbum('sh1')
+    expect(lib.api.leaveAlbum).toHaveBeenCalledWith('sh1')
+    expect(store.sharedAlbums().albums).toEqual([])
+    lib.api.leaveAlbum.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.leaveAlbum('sh1')).rejects.toThrow()
+    expect(notices).toEqual(['leaveFailed'])
+  })
+
+  it('a contributor adds to and removes from a shared album; the count comes from the server', async () => {
+    const lib = fakeLibrary([row({ id: 'mine1' })])
+    lib.share('sh1', 'Goa', 'contributor', [row({ id: 'o1' })])
+    lib.api.addToAlbum.mockImplementation(async (_id: string, ids: string[]) => {
+      lib.shared.get('sh1')!.rows.push(...ids.map((id) => lib.rows.get(id)!))
+      return ids.length
+    })
+    lib.api.removeFromAlbum.mockImplementation(async () => 0)
+    const store = makeStore(lib)
+    await flush()
+    const added = await store.addToAlbum({ albumId: 'sh1' }, ['mine1'])
+    expect(added.name).toBe('Goa')
+    expect(store.album('sh1')?.count).toBe(2)
+    await expect(store.removeFromAlbum('sh1', ['o1'])).resolves.toBe(0)
+  })
+})

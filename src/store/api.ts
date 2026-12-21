@@ -3,6 +3,7 @@
  * server-backed store talks through, so tests can pass a fake.
  */
 import { apiRequest, getJson, postJson } from '../api/http'
+import type { AlbumRole } from '../types'
 
 export type AssetRow = {
   id: string
@@ -44,6 +45,14 @@ export type AlbumRow = {
   coverAssetId: string | null
   createdAt: string
   updatedAt: string
+  /** The signed-in user's relation to the album (SHR-5): its owner, or the role of their share. */
+  role?: AlbumRole
+  /** Recipients: the owner's display name. */
+  ownerName?: string | null
+  /** The owner: how many people it is shared with, pending invites included. */
+  sharedWith?: number | null
+  /** Recipients: when the share became active. */
+  sharedAt?: string | null
 }
 
 export type Changes = {
@@ -84,6 +93,12 @@ export interface LibraryApi {
   deleteAlbum(id: string): Promise<void>
   addToAlbum(id: string, assetIds: string[]): Promise<number>
   removeFromAlbum(id: string, assetIds: string[]): Promise<number>
+  /** One album, for its owner or a recipient (`role` says which). */
+  album(id: string): Promise<AlbumRow>
+  /** Albums other people shared with the signed-in user, newest share first (SHR-5). */
+  sharedAlbums(): Promise<AlbumRow[]>
+  /** Leaves an album shared with the user. */
+  leaveAlbum(id: string): Promise<void>
 }
 
 export const PAGE_SIZE = 100
@@ -130,5 +145,8 @@ export function createLibraryApi(): LibraryApi {
     addToAlbum: (id, assetIds) => postJson<{ count: number }>(`/api/albums/${enc(id)}/assets`, { assetIds }).then((d) => d.count),
     removeFromAlbum: (id, assetIds) =>
       postJson<{ count: number }>(`/api/albums/${enc(id)}/assets/remove`, { assetIds }).then((d) => d.count),
+    album: (id) => getJson<AlbumRow>(`/api/albums/${enc(id)}`),
+    sharedAlbums: () => getJson<AlbumRow[]>('/api/shared-albums'),
+    leaveAlbum: (id) => apiRequest(`/api/shared-albums/${enc(id)}`, { method: 'DELETE' }).then(() => undefined),
   }
 }

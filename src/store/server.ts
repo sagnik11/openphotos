@@ -12,6 +12,11 @@
  *  - The Trash (view `trash`) is one more list, paged from `GET /api/trash`; its rows carry `trash` (days left). Sync
  *    reloads it when something was removed from the library or came back out of the trash. Restore and purge take
  *    photos out of it at once.
+ *  - Shared albums (SHR-5): `GET /api/shared-albums` lists the albums other people shared with the user; their
+ *    photos load through the same album lists (`GET /api/assets?album=`). The stream's `album` events (a share made,
+ *    changed or revoked, an album renamed, photos added) refetch that list and reload the album's open list;
+ *    `shared-reset` refetches everything shared. The owner's streams get `share` events for their own albums, which
+ *    bump `shareRevision` so the people list fetches again.
  *  - Writes are optimistic: a favorite shows at once and is sent with `If-Match` on the row's revision. A conflict
  *    takes the server's row and says so; any other failure puts the old state back and says so.
  */
@@ -19,7 +24,7 @@ import { isApiError } from '../api/http'
 import type { AlbumSummary, Photo } from '../types'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
-import type { LibraryQuery, LibraryStore, ListState, StoreNotice } from './types'
+import type { LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
 
 type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
@@ -35,10 +40,32 @@ type Entry = {
   generation: number
 }
 
-/** Opens the live stream; calls `onChange` for every event and `onFail` when the stream cannot be used. */
-export type EventsConnector = (handlers: { onChange: () => void; onOpen: () => void; onFail: () => void }) => () => void
+/** An `album` event of the live stream (server/README.md, "Live updates (shared albums)"). */
+export type AlbumEvent = { album: string; entity: 'share' | 'album' | 'asset'; id: string; op: 'upsert' | 'delete' }
 
-export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail }) => {
+export type EventsHandlers = {
+  onChange: () => void
+  onOpen: () => void
+  onFail: () => void
+  /** Something changed in an album shared with the user, or in the shares of one of their albums. */
+  onAlbum?: (event: AlbumEvent) => void
+  /** The stream lost track of shared albums: fetch them all again. */
+  onSharedReset?: () => void
+}
+
+/** Opens the live stream; calls `onChange` for every library event and `onFail` when the stream cannot be used. */
+export type EventsConnector = (handlers: EventsHandlers) => () => void
+
+export const parseAlbumEvent = (data: unknown): AlbumEvent | null => {
+  try {
+    const value = JSON.parse(String(data)) as Partial<AlbumEvent>
+    return typeof value.album === 'string' && typeof value.entity === 'string' ? (value as AlbumEvent) : null
+  } catch {
+    return null
+  }
+}
+
+export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail, onAlbum, onSharedReset }) => {
   if (typeof EventSource === 'undefined') {
     onFail()
     return () => {}
@@ -48,6 +75,11 @@ export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail
   source.addEventListener('hello', change)
   source.addEventListener('change', change)
   source.addEventListener('reset', change)
+  source.addEventListener('album', (e) => {
+    const event = parseAlbumEvent((e as MessageEvent).data)
+    if (event) onAlbum?.(event)
+  })
+  source.addEventListener('shared-reset', () => onSharedReset?.())
   source.addEventListener('open', () => onOpen())
   source.addEventListener('error', () => {
     // CONNECTING: the browser retries by itself (with Last-Event-ID). CLOSED: an HTTP error, so poll instead.
@@ -68,7 +100,7 @@ const filterOf = (query: LibraryQuery): Filter | null => {
   const q = query.query.trim()
   // The Trash is a list of its own (`GET /api/trash`); a search text does not apply to it.
   if (query.view === 'trash') return { favorite: false, albumId: null, q: '', trash: true }
-  if (query.view === 'albums') return query.album === null ? null : { favorite: false, albumId: query.album, q, trash: false }
+  if (query.view === 'albums' || query.view === 'shared') return query.album === null ? null : { favorite: false, albumId: query.album, q, trash: false }
   return { favorite: query.view === 'favorites', albumId: null, q, trash: false }
 }
 
@@ -79,10 +111,18 @@ const EMPTY: ListState = { photos: [], hasMore: false, loading: false, error: fa
 export class ServerLibraryStore implements LibraryStore {
   readonly mode = 'server' as const
   readonly canEditAlbums = true
+  readonly canShare = true
   readonly canRestore = true
   private rows = new Map<string, Photo>()
   private entries = new Map<string, Entry>()
   private albumRows: AlbumSummary[] = []
+  private shared: SharedAlbumsState = { albums: [], loaded: false, loading: false, error: false }
+  private sharedRequest = 0
+  private shareRevisions = new Map<string, number>()
+  /** Albums whose open lists reload when the album-event timer fires (bursts of events coalesce). */
+  private albumsToReload = new Set<string>()
+  private albumTimer: ReturnType<typeof setTimeout> | undefined
+  private albumMetaStale = false
   private totals = { photos: 0, favorites: 0 }
   private trashMeta: { total: number | null; retentionDays: number | null } = { total: null, retentionDays: null }
   private token: string | null = null
@@ -119,9 +159,15 @@ export class ServerLibraryStore implements LibraryStore {
   start() {
     this.disposed = false
     void this.refreshMeta()
+    void this.refreshShared()
     const events = this.events
     if (events) {
       this.closeEvents = events({
+        onAlbum: (event) => this.onAlbumEvent(event),
+        onSharedReset: () => {
+          for (const album of this.shared.albums) this.albumsToReload.add(album.id)
+          this.scheduleAlbumWork()
+        },
         onChange: () => this.scheduleSync(),
         onOpen: () => {
           this.stopPolling()
@@ -177,6 +223,7 @@ export class ServerLibraryStore implements LibraryStore {
     this.closeEvents = null
     this.stopPolling()
     clearTimeout(this.syncTimer)
+    clearTimeout(this.albumTimer)
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.onWake)
       document.removeEventListener('visibilitychange', this.onWake)
@@ -211,7 +258,7 @@ export class ServerLibraryStore implements LibraryStore {
   private totalFor(filter: Filter, entry: Entry): number | null {
     if (filter.trash) return this.trashMeta.total ?? (entry.hasMore ? null : entry.ids.length)
     if (filter.q) return entry.hasMore ? null : entry.ids.length
-    if (filter.albumId) return this.albumRows.find((a) => a.id === filter.albumId)?.count ?? (entry.hasMore ? null : entry.ids.length)
+    if (filter.albumId) return this.album(filter.albumId)?.count ?? (entry.hasMore ? null : entry.ids.length)
     return filter.favorite ? this.totals.favorites : this.totals.photos
   }
 
@@ -223,8 +270,20 @@ export class ServerLibraryStore implements LibraryStore {
     return this.albumRows
   }
 
+  album(id: string) {
+    return this.albumRows.find((a) => a.id === id) ?? this.shared.albums.find((a) => a.id === id)
+  }
+
   albumName(id: string) {
-    return this.albumRows.find((a) => a.id === id)?.name ?? null
+    return this.album(id)?.name ?? null
+  }
+
+  sharedAlbums() {
+    return this.shared
+  }
+
+  shareRevision(albumId: string) {
+    return this.shareRevisions.get(albumId) ?? 0
   }
 
   counts() {
@@ -348,6 +407,75 @@ export class ServerLibraryStore implements LibraryStore {
     this.albumRows = albums.map(albumToSummary)
   }
 
+  /** Fetches the albums shared with the user. A later call wins over an earlier one still on its way. */
+  async refreshShared() {
+    const request = ++this.sharedRequest
+    this.shared = { ...this.shared, loading: true, error: false }
+    this.emit()
+    try {
+      const rows = await this.api.sharedAlbums()
+      if (request !== this.sharedRequest || this.disposed) return
+      const albums = rows.map(albumToSummary)
+      const gone = this.shared.albums.filter((a) => !albums.some((b) => b.id === a.id))
+      for (const album of gone) this.forgetAlbum(album.id)
+      this.shared = { albums, loaded: true, loading: false, error: false }
+    } catch {
+      if (request !== this.sharedRequest || this.disposed) return
+      this.shared = { ...this.shared, loading: false, error: true }
+    }
+    this.emit()
+  }
+
+  /** Drops the lists of an album the user can no longer see (left, revoked, deleted). */
+  private forgetAlbum(albumId: string) {
+    for (const [key, entry] of this.entries) if (entry.filter.albumId === albumId) this.entries.delete(key)
+  }
+
+  private onAlbumEvent(event: AlbumEvent) {
+    const own = this.albumRows.some((a) => a.id === event.album)
+    if (own) {
+      if (event.entity === 'share') {
+        this.shareRevisions.set(event.album, this.shareRevision(event.album) + 1)
+        this.emit()
+      }
+      // A contributor's photos live in their library, so the owner's change feed does not carry them.
+      if (event.entity === 'asset') this.albumsToReload.add(event.album)
+      this.albumMetaStale = true
+    } else if (event.entity !== 'share' || event.op !== 'delete') {
+      // Shared with the user (or just shared): the refetched list says what it is now.
+      this.albumsToReload.add(event.album)
+    }
+    this.scheduleAlbumWork()
+  }
+
+  private scheduleAlbumWork() {
+    if (this.disposed) return
+    clearTimeout(this.albumTimer)
+    this.albumTimer = setTimeout(() => void this.runAlbumWork(), this.syncDelayMs)
+  }
+
+  private async runAlbumWork() {
+    const reload = [...this.albumsToReload]
+    this.albumsToReload.clear()
+    const meta = this.albumMetaStale
+    this.albumMetaStale = false
+    await Promise.all([
+      this.refreshShared(),
+      meta
+        ? this.api.albums().then(
+            (albums) => {
+              if (this.disposed) return
+              this.setAlbums(albums)
+              this.emit()
+            },
+            () => {},
+          )
+        : Promise.resolve(),
+    ])
+    if (this.disposed) return
+    for (const id of reload) if (this.album(id)) this.reloadAlbum(id)
+  }
+
   // --- sync ---------------------------------------------------------------------------------------------------
 
   private scheduleSync() {
@@ -428,7 +556,7 @@ export class ServerLibraryStore implements LibraryStore {
       entry.hasMore = false
     }
     this.emit()
-    await this.refreshMeta()
+    await Promise.all([this.refreshMeta(), this.refreshShared()])
     for (const entry of this.entries.values()) void this.loadPage(entry, true)
   }
 
@@ -621,6 +749,12 @@ export class ServerLibraryStore implements LibraryStore {
       let summary: AlbumSummary
       if ('name' in target) {
         summary = this.upsertAlbum(await this.api.createAlbum(target.name, ids))
+      } else if (this.isShared(target.albumId)) {
+        // A contributor adding their own photos to someone else's album.
+        await this.api.addToAlbum(target.albumId, ids)
+        await this.refreshShared()
+        this.reloadAlbum(target.albumId)
+        summary = this.album(target.albumId) ?? { id: target.albumId, name: '', count: 0, coverUrl: null }
       } else {
         await this.api.addToAlbum(target.albumId, ids)
         const fresh = (await this.api.albums()).find((a) => a.id === target.albumId)
@@ -632,15 +766,38 @@ export class ServerLibraryStore implements LibraryStore {
     })
   }
 
+  private isShared(albumId: string) {
+    return !this.albumRows.some((a) => a.id === albumId) && this.shared.albums.some((a) => a.id === albumId)
+  }
+
   async removeFromAlbum(albumId: string, ids: string[]) {
-    await this.albumWrite(async () => {
-      await this.api.removeFromAlbum(albumId, ids)
+    return this.albumWrite(async () => {
+      const count = await this.api.removeFromAlbum(albumId, ids)
+      if (this.isShared(albumId)) {
+        // The server skipped photos other people added: the album's list says what is left.
+        await this.refreshShared()
+        this.reloadAlbum(albumId)
+        return count
+      }
       for (const entry of this.entries.values()) {
         if (entry.filter.albumId === albumId) entry.ids = entry.ids.filter((id) => !ids.includes(id))
       }
       this.setAlbums(await this.api.albums())
       this.emit()
+      return count
     })
+  }
+
+  async leaveAlbum(albumId: string) {
+    try {
+      await this.api.leaveAlbum(albumId)
+    } catch (error) {
+      this.notify('leaveFailed')
+      throw error
+    }
+    this.shared = { ...this.shared, albums: this.shared.albums.filter((a) => a.id !== albumId) }
+    this.forgetAlbum(albumId)
+    this.emit()
   }
 
   async renameAlbum(albumId: string, name: string) {

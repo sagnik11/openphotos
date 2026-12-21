@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
@@ -386,7 +386,7 @@ test('invite: the owner invites a member, who joins, sees an empty library and c
   expect((await listAssets(page)).length).toBe(5)
 })
 
-// --- 5b. album sharing through the API (the share UI is built in another pull request) ---------------------
+// --- 5b. album sharing through the API (the UI flow is step 8) -----------------------------------------------
 
 test('share an album with the member by email (API): it is listed under shared albums and downloads as a ZIP', async () => {
   const writes = { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }
@@ -454,24 +454,92 @@ test('sign out and sign in again, with the right session cookie flags', async ()
   await expect(memberSession.page.getByRole('button', { name: /^Open / })).toHaveCount(0)
 })
 
-// --- album sharing (the UI is being built in another pull request) --------------------------------------
+// --- 8. album sharing through the UI ----------------------------------------------------------------------
 
-test.skip('album sharing: the owner shares an album by email, the member sees it under "Shared with me" and downloads', async () => {
-  // TODO(album sharing): enable when the share UI is merged (docs: "share whole albums by email, account required").
-  // Fill in the selectors from that PR; the helpers above (tile, openViewer, downloaded) already do the rest.
-  //
-  // Owner (ownerSession.page):
-  //   1. Albums > "New album", name it "Holiday", add 'sunset-exif' and the RAW pair (DSC_0100).
-  //   2. Open the album, "Share", enter member.email, confirm. Expect the member listed with access.
-  //   3. Sharing with an email that has no account must not leak whether the account exists.
-  // Member (memberSession.page):
-  //   4. Albums > "Shared with me": the album "Holiday" with 2 items, owner named; the tiles' thumbnails load.
-  //   5. Open an item: preview naturalWidth > 0; "Download original" equals media.exifJpeg.sha256
-  //      (and "Download RAW" equals media.rawPair.raw.sha256).
-  //   6. Photos not in the album stay 404: GET /api/assets/<big-scan id>/original through mp.request.
-  // Owner again:
-  //   7. Remove the member's access; the member's next request for the shared asset is 404.
-  void assetIds
+test('album sharing: the owner shares an album by email, the member sees it under "Shared with me", downloads it, and loses it on revoke', async () => {
+  const op = ownerSession.page
+  const mp = memberSession.page
+  const inAlbum = [media.exifJpeg, media.rawPair.jpeg, media.rawPair.raw]
+
+  // Owner: a new album with the JPEG and the RAW+JPEG pair, made through the UI.
+  await op.goto('/albums')
+  await op.getByRole('button', { name: 'New album', exact: true }).click()
+  await op.getByRole('dialog', { name: 'New album' }).getByLabel('New album name').fill('Trip')
+  await op.getByRole('button', { name: 'Create album' }).click()
+  await expect(op.getByRole('heading', { level: 1, name: 'Trip' })).toBeVisible()
+  await op.getByRole('link', { name: 'Add photos', exact: true }).click()
+  await tile(op, 'sunset-exif').click()
+  await tile(op, media.rawPair.stem).click()
+  await op.getByRole('toolbar', { name: 'Selection actions' }).getByRole('button', { name: 'Add 2 photos' }).click()
+  await expect(op.getByRole('heading', { level: 1, name: 'Trip' })).toBeVisible()
+  await expect(op.getByRole('button', { name: /^Open / })).toHaveCount(2)
+  const albumId = new URL(op.url()).pathname.split('/').pop()!
+
+  // Owner: Share, by email, to someone with an account.
+  await op.getByRole('button', { name: 'Share', exact: true }).click()
+  const dialog = op.getByRole('dialog', { name: 'Share “Trip”' })
+  await dialog.getByLabel('Email address').fill(member.email)
+  await dialog.getByLabel('What they can do').selectOption({ label: 'Can view and download' })
+  await dialog.getByRole('button', { name: 'Share', exact: true }).click()
+  await expect(dialog.locator('.share-result')).toHaveText(`Shared with ${member.name}`)
+  const people = dialog.getByRole('region', { name: 'People with access' })
+  await expect(people.getByText(member.name, { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(op.getByRole('button', { name: 'Shared with 1 person' })).toBeVisible()
+
+  // Member: Shared with me lists it with the owner's name and count; it opens read-only.
+  await mp.goto('/')
+  await mp.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Shared with me' }).click()
+  const card = mp.getByRole('link', { name: /Trip/ })
+  await expect(card).toContainText(`Shared by ${owner.name}`)
+  await expect(card).toContainText('2 photos')
+  await card.click()
+  await expect(mp).toHaveURL(new RegExp(`/shared/${albumId}$`))
+  await expect(mp.getByRole('button', { name: /^Open / })).toHaveCount(2)
+  await expect(mp.getByRole('button', { name: 'Rename album' })).toHaveCount(0)
+  await expect(mp.getByRole('button', { name: 'Share', exact: true })).toHaveCount(0)
+  await waitFor(
+    mp,
+    'the shared thumbnails load',
+    () => mp.locator('.photo-card img').evaluateAll((imgs) => imgs.length === 2 && imgs.every((i) => (i as HTMLImageElement).naturalWidth > 0)),
+    60_000,
+  )
+
+  // Member: the viewer's Download original is the file as uploaded; favorite and trash are not offered.
+  const viewer = await openViewer(mp, 'sunset-exif')
+  await expect(viewer.getByRole('button', { name: /^(Favorite|Move to Trash)$/ })).toHaveCount(0)
+  expect(await downloaded(mp, 'Download original', media.exifJpeg.name)).toBe(media.exifJpeg.sha256)
+  await closeViewer(mp)
+
+  // Member: Download album is one ZIP through a download link, with every original byte for byte (the RAW too).
+  const [download] = await Promise.all([mp.waitForEvent('download'), mp.getByRole('button', { name: 'Download album' }).click()])
+  expect(new URL(download.url()).pathname).toMatch(/^\/api\/downloads\//)
+  expect(download.suggestedFilename()).toBe('Trip.zip')
+  const files = readZip(readFileSync((await download.path())!))
+  for (const file of inAlbum) {
+    const entry = [...files].find(([name]) => name.endsWith(file.name))
+    expect(entry, `${file.name} is in the archive: ${[...files.keys()].join(', ')}`).toBeTruthy()
+    expect(sha256(entry![1]), `${file.name} in the archive`).toBe(file.sha256)
+  }
+  expect(files.size).toBe(inAlbum.length)
+
+  // Photos not in the album stay closed.
+  expect((await mp.request.get(`/api/assets/${assetIds.get('big-scan')}/original`)).status()).toBe(404)
+
+  // Owner: remove the member's access, after the confirmation.
+  await op.getByRole('button', { name: 'Shared with 1 person' }).click()
+  await op.getByRole('dialog', { name: 'Share “Trip”' }).getByRole('button', { name: `Remove ${member.name}` }).click()
+  const confirm = op.getByRole('dialog', { name: `Remove ${member.name}?` })
+  await expect(confirm).toContainText('They lose access immediately. Files they already downloaded stay with them.')
+  await confirm.getByRole('button', { name: 'Remove access' }).click()
+  await expect(op.getByRole('dialog', { name: 'Share “Trip”' })).toContainText('Not shared with anyone yet.')
+
+  // Member: the album goes away (the event stream says so at once; a reload is the fallback) and its photos answer 404.
+  const gone = mp.getByRole('heading', { name: 'This album is no longer shared with you' })
+  await waitFor(mp, 'the album is gone for the member', () => gone.isVisible(), 30_000)
+  expect((await mp.request.get(`/api/assets/${assetIds.get('sunset-exif')}/original`)).status()).toBe(404)
+  await mp.getByRole('link', { name: 'Go to Shared with me' }).click()
+  await expect(mp.getByRole('link', { name: /Trip/ })).toHaveCount(0)
 })
 
 // --- 7. no external requests ------------------------------------------------------------------------

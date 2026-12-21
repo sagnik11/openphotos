@@ -66,7 +66,7 @@ const json = (route: Route, status: number, body: unknown) =>
 
 const order = (a: Row, b: Row) => (a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : a.id < b.id ? 1 : -1)
 
-function albumOut(m: Mock, a: Album) {
+export function albumOut(m: Mock, a: Album) {
   const chosen = a.coverAssetId ? m.rows.find((r) => r.id === a.coverAssetId) : undefined
   const cover = chosen ?? [...m.rows].sort(order).find((r) => a.members.has(r.id))
   const now = '2024-05-01T00:00:00Z'

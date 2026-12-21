@@ -1,6 +1,6 @@
 import { i18n } from '../i18n'
 import type { AlbumSummary, Photo } from '../types'
-import type { LibraryQuery, LibraryStore, ListState, StoreNotice } from './types'
+import type { LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
 import { visiblePhotos } from './visible'
 
 /**
@@ -45,12 +45,15 @@ export function trySave(store: LocalPersistence, photos: Photo[]): string | null
   }
 }
 
+const NO_SHARED: SharedAlbumsState = { albums: [], loaded: true, loading: false, error: false }
+
 const unsupported = () => Promise.reject(new Error('not available in the browser-only library'))
 
 /** The browser-only library: everything in memory, written to localStorage after each change. */
 export class LocalLibraryStore implements LibraryStore {
   readonly mode = 'local' as const
   readonly canEditAlbums = false
+  readonly canShare = false
   readonly canRestore = false
   private photos: Photo[]
   private error: string | null = null
@@ -107,6 +110,18 @@ export class LocalLibraryStore implements LibraryStore {
     return [...counts].map(([name, count]) => ({ id: name, name, count, coverUrl: null }))
   }
 
+  album(id: string) {
+    return this.albums().find((a) => a.id === id)
+  }
+
+  sharedAlbums(): SharedAlbumsState {
+    return NO_SHARED
+  }
+
+  shareRevision() {
+    return 0
+  }
+
   /** Album ids are names here; an unknown name still titles the (empty) page, as in 0.1.0. */
   albumName(id: string) {
     return id
@@ -139,6 +154,8 @@ export class LocalLibraryStore implements LibraryStore {
   deleteAlbum = unsupported
   setAlbumCover = unsupported
   albumPhotos = unsupported
+  refreshShared = () => Promise.resolve()
+  leaveAlbum = unsupported
   restorePhotos = unsupported
   purgePhotos = unsupported
   emptyTrash = unsupported

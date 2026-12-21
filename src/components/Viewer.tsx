@@ -18,9 +18,11 @@ type Props = {
   onFirst: () => void
   onLast: () => void
   onClose: () => void
-  onFavorite: (id: string) => void
+  /** Absent for photos the user cannot favorite (someone else's, in an album shared with them). */
+  onFavorite?: (id: string) => void
   onShare: (photo: Photo) => void
-  onRemove: (ids: string[]) => void
+  /** Absent for photos the user cannot remove (someone else's). */
+  onRemove?: (ids: string[]) => void
   /** The server library: "Move to Trash" (it asks first) instead of the browser-only library's "Remove". */
   trash?: boolean
   /** Server library: opens the album picker for this photo. */
@@ -185,10 +187,12 @@ export function Viewer({
               </>
             ) : (
               <>
-                <Button aria-pressed={photo.favorite} onClick={() => onFavorite(photo.id)}>
-                  <Icon name="heart" />
-                  {t('action.favorite')}
-                </Button>
+                {onFavorite && (
+                  <Button aria-pressed={photo.favorite} onClick={() => onFavorite(photo.id)}>
+                    <Icon name="heart" />
+                    {t('action.favorite')}
+                  </Button>
+                )}
                 {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
                 {photo.server &&
                   downloadsOf(photo.server).map((d) => (
@@ -212,10 +216,12 @@ export function Viewer({
                   <Icon name="share" />
                   {t('action.share')}
                 </Button>
-                <Button onClick={() => onRemove([photo.id])}>
-                  <Icon name="trash" />
-                  {trash ? t('trash.move') : t('action.remove')}
-                </Button>
+                {onRemove && (
+                  <Button onClick={() => onRemove([photo.id])}>
+                    <Icon name="trash" />
+                    {trash ? t('trash.move') : t('action.remove')}
+                  </Button>
+                )}
               </>
             )}
             <Button iconOnly aria-label={t('viewer.close')} onClick={onClose}>

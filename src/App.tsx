@@ -14,6 +14,7 @@ import { AlbumAddPage } from './pages/AlbumAddPage'
 import { TrashPage } from './pages/TrashPage'
 import { UsageProvider } from './storage/UsageProvider'
 import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
+import { SharedPage } from './pages/SharedPage'
 import { AuthGate } from './auth/AuthGate'
 import { isPublicAuthPath, isSetupPath } from './auth/guard'
 import { AuthProvider } from './auth/AuthProvider'
@@ -145,7 +146,7 @@ function Shell() {
   return (
     <UsageProvider store={store}>
     <div className="app-shell">
-      <Sidebar counts={store.counts()} mode={store.mode} />
+      <Sidebar counts={store.counts()} mode={store.mode} shared={store.canShare} />
       <main id="top">
         <TopBar
           query={query}
@@ -177,6 +178,9 @@ function Shell() {
               </RouteBoundary>
             }
           />
+          <Route path="/shared" element={<RouteBoundary><SharedPage {...ctx} /></RouteBoundary>} />
+          <Route path="/shared/:albumId" element={page('shared')} />
+          <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
           <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage /></Guarded>} />
@@ -190,7 +194,7 @@ function Shell() {
           />
         </Routes>
       </main>
-      <TabBar />
+      <TabBar shared={store.canShare} />
       {toast && <Toast message={toast.message} action={toast.action} onDismiss={dismissToast} />}
       {uploads.engine && uploads.actions && (
         <>
