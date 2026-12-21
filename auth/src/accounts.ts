@@ -46,10 +46,12 @@ export async function createUser(
      VALUES ($1, $2, $3, $4, false, now(), now())`,
     [userId, email.toLowerCase(), name, role],
   );
+  // account_id (text) and user_id (uuid) get separate parameters: Postgres cannot give one
+  // parameter two types.
   await client.query(
     `INSERT INTO accounts (id, account_id, provider_id, user_id, password, created_at, updated_at)
-     VALUES ($1, $2, 'credential', $2, $3, now(), now())`,
-    [uuidv7(), userId, passwordHash],
+     VALUES ($1, $2, 'credential', $3, $4, now(), now())`,
+    [uuidv7(), userId, userId, passwordHash],
   );
   return { userId };
 }
@@ -62,8 +64,8 @@ export async function setCredentialPassword(client: pg.PoolClient, userId: strin
   if ((updated.rowCount ?? 0) === 0) {
     await client.query(
       `INSERT INTO accounts (id, account_id, provider_id, user_id, password, created_at, updated_at)
-       VALUES ($1, $2, 'credential', $2, $3, now(), now())`,
-      [uuidv7(), userId, passwordHash],
+       VALUES ($1, $2, 'credential', $3, $4, now(), now())`,
+      [uuidv7(), userId, userId, passwordHash],
     );
   }
 }
