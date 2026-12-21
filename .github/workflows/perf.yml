@@ -1,0 +1,205 @@
+name: Performance
+# Synthetic library, heavy-file pipeline, listing and browser benchmarks (OP-033; docs/performance.md).
+#
+# * nightly and on manual dispatch: the full mix (profile `ci`: 20x 60 MP JPEG, 5x 120 MB RAW-like,
+#   2x 335 MB 16-bit TIFF, a 250 MP image, 100+ phone files, videos) through the production stack,
+#   100 000 seeded assets for the listing and thumbnail checks, and the browser scroll and hashing
+#   tests;
+# * pull requests that touch the media, upload or job code, the upload client or this tooling: the
+#   `smoke` subset (a handful of files, 10 000 seeded assets, smaller browser files).
+#
+# Results are JSON artifacts and a Markdown job summary. They are compared with the committed
+# perf/baseline.json; the job fails only when a metric is more than 50 % worse than the baseline and
+# worse by more than that metric's noise floor. GitHub-hosted runners are shared VMs: timings move
+# 20 to 40 % from run to run, memory and byte counts much less. Run "update_baseline" (manual
+# dispatch) to measure again and download the new baseline file from the run's artifacts.
+on:
+  schedule:
+    - cron: "37 2 * * *" # every night, 02:37 UTC
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Library to generate (smoke, ci or stress; stress adds a 600 MB and a 2 GB TIFF)"
+        type: choice
+        options: [ci, smoke, stress]
+        default: ci
+      grid_assets:
+        description: "Assets to seed for the listing and thumbnail checks"
+        default: "100000"
+      scratch_size:
+        description: "Worker scratch tmpfs size (OPENPHOTOS_SCRATCH_SIZE, empty: the 2g default)"
+        default: ""
+      worker_memory:
+        description: "Worker memory limit (OPENPHOTOS_WORKER_MEMORY, empty: the 5g default)"
+        default: ""
+      sweep:
+        description: "Also run the upload concurrency sweep"
+        type: boolean
+        default: false
+      update_baseline:
+        description: "Write this run's numbers as the new baseline (download perf-baseline from the artifacts)"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - "server/src/openphotos/media/**"
+      - "server/src/openphotos/uploads/**"
+      - "server/src/openphotos/jobs/**"
+      - "src/upload/**"
+      - "scripts/synth_library.py"
+      - "scripts/perf_*.py"
+      - "perf/**"
+      - "compose.yml"
+      - ".github/workflows/perf.yml"
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PROFILE: ${{ github.event_name == 'pull_request' && 'smoke' || inputs.profile || 'ci' }}
+  # Smaller library for the PR subset.
+  GRID_ASSETS: ${{ github.event_name == 'pull_request' && '10000' || inputs.grid_assets || '100000' }}
+  DERIVATIVES: ${{ github.event_name == 'pull_request' && '500' || '2000' }}
+
+jobs:
+  server:
+    # The production stack (compose.yml with SeaweedFS), as in deploy-smoke.yml, driven by
+    # scripts/perf_bench.py.
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 50 || 150 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: libvips, HEIC encoder and ffmpeg (for the generator; the stack has its own)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvips42t64 ffmpeg
+          # The HEIC encoder is optional: without it the phone_heic class is skipped.
+          sudo apt-get install -y --no-install-recommends libheif-plugin-x265 libheif-plugin-libde265 || true
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Server environment
+        working-directory: server
+        run: uv sync --frozen
+      - name: Tooling lint
+        working-directory: server
+        run: |
+          uv run ruff check --config ../scripts/ruff.toml ../scripts/synth_library.py ../scripts/perf_bench.py ../scripts/perf_stack.py ../scripts/perf_report.py ../scripts/perf_sampler.py
+          uv run ruff format --check --config ../scripts/ruff.toml ../scripts/synth_library.py ../scripts/perf_stack.py ../scripts/perf_sampler.py
+      - name: Docker versions
+        run: docker version && docker compose version && df -h /
+      - name: Generate the library, run the pipeline and grid benchmarks
+        working-directory: server
+        env:
+          # Free-form inputs go through the environment, never into the script text.
+          SWEEP: ${{ inputs.sweep }}
+          SCRATCH_SIZE: ${{ inputs.scratch_size }}
+          WORKER_MEMORY: ${{ inputs.worker_memory }}
+        run: |
+          scenarios="pipeline,grid"
+          if [ "$SWEEP" = "true" ]; then scenarios="pipeline,grid,sweep"; fi
+          args=(--profile "$PROFILE" --scenarios "$scenarios" --seed-count "$GRID_ASSETS"
+                --derivatives "$DERIVATIVES" --out ../perf-results/server.json)
+          if [ -n "$SCRATCH_SIZE" ]; then args+=(--scratch-size "$SCRATCH_SIZE"); fi
+          if [ -n "$WORKER_MEMORY" ]; then args+=(--worker-memory "$WORKER_MEMORY"); fi
+          uv run python ../scripts/perf_bench.py "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf-server-${{ github.run_id }}
+          path: perf-results/server.json
+          retention-days: 90
+
+  client:
+    # The built client in Chromium: grid scroll (mocked API) and hashing speed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: libvips (one sample thumbnail)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvips42t64
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sample thumbnail
+        working-directory: server
+        run: |
+          uv sync --frozen
+          uv run python ../scripts/synth_library.py thumb ../perf-results/thumb.webp
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Browser benchmarks
+        env:
+          PERF_PHOTOS: ${{ github.event_name == 'pull_request' && '1500' || '5000' }}
+          PERF_HASH_SIZES_MB: ${{ github.event_name == 'pull_request' && '32,100' || '32,100,1024' }}
+        run: npx playwright test -c perf/client/playwright.config.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf-client-${{ github.run_id }}
+          path: perf-results/client.json
+          retention-days: 90
+
+  report:
+    needs: [server, client]
+    if: always() && needs.server.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: perf-server-${{ github.run_id }}
+          path: perf-results
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: perf-client-${{ github.run_id }}
+          path: perf-results
+      - name: Summary and comparison with perf/baseline.json
+        if: ${{ !inputs.update_baseline }}
+        run: |
+          python3 scripts/perf_report.py --server perf-results/server.json --client perf-results/client.json \
+            --profile "$PROFILE" --baseline perf/baseline.json \
+            --summary "$GITHUB_STEP_SUMMARY" --out perf-results/report.md
+      - name: New baseline
+        if: ${{ inputs.update_baseline }}
+        run: |
+          python3 scripts/perf_report.py --server perf-results/server.json --client perf-results/client.json \
+            --profile "$PROFILE" --baseline perf/baseline.json --update-baseline \
+            --summary "$GITHUB_STEP_SUMMARY" --out perf-results/report.md
+          echo "Download the perf-baseline artifact and commit it as perf/baseline.json." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf-report-${{ github.run_id }}
+          path: perf-results/report.md
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.update_baseline }}
+        with:
+          name: perf-baseline
+          path: perf/baseline.json
+      - name: The benchmark jobs themselves must have run
+        if: needs.server.result != 'success' || needs.client.result != 'success'
+        run: |
+          echo "server: ${{ needs.server.result }}, client: ${{ needs.client.result }}"
+          exit 1

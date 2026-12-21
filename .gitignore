@@ -31,3 +31,4 @@ dist-ssr
 # Test output
 test-results
 playwright-report
+perf-results/

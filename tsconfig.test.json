@@ -16,5 +16,5 @@
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "e2e", "playwright.config.ts", "vitest.config.ts"]
+  "include": ["src", "e2e", "perf/client", "playwright.config.ts", "vitest.config.ts"]
 }
