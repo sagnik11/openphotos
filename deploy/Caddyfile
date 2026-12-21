@@ -38,7 +38,10 @@
 
 {$OPENPHOTOS_DOMAIN} {
 	# Security headers on every response of this site (web client, API and auth service). `defer`
-	# applies them when the response is written, replacing any value an upstream set.
+	# applies them when the response is written. Plain fields replace any value an upstream set;
+	# fields with `?` are defaults, written only when the upstream sent none, so the stricter
+	# per-response values of the media endpoint (`default-src 'none'; sandbox`, `no-referrer`,
+	# server/src/openphotos/media/delivery.py) are kept.
 	header {
 		defer
 		# Two years. `preload` is left out on purpose: the preload list covers the whole registrable
@@ -48,18 +51,18 @@
 		# Identical to contentSecurityPolicy in vite.config.ts. index.html carries the same policy
 		# minus frame-ancestors as a <meta> tag (ignored there by browsers); both apply, and they
 		# agree. scripts/check-csp.mjs fails CI if the three drift apart.
-		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-		X-Content-Type-Options "nosniff"
+		?Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		?X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		# Not no-referrer: with it, browsers send `Origin: null` on same-origin POST requests made
 		# with fetch() (Fetch standard, "append a request Origin header"), and the auth service's
 		# trusted-origin check would refuse every sign-in. Invite and reset tokens travel in the URL
 		# fragment, which is never sent in Referer.
-		Referrer-Policy "strict-origin-when-cross-origin"
+		?Referrer-Policy "strict-origin-when-cross-origin"
 		# Camera, microphone and location off; WebAuthn (passkeys) allowed for this origin only.
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"
 		Cross-Origin-Opener-Policy "same-origin"
-		Cross-Origin-Resource-Policy "same-origin"
+		?Cross-Origin-Resource-Policy "same-origin"
 		-Server
 	}
 

@@ -7,8 +7,7 @@ is in [docs/design/security.md](./design/security.md).
 
 > [!IMPORTANT]
 > OpenPhotos is pre-release software. The encryption design has not been independently reviewed
-> yet, and the web client's sign-in and setup screens are still being built (OP-020). Until they
-> land, the first-run steps below use `curl`. Do not put the only copy of your photos in it.
+> yet. Do not put the only copy of your photos in it.
 
 ## Contents
 
@@ -151,9 +150,16 @@ curl -fsS https://photos.example.com/api/health
 The order is fixed by the encryption design: owner account, then keys and the recovery kit, then
 the bucket. Until the kit is confirmed, routes that need keys answer `409 setup_incomplete`.
 
-The commands below use a cookie jar file and the two headers every state-changing request needs
-(`X-OpenPhotos-CSRF: 1` and an `Origin` matching the instance). Run them from any machine; delete
-`jar.txt` afterwards (it holds your session).
+**In the browser.** Open `https://photos.example.com`. A fresh instance sends you to the setup
+wizard (`/setup`), which walks through the same steps as below: the setup token (step 1), the
+owner account, the recovery kit and its confirmation, and the bucket. Write the kit down when it
+is shown; it is shown once. Afterwards, do step 3's disk-encryption acknowledgement and the switch
+to a read-only key directory, which the wizard does not cover.
+
+**With curl** (scripted installs, or if the browser flow fails). The commands below use a cookie
+jar file and the two headers every state-changing request needs (`X-OpenPhotos-CSRF: 1` and an
+`Origin` matching the instance). Run them from any machine; delete `jar.txt` afterwards (it holds
+your session).
 
 ```sh
 H=https://photos.example.com

@@ -26,7 +26,7 @@ const viteBlock = viteSource.match(/const contentSecurityPolicy = \[([\s\S]*?)\]
 if (!viteBlock) fail('cannot find `const contentSecurityPolicy = [...].join(\'; \')` in vite.config.ts');
 const vite = [...viteBlock[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 
-const caddyMatch = read('deploy/Caddyfile').match(/^\s*Content-Security-Policy "([^"]+)"\s*$/m);
+const caddyMatch = read('deploy/Caddyfile').match(/^\s*\??Content-Security-Policy "([^"]+)"\s*$/m);
 if (!caddyMatch) fail('cannot find the Content-Security-Policy header in deploy/Caddyfile');
 const caddy = directives(caddyMatch[1]);
 

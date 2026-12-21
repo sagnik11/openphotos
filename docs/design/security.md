@@ -27,7 +27,7 @@ table ([encryption.md section 3](./encryption.md)); deployment details are in
 
 | Boundary | What crosses it | Controls |
 |---|---|---|
-| Internet to proxy | Every request, uploads, credentials | TLS (automatic certificates, HSTS); request-size limits (16 MiB for upload parts, 1 MiB otherwise); header timeouts; security headers (CSP, frame denial, nosniff, Referrer-Policy, Permissions-Policy, COOP, CORP) |
+| Internet to proxy | Every request, uploads, credentials | TLS (automatic certificates, HSTS); request-size limits (16 MiB for upload parts, 1 MiB otherwise); header timeouts; security headers (CSP, frame denial, nosniff, Referrer-Policy, Permissions-Policy, COOP, CORP; decrypted media keep their own stricter `default-src 'none'; sandbox` and `no-referrer`) |
 | Proxy to auth and api | Requests with the client address in `X-Forwarded-For` | Internal network; Caddy discards client-sent `X-Forwarded-For`; auth and api trust it only from the proxy's fixed address, so a client cannot choose the address used for rate limits and the audit log. No auth-to-api endpoint exists; `/api/internal/*` is reserved and answers 404 at the proxy |
 | Browser session | The `__Host-` session cookie | `HttpOnly; Secure; SameSite=Lax`, HMAC-signed with `BETTER_AUTH_SECRET`, validated against the database on every request; CSRF header plus origin checks on every state-changing request (auth/README.md, "Security design") |
 | api and worker to the bucket | Encrypted objects only | AES-256-GCM envelope encryption before upload; the provider never receives keys or plaintext; private bucket enforced by the connection check |

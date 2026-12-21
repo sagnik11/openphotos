@@ -9,9 +9,9 @@ Brings the stack up with the SeaweedFS profile and freshly generated secrets, th
   SPA fallback, compression (text assets yes, API and media no) and the request body limit;
 * runs first-run setup, signs in (with a spoofed X-Forwarded-For), sets up the keys (kit and
   confirmation), connects the SeaweedFS bucket, uploads a JPEG in two parts through the real
-  upload API, waits for the thumbnail job, checks the stored objects (and fetches the thumbnail
-  if the media endpoint exists), runs an encrypted backup with the image's pg_dump 16, and checks
-  that the audit log recorded the real client address.
+  upload API, waits for the thumbnail job, checks the stored objects, fetches the thumbnail
+  and a Range of the original through the proxy, runs an encrypted backup with the image's
+  pg_dump 16, and checks that the audit log recorded the real client address.
 
 Linux with Docker and the compose plugin; uses sudo for the key directory (owned by uid 10001)
 unless run as root. Standard library only. Usage, from the repository root:
@@ -225,7 +225,7 @@ def expect(response: Response, status: int | tuple[int, ...], what: str) -> Resp
 
 def expected_csp() -> str:
     match = re.search(
-        r'^\s*Content-Security-Policy "([^"]+)"\s*$',
+        r'^\s*\??Content-Security-Policy "([^"]+)"\s*$',
         (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8"),
         re.M,
     )
@@ -234,7 +234,16 @@ def expected_csp() -> str:
     return match.group(1)
 
 
-def check_security_headers(response: Response, what: str) -> None:
+# The media endpoint sends stricter values of its own, which the proxy must keep.
+MEDIA_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+def check_security_headers(
+    response: Response, what: str, overrides: dict[str, str] | None = None
+) -> None:
     csp = expected_csp()
     want = {
         "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
@@ -244,7 +253,7 @@ def check_security_headers(response: Response, what: str) -> None:
         "Referrer-Policy": "strict-origin-when-cross-origin",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Resource-Policy": "same-origin",
-    }
+    } | (overrides or {})
     for name, value in want.items():
         got = response.headers.get_all(name) or []
         check(got == [value], f"{what}: {name} is {got!r}, expected [{value!r}]")
@@ -575,26 +584,36 @@ def flow(
     check(status == "ready|96|64", f"asset preview status: {status!r}")
     log(f"thumbnail job done; stored objects {rows}")
 
-    openapi = expect(client.request("GET", "/api/openapi.json"), 200, "openapi").json()
-    thumb_path = next(
-        (p for p in openapi.get("paths", {}) if re.fullmatch(r"/api/assets/\{[^}]+\}/thumb", p)),
-        None,
+    # Media through the proxy (OP-029): the decrypted thumbnail, uncompressed, with the media
+    # endpoint's own CSP; a Range request on the original passes through as 206.
+    thumb_url = f"/api/assets/{asset_id}/thumb"
+    thumb = expect(
+        client.request(
+            "GET", thumb_url, headers={"Accept": "image/webp,*/*", "Accept-Encoding": "gzip, zstd"}
+        ),
+        200,
+        "thumbnail",
     )
-    if thumb_path:
-        url = re.sub(r"\{[^}]+\}", asset_id, thumb_path)
-        thumb = expect(
-            client.request(
-                "GET", url, headers={"Accept": "image/webp,*/*", "Accept-Encoding": "gzip, zstd"}
-            ),
-            200,
-            "thumbnail",
-        )
-        check(thumb.body[:4] == b"RIFF" and thumb.body[8:12] == b"WEBP", "thumbnail is not WebP")
-        check(thumb.header("Content-Encoding") is None, "media response compressed")
-        check_security_headers(thumb, url)
-        log(f"thumbnail served by {thumb_path} ({len(thumb.body)} bytes, uncompressed)")
-    else:
-        log("no media endpoint on this branch; checked stored_objects instead")
+    check(thumb.body[:4] == b"RIFF" and thumb.body[8:12] == b"WEBP", "thumbnail is not WebP")
+    check(thumb.header("Content-Encoding") is None, "media response compressed")
+    check_security_headers(thumb, thumb_url, MEDIA_HEADERS)
+    ranged = expect(
+        client.request(
+            "GET",
+            f"/api/assets/{asset_id}/original",
+            headers={"Accept": "*/*", "Range": "bytes=0-1023", "Accept-Encoding": "gzip, zstd"},
+        ),
+        206,
+        "original (Range)",
+    )
+    check(ranged.body == original[:1024], "Range response is not the start of the original")
+    check(
+        ranged.header("Content-Range") == f"bytes 0-1023/{len(original)}",
+        f"Content-Range: {ranged.header('Content-Range')}",
+    )
+    check(ranged.header("Content-Encoding") is None, "original compressed")
+    check_security_headers(ranged, "original (Range)", MEDIA_HEADERS)
+    log(f"thumbnail ({len(thumb.body)} bytes) and a Range of the original served via the proxy")
 
     backup = run(
         stack.compose("exec", "-T", "worker", "openphotos", "backup", "create"), timeout=300
