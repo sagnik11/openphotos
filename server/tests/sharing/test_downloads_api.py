@@ -135,9 +135,9 @@ async def test_file_cap(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
     r = await api.post("/api/downloads/links", json={"albumId": album})
     assert r.status_code == 413 and code(r) == "too_many_files"
     assert r.json()["detail"]["limit"] == 2
-    r = await api.post("/api/downloads/links", json={"assetIds": ids})
+    r = await api.post("/api/downloads/links", json={"assetIds": [str(i) for i in ids]})
     assert r.status_code == 413 and code(r) == "too_many_files"
-    ok = await api.post("/api/downloads/links", json={"assetIds": ids[:2]})
+    ok = await api.post("/api/downloads/links", json={"assetIds": [str(i) for i in ids[:2]]})
     assert ok.status_code == 201
 
 
