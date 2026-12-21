@@ -30,6 +30,8 @@ server/
     media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
     uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
     api/assets.py, media/delivery.py   decrypting media delivery: Range, ETag, caching (OP-029)
+    api/library.py, library/   listing, sync feed, favorites, trash, albums (OP-030)
+    api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -1518,3 +1520,124 @@ per 64 KiB chunk and releases the GIL, so a thread hop would cost more than it s
   are not part of this change.
 * No `/api/assets` listing yet (OP-030); the detail is per asset.
 * `Last-Modified` and `If-Modified-Since` are not supported.
+
+## Library API
+
+What the web client reads and writes (OP-030). Every route needs a signed-in user and finished key
+setup (409 `setup_incomplete`), is scoped to the user's library, and answers 404 `not_found` for an
+asset or album of another library, exactly as for one that does not exist. Unsafe methods need
+`X-OpenPhotos-CSRF: 1`. Bodies are camelCase.
+
+### Endpoints
+
+| Route | What |
+|---|---|
+| `GET /api/library` | `{assets, favorites, albums, syncToken}` (assets not in the trash) |
+| `GET /api/assets?favorite=&album=&limit=&cursor=&includeRawPairs=` | One page of the timeline: `{items, nextCursor, syncToken}`. `limit` 1 to 500, default 100 |
+| `POST /api/assets/query` | The same with a JSON body `{favorite, albumId, q, limit, cursor}`; `q` searches file names (case-insensitive substring). Search text goes in the body so it stays out of proxy logs |
+| `GET /api/changes?since=<syncToken>&limit=` | Changes after a sync token: `{assets, removedAssets, albums, removedAlbums, next, more}`. 410 `sync_reset` when the token is ahead of the library (reload) |
+| `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
+| `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
+| `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. The Trash page, restore and purge are OP-031 |
+| `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset; 409 `nothing_to_retry` |
+| `GET /api/albums` | Albums with `count`, `cover` (`{assetId, thumb}`: the chosen cover, else the newest photo) and `coverAssetId` (the chosen one) |
+| `POST /api/albums` | `{name, assetIds?}`, 201 |
+| `GET` / `PATCH` / `DELETE /api/albums/{id}` | Read; rename or set `coverAssetId` (null: back to the newest photo); delete (the photos stay) |
+| `POST /api/albums/{id}/assets`, `POST /api/albums/{id}/assets/remove` | `{assetIds}`; `{count}` added or removed. An id that is not a live asset of the library makes the add answer 404 |
+
+A row is what a tile and the viewer need: `id`, `kind`, `mime`, `fileName`, `takenAt`
+(`{local, tzOffsetMin, source}`: the wall clock as read, never converted to UTC), `sortKey`,
+`uploadedAt`, `width` and `height` after orientation, `durationMs`, `thumbhash` (base64),
+`color` (`#rrggbb`), `favorite`, `rev`, `previewStatus` (`pending`, `ready`, `failed` with
+`previewError`, `unsupported`), `videoStatus` (videos only: `ready` once `/video` plays, `pending`
+while the proxy is made, `failed`) and `variants`, a map of variant name to version for
+`GET /api/assets/{id}/{variant}?v=<version>`. Only variants that exist are listed; for a video
+whose original plays as it is, `video` carries the original's version.
+
+### RAW+JPEG pairs
+
+The metadata stage links a RAW and the JPEG (or HEIF) shot with it (`assets.paired_with`, OP-027).
+The library shows a pair as one item, the JPEG: listings, counts and album counts leave out a RAW
+whose partner is live (`includeRawPairs=true` on `GET /api/assets`, or in the query body, lists it
+too), and the change feed reports it in `removedAssets`. The JPEG's row has `pair`
+(`{id, fileName, mime, isRaw, original}`) so the grid can badge it "RAW" and the viewer can offer
+both originals; every row has `isRaw`. Favorites and album adds that name the RAW land on the JPEG,
+membership recorded on either file counts for the pair, removing from an album removes both, and
+moving the pair to the trash moves both files. If the JPEG goes to the trash by itself, the RAW is
+listed on its own again.
+
+### Order, ties and missing dates
+
+The timeline is ordered by `(taken_at_sort desc, id desc)`. `taken_at_sort` is kept by a trigger:
+the capture time as read (`taken_at_local`) or, until the metadata stage has run, the upload time as
+a UTC wall clock. Files with no date anywhere get the upload time from the metadata stage anyway
+(source `upload-time`), so an undated asset sits where its upload put it rather than at either
+end. Equal timestamps (bursts, copies) break on `id` descending; ids are UUIDv7, so the later upload
+comes first and the order is total. Trashed assets are never listed.
+
+A cursor is the `(sortKey, id)` of the last row of a page (opaque base64url). It is a position in
+the order, not an offset, so rows inserted or removed elsewhere do not shift later pages. The
+partial indexes `ix_assets_timeline` and `ix_assets_favorites` serve both orders.
+
+### Sync and the change log
+
+Migration 0013 adds `library_changes` (the latest change per asset and album, with its sequence
+number and `upsert` or `delete`) and `library_sequences` (each library's last number). Deferred
+constraint triggers on `assets`, `asset_videos`, `albums` and `album_assets` write them at commit
+time, so the counter row is locked only while a transaction commits. Within a library the numbers
+are therefore dense and follow commit order: a client that has applied everything up to `n` misses
+nothing by asking for `since=n`. The outcome is read from the current state at commit, so cascades
+and several changes in one transaction come out right; trashed assets are `delete` (tombstones).
+Records are compacted (one row per entity), so a client that was offline for a month gets at most
+one record per thing that changed. Tombstones are kept; pruning them (with a "too old, reload"
+answer) is a follow-up.
+
+Every page carries `syncToken`, read before its rows: a change after it may already be in the page
+(applying it again is harmless) and none before it is missing. The client keeps the token of its
+first page and asks `GET /api/changes` from there, looping while `more` is true.
+
+`rev` is incremented by a trigger when a user-editable field changes (favorite, caption, dates,
+trash, file name, location). Processing results (dimensions, thumbnails, video facts) do not count,
+so a favorite toggle does not conflict with a thumbnail finishing. `updated_at` follows any change.
+
+## Live updates
+
+`GET /api/events` is a Server-Sent Events stream of the user's library:
+
+```
+retry: 3000
+
+id: 41
+event: hello
+data: {"seq":41}
+
+id: 42
+event: change
+data: {"seq":42,"entity":"asset","id":"0194...","op":"upsert"}
+
+: ping
+```
+
+- The change triggers `NOTIFY openphotos_library` with `{library, seq, entity, id, op}`. Each API
+  process holds one `LISTEN` connection (opened with its first stream, reconnecting after a short
+  delay) and hands each notification to the streams of that library.
+- `id` is the library's sequence number. A reconnecting `EventSource` sends `Last-Event-ID`; the
+  stream then replays the change records after it from `library_changes` (`?since=` does the same
+  on a first connection). More than 500 records to replay become one `reset` event: sync with
+  `GET /api/changes` from your own token. An unknown or future id starts with `hello`.
+- Notifications arrive in commit order and the numbers are dense, so a stream that sees a gap (its
+  LISTEN connection dropped, or it fell 1000 events behind) reads what it missed from the table.
+- A comment line every `OPENPHOTOS_EVENTS_HEARTBEAT_SECONDS` (default 15) keeps proxies from
+  closing an idle stream. Events carry ids and kinds only, never file names; the client fetches
+  rows with `GET /api/changes`.
+- Every writer of those tables produces events: upload completion (asset created), the metadata,
+  thumb and video stages (dates, thumbnail ready, video playable), favorites, trash and albums.
+
+**Proxies must not buffer the stream.** The response sets `Cache-Control: no-cache, no-transform`
+and `X-Accel-Buffering: no` (nginx honours it). Vite's dev and preview proxies pass it through.
+Caddy flushes `text/event-stream` responses immediately; a compression layer in front must skip
+that type. The production proxy (OP-021) should keep `/api/events` out of any response buffering and
+allow long-lived connections (no short read timeout).
+
+When the stream cannot be opened, the web client polls `GET /api/changes` instead (root README,
+"Library on a server").

@@ -13,7 +13,7 @@ Conventions:
   written by the auth service (Better Auth, ``auth/``). Alembic still owns their schema; the
   field mapping is ``auth/src/schema.ts``, and the two must change together.
 
-Deliberately not here yet (later issues add them in their own migrations): albums,
+Deliberately not here yet (later issues add them in their own migrations):
 tags, places, events, share links, graph edges, and the pgvector tables (``embeddings``,
 ``faces``, ``people``). The ``vector`` extension is therefore not enabled yet either.
 """
@@ -27,6 +27,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
@@ -460,6 +461,21 @@ class Asset(Base):
         _in("preview_source", PREVIEW_SOURCES, "preview_source"),
         Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
         Index("ix_assets_library_id_trashed_at", "library_id", "trashed_at"),
+        # The timeline and favorites orders (OP-030, openphotos.library.listing).
+        Index(
+            "ix_assets_timeline",
+            "library_id",
+            text("taken_at_sort DESC"),
+            text("id DESC"),
+            postgresql_where=text("trashed_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_favorites",
+            "library_id",
+            text("taken_at_sort DESC"),
+            text("id DESC"),
+            postgresql_where=text("favorite AND trashed_at IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _pk()
@@ -515,7 +531,15 @@ class Asset(Base):
     preview_status: Mapped[str | None] = mapped_column(Text)
     preview_error: Mapped[str | None] = mapped_column(Text)
     preview_source: Mapped[str | None] = mapped_column(Text)
+    # Incremented by a trigger (0013) when a user-editable field changes; ``If-Match`` compares it.
     rev: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    # Maintained by the same trigger: any change to the row.
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The timeline key, kept by the trigger: ``taken_at_local``, or until the metadata stage has
+    # run the upload time as a UTC wall clock. Never written by the application.
+    taken_at_sort: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False), server_default=FetchedValue()
+    )
 
 
 class AssetMetadata(Base):
@@ -756,3 +780,86 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+ALBUM_KINDS = ("manual",)
+
+
+class Album(Base):
+    """A manual album (OP-030). Membership is ``album_assets``; smart albums are a later kind."""
+
+    __tablename__ = "albums"
+    __table_args__ = (
+        _in("kind", ALBUM_KINDS, "kind"),
+        CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text, default="manual", server_default="manual")
+    # Chosen by the user; when null (or trashed) the newest photo in the album is the cover.
+    cover_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AlbumAsset(Base):
+    __tablename__ = "album_assets"
+
+    album_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("albums.id", ondelete="CASCADE"), primary_key=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assets.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+CHANGE_ENTITIES = ("asset", "album")
+CHANGE_OPS = ("upsert", "delete")
+
+
+class LibrarySequence(Base):
+    """Each library's last change number. Written only by the ``op_record_change`` trigger."""
+
+    __tablename__ = "library_sequences"
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    last_seq: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class LibraryChange(Base):
+    """The latest change to each asset or album, numbered per library (sync and live updates).
+
+    Written at commit time by deferred triggers (migration 0013), so numbers follow commit order
+    within a library. ``op`` is ``delete`` for an asset that is gone or in the trash and for a
+    deleted album: these rows are the tombstones a client needs to drop what it holds.
+    """
+
+    __tablename__ = "library_changes"
+    __table_args__ = (
+        _in("entity", CHANGE_ENTITIES, "entity"),
+        _in("op", CHANGE_OPS, "op"),
+        Index("ix_library_changes_library_id_seq", "library_id", "seq"),
+    )
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    entity: Mapped[str] = mapped_column(Text, primary_key=True)
+    entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    op: Mapped[str] = mapped_column(Text)
+    seq: Mapped[int] = mapped_column(BigInteger)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

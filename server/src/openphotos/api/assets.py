@@ -8,7 +8,8 @@ Routes (the client contract and header rules are in server/README.md, "Media del
   (``asset_videos.proxy_status`` ``direct``, ``off`` or ``skipped``, OP-028).
   The variant-to-role mapping is ``openphotos.media.delivery.VARIANTS``.
 * ``GET /api/assets/{id}``: the asset's basic facts and which variants exist, with their ETag,
-  size and type. There is no list endpoint yet (OP-030); a grid asks for the files it needs.
+  size and type, plus the compact row the library listing returns (``row``, OP-030: the
+  viewer opens a deep link with it). Listing is ``GET /api/assets`` (``openphotos.api.library``).
 
 Every route needs a signed-in user (``current_user_id``, shared with the upload routes: it also
 makes sure the library exists) and finished key setup. An asset that does not exist, is not the
@@ -29,6 +30,7 @@ from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library.rows import AssetRow, load_rows, to_row
 from openphotos.media import access
 from openphotos.media.delivery import VARIANTS, VIDEO_ORIGINAL, Target, deliver, etag_of
 from openphotos.storage.protocol import ObjectStore
@@ -153,6 +155,7 @@ class AssetOut(ApiModel):
     preview_error: str | None
     preview_source: str | None  # image, embedded (a RAW's JPEG) or demosaic (LibRaw)
     variants: dict[str, VariantOut]
+    row: AssetRow  # as in GET /api/assets
 
 
 @router.get("/{asset_id}", response_model=AssetOut)
@@ -181,11 +184,15 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
         variants["video"] = VariantOut(
             etag=tag, size=original.plaintext_bytes, mime=asset.mime, version=tag.strip('"')
         )
-    return _asset_out(asset, variants)
+    (row,) = await load_rows(db, asset.library_id, [asset.id], include_hidden=True) or [None]
+    if row is None:  # in the trash: listed nowhere, still readable until OP-031's purge
+        row = to_row(asset, None, {name: v.version for name, v in variants.items()})
+    return _asset_out(asset, variants, row)
 
 
-def _asset_out(asset: Asset, variants: dict[str, VariantOut]) -> AssetOut:
+def _asset_out(asset: Asset, variants: dict[str, VariantOut], row: AssetRow) -> AssetOut:
     return AssetOut(
+        row=row,
         id=asset.id,
         file_name=asset.file_name,
         mime=asset.mime,
