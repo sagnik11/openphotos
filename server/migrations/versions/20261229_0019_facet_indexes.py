@@ -1,7 +1,7 @@
 """Indexes for the shared filter model, the facet counts and the other sort orders (OP-036).
 
-Revision ID: 0018
-Revises: 0017
+Revision ID: 0019
+Revises: 0018
 Create Date: 2026-12-29
 
 All are partial (live assets only, like ``ix_assets_timeline``) and start with ``library_id``:
@@ -20,8 +20,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0018"
-down_revision: str | None = "0017"
+revision: str = "0019"
+down_revision: str | None = "0018"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

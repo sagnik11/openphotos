@@ -499,7 +499,7 @@ class Asset(Base):
             text("id DESC"),
             postgresql_where=text("favorite AND trashed_at IS NULL"),
         ),
-        # The other sort orders and the facet filters (OP-036, migration 0018).
+        # The other sort orders and the facet filters (OP-036, migration 0019).
         Index(
             "ix_assets_uploaded",
             "library_id",

@@ -1970,7 +1970,7 @@ and `kinds`, which also take several values.
 Access and contents are the listing's: the user's own assets that are not in the trash, or the
 assets of a visible album; never an asset marked for purge; a RAW whose JPEG is live is left out
 (unless `includeRawPairs`). The order is the listing's, `(sortKey desc, id desc)`, served by
-`ix_assets_timeline`; the other orders use the indexes of migration 0018.
+`ix_assets_timeline`; the other orders use the indexes of migration 0019.
 
 **Response headers.** `ETag` (strong; `"tl1-<32 hex>"`, with `-gzip` appended when the body is
 gzipped), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding`, `X-OpenPhotos-Sync-Token`
@@ -2059,7 +2059,7 @@ the server time and prints it with the plan in the CI log's warnings summary.
 OP-036. One filter model serves the listing, the timeline index and the facet counts, so a
 timeline, a list, a scrubber and (later) a map filter identically. Code: `library/filters.py`
 (the model and its SQL), `library/facets.py` (the counts), `api/filters.py` (the request
-bodies), `api/facets.py` (the route). Migration 0018 adds the indexes.
+bodies), `api/facets.py` (the route). Migration 0019 adds the indexes.
 
 | Route | Filter in | Order |
 |---|---|---|
@@ -2197,7 +2197,7 @@ read, as for one that does not exist; 400 `bad_cursor` is a cursor this order di
 
 ### Indexes and cost
 
-Migration 0018 (all partial on live assets, all led by `library_id`): `ix_assets_uploaded`,
+Migration 0019 (all partial on live assets, all led by `library_id`): `ix_assets_uploaded`,
 `ix_assets_name` (`lower(file_name)`), `ix_assets_size` for the other orders (a backward scan
 serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_assets_uploaded_by`,
 `ix_assets_gps` (latitude, longitude) for a selective facet, plus `ix_assets_paired_with` for the
