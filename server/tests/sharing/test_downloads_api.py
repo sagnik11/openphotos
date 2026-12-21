@@ -130,6 +130,15 @@ async def test_file_cap(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
     album = await make_album(api, "Big", ids)
     r = await api.post("/api/downloads", json={"albumId": album})
     assert r.status_code == 413 and code(r) == "too_many_files"
+    assert r.json()["detail"]["limit"] == 2
+    # The link is refused up front too, for an album and for a selection.
+    r = await api.post("/api/downloads/links", json={"albumId": album})
+    assert r.status_code == 413 and code(r) == "too_many_files"
+    assert r.json()["detail"]["limit"] == 2
+    r = await api.post("/api/downloads/links", json={"assetIds": [str(i) for i in ids]})
+    assert r.status_code == 413 and code(r) == "too_many_files"
+    ok = await api.post("/api/downloads/links", json={"assetIds": [str(i) for i in ids[:2]]})
+    assert ok.status_code == 201
 
 
 @pytest.mark.anyio

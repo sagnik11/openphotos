@@ -134,7 +134,7 @@ describe('guards', () => {
 describe('invite', () => {
   const routes = (extra: Record<string, unknown> = {}) => ({
     ...signedOut(),
-    'POST /api/auth/link/inspect': { body: { purpose: 'invite', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: null, name: null } },
+    'POST /api/auth/link/inspect': { body: { purpose: 'invite', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: null, name: null, invitedBy: null } },
     ...extra,
   })
 
@@ -162,6 +162,12 @@ describe('invite', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create my account' }))
     await waitFor(() => expect(server.find('POST', '/api/auth/invite/accept')).toHaveLength(1))
     expect(server.find('POST', '/api/auth/invite/accept')[0]!.body).toMatchObject({ token: 'tok123', acknowledgeOperatorAccess: true, email: 'new@example.com' })
+  })
+
+  it('names who sent the invite', async () => {
+    mockServer(routes({ 'POST /api/auth/link/inspect': { body: { purpose: 'invite', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: null, name: null, invitedBy: 'Olive' } } }))
+    renderApp('/invite/tok123')
+    expect(await screen.findByText(/invited to OpenPhotos by Olive/)).toBeInTheDocument()
   })
 
   it('says so when the link is used up', async () => {

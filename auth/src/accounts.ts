@@ -118,7 +118,7 @@ export async function resolveLink(
   token: string,
   purpose: Purpose | null,
   { forUpdate = false }: { forUpdate?: boolean } = {},
-): Promise<{ link: LinkRow; target: LinkTarget | null }> {
+): Promise<{ link: LinkRow; target: LinkTarget | null; inviter: string | null }> {
   if (!plausibleToken(token)) throw errors.linkInvalid();
   const found = await db.query<LinkRow>(
     `SELECT id, purpose, role, created_by, user_id, created_at, expires_at, used_at
@@ -136,7 +136,13 @@ export async function resolveLink(
   }
   if (link.used_at !== null) throw errors.linkUsed();
   if (link.expires_at.getTime() <= Date.now()) throw errors.linkExpired();
-  return { link, target };
+  // Who made an invite, by display name only (an invite for a reset names its target instead).
+  let inviter: string | null = null;
+  if (link.purpose === 'invite') {
+    const made = await db.query<{ display_name: string }>('SELECT display_name FROM users WHERE id = $1', [link.created_by]);
+    inviter = made.rows[0]?.display_name ?? null;
+  }
+  return { link, target, inviter };
 }
 
 /** Unused links a user created stop working when they lose the right to create them. */

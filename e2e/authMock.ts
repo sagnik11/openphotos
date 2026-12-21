@@ -169,7 +169,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
     if (path === '/api/auth/link/inspect') {
       if (b.token === 'used') return authError(route, 410, 'LINK_USED', 'This link has already been used.')
       if (b.token === 'reset-tok') return json(route, 200, { purpose: 'reset', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: 'max@example.com', name: 'Max' })
-      return json(route, 200, { purpose: 'invite', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: null, name: null })
+      return json(route, 200, { purpose: 'invite', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: null, name: null, invitedBy: 'Olive Owner' })
     }
     if (path === '/api/auth/invite/accept') {
       if (!b.acknowledgeOperatorAccess) return authError(route, 400, 'ACKNOWLEDGEMENT_REQUIRED', 'Confirm.')

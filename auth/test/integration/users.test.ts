@@ -92,7 +92,7 @@ describeDb('roles, disabling and reset links', () => {
     expect(await countSessions(member.id)).toBe(1);
 
     const inspected = await h.send('POST', '/link/inspect', { body: { token: link.body.token } });
-    expect(inspected.body).toMatchObject({ purpose: 'reset', email: 'member@example.test' });
+    expect(inspected.body).toMatchObject({ purpose: 'reset', email: 'member@example.test', invitedBy: null });
 
     const reset = await h.send('POST', '/link/reset-password', { body: { token: link.body.token, newPassword: 'harbour violet tandem' } });
     expect(reset.status).toBe(200);

@@ -120,7 +120,7 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 | `GET /list-sessions`, `POST /revoke-session`, `/revoke-sessions`, `/revoke-other-sessions` | signed in | own sessions (listing needs a fresh session) |
 | `POST /change-password` | signed in | `{currentPassword, newPassword}`; always ends the other sessions |
 | `POST /update-user` | signed in | `{name}` only |
-| `POST /link/inspect` | link holder | `{token}`: what an invite or reset link is for |
+| `POST /link/inspect` | link holder | `{token}`: what an invite or reset link is for (`purpose, role, expiresAt, email, name, invitedBy`) |
 | `POST /invite/accept` | link holder | `{token, email, name, password, acknowledgeOperatorAccess: true}`: create the account, sign in |
 | `POST /link/reset-password` | link holder | `{token, newPassword}`: set the password, end all sessions, sign in |
 | `POST /invite/create`, `GET /invite/list`, `POST /invite/revoke` | owner, admin (fresh) | invite links; admins: member invites only |
@@ -205,7 +205,8 @@ whose email equals the new account's (lowercased and trimmed) does it set `user_
 `accepted_at` on every pending share for that email. It also deletes the other
 unused invites made for those shares and records `album_shares_attached` in the `invite.accept`
 audit entry. Acceptance shows nothing of the album: `/link/inspect` answers only the invite's
-purpose, role and expiry.
+purpose, role and expiry, plus `invitedBy` (the display name of whoever made the invite, `null`
+for a reset link).
 
 ### Libraries
 

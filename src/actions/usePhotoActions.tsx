@@ -62,6 +62,9 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     } catch (error) {
       if (error instanceof TooManyFiles) setToast(t('download.tooMany', { count: error.files, limit: error.limit }))
       else if (isApiError(error) && error.status === 404) setToast(t('download.notFound'))
+      // The server's own limit (OPENPHOTOS_DOWNLOAD_MAX_FILES) comes with the 413, so say what it is.
+      else if (isApiError(error) && error.status === 413 && error.code === 'too_many_files' && typeof error.detail.limit === 'number')
+        setToast(t('download.tooManyServer', { limit: error.detail.limit }))
       // 413 too_many_files, offline, too fast: the shared wording for that error; anything else is generic.
       else if (isApiError(error) && (error.code || error.network || error.status === 429)) setToast(errorText(t, error))
       else setToast(t('download.failed'))

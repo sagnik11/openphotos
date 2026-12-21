@@ -36,6 +36,8 @@ export function makeRow(n: number, over: Partial<Row> = {}): Row {
     videoStatus: null,
     // Even rows have the sized thumbnails; odd ones are not backfilled yet and list only `thumb`.
     variants: n % 2 ? { original: `o${n}`, thumb: `t${n}`, preview: `p${n}` } : { original: `o${n}`, thumb: `t${n}`, thumb_s: `s${n}`, thumb_m: `m${n}`, preview: `p${n}` },
+    mine: true,
+    ownerName: null,
     ...over,
   }
 }

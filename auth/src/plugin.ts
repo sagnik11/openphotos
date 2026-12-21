@@ -254,7 +254,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
 
     /** Describes an invite or reset link before it is used. Needs no session. */
     inspectLink: createAuthEndpoint('/link/inspect', { method: 'POST', body: z.object({ token: tokenSchema }) }, async (ctx) => {
-      const { link, target } = await resolveLink(pool, ctx.body.token, null);
+      const { link, target, inviter } = await resolveLink(pool, ctx.body.token, null);
       ctx.setHeader('cache-control', 'no-store');
       return ctx.json({
         purpose: link.purpose,
@@ -262,6 +262,8 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
         expiresAt: link.expires_at.toISOString(),
         email: target?.email ?? null,
         name: target?.display_name ?? null,
+        // Display name of whoever made an invite (null for a reset link); nothing else about why it was made.
+        invitedBy: inviter,
       });
     }),
 

@@ -55,8 +55,10 @@ describeDb('pending album shares', () => {
     const { token } = await shareWithInvite(await album('Goa Secret Trip'), 'maya@example.test');
     const inspected = await h.send('POST', '/link/inspect', { body: { token } });
     expect(inspected.status).toBe(200);
+    const inviterName = (await h.pool.query('SELECT display_name FROM users WHERE id = $1', [owner.id])).rows[0].display_name;
+    expect(typeof inviterName).toBe('string');
     // Everyone needs an account: the link only creates one. No title, cover or album id here.
-    expect(inspected.body).toEqual({ purpose: 'invite', role: 'member', expiresAt: expect.any(String), email: null, name: null });
+    expect(inspected.body).toEqual({ purpose: 'invite', role: 'member', expiresAt: expect.any(String), email: null, name: null, invitedBy: inviterName });
     expect(JSON.stringify(inspected.body)).not.toMatch(/Goa|album/i);
     expect(`${PUBLIC_URL}/invite#${token}`).toMatch(/\/invite#[A-Za-z0-9_-]{43}$/);
   });

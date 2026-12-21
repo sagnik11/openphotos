@@ -49,6 +49,8 @@ export type ServerMedia = {
   downloadUrl: string
   videoUrl: string | null
   posterUrl: string | null
+  /** Another person's photo in a shared album (the owner's own photos in their album, or a contributor's): the display name; null for the user's own. */
+  ownerName: string | null
   /** Set on a photo listed by the Trash: when it was trashed, when it is purged and the whole days left. */
   trash: { trashedAt: string; purgeAt: string; daysRemaining: number } | null
 }
