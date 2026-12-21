@@ -2204,6 +2204,13 @@ serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_as
 RAW+JPEG partner lookups. Dates use `ix_assets_timeline`. There are no tag, people or place
 facets yet; they get their columns (GIN for the arrays) with the phases that add them.
 
+No extension is needed (decision Q21: managed Postgres, no superuser): only plain btree, partial and
+expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
+scope, not a trigram index (`pg_trgm` is an extension); at 100 000 assets that is a few tens of
+milliseconds. If it ever needs more, the fallback is prefix search on `lower(file_name)`, which
+`ix_assets_name` already serves. The statements run `SET LOCAL jit = off` and `work_mem = 64MB`,
+both settable by any role.
+
 `POST /api/facets` is one statement: a materialised CTE with one narrow row per item (its facet
 values and `miss`, a bitmask of the facets whose selection it does not satisfy), then a
 `UNION ALL` of one aggregate row for the flag counts and one `GROUP BY` per grouped facet, each
