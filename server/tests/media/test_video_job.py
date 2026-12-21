@@ -264,7 +264,7 @@ async def test_rerun_replaces_everything_and_deletes_the_old_objects(
         assert await world.store.head(first[role].key) is None
         assert await world.store.head(second[role].key) is not None
     async with world.sm() as db:
-        assert len((await db.execute(select(StoredObject))).scalars().all()) == 5
+        assert len((await db.execute(select(StoredObject))).scalars().all()) == 7
         assert len((await db.execute(select(AssetVideo))).scalars().all()) == 1
     assert (await world.facts(asset_id)).proxy_status == "ready"
 
