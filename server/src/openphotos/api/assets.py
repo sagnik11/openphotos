@@ -141,6 +141,8 @@ class AssetOut(ApiModel):
     width: int | None
     height: int | None
     duration_ms: int | None
+    preview_status: str | None
+    preview_error: str | None
     variants: dict[str, VariantOut]
 
 
@@ -174,5 +176,7 @@ def _asset_out(asset: Asset, variants: dict[str, VariantOut]) -> AssetOut:
         width=asset.width,
         height=asset.height,
         duration_ms=asset.duration_ms,
+        preview_status=asset.preview_status,
+        preview_error=asset.preview_error,
         variants=variants,
     )

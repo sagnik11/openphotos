@@ -1182,7 +1182,7 @@ endpoint returns a bucket URL, a credential or a key. Code: `api/assets.py` (rou
 | Method and path | Answer |
 |---|---|
 | `GET` or `HEAD /api/assets/{id}/{variant}` | the decrypted file |
-| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, variants}`; `variants` maps each variant that exists to `{etag, size, mime, version}` |
+| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants}`; `variants` maps each variant that exists to `{etag, size, mime, version}` |
 
 Query: `download=1` sends an attachment; `v=<version>` (see Caching).
 
