@@ -156,5 +156,23 @@ async def remove_assets(
     return removed
 
 
+async def touch_albums_of(
+    db: AsyncSession, library_id: uuid.UUID, asset_ids: Sequence[uuid.UUID]
+) -> int:
+    """Bumps ``updated_at`` of every album that holds one of the assets. An album's count and
+    cover follow the trash (trashed assets are not counted), and the change feed only reports an
+    album when its row changes, so moving assets to or from the trash touches the albums."""
+    if not asset_ids:
+        return 0
+    holding = select(AlbumAsset.album_id).where(AlbumAsset.asset_id.in_(list(asset_ids)))
+    result = await db.execute(
+        update(Album)
+        .where(Album.library_id == library_id, Album.id.in_(holding))
+        .values(updated_at=func.now())
+        .returning(Album.id)
+    )
+    return len(result.all())
+
+
 async def _touch(db: AsyncSession, album_id: uuid.UUID) -> None:
     await db.execute(update(Album).where(Album.id == album_id).values(updated_at=func.now()))

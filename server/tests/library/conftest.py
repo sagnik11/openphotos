@@ -77,7 +77,7 @@ async def who(app: FastAPI) -> Who:
     state = Who(users["alice"][0], users)
 
     async def principal() -> Principal:
-        user = User(id=state.user_id, role="member", email="x", display_name="x")
+        user = User(id=state.user_id, role=state.role, email="x", display_name="x")
         session = AuthSession(user_id=state.user_id, created_at=datetime.now(UTC))
         return Principal(user=user, session=session)
 

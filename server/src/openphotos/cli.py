@@ -15,6 +15,7 @@
     openphotos backup list [--bucket]
     openphotos backup prune
     openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+    openphotos storage sweep-orphans [--dry-run | --no-dry-run] [--grace-hours N]
     openphotos worker                  run the job worker (same as the ``worker`` script)
 
 Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
@@ -23,8 +24,10 @@ storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``
 
 ``backup create``, ``list --bucket``, ``prune`` and ``keys publish`` use the bucket connection the
 owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings (as the API and the
-worker do). ``backup restore`` starts from an empty database, which has no saved connection, so it
-always takes the bucket from the ``OPENPHOTOS_STORAGE_*`` settings.
+worker do). ``storage sweep-orphans`` reports bucket objects under ``o/`` and ``d/`` that no row
+refers to and, with ``--no-dry-run``, deletes them; it is a dry run unless told otherwise, and never
+touches an object younger than 24 hours. ``backup restore`` starts from an empty database, which
+has no saved connection, so it always takes the bucket from the ``OPENPHOTOS_STORAGE_*`` settings.
 """
 
 import argparse
@@ -35,9 +38,11 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.backups import service as backups
 from openphotos.backups.pg import PgToolError, PgTools
@@ -50,6 +55,7 @@ from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, SETUP_REQUIRED, Keyring
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import orphans
 from openphotos.storage.errors import StorageError
 from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
@@ -96,6 +102,25 @@ async def _keys_and_bucket(
             repo = SqlKeyRepository(session)
             await keyring.check(repo)
             yield repo, keyring, await storage.get()
+    finally:
+        await storage.aclose()
+        await engine.dispose()
+
+
+@asynccontextmanager
+async def _db_and_bucket(settings: Settings) -> AsyncIterator[tuple[AsyncSession, ObjectStore]]:
+    """A database session and the bucket the API and the worker use (see ``_keys_and_bucket``)."""
+    engine = create_engine(settings.database_url)
+    sessionmaker = create_sessionmaker(engine)
+    keyring = Keyring()
+    storage = StoreProvider(
+        settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
+    )
+    try:
+        async with sessionmaker() as session:
+            await keyring.check(SqlKeyRepository(session))
+            await session.rollback()
+            yield session, await storage.get()
     finally:
         await storage.aclose()
         await engine.dispose()
@@ -333,6 +358,31 @@ async def backup_restore(
     return EXIT_ERROR if result.status.refused else EXIT_OK
 
 
+SHOWN_ORPHANS = 50
+
+
+async def storage_sweep_orphans(
+    settings: Settings, *, dry_run: bool, grace_hours: int | None
+) -> int:
+    grace = timedelta(hours=grace_hours if grace_hours is not None else settings.orphan_grace_hours)
+    async with _db_and_bucket(settings) as (session, store):
+        report = await orphans.sweep_orphans(session, store, grace=grace, dry_run=dry_run)
+    verb = "would delete" if dry_run else "deleted"
+    for item in report.sample[:SHOWN_ORPHANS]:
+        print(f"{verb} {item.key}  {item.size} bytes  modified {item.last_modified.isoformat()}")
+    if report.orphans > SHOWN_ORPHANS:
+        print(f"... and {report.orphans - SHOWN_ORPHANS} more")
+    print(
+        f"scanned {report.scanned} objects: {report.referenced} in use, {report.young} newer than "
+        f"{report.grace}, {report.orphans} orphaned ({report.orphan_bytes} bytes)"
+    )
+    if dry_run:
+        print("Dry run: nothing was deleted. Run with --no-dry-run to delete the orphans.")
+    else:
+        print(f"Deleted {report.deleted} object(s).")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="openphotos", description="OpenPhotos administration")
     groups = parser.add_subparsers(dest="group", required=True)
@@ -362,6 +412,22 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--backup", type=uuid.UUID, dest="backup_id")
     restore.add_argument("--database-url", help="target database (default: the configured one)")
     restore.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
+    storage = groups.add_parser("storage", help="bucket housekeeping")
+    st = storage.add_subparsers(dest="command", required=True)
+    sweep = st.add_parser(
+        "sweep-orphans", help="find (and with --no-dry-run delete) bucket objects with no row"
+    )
+    sweep.add_argument(
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="only report (the default); --no-dry-run deletes",
+    )
+    sweep.add_argument(
+        "--grace-hours",
+        type=int,
+        help="skip objects younger than this (default OPENPHOTOS_ORPHAN_GRACE_HOURS; minimum 24)",
+    )
     groups.add_parser("worker", help="run the job worker (exit 3 in key-error mode)")
     return parser
 
@@ -389,6 +455,10 @@ async def dispatch(
             return await keys_restore_file(settings, secret_prompt)
         case ("keys", "publish"):
             return await keys_publish(settings)
+        case ("storage", "sweep-orphans"):
+            return await storage_sweep_orphans(
+                settings, dry_run=args.dry_run, grace_hours=args.grace_hours
+            )
         case ("backup", "create"):
             return await backup_create(settings, kind=args.kind, prune=not args.no_prune)
         case ("backup", "list"):

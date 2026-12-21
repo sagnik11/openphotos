@@ -9,8 +9,8 @@ Routes (the client contract is in server/README.md, "Library API"):
 * ``GET /api/changes?since=n``: what changed after sync token ``n``, tombstones included.
 * ``PUT`` / ``DELETE /api/assets/{id}/favorite``: optional ``If-Match: "<rev>"``; a stale
   revision answers 412 ``conflict`` with the current row.
-* ``POST /api/assets/trash``: moves assets to the trash (soft delete; the Trash page, restore and
-  purge are OP-031).
+* ``POST /api/assets/trash``: moves assets to the trash (soft delete). Listing the trash, restore,
+  permanent delete and the storage meter are in ``api/trash.py`` and ``api/usage.py`` (OP-031).
 * ``POST /api/assets/{id}/retry``: re-queues the failed processing of an asset.
 * ``/api/albums``: list, create, rename or set the cover, delete, add and remove assets.
 
@@ -329,7 +329,9 @@ async def trash_assets(body: AssetIds, lib: Lib, db: Db) -> Counted:
             .values(trashed_at=func.now())
             .returning(Asset.id)
         )
-        count = len(result.all())
+        moved = list(result.scalars())
+        count = len(moved)
+        await album_service.touch_albums_of(db, lib.library_id, moved)
         await db.commit()
     except DBAPIError as exc:
         await db.rollback()

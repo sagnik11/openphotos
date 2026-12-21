@@ -169,8 +169,14 @@ async def library_for(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID:
 
 
 async def find_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> uuid.UUID | None:
+    """The library's asset with this content hash. An asset in the trash still counts (the upload
+    is a duplicate of it); one marked for purge does not: it is being deleted (OP-031)."""
     return await db.scalar(
-        select(Asset.id).where(Asset.library_id == library_id, Asset.sha256 == sha256)
+        select(Asset.id).where(
+            Asset.library_id == library_id,
+            Asset.sha256 == sha256,
+            Asset.purge_requested_at.is_(None),
+        )
     )
 
 
@@ -181,7 +187,9 @@ async def known_hashes(
     library_id = await library_for(db, user_id)
     rows = await db.execute(
         select(Asset.sha256, Asset.id).where(
-            Asset.library_id == library_id, Asset.sha256.in_(sorted(set(hashes)))
+            Asset.library_id == library_id,
+            Asset.sha256.in_(sorted(set(hashes))),
+            Asset.purge_requested_at.is_(None),
         )
     )
     return {row.sha256: row.id for row in rows}
@@ -721,6 +729,9 @@ async def finalize(db: AsyncSession, upload: Upload, sha256: str, *, now: dateti
         )
         if asset_id is None:  # another upload of the same file won the race
             existing = await find_asset(db, upload.library_id, sha256)
+            if existing is None:  # ... or the asset of the same file is being purged (OP-031)
+                upload.state, upload.failure = "failed", "asset_being_deleted"
+                return Outcome("failed", failure="asset_being_deleted", clean_up=True)
     if existing is not None or asset_id is None:
         upload.state, upload.outcome = "complete", "duplicate"
         upload.asset_id, upload.completed_at = existing, now

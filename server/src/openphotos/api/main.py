@@ -19,7 +19,9 @@ from openphotos.api import (
     keys,
     library,
     me,
+    trash,
     uploads,
+    usage,
 )
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
@@ -121,8 +123,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(uploads.router, prefix="/api")
-    # Before the media routes: /api/assets/query and /api/assets/trash are not asset ids.
+    # Before the media routes: /api/assets/query, /trash and /restore are not asset ids.
     app.include_router(library.router, prefix="/api")
+    app.include_router(trash.router, prefix="/api")
+    app.include_router(usage.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app

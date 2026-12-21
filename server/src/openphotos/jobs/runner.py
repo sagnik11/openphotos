@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.config import Settings
-from openphotos.jobs import queue
+from openphotos.jobs import periodic, queue
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
 from openphotos.keys.keyring import Keyring
@@ -67,6 +67,7 @@ class Worker:
         listen_url: str | None = None,
         poll_interval: float = 5.0,
         reclaim_interval: float = 30.0,
+        schedule_interval: float = 300.0,
         grace: float = 30.0,
         max_concurrency: int | None = None,
         clock: Callable[[], datetime] = queue.utcnow,
@@ -79,6 +80,7 @@ class Worker:
         self._listen_url = listen_url
         self._poll = poll_interval
         self._reclaim_interval = reclaim_interval
+        self._schedule_interval = schedule_interval
         self._grace = grace
         self._cap = max_concurrency or default_max_concurrency()
         self._clock = clock
@@ -104,6 +106,7 @@ class Worker:
     async def run(self, stop: asyncio.Event, hurry: asyncio.Event | None = None) -> None:
         listener = asyncio.create_task(self._listen(stop)) if self._listen_url else None
         last_reclaim = float("-inf")
+        last_schedule = float("-inf")
         log.info(
             "worker started",
             extra={
@@ -119,6 +122,9 @@ class Worker:
                     if time.monotonic() - last_reclaim >= self._reclaim_interval:
                         last_reclaim = time.monotonic()
                         await self._reclaim()
+                    if time.monotonic() - last_schedule >= self._schedule_interval:
+                        last_schedule = time.monotonic()
+                        await self._schedule()
                     await self._claim_cycle()
                 except Exception:
                     log.exception("queue cycle failed; retrying", extra={"worker": self.worker_id})
@@ -150,6 +156,16 @@ class Worker:
                 "reclaimed jobs with expired leases",
                 extra={"requeued": result.requeued, "dead": result.dead},
             )
+
+    async def _schedule(self) -> None:
+        """Arm the recurring stages (trash sweep, orphan sweep) this worker has handlers for."""
+        async with self._sessionmaker() as db:
+            armed = await periodic.schedule_due(
+                db, self._settings, self._registry.keys(), now=self._clock()
+            )
+        if armed:
+            log.info("queued recurring jobs", extra={"count": armed})
+            self.wake()
 
     async def _claim_cycle(self) -> None:
         specs = sorted(self._registry.values(), key=lambda s: s.stage)
