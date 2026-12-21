@@ -336,8 +336,14 @@ async def test_restore_key_file_from_kit(harness: Harness, env: Env) -> None:
     with pytest.raises(KeyLifecycleError) as caught:
         await lifecycle.restore_key_file(keyring, harness.repo, other)
     assert caught.value.code == "master_key_mismatch"
+    # Change one checksum character to a different one: always detected, never a valid kit.
+    # (Overwriting the end with a fixed "AA" left the kit unchanged 1 time in 1024.)
+    pos = len(issued.kit) - 3
+    swapped = "B" if issued.kit[pos] != "B" else "C"
+    typo = issued.kit[:pos] + swapped + issued.kit[pos + 1 :]
+    assert typo != issued.kit
     with pytest.raises(KeyLifecycleError) as caught:
-        await lifecycle.restore_key_file(keyring, harness.repo, issued.kit[:-2] + "AA")
+        await lifecycle.restore_key_file(keyring, harness.repo, typo)
     assert caught.value.code == "kit_invalid"
     assert not env.key_file.exists()
     # Lower case without hyphens is accepted and written canonically.
