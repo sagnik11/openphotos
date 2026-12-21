@@ -1,4 +1,4 @@
-"""Revision 0007 (Better Auth): data conversion and the last-owner trigger. Needs Postgres."""
+"""Revision 0008 (Better Auth): data conversion and the last-owner trigger. Needs Postgres."""
 
 import uuid
 from collections.abc import Iterator
@@ -34,7 +34,7 @@ def _empty_at(alembic_config: Config, engine: sa.Engine, revision: str) -> None:
 
 
 def test_upgrade_converts_users(alembic_config: Config, engine: sa.Engine) -> None:
-    _empty_at(alembic_config, engine, "0006")
+    _empty_at(alembic_config, engine, "0007")
     owner, disabled, invited = uuid7(), uuid7(), uuid7()
     with engine.begin() as conn:
         conn.execute(
@@ -46,7 +46,7 @@ def test_upgrade_converts_users(alembic_config: Config, engine: sa.Engine) -> No
             ),
             {"o": owner, "d": disabled, "i": invited, "h": HASH},
         )
-    command.upgrade(alembic_config, "0007")
+    command.upgrade(alembic_config, "0008")
     with engine.connect() as conn:
         users = {
             row.id: row
@@ -67,7 +67,7 @@ def test_upgrade_converts_users(alembic_config: Config, engine: sa.Engine) -> No
     )
 
     # And back: passwords and the disabled flag return to the users table.
-    command.downgrade(alembic_config, "0006")
+    command.downgrade(alembic_config, "0007")
     with engine.connect() as conn:
         rows = {
             row.id: row

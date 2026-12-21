@@ -140,7 +140,7 @@ class User(Base):
 
     Emails are stored lowercase (Better Auth lowercases them on sign-in). ``banned`` is how the
     admin plugin disables a user; the server treats a banned user as signed out unless
-    ``ban_expires`` has passed (as Better Auth does). A trigger from revision 0007 refuses any
+    ``ban_expires`` has passed (as Better Auth does). A trigger from revision 0008 refuses any
     change that would leave no active owner.
     """
 

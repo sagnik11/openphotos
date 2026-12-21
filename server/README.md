@@ -87,7 +87,7 @@ uv run pytest
 
 The database tests (`tests/test_migrations.py`, `tests/test_better_auth_migration.py` and
 `tests/auth/test_session_api.py`) run an upgrade, downgrade, upgrade round trip, check that the
-models match the migration, check revision 0007's data conversion and last-owner trigger, and
+models match the migration, check revision 0008's data conversion and last-owner trigger, and
 check session validation against a real database (each test starts from a truncated schema). They need a Postgres database and are skipped, with a
 reason, when none is configured:
 
@@ -116,7 +116,7 @@ adds `embeddings` and `faces` must run `CREATE EXTENSION IF NOT EXISTS vector`.
 ## Schema v1
 
 Instance level: `users`, `sessions`, `accounts`, `verifications`, `rate_limits`, `passkeys` (the
-auth service's Better Auth tables, revision 0007, which also dropped `auth_throttle`), `invites`
+auth service's Better Auth tables, revision 0008, which also dropped `auth_throttle`), `invites`
 (revision 0002 added the `admin` role and reset links), `storage_config`, `settings`, `audit_log`,
 `library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004). A trigger on
 `users` refuses any change that would leave no active owner.
@@ -137,7 +137,7 @@ keys are set up, because only this server holds the master key (`src/openphotos/
 
 This server does not sign anyone in. It validates the session cookie the auth service sets, in
 `src/openphotos/auth/session.py`, and keeps the CSRF middleware and role checks. Alembic remains
-the only owner of the schema, the auth service's tables included (revision 0007).
+the only owner of the schema, the auth service's tables included (revision 0008).
 
 ### Session cookie contract
 
