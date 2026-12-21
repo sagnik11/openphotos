@@ -73,7 +73,7 @@ export const adminSchema = {
   },
 };
 
-/** Passkey plugin table (the plugin itself is enabled with OP-012). */
+/** Passkey plugin table (src/passkeys.ts). */
 export const passkeySchema = {
   passkey: {
     modelName: 'passkeys',

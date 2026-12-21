@@ -9,6 +9,7 @@ import { CLIENT_IP_HEADER } from './client-ip.ts';
 import type { Config } from './config.ts';
 import { uuidv7 } from './ids.ts';
 import { hashPassword, verifyPassword } from './password.ts';
+import { passkeyPlugins } from './passkeys.ts';
 import { openphotos } from './plugin.ts';
 import { MAX_LENGTH, MIN_LENGTH } from './policy.ts';
 import { accountSchema, adminSchema, rateLimitSchema, sessionSchema, userSchema, verificationSchema } from './schema.ts';
@@ -29,7 +30,7 @@ export interface AuthDeps {
   config: Config;
   pool: pg.Pool;
   setupToken: string;
-  /** Extra plugins (passkeys are added here by OP-012). */
+  /** Extra plugins (tests). */
   plugins?: BetterAuthPlugin[];
 }
 
@@ -58,7 +59,7 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       expiresIn: config.sessionIdleDays * day,
       updateAge: day,
       // "Fresh" = signed in within the last 12 hours; required for owner and admin routes and
-      // for adding passkeys, as the Python server required for owner routes.
+      // for adding and removing passkeys, as the Python server required for owner routes.
       freshAge: config.elevatedSessionHours * 60 * 60,
       // No session data in cookies: every request reads the session row, so disabling a user or
       // revoking a session takes effect immediately.
@@ -142,6 +143,7 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
         schema: adminSchema,
       }),
       openphotos({ config, pool, setupToken }),
+      ...passkeyPlugins({ config, pool }),
       ...plugins,
     ],
   } satisfies BetterAuthOptions;
