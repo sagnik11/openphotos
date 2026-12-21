@@ -159,6 +159,14 @@ class Settings(BaseSettings):
     ciphertext_cache_dir: Path | None = None
     ciphertext_cache_bytes: int = Field(default=2 * 1024**3, ge=1024 * 1024)
     ciphertext_cache_max_object_bytes: int = Field(default=512 * 1024, ge=1024)
+    # Trash (OP-031): items stay restorable this many days, then the hourly ``trash-sweep`` job
+    # purges them. The orphan sweep deletes bucket objects under ``o/`` and ``d/`` that no
+    # database row refers to, once they are older than ``orphan_grace_hours`` (never less than 24:
+    # an upload in progress writes its object long before its row exists). It runs every
+    # ``orphan_sweep_interval_hours``; 0 switches the scheduled run off (the CLI still works).
+    trash_retention_days: int = Field(default=30, ge=1, le=3650)
+    orphan_grace_hours: int = Field(default=48, ge=24)
+    orphan_sweep_interval_hours: int = Field(default=168, ge=0)
 
 
 @lru_cache

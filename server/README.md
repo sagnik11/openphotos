@@ -31,8 +31,9 @@ server/
     uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
     api/assets.py, media/delivery.py   decrypting media delivery: Range, ETag, caching (OP-029)
     api/library.py, library/   listing, sync feed, favorites, trash, albums (OP-030)
+    api/trash.py, api/usage.py, library/purge.py, orphans.py   trash, purge, orphan sweep, storage meter (OP-031)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
-    cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
+    cli.py                     `openphotos keys ...`, `backup ...`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
     worker.py                  worker entry point: key checks, signals, runs jobs/runner.py
@@ -1622,9 +1623,10 @@ local disk (`storage/ciphertext_cache.py`), so each thumbnail is read from the b
 * **Bound**: `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` (default 2 GiB, at least 1 MiB). The least recently used
   files are removed when the total goes over; the order survives a restart (file modification times).
 * **Invalidation**: a regenerated derivative has a new object id and so a new key; the old file is never
-  asked for again and ages out. `CiphertextCache.evict(keys)` removes entries at once: the purge job
-  (OP-031) must call it with the keys it deletes (`app.state.ciphertext_cache`), and the delivery path
-  calls it when a cached file fails verification (and then reads the bucket once more).
+  asked for again and ages out. `CiphertextCache.evict(keys)` removes entries at once: the purge route
+  calls it with the keys of the assets it marks (`app.state.ciphertext_cache`), the worker's purge job
+  removes the files with `evict_files` (OP-031, "Trash, purge and storage"), and the delivery path
+  calls `evict` when a cached file fails verification (and then reads the bucket once more).
 * **Concurrency**: a file is written to a temporary name in the same directory and renamed into place,
   so a reader never sees part of one; a temporary file left by a crash is removed at start. Concurrent
   requests for an object that is not cached share one bucket `GET`, and a request that goes away does not
@@ -1665,7 +1667,7 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | `GET /api/changes?since=<syncToken>&limit=` | Changes after a sync token: `{assets, removedAssets, albums, removedAlbums, next, more}`. 410 `sync_reset` when the token is ahead of the library (reload) |
 | `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
 | `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
-| `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. The Trash page, restore and purge are OP-031 |
+| `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. Listing the trash, restore and purge: "Trash, purge and storage" |
 | `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset; 409 `nothing_to_retry` |
 | `GET /api/albums` | Albums with `count`, `cover` (`{assetId, thumb}`: the chosen cover, else the newest photo) and `coverAssetId` (the chosen one) |
 | `POST /api/albums` | `{name, assetIds?}`, 201 |
@@ -1726,6 +1728,140 @@ first page and asks `GET /api/changes` from there, looping while `more` is true.
 `rev` is incremented by a trigger when a user-editable field changes (favorite, caption, dates,
 trash, file name, location). Processing results (dimensions, thumbnails, video facts) do not count,
 so a favorite toggle does not conflict with a thumbnail finishing. `updated_at` follows any change.
+
+## Trash, purge and storage
+
+OP-031. The routes need a signed-in user and finished key setup, are scoped to the user's library,
+and treat an id that is not in it like one that does not exist. Bodies are camelCase; unsafe methods
+need `X-OpenPhotos-CSRF: 1`. The Trash page of the web client is built on exactly these routes.
+
+### Endpoints
+
+| Route | What |
+|---|---|
+| `POST /api/assets/trash` | `{assetIds}` move to the trash, with the other file of each RAW+JPEG pair; `{count}` files moved (OP-030) |
+| `GET /api/trash?limit=&cursor=` | The trash, newest trashed first: `{items, nextCursor, total, retentionDays}`. `limit` 1 to 500, default 100; 400 `bad_cursor` |
+| `POST /api/assets/restore` | `{assetIds}` (up to 1000) out of the trash, with partners; `{count}` files restored. Ids that are not in the trash are skipped |
+| `POST /api/trash/purge` | `{assetIds}` delete permanently. **202** `{count}` files marked. Only trashed assets can be named; anything else is skipped |
+| `POST /api/trash/empty` | Delete the whole trash permanently. **202** `{count}` files marked |
+| `GET /api/storage/usage` | `{library, server}`: the storage meter (below) |
+
+A trash `item` is a library row (the fields of `GET /api/assets`, see "Library API") plus
+`trashedAt`, `purgeAt` (`trashedAt` plus the retention) and `daysRemaining` (whole days left,
+rounded up, never below 0: 0 means the next hourly sweep takes it). Order is
+`(trashedAt desc, id desc)`; a cursor is a position in that order, so it stays valid while items
+are restored or purged. `total` counts items, a RAW+JPEG pair once. A pair is one item, the
+JPEG, whose `pair` names the RAW (the RAW is listed on its own only if its JPEG is not in the
+trash). `retentionDays` is `OPENPHOTOS_TRASH_RETENTION_DAYS` (default 30), so the page can say
+"deleted after 30 days" without a second request.
+
+**Pairs.** Trash, restore and purge always act on both files of a pair, whichever id is named: the
+count is the number of files, so restoring one JPEG with a RAW answers `{count: 2}`.
+
+**Live updates.** Trashing, restoring and purging go through the change feed and the event stream
+that already exist (OP-030): a trashed asset is a `removedAssets` tombstone, a restored one comes
+back in `assets` with a higher `rev`, a purged one is a tombstone that was already sent. The
+albums that hold the assets are touched too, so `albums[].count` and covers reach clients in the
+same feed (trashed assets are not counted in an album, and are counted again after a restore).
+
+**Reading from the trash.** The owner can still open an asset in the trash (`GET /api/assets/{id}`
+and its variants: the Trash page shows thumbnails, and the viewer opens a deep link). Nobody else
+can, whatever way in sharing adds: `media/access.readable_asset` lets a non-owner read an asset
+only if it is not in the trash, independently of `can_read_filter`. An asset marked for purge is
+a 404 for everyone, the owner included, from the moment the purge is requested.
+
+### Purge
+
+`purge` and `empty` only set `assets.purge_requested_at` and queue a `trash-purge` job (one waiting
+job per library); they return before any object is deleted. That mark is the work list. The job
+(`library/purge.py`) takes up to 50 marked assets at a time and, in one transaction per batch:
+
+1. locks the asset rows `FOR UPDATE SKIP LOCKED`. An asset a processing job is holding is skipped,
+   and the job fails its attempt ("N asset(s) are busy") so the queue retries it with backoff;
+2. deletes every bucket object listed in `stored_objects` for the assets: the original, every
+   sized thumbnail (`thumb`, `thumb_s`, `thumb_m`), preview, poster, video proxy, RAW preview and
+   face crop. A missing object is already gone (`ObjectStore.delete` never fails for those);
+3. removes the derivatives from the ciphertext cache (see below);
+4. deletes the `stored_objects` rows, then the `assets` rows. `album_assets`, `asset_metadata`,
+   `asset_videos` and `jobs` go with them (`ON DELETE CASCADE`); `uploads.asset_id` and
+   `albums.cover_asset_id` become null.
+
+Objects first, rows last, so a crash anywhere leaves the rows and the mark in place and the retry
+does the rest; running the job again with nothing left is a no-op. Tests cover a bucket failure
+half way through a batch, a crash between the objects and the rows, objects that are already
+missing, and a busy asset.
+
+**Shared objects.** Object keys are random per stored object (`o/<2 hex>/<uuid>`,
+`d/<2 hex>/<uuid>`) and `stored_objects.key` is unique, so two assets never share an object.
+Upload de-duplication works on the plaintext SHA-256 within a library: the second copy becomes a
+`duplicate` upload whose object the upload cleanup deletes and which never gets an asset. Purging
+is nevertheless safe against sharing: a key that a `stored_objects` row outside the batch still
+uses is not deleted. Two upload rules follow from the purge: `POST /api/uploads/check` and the
+duplicate check at create do not report an asset that is marked for purge (a client uploads the
+file again), and an upload that completes while the old asset is still being purged fails with
+409 `asset_being_deleted` (start it again after a moment). An asset that is merely in the trash
+still counts as a duplicate, as before.
+
+**Ciphertext cache.** The API evicts the derivative keys of the marked assets from its own
+cache when the purge is requested (`CiphertextCache.evict`, so its in-memory index stays right).
+The worker is another process: after the objects are deleted the purge job removes the cached
+files from `OPENPHOTOS_CIPHERTEXT_CACHE_DIR` with `storage.ciphertext_cache.evict_files`, if the
+worker sees the same directory (it does under the compose file's shared volume; without one there
+is nothing for it to evict).
+
+### Auto-purge
+
+The worker arms recurring jobs (`jobs/periodic.py`; the queue itself has no scheduler): every five
+minutes it checks which are due, with an advisory lock so several workers do not double-queue.
+`trash-sweep` runs hourly for each library: it marks everything trashed more than
+`OPENPHOTOS_TRASH_RETENTION_DAYS` ago (strictly more than; its pair partner with it) and queues a
+purge, and it also queues a purge whenever marked assets are waiting (a lost job heals within the
+hour). Each recurring stage keeps one job row per library that is put back in the queue, so no
+row piles up per run. There is no per-user retention setting yet.
+
+### Orphan sweep
+
+Bucket objects under `o/` and `d/` that no row refers to (a crash between writing an object and its
+row, a derivative that raced a purge) are found by `library/orphans.py`. An object is deleted
+only if it is older than the grace period, **never under 24 hours** (`OPENPHOTOS_ORPHAN_GRACE_HOURS`,
+default 48, minimum 24), has no `stored_objects` row, and is not the `object_key` of an upload
+session that still has to be cleaned up (`cleaned_at` null: open sessions, and finished ones whose
+cleanup job has not run). `keys/`, `backups/` and `meta/` are never listed.
+
+* The job `orphan-sweep` deletes. It runs every `OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS` (default
+  168, weekly; 0 turns the schedule off), once per server: a job needs a library, so its row
+  belongs to the oldest library, but it covers the whole bucket.
+* `openphotos storage sweep-orphans [--dry-run | --no-dry-run] [--grace-hours N]` is a **dry run
+  unless `--no-dry-run` is given**: it prints up to 50 orphans with size and age, and a summary
+  (`scanned`, `in use`, `too young`, `orphaned`, bytes).
+
+After restoring an older database backup into a bucket that has newer objects, run the dry run
+first: those objects have no row in the restored database and the scheduled sweep will delete them
+once they pass the grace period. Set `OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS=0` until you have
+checked.
+
+### Storage meter
+
+`GET /api/storage/usage` answers `{library, server}`. `library` is the signed-in user's library;
+`server` is every library on the instance for an owner or admin, else `null`. Both have:
+
+| Field | Meaning |
+|---|---|
+| `originalBytes`, `derivativeBytes`, `totalBytes` | Ciphertext bytes in the bucket (`stored_objects.bytes`, what the bucket bills), by class: role `original`, and every other role. Includes what is in the trash and not yet purged |
+| `photos`, `videos` | Live items, as the library lists them (not in the trash; a RAW+JPEG pair is one) |
+| `trashItems`, `trashBytes` | Items in the trash (a pair is one), and the stored bytes of everything in the trash, a part of `totalBytes` |
+| `objects` | Bucket objects |
+
+`server` adds `libraries`. **No counters are kept**: the numbers come from three small aggregate
+queries, so they cannot drift from `stored_objects` and no writer has to maintain them. The byte
+sums are index-only scans of `ix_stored_objects_usage` `(library_id, role) include (bytes)`, the
+trash numbers follow the trash index and cost in proportion to the trash, and the counts scan the
+library's live assets once (the same cost as `GET /api/library`). Bucket traffic for the last 30
+days (OP-031's other bullet) needs request accounting in the storage layer and is not here.
+
+Settings: `OPENPHOTOS_TRASH_RETENTION_DAYS` (30), `OPENPHOTOS_ORPHAN_GRACE_HOURS` (48),
+`OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS` (168). Migration 0015 adds `assets.purge_requested_at` and
+the three indexes.
 
 ## Live updates
 

@@ -14,3 +14,10 @@ STAGE_THUMB = "thumb"  # payload: {"kind": "photo" | "video", "raw": bool}
 STAGE_VIDEO = "video"
 STAGE_UPLOAD_VERIFY = "upload-verify"  # payload: {"uploadId": str}
 STAGE_UPLOAD_CLEANUP = "upload-cleanup"  # payload: {"uploadId": str}
+
+# Trash and storage housekeeping (OP-031, ``openphotos.library.purge``, ``.orphans``). None of
+# these belong to an asset (the job row would be deleted with it), so their payloads are empty and
+# the database is the work list.
+STAGE_TRASH_PURGE = "trash-purge"  # deletes the assets marked ``purge_requested_at``
+STAGE_TRASH_SWEEP = "trash-sweep"  # hourly, per library: marks expired trash, queues a purge
+STAGE_ORPHAN_SWEEP = "orphan-sweep"  # instance wide (attached to the oldest library's row)

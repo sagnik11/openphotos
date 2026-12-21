@@ -1,24 +1,31 @@
 """Helpers for the library tests: users, assets with stored objects, and a raw ASGI caller."""
 
 import contextlib
+import dataclasses
 import hashlib
+import logging
 import uuid
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI
+from sqlalchemy import select
 from starlette.requests import ClientDisconnect
 
 from openphotos.db.models import Asset, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
+from openphotos.jobs.registry import JobContext, load_handlers
+from openphotos.storage import MemoryStore
 
 
 @dataclass
 class Who:
     user_id: uuid.UUID
     users: dict[str, tuple[uuid.UUID, uuid.UUID]] = field(default_factory=dict)
+    role: str = "member"  # the role the stubbed principal has
 
     def be(self, name: str) -> None:
         self.user_id = self.users[name][0]
@@ -126,3 +133,67 @@ async def call(
     with contextlib.suppress(ClientDisconnect, OSError):
         await app(scope, receive, send)
     return Reply(status, out, bytes(body))
+
+
+async def stock(app: FastAPI, *asset_ids: uuid.UUID) -> list[str]:
+    """Puts a small object in the bucket for every stored-object row of the assets; returns the
+    keys. (``add_asset`` only writes rows.)"""
+    store = app.state.store
+    async with app.state.sessionmaker() as db:
+        keys = list(
+            await db.scalars(select(StoredObject.key).where(StoredObject.asset_id.in_(asset_ids)))
+        )
+    for key in keys:
+        await store.put(key, b"ciphertext")
+    return keys
+
+
+async def keys_of(app: FastAPI, asset_id: uuid.UUID) -> list[str]:
+    async with app.state.sessionmaker() as db:
+        return list(
+            await db.scalars(select(StoredObject.key).where(StoredObject.asset_id == asset_id))
+        )
+
+
+async def bucket(store: MemoryStore, prefix: str = "") -> list[str]:
+    return sorted([o.key async for o in store.list(prefix)])
+
+
+def age(store: MemoryStore, key: str, hours: float) -> None:
+    """Pretends the object was last modified ``hours`` ago."""
+    data, info = store._objects[key]  # pyright: ignore[reportPrivateUsage]
+    old = dataclasses.replace(info, last_modified=datetime.now(UTC) - timedelta(hours=hours))
+    store._objects[key] = (data, old)  # pyright: ignore[reportPrivateUsage]
+
+
+async def run_stage(app: FastAPI, stage: str, store: MemoryStore | None = None) -> int:
+    """Claims and runs every due job of ``stage`` the way the worker does; returns how many ran.
+    A handler that raises propagates (the job is left running)."""
+    spec = load_handlers()[stage]
+    bucket_store = store or app.state.store
+    ran = 0
+    while True:
+        async with app.state.sessionmaker() as db:
+            jobs = await queue.claim(
+                db,
+                worker_id="test",
+                stages=[stage],
+                now=datetime.now(UTC) + timedelta(days=30),
+                batch=1,
+            )
+            await db.commit()
+        if not jobs:
+            return ran
+        async with app.state.sessionmaker() as db:
+            ctx = JobContext(
+                job=jobs[0],
+                session=db,
+                settings=app.state.settings,
+                keyring=app.state.keyring,
+                log=logging.LoggerAdapter(logging.getLogger("test")),
+                _store=lambda: bucket_store,
+            )
+            await spec.handler(ctx)
+            await queue.complete(db, jobs[0].id, "test")
+            await db.commit()
+        ran += 1

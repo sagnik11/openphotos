@@ -24,8 +24,9 @@ Rules:
 * Concurrent requests for a key that is not cached share one bucket read (``fetch`` runs once);
   all of them get the bytes, or all of them get the error. A caller that goes away does not cancel
   the read the others wait for.
-* ``evict`` removes keys (purges and integrity failures call it). Keys of replaced derivatives are
-  never asked for again; they age out.
+* ``evict`` removes keys (purges and integrity failures call it); the API calls it when a purge
+  is requested and the worker's purge job calls ``evict_files`` on the same directory once the
+  objects are gone. Keys of replaced derivatives are never asked for again; they age out.
 
 One cache belongs to one process: the index is in memory. Do not share a directory between two API
 processes (the files stay safe, the byte bound would not be enforced across them).
@@ -244,6 +245,29 @@ class CiphertextCache:
 
 def _name(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def evict_files(directory: Path, keys: Iterable[str]) -> int:
+    """Delete the cached files of ``keys`` from a cache directory without opening the cache.
+
+    For a process that is not the API (the worker's purge job): ``CiphertextCache`` is one per
+    process and its constructor would also sweep the directory's temporary files, which belong to
+    the API process while it writes them. Only the files go; the API's in-memory index drops an
+    entry the next time it finds the file gone, and a purged key is never asked for again.
+    Returns how many files were removed.
+    """
+    removed = 0
+    for key in keys:
+        name = _name(key)
+        try:
+            (directory / name[:2] / name).unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log.warning("ciphertext cache eviction failed: %s", type(exc).__name__)
+            continue
+        removed += 1
+    return removed
 
 
 def open_ciphertext_cache(settings: Settings) -> CiphertextCache | None:

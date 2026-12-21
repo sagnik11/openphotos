@@ -208,7 +208,7 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
             etag=tag, size=original.plaintext_bytes, mime=asset.mime, version=tag.strip('"')
         )
     (row,) = await load_rows(db, asset.library_id, [asset.id], include_hidden=True) or [None]
-    if row is None:  # in the trash: listed nowhere, still readable until OP-031's purge
+    if row is None:  # in the trash: listed nowhere, still readable by its owner until it is purged
         row = to_row(asset, None, {name: v.version for name, v in variants.items()})
     return _asset_out(asset, variants, row)
 

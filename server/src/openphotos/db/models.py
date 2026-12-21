@@ -470,6 +470,19 @@ class Asset(Base):
         _in("preview_source", PREVIEW_SOURCES, "preview_source"),
         Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
         Index("ix_assets_library_id_trashed_at", "library_id", "trashed_at"),
+        Index(
+            "ix_assets_trash",
+            "library_id",
+            text("trashed_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("trashed_at IS NOT NULL AND purge_requested_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_purge_pending",
+            "library_id",
+            "purge_requested_at",
+            postgresql_where=text("purge_requested_at IS NOT NULL"),
+        ),
         # The timeline and favorites orders (OP-030, openphotos.library.listing).
         Index(
             "ix_assets_timeline",
@@ -519,6 +532,9 @@ class Asset(Base):
     )
     favorite: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the user deleted it from the trash (or the retention sweep expired it): the asset
+    # is gone for every reader and the ``trash-purge`` job removes its objects, then the row.
+    purge_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The doc's gps object {lat, lon, alt?, source} is flattened into columns for map queries.
     gps_lat: Mapped[float | None] = mapped_column()
     gps_lon: Mapped[float | None] = mapped_column()
@@ -614,6 +630,13 @@ class StoredObject(Base):
             "format_version <> 1 OR length(crypto_header) = 108", name="crypto_header_len"
         ),
         Index("ix_stored_objects_asset_id_role", "asset_id", "role"),
+        # Index-only scans for the storage meter (openphotos.library.usage).
+        Index(
+            "ix_stored_objects_usage",
+            "library_id",
+            "role",
+            postgresql_include=["bytes"],
+        ),
         # For the re-key job (encryption design 5.6).
         Index(
             "ix_stored_objects_library_id_library_key_version",

@@ -480,6 +480,23 @@ async def retry(db: AsyncSession, job_id: uuid.UUID, *, now: datetime | None = N
     return row is not None
 
 
+async def rearm(db: AsyncSession, job_id: uuid.UUID, *, now: datetime | None = None) -> bool:
+    """Queue a finished (succeeded, dead or cancelled) job again, as for a recurring stage."""
+    row = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = 0, error = NULL, run_after = :now, "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE id = :id AND status IN ('succeeded', 'dead', 'cancelled') RETURNING stage"
+            ),
+            {"id": job_id, "now": now or utcnow()},
+        )
+    ).first()
+    if row:
+        await _notify(db, row.stage)
+    return row is not None
+
+
 async def retry_dead(
     db: AsyncSession, *, stage: str | None = None, now: datetime | None = None
 ) -> int:
