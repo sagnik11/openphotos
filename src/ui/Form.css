@@ -1,0 +1,103 @@
+/* Form fields and the error summary (src/ui/Form.tsx). Tokens only. */
+.field {
+  display: grid;
+  gap: var(--space-1);
+  margin-block-end: var(--space-4);
+}
+
+.field > label {
+  font-weight: var(--font-weight-bold);
+  font-size: var(--text-md);
+  color: var(--color-ink);
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  line-height: var(--line-height-body);
+}
+
+.field-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.input {
+  width: 100%;
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-muted);
+  border-radius: var(--radius-sm);
+  background: var(--color-white);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: var(--text-base);
+}
+
+.input--area {
+  min-height: 7rem;
+  padding-block: var(--space-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-md);
+}
+
+.field--invalid .input {
+  border-color: var(--color-danger);
+  border-width: 2px;
+}
+
+.field--check {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  column-gap: var(--space-3);
+}
+
+.field--check > input {
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: 0.55rem 0 0;
+  accent-color: var(--color-ink);
+}
+
+.field--check > label {
+  font-weight: normal;
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+}
+
+.field--check > .field-error {
+  grid-column: 2;
+}
+
+.form-summary {
+  margin-block-end: var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border: 2px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+.form-summary h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+  color: var(--color-danger);
+}
+
+.form-summary ul {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.form-summary a {
+  color: var(--color-ink);
+}
+
+.input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}

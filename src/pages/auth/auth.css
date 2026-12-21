@@ -1,0 +1,453 @@
+/* Screens outside the app shell (sign-in, setup wizard, invites, resets, status pages) and the account and
+ * admin pages inside it. Tokens only. */
+.auth-shell {
+  min-height: 100dvh;
+  display: grid;
+  place-items: start center;
+  padding: var(--space-8) var(--space-4);
+  background: var(--color-paper);
+}
+
+.auth-card {
+  width: min(100%, 28rem);
+  padding: var(--space-6);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-paper-2);
+  box-shadow: var(--shadow-soft);
+}
+
+.auth-card--wide {
+  width: min(100%, 40rem);
+}
+
+.auth-card h1 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-xl);
+  line-height: var(--line-height-tight);
+}
+
+.auth-card h1:focus {
+  outline: none;
+}
+
+.brand--static {
+  padding-inline: 0;
+}
+
+.auth-lead {
+  margin: 0 0 var(--space-5);
+  color: var(--color-muted);
+  line-height: var(--line-height-body);
+}
+
+.auth-notice {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  line-height: var(--line-height-body);
+}
+
+.auth-detail {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper-3);
+  overflow-wrap: anywhere;
+}
+
+.auth-alt {
+  margin-block-start: var(--space-6);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--color-rule);
+  text-align: center;
+}
+
+.auth-alt p {
+  margin: 0 0 var(--space-3);
+  color: var(--color-muted);
+}
+
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block: var(--space-4);
+}
+
+.auth-card form > .btn,
+.auth-card > .btn {
+  margin-block-start: var(--space-2);
+}
+
+.auth-link,
+.auth-skip a,
+.link-list a {
+  color: var(--color-ink);
+}
+
+.auth-skip {
+  margin: var(--space-4) 0 0;
+}
+
+.auth-points {
+  padding-inline-start: var(--space-5);
+  line-height: var(--line-height-body);
+}
+
+.auth-card .btn,
+.settings-page .btn {
+  text-decoration: none;
+}
+
+/* Wizard progress */
+.wizard-progress p {
+  margin: 0 0 var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-progress ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-6);
+  padding: 0;
+  list-style: none;
+}
+
+.wizard-progress li {
+  padding: 0.2rem var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-progress li[aria-current='step'] {
+  border-color: var(--color-ink);
+  color: var(--color-ink);
+  font-weight: var(--font-weight-bold);
+}
+
+.wizard-progress li.is-done::before {
+  content: '✓ ';
+}
+
+/* Recovery kit */
+.kit-sheet {
+  margin-block-end: var(--space-4);
+  padding: var(--space-4);
+  border: 2px dashed var(--color-ink);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+}
+
+.kit-print-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.kit-meta,
+.kit-prefix {
+  margin: 0 0 var(--space-2);
+}
+
+.kit-sheet code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-lg);
+  letter-spacing: 0.08em;
+}
+
+.kit-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kit-groups li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.kit-n {
+  min-width: 1.6rem;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.kit-warning {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  line-height: var(--line-height-body);
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .kit-sheet,
+  .kit-sheet * {
+    visibility: visible;
+  }
+
+  .kit-sheet {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    border-color: black;
+    background: white;
+    color: black;
+  }
+}
+
+/* Bucket checks */
+.check-report {
+  margin-block: var(--space-4);
+}
+
+.check-report-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.check-report ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-step {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+}
+
+.check-step p {
+  margin: var(--space-1) 0 0;
+  line-height: var(--line-height-body);
+  font-size: var(--text-md);
+}
+
+.check-badge {
+  font-weight: var(--font-weight-bold);
+  font-size: var(--text-md);
+}
+
+.check-step--fail {
+  border-color: var(--color-danger);
+  border-width: 2px;
+}
+
+.check-step--warn {
+  border-style: dashed;
+  border-color: var(--color-ink);
+}
+
+.check-remedy span {
+  font-weight: var(--font-weight-bold);
+}
+
+.check-focus:focus {
+  outline: none;
+}
+
+/* Account and admin pages */
+.settings-page {
+  max-width: 48rem;
+}
+
+.panel {
+  margin-block-end: var(--space-6);
+  padding: var(--space-5);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-paper-2);
+}
+
+.panel h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.panel h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-base);
+}
+
+.panel-lead {
+  margin-block-start: 0;
+  color: var(--color-muted);
+  line-height: var(--line-height-body);
+}
+
+.panel-status {
+  min-height: 1.4em;
+  margin: var(--space-2) 0 0;
+  color: var(--color-muted);
+}
+
+.row-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.row-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+}
+
+.row-main {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row-sub {
+  color: var(--color-muted);
+  font-size: var(--text-md);
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.row-actions .field {
+  margin: 0;
+}
+
+.row-form {
+  width: 100%;
+}
+
+.row-form--add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.row-form--add .field {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.1rem var(--space-2);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper-3);
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.badge--warn {
+  border-color: var(--color-danger);
+}
+
+.inline-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-block-end: var(--space-4);
+  padding: var(--space-3);
+  border: 2px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+}
+
+.inline-alert p {
+  margin: 0;
+}
+
+.copy-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+.copy-link label {
+  flex: 1 1 18rem;
+  display: grid;
+  gap: var(--space-1);
+  font-weight: var(--font-weight-bold);
+}
+
+.copy-status {
+  min-width: 4rem;
+  color: var(--color-muted);
+}
+
+.facts {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: var(--space-3);
+}
+
+.facts dt {
+  color: var(--color-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.link-list {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  line-height: 2;
+}
+
+.sidebar .account-nav {
+  margin-block-start: var(--space-4);
+}
+
+@media (max-width: 40rem) {
+  .check-step {
+    grid-template-columns: 1fr;
+  }
+
+  .facts > div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
