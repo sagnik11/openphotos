@@ -132,9 +132,8 @@ def _statement(viewer: uuid.UUID, flt: Filter):
     r = (
         select(
             miss.label("miss"),
-            cast(func.date_part("year", taken), Integer).label("yr"),
-            cast(func.date_part("month", taken), Integer).label("mo"),
-            Asset.kind.label("kind"),
+            func.date_trunc("month", taken).label("ym"),  # year and month of the groups, later
+            (Asset.kind == "video").label("video"),  # a kind is photo or video
             filters.has_raw().label("raw"),
             filters.is_screenshot().label("shot"),
             Asset.camera_id.label("camera"),
@@ -157,8 +156,8 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         return func.count().filter(and_(c.miss.in_((0, BIT[facet])), *extra))
 
     flags: dict[tuple[str, str], ColumnElement[int]] = {
-        ("kind", "photo"): counted("kind", c.kind == "photo"),
-        ("kind", "video"): counted("kind", c.kind == "video"),
+        ("kind", "photo"): counted("kind", c.video.is_(False)),
+        ("kind", "video"): counted("kind", c.video.is_(True)),
         ("kind", "raw"): counted("kind", c.raw.is_(True)),
         ("kind", "screenshot"): counted("kind", c.shot.is_(True)),
         ("orientation", "landscape"): counted("orientation", c.landscape.is_(True)),
@@ -181,13 +180,18 @@ def _statement(viewer: uuid.UUID, flt: Filter):
     # Each grouped facet is one pass over ``r`` into a small table; the text casts for the union
     # are done on the few groups, not on 100 000 rows.
     month = (
-        select(c.yr, c.mo, func.count().label("n"))
+        select(c.ym, func.count().label("n"))
         .where(c.miss.in_((0, BIT["date"])))
-        .group_by(c.yr, c.mo)
+        .group_by(c.ym)
         .cte("month")
     )
     branches.append(
-        select(literal("month"), cast(month.c.yr, Text), cast(month.c.mo, Text), month.c.n)
+        select(
+            literal("month"),
+            cast(cast(func.date_part("year", month.c.ym), Integer), Text),
+            cast(cast(func.date_part("month", month.c.ym), Integer), Text),
+            month.c.n,
+        )
     )
     branches.append(
         select(literal("fileType"), c.mime, nothing, func.count())

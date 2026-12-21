@@ -905,7 +905,7 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
             + " ## Index plans: "
             + " ## ".join(plans)
             + " ## Phases: "
-            + await phases(app, who.library("alice"))
+            + await phases(app, who.library("alice"), api)
         ),
         stacklevel=1,
     )
@@ -933,11 +933,19 @@ async def timed(
     return out
 
 
-async def phases(app: FastAPI, library: uuid.UUID) -> str:
+async def phases(app: FastAPI, library: uuid.UUID, api: httpx.AsyncClient) -> str:
     """Where the time of a filtered index goes: the query, the encoding, the compression."""
     from openphotos.library import timeline
 
     out = []
+    for years in ([2025], [2024, 2025], [2025]):
+        started = time.perf_counter()
+        r = await post(api, "/api/timeline/index", years=years)
+        out.append(
+            f"http {years}: {(time.perf_counter() - started) * 1000:.0f} ms, "
+            f"{len(r.content)} B decoded, {r.headers.get('content-length')} B sent, "
+            f"{r.headers.get('content-encoding')}"
+        )
     for name, flt in (
         ("year", Filter(years=(2025,))),
         ("camera+year", Filter(camera_makes=("Canon",), years=(2024, 2025))),
