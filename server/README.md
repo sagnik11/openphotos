@@ -2208,7 +2208,7 @@ No extension is needed (decision Q21: managed Postgres, no superuser): only plai
 expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
 scope, not a trigram index (`pg_trgm` is an extension); at 100 000 assets that is a few tens of
 milliseconds. If it ever needs more, the fallback is prefix search on `lower(file_name)`, which
-`ix_assets_name` already serves. The statements run `SET LOCAL jit = off` and `work_mem = 64MB`,
+`ix_assets_name` already serves. The statements run `SET LOCAL jit = off`, `work_mem = 64MB` and `plan_cache_mode = force_custom_plan`,
 both settable by any role.
 
 `POST /api/facets` is one statement: a materialised CTE with one narrow row per item (its facet

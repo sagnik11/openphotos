@@ -351,6 +351,9 @@ async def no_jit(db: AsyncSession) -> None:
     row set (100 000 narrow rows) so it stays in memory instead of spilling to a temp file."""
     await db.execute(text("SET LOCAL jit = off"))
     await db.execute(text("SET LOCAL work_mem = '64MB'"))
+    # The driver prepares a statement after a few calls and Postgres then reuses a generic plan,
+    # which cannot see the dates or ids in it: a year of 14 000 rows planned like a whole library.
+    await db.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
 
 
 # --- Sort -------------------------------------------------------------------------------------
