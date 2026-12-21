@@ -34,7 +34,7 @@ from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -44,13 +44,13 @@ from sqlalchemy import (
     LargeBinary,
     and_,
     case,
-    cast,
     exists,
     extract,
     false,
     func,
     select,
 )
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -277,8 +277,9 @@ def index_select(viewer_library: uuid.UUID, flt: IndexFilter):
         else_=exists().where(_Partner.id == Asset.paired_with, _Partner.trashed_at.is_(None)),
     )
     foreign = Asset.library_id != viewer_library
-    width = cast(Asset.width, Float)
-    height = cast(Asset.height, Float)
+    width = sql_cast(Asset.width, Float)
+    height = sql_cast(Asset.height, Float)
+    log2_ratio = func.ln(width / height) / math.log(2)
     aspect = case(
         (
             and_(Asset.width > 0, Asset.height > 0),
@@ -286,8 +287,7 @@ def index_select(viewer_library: uuid.UUID, flt: IndexFilter):
                 65535,
                 func.greatest(
                     1,
-                    cast(func.round(func.ln(width / height) / math.log(2) * ASPECT_SCALE), Integer)
-                    + ASPECT_BIAS,
+                    sql_cast(func.round(log2_ratio * ASPECT_SCALE), Integer) + ASPECT_BIAS,
                 ),
             ),
         ),
@@ -318,7 +318,7 @@ def index_select(viewer_library: uuid.UUID, flt: IndexFilter):
     return (
         select(
             func.uuid_send(Asset.id, type_=LargeBinary),
-            cast(extract("epoch", Asset.taken_at_sort) * 1_000_000, BigInteger),
+            sql_cast(extract("epoch", Asset.taken_at_sort) * 1_000_000, BigInteger),
             aspect,
             color565,
             flags,
@@ -333,7 +333,7 @@ async def index_rows(
     db: AsyncSession, viewer_library: uuid.UUID, flt: IndexFilter
 ) -> list[IndexTuple]:
     result = await db.execute(index_select(viewer_library, flt))
-    return list(result.tuples())
+    return cast("list[IndexTuple]", list(result))
 
 
 async def scope_libraries(
@@ -361,7 +361,7 @@ async def sequences(db: AsyncSession, libraries: Sequence[uuid.UUID]) -> dict[uu
             LibrarySequence.library_id.in_(list(libraries))
         )
     )
-    found = {lib: int(seq) for lib, seq in rows.tuples()}
+    found = {lib: int(seq) for lib, seq in rows}
     return {lib: found.get(lib, 0) for lib in libraries}
 
 

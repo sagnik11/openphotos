@@ -179,7 +179,7 @@ async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
             can_read_filter(lib.user_id),
         )
     )
-    found = [(a, s) for a, s in result.tuples()]
+    found = [(a, s) for a, s in result]
     rows = {row.id: row for row in await build_rows(db, found, viewer_library=lib.library_id)}
     return RowsOut(
         items=[rows[i] for i in wanted if i in rows],

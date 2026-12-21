@@ -4,6 +4,7 @@ the ETag and 304, gzip, and a 100 000-item library."""
 
 import time
 import uuid
+import warnings
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -235,6 +236,7 @@ async def test_albums_own_and_shared(app: FastAPI, who: Who, api: httpx.AsyncCli
                 email="bob@example.test",
                 user_id=who.users["bob"][0],
                 role="contributor",
+                accepted_at=datetime.now(UTC),
             )
         )
         await db.commit()
@@ -335,6 +337,7 @@ async def test_rows_by_id(app: FastAPI, who: Who, api: httpx.AsyncClient) -> Non
                 email="bob@example.test",
                 user_id=who.users["bob"][0],
                 role="viewer",
+                accepted_at=datetime.now(UTC),
             )
         )
         await db.commit()
@@ -348,6 +351,10 @@ async def test_rows_by_id(app: FastAPI, who: Who, api: httpx.AsyncClient) -> Non
     too_many = [str(uuid7()) for _ in range(501)]
     assert (await api.post("/api/assets/rows", json={"ids": too_many})).status_code == 422
     assert (await api.post("/api/assets/rows", json={"ids": []})).status_code == 422
+
+
+class TimingReport(UserWarning):
+    """Measurements printed in the warnings summary."""
 
 
 BULK_INSERT = """
@@ -433,11 +440,16 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     assert unchanged.status_code == 304
 
     analyzed = await plan(app, alice, analyze=True)
-    print(
-        f"\n100k timeline index ({mode}, insert {insert_s:.1f} s): identity {sizes['identity']} B "
-        f"in {timings['identity'] * 1000:.0f} ms, gzip {sizes['gzip']} B in "
-        f"{timings['gzip'] * 1000:.0f} ms, 304 in {revalidate_s * 1000:.0f} ms\n"
-        + "\n".join(analyzed)
+    # A warning, so the figures show in the CI log's summary although the test passes.
+    warnings.warn(
+        TimingReport(
+            f"100k timeline index ({mode}, insert {insert_s:.1f} s): "
+            f"identity {sizes['identity']} B in {timings['identity'] * 1000:.0f} ms, "
+            f"gzip {sizes['gzip']} B in "
+            f"{timings['gzip'] * 1000:.0f} ms, 304 in {revalidate_s * 1000:.0f} ms. Plan: "
+            + " | ".join(line.strip() for line in analyzed[:8])
+        ),
+        stacklevel=1,
     )
     # Server time on a CI runner, request to last byte through ASGI (no network). About 0.5 s.
     assert timings["identity"] < 4.0
