@@ -1,0 +1,351 @@
+"""Facet counts (OP-036): for the current filter, how many items each value of each facet would
+give, with that facet's own selection left out (disjunctive faceting). Selecting any listed value
+yields exactly its count: that is what the tests check against the listing.
+
+How it is computed, in one statement and one pass over the viewer's rows:
+
+1. A materialised CTE ``r`` holds one narrow row per listed item (the scope and the never-listed
+   rules of ``filters.base_conditions`` applied) with its facet values (year, month, kind,
+   camera, MIME type, orientation, ...) and ``miss``, a bit set naming the facets whose selection
+   the item does not satisfy. A facet that has no selection never sets its bit.
+2. A facet's counts are taken over the rows with ``miss`` 0 or only that facet's bit: every other
+   facet is satisfied, the facet's own is ignored. The total is ``miss = 0``.
+3. Counts that are plain flags (kind, orientation, location, favorite) come from one aggregate
+   row; the grouped ones (months, MIME types, cameras, uploaders) are ``GROUP BY`` branches of a
+   ``UNION ALL`` over ``r``.
+
+The albums facet is a membership join of its own (an item is in an album through itself or its
+RAW+JPEG partner), over the other facets' conditions.
+"""
+
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass
+
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    Text,
+    and_,
+    case,
+    cast,
+    extract,
+    func,
+    literal,
+    null,
+    select,
+    union,
+    union_all,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.api.schemas import ApiModel
+from openphotos.db.models import Album, AlbumAsset, Asset, Camera, User
+from openphotos.library import filters
+from openphotos.library.filters import Filter
+from openphotos.library.listing import last_seq
+from openphotos.sharing.access import visible_album_ids
+
+# The facets that live in the row CTE, each with a bit in ``miss``.
+_CTE_FACETS = tuple(f for f in filters.FACETS if f != "album")
+BIT = {name: 1 << i for i, name in enumerate(_CTE_FACETS)}
+
+
+class CountedValue(ApiModel):
+    value: str
+    count: int
+
+
+class ModelCount(ApiModel):
+    make: str
+    value: str  # the model
+    count: int
+
+
+class MonthCount(ApiModel):
+    month: str  # YYYY-MM
+    count: int
+
+
+class YearCount(ApiModel):
+    year: int
+    count: int
+    months: list[MonthCount]
+
+
+class LocationCounts(ApiModel):
+    with_location: int
+    without_location: int
+
+
+class AlbumCount(ApiModel):
+    id: uuid.UUID
+    name: str
+    count: int
+    own: bool  # in the viewer's library; false for an album shared with them
+
+
+class UserCount(ApiModel):
+    id: uuid.UUID
+    name: str
+    count: int
+
+
+class DateFacet(ApiModel):
+    years: list[YearCount]  # newest year first, months newest first
+
+
+class FacetCounts(ApiModel):
+    date: DateFacet
+    kind: list[CountedValue]
+    camera_make: list[CountedValue]
+    camera_model: list[ModelCount]
+    lens: list[CountedValue]
+    location: LocationCounts
+    file_type: list[CountedValue]
+    orientation: list[CountedValue]
+    favorite: int
+    album: list[AlbumCount]
+    uploaded_by: list[UserCount]
+
+
+@dataclass
+class Facets:
+    total: int
+    counts: FacetCounts
+    sync_token: int
+
+
+def _miss(viewer: uuid.UUID, flt: Filter) -> tuple[ColumnElement[int], set[str]]:
+    selected = filters.facet_conditions(viewer, flt)
+    parts = [case((cond, 0), else_=BIT[name]) for name, cond in selected.items()]
+    if not parts:
+        return literal(0, Integer), set()
+    total = parts[0]
+    for part in parts[1:]:
+        total = total + part
+    return cast(total, Integer), set(selected)
+
+
+def _statement(viewer: uuid.UUID, flt: Filter):
+    miss, _ = _miss(viewer, flt)
+    taken = Asset.taken_at_sort
+    r = (
+        select(
+            miss.label("miss"),
+            cast(extract("year", taken), Integer).label("yr"),
+            cast(extract("month", taken), Integer).label("mo"),
+            Asset.kind.label("kind"),
+            filters.has_raw().label("raw"),
+            filters.is_screenshot().label("shot"),
+            Asset.camera_id.label("camera"),
+            filters.has_gps().label("gps"),
+            Asset.mime.label("mime"),
+            filters.orientation_test("landscape").label("landscape"),
+            filters.orientation_test("portrait").label("portrait"),
+            filters.orientation_test("square").label("square"),
+            filters.orientation_test("panorama").label("panorama"),
+            and_(Asset.favorite.is_(True), Asset.library_id == viewer).label("fav"),
+            Asset.uploaded_by.label("uploader"),
+        )
+        .where(filters.scope_condition(viewer, flt), *filters.base_conditions(flt))
+        .cte("r")
+    )
+    c = r.c
+
+    def counted(facet: str, *extra: ColumnElement[bool]):
+        """Rows that satisfy every facet but ``facet`` (and ``extra``)."""
+        return func.count().filter(and_(c.miss.in_((0, BIT[facet])), *extra))
+
+    flags: dict[tuple[str, str], ColumnElement[int]] = {
+        ("kind", "photo"): counted("kind", c.kind == "photo"),
+        ("kind", "video"): counted("kind", c.kind == "video"),
+        ("kind", "raw"): counted("kind", c.raw.is_(True)),
+        ("kind", "screenshot"): counted("kind", c.shot.is_(True)),
+        ("orientation", "landscape"): counted("orientation", c.landscape.is_(True)),
+        ("orientation", "portrait"): counted("orientation", c.portrait.is_(True)),
+        ("orientation", "square"): counted("orientation", c.square.is_(True)),
+        ("orientation", "panorama"): counted("orientation", c.panorama.is_(True)),
+        ("location", "with"): counted("location", c.gps.is_(True)),
+        ("location", "without"): counted("location", c.gps.is_(False)),
+        ("favorite", ""): counted("favorite", c.fav.is_(True)),
+        ("total", ""): func.count().filter(c.miss == 0),
+    }
+    names = list(flags)
+    s = select(*(expr.label(f"f{i}") for i, expr in enumerate(flags.values()))).cte("s")
+
+    nothing = cast(null(), Text)
+    branches = [
+        select(literal(facet), literal(value), nothing, s.c[f"f{i}"])
+        for i, (facet, value) in enumerate(names)
+    ]
+    branches.append(
+        select(
+            literal("month"),
+            cast(c.yr, Text),
+            cast(c.mo, Text),
+            func.count(),
+        )
+        .where(c.miss.in_((0, BIT["date"])))
+        .group_by(c.yr, c.mo)
+    )
+    branches.append(
+        select(literal("fileType"), c.mime, nothing, func.count())
+        .where(c.miss.in_((0, BIT["fileType"])))
+        .group_by(c.mime)
+    )
+    for facet in ("cameraMake", "cameraModel", "lens"):
+        branches.append(
+            select(literal(facet), cast(c.camera, Text), nothing, func.count())
+            .where(c.miss.in_((0, BIT[facet])), c.camera.is_not(None))
+            .group_by(c.camera)
+        )
+    branches.append(
+        select(literal("uploadedBy"), cast(c.uploader, Text), nothing, func.count())
+        .where(c.miss.in_((0, BIT["uploadedBy"])), c.uploader.is_not(None))
+        .group_by(c.uploader)
+    )
+    return union_all(*branches)
+
+
+def _album_statement(viewer: uuid.UUID, user_id: uuid.UUID, flt: Filter):
+    """Per visible album, its members that satisfy every other facet (and the search text)."""
+    where = [
+        *filters.base_conditions(flt),
+        *filters.facet_conditions(viewer, flt).values(),
+    ]
+    visible = visible_album_ids(user_id)
+    direct = (
+        select(AlbumAsset.album_id.label("album_id"), Asset.id.label("id"))
+        .join(Asset, Asset.id == AlbumAsset.asset_id)
+        .where(AlbumAsset.album_id.in_(visible), *where)
+    )
+    # The album holds the other file of the item's RAW+JPEG pair.
+    via_partner = (
+        select(AlbumAsset.album_id.label("album_id"), Asset.id.label("id"))
+        .join(Asset, Asset.paired_with == AlbumAsset.asset_id)
+        .where(AlbumAsset.album_id.in_(visible), *where)
+    )
+    members = union(direct, via_partner).subquery("members")
+    return (
+        select(Album.id, Album.name, Album.library_id, func.count(members.c.id))
+        .outerjoin(members, members.c.album_id == Album.id)
+        .where(Album.id.in_(visible))
+        .group_by(Album.id, Album.name, Album.library_id)
+        .order_by(func.lower(Album.name), Album.id)
+    )
+
+
+def _sorted(counts: dict[str, int]) -> list[CountedValue]:
+    return [CountedValue(value=v, count=n) for v, n in sorted(counts.items(), key=_by_count)]
+
+
+def _by_count(item: tuple[str, int]) -> tuple[int, str]:
+    return (-item[1], item[0].lower())
+
+
+async def facet_counts(
+    db: AsyncSession, viewer_library: uuid.UUID, user_id: uuid.UUID, flt: Filter
+) -> Facets:
+    token = await last_seq(db, viewer_library)
+    flat: dict[tuple[str, str], int] = {}
+    months: dict[tuple[int, int], int] = {}
+    mimes: dict[str, int] = {}
+    by_camera: dict[str, dict[uuid.UUID, int]] = defaultdict(dict)
+    uploaders: dict[uuid.UUID, int] = {}
+    for facet, a, b, n in (await db.execute(_statement(viewer_library, flt))).tuples():
+        count = int(n)
+        if facet == "month":
+            months[(int(a), int(b))] = count
+        elif facet == "fileType":
+            mimes[a] = count
+        elif facet in ("cameraMake", "cameraModel", "lens"):
+            by_camera[facet][uuid.UUID(a)] = count
+        elif facet == "uploadedBy":
+            uploaders[uuid.UUID(a)] = count
+        else:
+            flat[(facet, a)] = count
+
+    camera_ids = {i for per in by_camera.values() for i in per}
+    cameras: dict[uuid.UUID, tuple[str, str, str]] = {}
+    if camera_ids:
+        found = await db.execute(
+            select(Camera.id, Camera.make, Camera.model, Camera.lens).where(
+                Camera.id.in_(camera_ids)
+            )
+        )
+        cameras = {i: (make, model, lens) for i, make, model, lens in found.tuples()}
+    makes: dict[str, int] = defaultdict(int)
+    models: dict[tuple[str, str], int] = defaultdict(int)
+    lenses: dict[str, int] = defaultdict(int)
+    for camera, n in by_camera["cameraMake"].items():
+        makes[cameras[camera][0]] += n
+    for camera, n in by_camera["cameraModel"].items():
+        models[cameras[camera][0], cameras[camera][1]] += n
+    for camera, n in by_camera["lens"].items():
+        lenses[cameras[camera][2]] += n
+    # A selected value that no item has now still appears, with 0, so a control can show it.
+    for value in flt.camera_makes:
+        makes.setdefault(value, 0)
+    for value in flt.lenses:
+        lenses.setdefault(value, 0)
+    for value in flt.file_types:
+        mimes.setdefault(value, 0)
+
+    years: dict[int, list[MonthCount]] = defaultdict(list)
+    year_totals: dict[int, int] = defaultdict(int)
+    for (year, month), n in sorted(months.items(), reverse=True):
+        years[year].append(MonthCount(month=f"{year:04d}-{month:02d}", count=n))
+        year_totals[year] += n
+
+    album_rows = (await db.execute(_album_statement(viewer_library, user_id, flt))).tuples()
+    albums = [
+        AlbumCount(id=i, name=name, count=int(n), own=library == viewer_library)
+        for i, name, library, n in album_rows
+    ]
+    names: dict[uuid.UUID, str] = {}
+    if uploaders:
+        rows = await db.execute(
+            select(User.id, User.display_name).where(User.id.in_(list(uploaders)))
+        )
+        names = {i: name for i, name in rows.tuples()}
+    for user in flt.uploaded_by:
+        uploaders.setdefault(user, 0)
+    missing = [u for u in uploaders if u not in names]
+    if missing:
+        rows = await db.execute(select(User.id, User.display_name).where(User.id.in_(missing)))
+        names.update({i: name for i, name in rows.tuples()})
+
+    def flag(facet: str, values: tuple[str, ...]) -> list[CountedValue]:
+        return [CountedValue(value=v, count=flat.get((facet, v), 0)) for v in values]
+
+    counts = FacetCounts(
+        date=DateFacet(
+            years=[
+                YearCount(year=y, count=year_totals[y], months=years[y])
+                for y in sorted(years, reverse=True)
+            ]
+        ),
+        kind=flag("kind", filters.MEDIA_KINDS),
+        camera_make=_sorted(makes),
+        camera_model=[
+            ModelCount(make=make, value=model, count=n)
+            for (make, model), n in sorted(
+                models.items(), key=lambda kv: (-kv[1], kv[0][0].lower(), kv[0][1].lower())
+            )
+        ],
+        lens=_sorted(lenses),
+        location=LocationCounts(
+            with_location=flat.get(("location", "with"), 0),
+            without_location=flat.get(("location", "without"), 0),
+        ),
+        file_type=_sorted(mimes),
+        orientation=flag("orientation", filters.ORIENTATIONS),
+        favorite=flat.get(("favorite", ""), 0),
+        album=albums,
+        uploaded_by=[
+            UserCount(id=u, name=names.get(u, ""), count=n)
+            for u, n in sorted(uploaders.items(), key=lambda kv: (-kv[1], names.get(kv[0], "")))
+        ],
+    )
+    return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=token)

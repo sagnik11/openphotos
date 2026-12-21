@@ -499,6 +499,60 @@ class Asset(Base):
             text("id DESC"),
             postgresql_where=text("favorite AND trashed_at IS NULL"),
         ),
+        # The other sort orders and the facet filters (OP-036, migration 0018).
+        Index(
+            "ix_assets_uploaded",
+            "library_id",
+            text("uploaded_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("trashed_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_name",
+            "library_id",
+            text("lower(file_name)"),
+            "id",
+            postgresql_where=text("trashed_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_size",
+            "library_id",
+            text("bytes DESC"),
+            text("id DESC"),
+            postgresql_where=text("trashed_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_camera",
+            "library_id",
+            "camera_id",
+            postgresql_where=text("trashed_at IS NULL AND camera_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_assets_mime",
+            "library_id",
+            "mime",
+            postgresql_where=text("trashed_at IS NULL"),
+        ),
+        Index(
+            "ix_assets_uploaded_by",
+            "library_id",
+            "uploaded_by",
+            postgresql_where=text("trashed_at IS NULL AND uploaded_by IS NOT NULL"),
+        ),
+        Index(
+            "ix_assets_gps",
+            "library_id",
+            "gps_lat",
+            "gps_lon",
+            postgresql_where=text(
+                "trashed_at IS NULL AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL"
+            ),
+        ),
+        Index(
+            "ix_assets_paired_with",
+            "paired_with",
+            postgresql_where=text("paired_with IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _pk()

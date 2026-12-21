@@ -12,13 +12,13 @@ from timelinekit import decode
 from openphotos.api.timeline import _accepts_gzip, _matches  # pyright: ignore[reportPrivateUsage]
 from openphotos.ids import uuid7
 from openphotos.library import timeline
+from openphotos.library.filters import Filter
 from openphotos.library.timeline import (
     FLAG_FAVORITE,
     FLAG_FOREIGN,
     FLAG_PAIR,
     FLAG_RAW,
     FLAG_VIDEO,
-    IndexFilter,
     IndexRow,
 )
 
@@ -159,23 +159,23 @@ def test_100k_items_fit_in_3_mb_before_compression() -> None:
 
 def test_the_etag_follows_viewer_filter_and_every_sequence() -> None:
     me, other = uuid7(), uuid7()
-    flt = IndexFilter()
+    flt = Filter()
     base = timeline.index_etag(me, flt, {me: 5})
-    assert base == timeline.index_etag(me, IndexFilter(), {me: 5})
+    assert base == timeline.index_etag(me, Filter(), {me: 5})
     assert base.startswith("tl1-")
     assert len(base) == 36
     assert base != timeline.index_etag(me, flt, {me: 6})
     assert base != timeline.index_etag(other, flt, {other: 5})
-    assert base != timeline.index_etag(me, IndexFilter(favorite=True), {me: 5})
-    assert base != timeline.index_etag(me, IndexFilter(kind="video"), {me: 5})
-    assert base != timeline.index_etag(me, IndexFilter(taken_from=datetime(2024, 1, 1)), {me: 5})
-    album = IndexFilter(album_id=uuid7())
+    assert base != timeline.index_etag(me, Filter(favorite=True), {me: 5})
+    assert base != timeline.index_etag(me, Filter(kinds=("video",)), {me: 5})
+    assert base != timeline.index_etag(me, Filter(taken_from=datetime(2024, 1, 1)), {me: 5})
+    album = Filter(albums=(uuid7(),))
     assert timeline.index_etag(me, album, {me: 5, other: 1}) != timeline.index_etag(
         me, album, {me: 5, other: 2}
     )
     # File-name search is case-insensitive, so its case does not change the payload.
-    assert timeline.index_etag(me, IndexFilter(q="IMG"), {me: 1}) == timeline.index_etag(
-        me, IndexFilter(q="img"), {me: 1}
+    assert timeline.index_etag(me, Filter(q="IMG"), {me: 1}) == timeline.index_etag(
+        me, Filter(q="img"), {me: 1}
     )
 
 

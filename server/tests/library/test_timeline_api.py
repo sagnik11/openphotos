@@ -20,13 +20,13 @@ from timelinekit import Decoded, decode
 from openphotos.db.models import AlbumShare, Asset
 from openphotos.ids import uuid7
 from openphotos.library import timeline
+from openphotos.library.filters import Filter
 from openphotos.library.timeline import (
     FLAG_FAVORITE,
     FLAG_FOREIGN,
     FLAG_PAIR,
     FLAG_RAW,
     FLAG_VIDEO,
-    IndexFilter,
 )
 
 T0 = datetime(2024, 5, 1, 9, 0, 0)
@@ -395,7 +395,7 @@ async def bulk_insert(app: FastAPI, lib: uuid.UUID, n: int) -> str:
 
 
 async def plan(app: FastAPI, lib: uuid.UUID, analyze: bool = False) -> list[str]:
-    stmt = timeline.index_select(lib, IndexFilter())
+    stmt = timeline.index_select(lib, Filter())
     async with app.state.engine.connect() as conn:
         compiled = stmt.compile(dialect=conn.dialect)
         prefix = "EXPLAIN (ANALYZE, BUFFERS) " if analyze else "EXPLAIN "

@@ -58,7 +58,7 @@ async def add_asset(
                 file_name=file_name,
                 mime=mime,
                 kind=kind,
-                bytes=1000,
+                bytes=columns.pop("bytes", 1000),
                 taken_at_local=taken,
                 uploaded_at=uploaded or datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
                 **columns,
