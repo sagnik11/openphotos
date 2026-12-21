@@ -16,7 +16,10 @@ Routes (the client contract is in server/README.md, "Library API"):
 
 Every route needs a signed-in user and finished key setup, like the media routes. Everything is
 scoped to the user's library: an asset or album of another library answers 404, the same as one
-that does not exist.
+that does not exist. The exception is an album shared with the user (SHR-5, server/README.md
+"Album sharing"): ``GET /api/albums/{id}`` and the listing with ``album`` work for its recipients,
+and a ``contributor`` may add and remove assets of their own library. Changing the album itself
+stays with its owner (403 ``owner_only``); a ``viewer`` adding or removing gets 403 ``read_only``.
 """
 
 import uuid
@@ -51,11 +54,13 @@ from openphotos.library.listing import (
 )
 from openphotos.library.pairs import display_ids, with_partners
 from openphotos.library.rows import AssetRow, load_rows
+from openphotos.sharing.access import AlbumAccess, album_access
+from openphotos.sharing.views import album_view
 
 router = APIRouter(
     tags=["library"],
     dependencies=[Depends(require_keys_ready)],
-    responses=error_responses(401, 404, 409),
+    responses=error_responses(401, 403, 404, 409),
 )
 
 MAX_IDS = 1000
@@ -124,7 +129,7 @@ Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
 async def _page(db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None):
     if (
         flt.album_id is not None
-        and await album_service.get_album(db, lib.library_id, flt.album_id) is None
+        and await album_access(db, lib.user_id, lib.library_id, flt.album_id) is None
     ):
         raise _not_found("album")
     try:
@@ -385,11 +390,28 @@ class AlbumPatch(RequestModel):
     cover_asset_id: uuid.UUID | None = None
 
 
-async def _album(db: AsyncSession, lib: LibraryRef, raw_id: str) -> Album:
-    album = await album_service.get_album(db, lib.library_id, _parse_id(raw_id, "album"))
-    if album is None:
+async def _access(db: AsyncSession, lib: LibraryRef, raw_id: str) -> AlbumAccess:
+    """The album as the user may use it: theirs, or shared with them; else 404."""
+    access = await album_access(db, lib.user_id, lib.library_id, _parse_id(raw_id, "album"))
+    if access is None:
         raise _not_found("album")
-    return album
+    return access
+
+
+async def _album(db: AsyncSession, lib: LibraryRef, raw_id: str) -> Album:
+    """An album the user owns: 404 when it is not visible, 403 ``owner_only`` when it is only
+    shared with them."""
+    access = await _access(db, lib, raw_id)
+    if not access.is_owner:
+        raise api_error(403, "owner_only", "Only the album's owner can do this.")
+    return access.album
+
+
+async def _contributable(db: AsyncSession, lib: LibraryRef, raw_id: str) -> AlbumAccess:
+    access = await _access(db, lib, raw_id)
+    if not access.can_contribute:
+        raise api_error(403, "read_only", "This album is shared with you to view only.")
+    return access
 
 
 async def _checked_assets(
@@ -422,8 +444,9 @@ async def create_album(body: AlbumCreate, lib: Lib, db: Db) -> AlbumOut:
 
 @router.get("/albums/{album_id}", response_model=AlbumOut)
 async def get_album(album_id: str, lib: Lib, db: Db) -> AlbumOut:
-    album = await _album(db, lib, album_id)
-    return await album_service.album_out(db, lib.library_id, album.id)
+    """The album, for its owner or a recipient (``role``, ``ownerName`` and ``sharedAt`` say
+    which)."""
+    return await album_view(db, await _access(db, lib, album_id))
 
 
 @router.patch("/albums/{album_id}", response_model=AlbumOut)
@@ -454,20 +477,27 @@ async def delete_album(album_id: str, lib: Lib, db: Db) -> Response:
 
 @router.post("/albums/{album_id}/assets", response_model=Counted)
 async def add_to_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Counted:
-    """Adds assets to the album; ``count`` is how many were not in it already."""
-    album = await _album(db, lib, album_id)
+    """Adds assets of the user's library to the album; ``count`` is how many were not in it
+    already. The owner, or a contributor of a shared album (their assets stay in their library)."""
+    album = (await _contributable(db, lib, album_id)).album
     ids = await _checked_assets(db, lib, body.asset_ids)
-    count = await album_service.add_assets(db, lib.library_id, album.id, ids)
+    count = await album_service.add_assets(db, album.library_id, album.id, ids)
     await db.commit()
     return Counted(count=count)
 
 
 @router.post("/albums/{album_id}/assets/remove", response_model=Counted)
 async def remove_from_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Counted:
-    """Takes assets out of the album (they stay in the library)."""
-    album = await _album(db, lib, album_id)
+    """Takes assets out of the album (they stay in their library). The owner may take out any;
+    a contributor only assets of their own library (others' ids are skipped)."""
+    access = await _contributable(db, lib, album_id)
+    album = access.album
     # Either file of a pair may hold the membership.
-    ids = await with_partners(db, lib.library_id, body.asset_ids)
-    count = await album_service.remove_assets(db, lib.library_id, album.id, ids)
+    if access.is_owner:
+        ids = await with_partners(db, None, body.asset_ids)
+    else:
+        ids = await with_partners(db, lib.library_id, body.asset_ids)
+        ids = list(await album_service.own_assets(db, lib.library_id, ids))
+    count = await album_service.remove_assets(db, album.library_id, album.id, ids)
     await db.commit()
     return Counted(count=count)

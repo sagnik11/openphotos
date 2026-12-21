@@ -5,8 +5,8 @@ Conventions:
   (``auth/src/ids.ts``).
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users and the other
-  Better Auth tables, invites, storage_config, settings, audit_log, system_keys, db_backups)
-  do not.
+  Better Auth tables, invites, storage_config, settings, audit_log, system_keys, db_backups,
+  download_links) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
 - The account tables (users, sessions, accounts, verifications, rate_limits, passkeys) are
@@ -40,7 +40,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from openphotos.ids import uuid7
@@ -895,3 +895,70 @@ class LibraryChange(Base):
     op: Mapped[str] = mapped_column(Text)
     seq: Mapped[int] = mapped_column(BigInteger)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+SHARE_ROLES = ("viewer", "contributor")
+
+
+class AlbumShare(Base):
+    """An album shared with one person by email (SHR-5; server/README.md "Album sharing").
+
+    ``email`` is normalised (trimmed, lowercase). ``user_id`` is the recipient's account: null
+    while the share is pending (nobody has that email yet), set once the person signs up through
+    the invite in ``invite_id`` (the auth service attaches every pending share for the email in
+    the same transaction) or when the album's owner shares again after the account exists.
+    Revoking deletes the row. ``library_id`` is the album's library (the owner's).
+    """
+
+    __tablename__ = "album_shares"
+    __table_args__ = (
+        _in("role", SHARE_ROLES, "role"),
+        CheckConstraint("email = lower(btrim(email))", name="email_normalised"),
+        CheckConstraint("length(email) BETWEEN 3 AND 320", name="email_length"),
+        CheckConstraint("(user_id IS NULL) = (accepted_at IS NULL)", name="accepted"),
+        UniqueConstraint("album_id", "email"),
+        Index("ix_album_shares_email_pending", "email", postgresql_where=text("user_id IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    album_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("albums.id", ondelete="CASCADE")
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    email: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(Text, default="viewer", server_default="viewer")
+    invite_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("invites.id", ondelete="SET NULL"), index=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DownloadLink(Base):
+    """A short-lived link to a ZIP download (``GET /api/downloads/{token}``), so a browser can
+    download natively. Only the SHA-256 of the token is stored; the link also needs the session
+    of ``user_id``, and access is checked again when it is used."""
+
+    __tablename__ = "download_links"
+    __table_args__ = (
+        CheckConstraint("(album_id IS NULL) <> (asset_ids IS NULL)", name="one_scope"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    album_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("albums.id", ondelete="CASCADE")
+    )
+    asset_ids: Mapped[list[uuid.UUID] | None] = mapped_column(ARRAY(UUID(as_uuid=True)))
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

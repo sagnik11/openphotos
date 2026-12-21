@@ -14,11 +14,13 @@ from openphotos.api import (
     admin_jobs,
     admin_storage,
     assets,
+    downloads,
     events,
     health,
     keys,
     library,
     me,
+    shares,
     trash,
     uploads,
     usage,
@@ -34,7 +36,7 @@ from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
 from openphotos.storage.ciphertext_cache import open_ciphertext_cache
 from openphotos.storage.runtime import StoreProvider
-from openphotos.uploads.runtime import UploadRuntime
+from openphotos.uploads.runtime import RateLimiter, UploadRuntime
 
 log = logging.getLogger("openphotos.api")
 
@@ -111,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ciphertext_cache = open_ciphertext_cache(settings)
     # Per-process upload state: running hashes, rate limits, the in-memory part bound (OP-023).
     app.state.uploads = UploadRuntime(settings)
+    # Per-process limit on share creation (SHR-5), per user.
+    app.state.share_limiter = RateLimiter()
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
     app.state.events = ChangeHub(listen_dsn(settings.database_url))
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
@@ -127,6 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(library.router, prefix="/api")
     app.include_router(trash.router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
+    app.include_router(shares.router, prefix="/api")
+    app.include_router(downloads.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app

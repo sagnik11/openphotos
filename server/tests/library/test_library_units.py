@@ -9,8 +9,8 @@ from openphotos.api.library import _matches
 from openphotos.db.models import Asset
 from openphotos.library.changes import ChangeRecord
 from openphotos.library.events import (
-    CATCH_UP,
     QUEUE_SIZE,
+    RESYNC,
     ChangeHub,
     Subscription,
     change_event,
@@ -124,4 +124,4 @@ async def test_hub_dispatches_by_library_and_survives_overflow() -> None:
     items = []
     while not sub.queue.empty():
         items.append(sub.queue.get_nowait())
-    assert CATCH_UP in items
+    assert RESYNC in items

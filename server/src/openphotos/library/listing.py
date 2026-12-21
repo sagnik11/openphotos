@@ -27,7 +27,7 @@ from sqlalchemy import ColumnElement, and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
-from openphotos.library.pairs import displayed, in_album
+from openphotos.library.pairs import album_scope, displayed
 from openphotos.library.rows import AssetRow, build_rows, row_select, sort_key_of
 
 DEFAULT_LIMIT = 100
@@ -73,16 +73,20 @@ def _like_escape(text: str) -> str:
 
 
 def conditions(library_id: uuid.UUID, flt: Filter) -> list[ColumnElement[bool]]:
-    where: list[ColumnElement[bool]] = [
-        Asset.library_id == library_id,
-        Asset.trashed_at.is_(None),
-    ]
+    """``library_id`` is the viewer's library. With ``album_id`` the scope is the album instead,
+    including assets that live in other libraries (a shared album's owner and contributors);
+    the caller has checked that the viewer may see the album. Favorites are always the viewer's
+    own: a recipient never sees or filters on the owner's favorite flags."""
+    where: list[ColumnElement[bool]] = [Asset.trashed_at.is_(None)]
+    if flt.album_id is not None:
+        where.append(album_scope(flt.album_id))
+    else:
+        where.append(Asset.library_id == library_id)
     if flt.favorite:
         where.append(Asset.favorite.is_(True))
+        where.append(Asset.library_id == library_id)
     if not flt.include_raw_pairs:
         where.append(displayed())
-    if flt.album_id is not None:
-        where.append(in_album(flt.album_id))
     if flt.q:
         where.append(Asset.file_name.ilike(f"%{_like_escape(flt.q)}%", escape="\\"))
     return where
@@ -120,7 +124,7 @@ async def list_assets(
     found = [(a, s) for a, s in result.tuples()]
     more = len(found) > limit
     found = found[:limit]
-    items = await build_rows(db, found)
+    items = await build_rows(db, found, viewer_library=library_id)
     next_cursor = None
     if more and found:
         last = found[-1][0]

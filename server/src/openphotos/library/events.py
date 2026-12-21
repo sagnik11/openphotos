@@ -1,11 +1,24 @@
-"""Live updates: Postgres ``LISTEN openphotos_library`` fanned out to Server-Sent Event streams.
+"""Live updates: Postgres ``LISTEN`` fanned out to Server-Sent Event streams.
 
-The change triggers (migration 0013) ``NOTIFY`` at commit with ``{library, seq, entity, id, op}``.
-Each API process keeps one LISTEN connection (``ChangeHub``, started with the first stream) and
-hands each notification to the streams of that library. Notifications arrive in commit order
-and a library's numbers are dense, so a stream that sees a gap (the LISTEN connection dropped,
-or a stream fell behind) reads what it missed from ``library_changes`` instead. A reconnecting
-client sends ``Last-Event-ID`` and gets the changes after it the same way.
+Two channels, one LISTEN connection per API process (``ChangeHub``, started with the first
+stream):
+
+* ``openphotos_library`` (migration 0013): ``{library, seq, entity, id, op}`` for the user's own
+  library. Notifications arrive in commit order and a library's numbers are dense, so a stream
+  that sees a gap (the LISTEN connection dropped, or a stream fell behind) reads what it missed
+  from ``library_changes`` instead. A reconnecting client sends ``Last-Event-ID`` and gets the
+  changes after it the same way.
+* ``openphotos_album`` (migration 0016, SHR-5): ``{album, library, entity, id, op, user,
+  foreign}`` for albums that are shared. These are routed per album, not per library: a
+  recipient's stream watches the albums shared with them, so it hears about assets added,
+  changed or removed (``entity`` "asset"), a rename or deletion ("album"), and its own share
+  being created, changed or revoked ("share"; the hub starts or stops watching the album at that
+  moment, so a revoked recipient hears nothing more about it). The owner's stream gets the share
+  events of their albums and changes to assets that contributors added from their own libraries
+  (``foreign``), which the owner's ``library_changes`` cannot list. Album events have no
+  sequence number: they are hints to reload the album (``GET /api/albums/{id}`` and
+  ``GET /api/assets?album=``), and ``shared-reset`` tells the client to reload every shared album
+  after events may have been missed.
 
 The stream format (server/README.md, "Live updates")::
 
@@ -19,10 +32,17 @@ The stream format (server/README.md, "Live updates")::
     event: change
     data: {"seq": 42, "entity": "asset", "id": "...", "op": "upsert"}
 
+    event: album
+    data: {"album": "...", "entity": "asset", "id": "...", "op": "upsert"}
+
+    event: shared-reset
+    data: {}
+
     : ping
 
 ``reset`` (with the current number as its id) replaces a replay that would be too long: the
-client then syncs with ``GET /api/changes`` from its own cursor, or reloads.
+client then syncs with ``GET /api/changes`` from its own cursor, or reloads. ``album`` and
+``shared-reset`` carry no ``id``, so ``Last-Event-ID`` stays the library's number.
 """
 
 import asyncio
@@ -30,44 +50,66 @@ import contextlib
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from dataclasses import dataclass, field
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from openphotos.db.models import AlbumShare
 from openphotos.library.changes import ChangeRecord, records_after
 from openphotos.library.listing import last_seq
 
 log = logging.getLogger("openphotos.events")
 
 CHANNEL = "openphotos_library"
+ALBUM_CHANNEL = "openphotos_album"
 QUEUE_SIZE = 1000
 REPLAY_LIMIT = 500  # longer backlogs get a ``reset`` instead
 RETRY_MS = 3000
 
 
+@dataclass(frozen=True)
 class CatchUp:
-    """Queue marker: read what may have been missed from the database."""
+    """Queue marker: read what may have been missed from the database. ``resync``: album
+    events may have been lost too (the listener reconnected, or the queue overflowed)."""
+
+    resync: bool = False
 
 
 CATCH_UP = CatchUp()
+RESYNC = CatchUp(resync=True)
+
+
+@dataclass(frozen=True)
+class AlbumEvent:
+    album_id: uuid.UUID
+    library_id: uuid.UUID  # the album's library (its owner's)
+    entity: str  # asset | album | share
+    entity_id: uuid.UUID
+    op: str  # upsert | delete
+    user_id: uuid.UUID | None  # share events: the recipient (null while pending)
+    foreign: bool  # asset events: the asset lives in another library than the album
+
+
+QueueItem = ChangeRecord | CatchUp | AlbumEvent
 
 
 @dataclass(eq=False)
 class Subscription:
     library_id: uuid.UUID
-    queue: asyncio.Queue[ChangeRecord | CatchUp] = field(
-        default_factory=lambda: asyncio.Queue(QUEUE_SIZE)
-    )
+    user_id: uuid.UUID | None = None
+    albums: set[uuid.UUID] = field(default_factory=set)  # shared albums being watched
+    queue: asyncio.Queue[QueueItem] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
 
-    def offer(self, item: ChangeRecord | CatchUp) -> None:
+    def offer(self, item: QueueItem) -> None:
         try:
             self.queue.put_nowait(item)
         except asyncio.QueueFull:
             # Too far behind: drop the backlog and catch up from the database instead.
             while not self.queue.empty():
                 self.queue.get_nowait()
-            self.queue.put_nowait(CATCH_UP)
+            self.queue.put_nowait(RESYNC)
 
 
 def parse_notification(payload: str) -> tuple[uuid.UUID, ChangeRecord] | None:
@@ -85,6 +127,24 @@ def parse_notification(payload: str) -> tuple[uuid.UUID, ChangeRecord] | None:
         return None
 
 
+def parse_album_notification(payload: str) -> AlbumEvent | None:
+    try:
+        data = json.loads(payload)
+        user = data.get("user")
+        return AlbumEvent(
+            album_id=uuid.UUID(str(data["album"])),
+            library_id=uuid.UUID(str(data["library"])),
+            entity=str(data["entity"]),
+            entity_id=uuid.UUID(str(data["id"])),
+            op=str(data["op"]),
+            user_id=uuid.UUID(str(user)) if user else None,
+            foreign=bool(data.get("foreign")),
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log.warning("ignored a malformed album notification")
+        return None
+
+
 class ChangeHub:
     """One LISTEN connection per process, shared by every event stream in it."""
 
@@ -92,24 +152,49 @@ class ChangeHub:
         self._listen_url = listen_url
         self._reconnect_delay = reconnect_delay
         self._subs: dict[uuid.UUID, set[Subscription]] = {}
+        self._user_subs: dict[uuid.UUID, set[Subscription]] = {}
+        self._album_subs: dict[uuid.UUID, set[Subscription]] = {}
         self._task: asyncio.Task[None] | None = None
         self.listening = asyncio.Event()
 
     @contextlib.asynccontextmanager
-    async def subscribe(self, library_id: uuid.UUID) -> AsyncIterator[Subscription]:
-        sub = Subscription(library_id)
+    async def subscribe(
+        self,
+        library_id: uuid.UUID,
+        *,
+        user_id: uuid.UUID | None = None,
+        albums: Iterable[uuid.UUID] = (),
+    ) -> AsyncIterator[Subscription]:
+        sub = Subscription(library_id, user_id)
         self._subs.setdefault(library_id, set()).add(sub)
+        if user_id is not None:
+            self._user_subs.setdefault(user_id, set()).add(sub)
+        self.set_albums(sub, albums)
         self._ensure_task()
         if self.listening.is_set():
             sub.offer(CATCH_UP)  # the stream reads its start point after this; see event_stream
         try:
             yield sub
         finally:
-            subs = self._subs.get(library_id)
-            if subs is not None:
-                subs.discard(sub)
-                if not subs:
-                    del self._subs[library_id]
+            _discard(self._subs, library_id, sub)
+            if user_id is not None:
+                _discard(self._user_subs, user_id, sub)
+            self.set_albums(sub, ())
+
+    def watch(self, sub: Subscription, album_id: uuid.UUID) -> None:
+        sub.albums.add(album_id)
+        self._album_subs.setdefault(album_id, set()).add(sub)
+
+    def unwatch(self, sub: Subscription, album_id: uuid.UUID) -> None:
+        sub.albums.discard(album_id)
+        _discard(self._album_subs, album_id, sub)
+
+    def set_albums(self, sub: Subscription, albums: Iterable[uuid.UUID]) -> None:
+        wanted = set(albums)
+        for album_id in sub.albums - wanted:
+            self.unwatch(sub, album_id)
+        for album_id in wanted - sub.albums:
+            self.watch(sub, album_id)
 
     def dispatch(self, payload: str) -> None:
         parsed = parse_notification(payload)
@@ -119,6 +204,27 @@ class ChangeHub:
         for sub in list(self._subs.get(library_id, ())):
             sub.offer(record)
 
+    def dispatch_album(self, payload: str) -> None:
+        event = parse_album_notification(payload)
+        if event is None:
+            return
+        targets: set[Subscription] = set()
+        if event.entity == "share":
+            # The recipient: start or stop watching now, before any later event is routed.
+            for sub in list(self._user_subs.get(event.user_id, ())) if event.user_id else ():
+                if event.op == "upsert":
+                    self.watch(sub, event.album_id)
+                else:
+                    self.unwatch(sub, event.album_id)
+                targets.add(sub)
+            targets |= self._subs.get(event.library_id, set())  # the album's owner
+        else:
+            targets |= self._album_subs.get(event.album_id, set())
+            if event.entity == "asset" and event.foreign:
+                targets |= self._subs.get(event.library_id, set())
+        for sub in targets:
+            sub.offer(event)
+
     def _ensure_task(self) -> None:
         if self._task is None or self._task.done():
             self._task = asyncio.get_running_loop().create_task(self._run(), name="change-hub")
@@ -126,7 +232,7 @@ class ChangeHub:
     def _catch_up_all(self) -> None:
         for subs in list(self._subs.values()):
             for sub in list(subs):
-                sub.offer(CATCH_UP)
+                sub.offer(RESYNC)
 
     async def _run(self) -> None:
         import psycopg
@@ -137,11 +243,15 @@ class ChangeHub:
                     self._listen_url, autocommit=True
                 ) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
+                    await conn.execute(f"LISTEN {ALBUM_CHANNEL}")
                     self.listening.set()
                     # Anything committed while there was no listener is read from the table.
                     self._catch_up_all()
                     async for notify in conn.notifies():
-                        self.dispatch(notify.payload)
+                        if notify.channel == ALBUM_CHANNEL:
+                            self.dispatch_album(notify.payload)
+                        else:
+                            self.dispatch(notify.payload)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -156,6 +266,14 @@ class ChangeHub:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+def _discard(index: dict[uuid.UUID, set[Subscription]], key: uuid.UUID, sub: Subscription) -> None:
+    subs = index.get(key)
+    if subs is not None:
+        subs.discard(sub)
+        if not subs:
+            del index[key]
 
 
 def format_event(event: str, data: object, event_id: int | None = None) -> str:
@@ -175,6 +293,18 @@ def change_event(record: ChangeRecord) -> str:
     )
 
 
+def album_event(event: AlbumEvent) -> str:
+    return format_event(
+        "album",
+        {
+            "album": str(event.album_id),
+            "entity": event.entity,
+            "id": str(event.entity_id),
+            "op": event.op,
+        },
+    )
+
+
 def parse_last_event_id(value: str | None) -> int | None:
     if value is None:
         return None
@@ -185,18 +315,33 @@ def parse_last_event_id(value: str | None) -> int | None:
     return parsed if parsed >= 0 else None
 
 
+async def shared_albums_of(
+    sessionmaker: async_sessionmaker[AsyncSession], user_id: uuid.UUID | None
+) -> set[uuid.UUID]:
+    if user_id is None:
+        return set()
+    async with sessionmaker() as db:
+        rows = await db.scalars(select(AlbumShare.album_id).where(AlbumShare.user_id == user_id))
+        return set(rows)
+
+
 async def event_stream(
     sessionmaker: async_sessionmaker[AsyncSession],
     hub: ChangeHub,
     library_id: uuid.UUID,
     *,
+    user_id: uuid.UUID | None = None,
     last_event_id: int | None = None,
     heartbeat: float = 15.0,
 ) -> AsyncGenerator[str, None]:
     """The SSE body for one client. Subscribes before reading the start point, so a change that
     commits in between is either in the replay or in the queue (duplicates are skipped by number).
-    """
-    async with hub.subscribe(library_id) as sub:
+    With ``user_id`` the stream also watches the albums shared with that user."""
+    async with hub.subscribe(library_id, user_id=user_id) as sub:
+        # A stream opened before the listener is up gets one catch-up when it connects; that one
+        # only refreshes what is watched and is not announced as a ``shared-reset``.
+        quiet_resync = not hub.listening.is_set()
+        hub.set_albums(sub, await shared_albums_of(sessionmaker, user_id))
         yield f"retry: {RETRY_MS}\n\n"
         async with sessionmaker() as db:
             current = await last_seq(db, library_id)
@@ -215,6 +360,15 @@ async def event_stream(
             except TimeoutError:
                 yield ": ping\n\n"
                 continue
+            if isinstance(item, AlbumEvent):
+                yield album_event(item)
+                continue
+            if isinstance(item, CatchUp) and item.resync:
+                hub.set_albums(sub, await shared_albums_of(sessionmaker, user_id))
+                if quiet_resync:
+                    quiet_resync = False
+                else:
+                    yield format_event("shared-reset", {})
             if isinstance(item, CatchUp) or item.seq > sent + 1:
                 async for chunk, upto in _replay(sessionmaker, library_id, sent):
                     sent = upto

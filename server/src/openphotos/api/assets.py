@@ -27,6 +27,7 @@ from openphotos.api.keys import get_store, require_keys_ready
 from openphotos.api.schemas import ApiModel
 from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
+from openphotos.auth.library import library_of
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset
 from openphotos.keys.errors import KeyLifecycleError
@@ -207,8 +208,14 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
         variants["video"] = VariantOut(
             etag=tag, size=original.plaintext_bytes, mime=asset.mime, version=tag.strip('"')
         )
-    (row,) = await load_rows(db, asset.library_id, [asset.id], include_hidden=True) or [None]
-    if row is None:  # in the trash: listed nowhere, still readable by its owner until it is purged
+    # A recipient of a shared album reads someone else's asset: its row does not carry the
+    # owner's favorite flag (favorites are per user).
+    viewer_library = await library_of(db, user_id)
+    rows = await load_rows(
+        db, asset.library_id, [asset.id], include_hidden=True, viewer_library=viewer_library
+    )
+    (row,) = rows or [None]
+    if row is None:  # in the trash: listed nowhere, still readable by its owner until purged
         row = to_row(asset, None, {name: v.version for name, v in variants.items()})
     return _asset_out(asset, variants, row)
 
