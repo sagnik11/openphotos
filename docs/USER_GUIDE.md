@@ -1,0 +1,243 @@
+# OpenPhotos user guide
+
+> **Built at Autter.**
+
+This guide shows you how to use OpenPhotos day to day: uploading, browsing, albums, sharing with people, downloading and the trash. For the full list of what OpenPhotos can do, see [FEATURES.md](./FEATURES.md). To install your own server, see [self-hosting.md](./self-hosting.md).
+
+## Contents
+
+1. [Before you start](#1-before-you-start)
+2. [First-time setup (owner)](#2-first-time-setup-owner)
+3. [Signing in](#3-signing-in)
+4. [Uploading photos](#4-uploading-photos)
+5. [Browsing and viewing](#5-browsing-and-viewing)
+6. [Selecting photos](#6-selecting-photos)
+7. [Albums](#7-albums)
+8. [Sharing an album](#8-sharing-an-album)
+9. [Albums shared with you](#9-albums-shared-with-you)
+10. [Downloading](#10-downloading)
+11. [Trash](#11-trash)
+12. [Storage used](#12-storage-used)
+13. [Inviting people to the server](#13-inviting-people-to-the-server)
+14. [Your account](#14-your-account)
+15. [Troubleshooting](#15-troubleshooting)
+16. [Privacy: what to know](#16-privacy-what-to-know)
+
+---
+
+## 1. Before you start
+
+OpenPhotos runs on a server you control. The person who installs it is the **owner**. Everyone else joins by invitation. You need:
+
+- **To use it:** a modern browser (Chrome, Edge, Firefox or Safari, on a computer or phone) and an account on the server.
+- **To run it:** a server with Docker, a domain name, and a storage bucket (S3, Google Cloud Storage or any S3-compatible store). Follow [self-hosting.md](./self-hosting.md).
+
+## 2. First-time setup (owner)
+
+After `docker compose up`, open your domain in a browser. The setup wizard walks you through four steps:
+
+1. **Setup token.** Paste the one-time token from your server's `.env` (`OPENPHOTOS_SETUP_TOKEN`). This proves you are the person who installed it.
+2. **Owner account.** Enter your name, email and a password.
+3. **Recovery kit.** OpenPhotos creates the master key that encrypts your photos and shows a **recovery kit** once.
+   - Save it somewhere safe and offline, such as a password manager or a printed copy in a drawer.
+   - Type back the groups it asks for to confirm you saved it.
+   - **Without the recovery kit and the key file on your server, your photos cannot be decrypted. Nobody can recover them for you.**
+4. **Storage.** Connect your bucket.
+   - Enter the provider, bucket name, region or endpoint, and access keys.
+   - The wizard tests reading, writing, deleting and common misconfigurations before it saves anything.
+
+When the wizard finishes you land in your empty library, ready to upload.
+
+> **Tip:** finish setup before uploading. Photos uploaded while setup is still incomplete wait and are processed as soon as it finishes.
+
+## 3. Signing in
+
+- Sign in with your email and password, or with a **passkey** if you added one (see [Your account](#14-your-account)).
+- Sessions stay signed in on your device for a while. Some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago.
+
+## 4. Uploading photos
+
+**To upload:**
+
+- Click **Upload** in the top bar, then choose **Files** or **Folder**, or
+- Drag files or folders anywhere onto the window.
+
+**What happens next:**
+
+- A panel shows each file's progress, speed and time left. Three files upload at a time, in chunks.
+- Files already in your library are recognised and skipped, so uploading the same card twice is safe.
+- Each new photo appears in your library at once with a **Processing…** tile. Within moments it gets its thumbnail, date and camera details. Videos also get a playable version.
+- You can pause, resume, cancel or retry any file, or all of them.
+
+**Large DSLR and RAW files** are fully supported. A RAW photo shot with a JPEG at the same time shows as one photo with a **RAW** badge, and both files are kept.
+
+**If your connection drops,** uploads pause and continue on their own when it comes back.
+
+**If you close or reload the tab,** the panel remembers what was interrupted. Choose the same files again and only the parts still missing are sent.
+
+On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks.
+
+**To upload straight into an album,** open the album and click **Upload to this album**, or drop files onto the album page. See [Albums](#7-albums).
+
+## 5. Browsing and viewing
+
+- **Photos** shows your whole library, newest first. Thumbnails load as you scroll, so even very large libraries stay quick and light on data.
+- **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name.
+- **Favorites:** click the heart on a photo to add it. The **Favorites** page lists them.
+- **Open a photo** by clicking it, or by pressing Enter on a focused photo.
+  - Use the arrow keys to move between photos, and Escape to close.
+  - Videos play in the viewer.
+  - A photo still processing says so. One that failed shows the reason and a **Retry** button.
+- **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
+
+## 6. Selecting photos
+
+| To | Do this |
+|---|---|
+| Select one photo | Click its checkbox, or long-press it on a touch screen |
+| Select a range | Select one, then Shift-click another |
+| Select everything loaded | Ctrl+A (⌘A on a Mac) |
+| Clear the selection | Escape |
+| Use the keyboard | Arrow keys move, Space selects, Shift+arrow extends, Enter opens |
+
+While photos are selected, a bar at the top shows how many and offers:
+
+- **Favorite** or **Unfavorite**.
+- **Add to album**: choose an album or **New album…**.
+- **Download**: one file, or a single ZIP for several.
+- **Move to Trash**, with **Undo** for a few seconds afterwards.
+- Inside an album: **Remove from album** and **Use as album cover**.
+
+## 7. Albums
+
+- **Create:** go to **Albums** and click **New album**, or select photos and choose **Add to album → New album…**.
+- **Add photos:**
+  - Open the album and click **Add photos** to pick from your library, or
+  - Click **Upload to this album** to upload new files straight into it.
+- **Cover:** open a photo in the album and choose **Use as album cover**.
+- **Rename** or **Delete** from the album page. Deleting an album never deletes its photos; they stay in your library.
+- A photo can be in as many albums as you like.
+
+## 8. Sharing an album
+
+You share **whole albums**, with people, **by email address**. Everyone needs an account to see anything; there are no public links.
+
+**To share:**
+
+1. Open the album and click **Share**.
+2. Enter the person's email address.
+3. Choose what they can do:
+   - **Can view**: see the photos and download them. This is the default.
+   - **Can add photos**: also upload into the album and add their own photos. Choose this for colleagues, family or anyone who was at the event.
+4. Click **Share**.
+
+**What the other person gets:**
+
+- **If they already have an account** on your server, the album appears under **Shared with me** right away.
+- **If they don't have an account yet,** OpenPhotos creates a sign-up link.
+  - It only lets them create an account with that exact email address, and it expires after 7 days by default.
+  - If your server has email set up, they get it by email. Otherwise click **Copy link** and send it to them yourself.
+  - Once they sign up and sign in, the album is waiting under **Shared with me**.
+
+**Managing access:**
+
+- The **Share** dialog lists everyone with access, their role, and whether an invite is still pending.
+- Change someone's role at any time.
+- **Remove** takes away their access immediately. Files they already downloaded stay with them.
+- Need to resend a pending invite? **Copy link again** creates a fresh link and retires the old one.
+- The album header shows the initials of the people it is shared with.
+
+**What shared people can and cannot see:**
+
+- They see only the albums you share with them, never the rest of your library.
+- Photos added by someone with **Can add photos** stay in their own library and count towards their storage. If you remove them, their photos leave your album but stay in their library.
+
+## 9. Albums shared with you
+
+- **Shared with me** in the sidebar (or the tab bar on a phone) lists albums other people shared with you, with the owner's name and your role.
+- **With "Can view":** open the album, browse, view and download.
+- **With "Can add photos":** you can also:
+  - click **Upload to this album**, or drop files onto the album page, to upload new photos straight into it;
+  - click **Add photos** to add photos already in your library.
+
+  Everyone with access sees new photos appear live. Uploads keep going if you leave the page, and resume after a reload.
+- **Leave album** removes it from your list. You can only get it back if the owner shares it again.
+
+## 10. Downloading
+
+- **One photo:** open it and click **Download original**. You get the exact file you uploaded, byte for byte. For a RAW+JPEG pair, choose **Download JPEG** or **Download RAW**.
+- **Several photos:** select them and click **Download**. They arrive as one ZIP.
+- **A whole album:** open it and click **Download album**. This works for albums shared with you too.
+
+ZIPs stream straight to your browser's downloads, so even albums of many gigabytes work. Files inside are the untouched originals, and RAW+JPEG pairs include both files. A single ZIP holds up to 10,000 files by default.
+
+## 11. Trash
+
+- **Move to Trash** from the selection bar or the viewer. **Undo** brings photos back straight away.
+- The **Trash** page lists trashed photos with how many days are left before they are deleted for good (30 days by default).
+- **Restore** puts photos back exactly where they were, albums included.
+- **Delete forever** or **Empty trash** removes photos permanently from the server and your bucket. This cannot be undone, and the app asks you to confirm.
+- Trashed photos disappear from albums and from everyone you shared them with.
+
+## 12. Storage used
+
+- **Account → Storage** shows how much space your library uses:
+  - originals;
+  - previews and thumbnails;
+  - trash;
+  - photo and video counts.
+- The sidebar shows a short **N used** line.
+- The owner also sees a **Whole server** total under **Storage** in the admin area.
+
+Space used in the trash is only freed after the trash is emptied or the items expire.
+
+## 13. Inviting people to the server
+
+Owners and admins can add people from **Users** in the admin area.
+
+1. Under **Invite someone**, choose a role and click **Create invite link**. Admins can invite members; only the owner can invite admins.
+2. Send the link to the person. It works once, for 7 days by default.
+3. They open it, choose a password or passkey, and confirm that they understand the person who runs the server can access their photos. Then they sign in to their own private library.
+
+Roles:
+
+- **Owner**: everything, including server settings, storage and keys.
+- **Admin**: invite members and manage users.
+- **Member**: their own library, plus what is shared with them.
+
+Usually you don't need this step at all: sharing an album with a new email address sends them an invite automatically.
+
+## 14. Your account
+
+On **Account** you can:
+
+- Change your name.
+- Change your password. This signs you out everywhere else.
+- **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
+- See **Where you are signed in**, and sign out any device, or all other devices.
+- See your storage use.
+- Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
+
+## 15. Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| A photo stays on **Processing…** | Wait a minute; large RAW and video files take longer. If it shows a failure, click **Retry**. If many photos are stuck, ask the owner to check the worker's logs (`docker compose logs worker`). |
+| A video says it is being prepared | The playable version is still being made. Long or 4K videos take a few minutes. |
+| "Sign in again to continue" when sharing | Inviting a new person needs a recent sign-in. Sign in again and the share continues. |
+| An invite link says it has expired | Ask the person who invited you to share again or send a new invite. Links last 7 days by default. |
+| Someone can't see an album I shared | Check the email address in the **Share** dialog. A pending badge means they haven't created their account yet; use **Copy link again** to send a fresh link. |
+| The browser asks to allow multiple downloads | Allow it, or download several photos as a ZIP using **Download** on a selection. |
+| Uploads stopped on my iPhone | iOS stops uploads when the screen locks. Reopen the page, select the same files again, and only the missing parts are sent. |
+| I lost my recovery kit | If the server still has its key file, everything keeps working. Ask the owner to make a fresh backup of the key. Without both the key file and the kit, photos cannot be decrypted. |
+
+## 16. Privacy: what to know
+
+- **Encryption.** Your photos are encrypted in the bucket, so the storage provider cannot read them.
+- **The server can read them.** The server holds the keys, so whoever runs the server can technically access every library on it. Only use a server run by someone you trust.
+- **No outside services.** The app makes no requests to outside services: no analytics, no ad trackers, no third-party fonts.
+- **Sharing.** Shared albums are visible only to signed-in people you shared them with. Once someone downloads a file, it is theirs; removing their access does not take it back.
+
+---
+
+**Built at Autter.**
