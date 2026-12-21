@@ -4,6 +4,8 @@ const port = 4173
 
 export default defineConfig({
   testDir: './e2e',
+  // Frame timing wants the machine to itself: `npm run e2e:perf` (playwright.perf.config.ts) runs these one at a time.
+  testIgnore: ['**/*.perf.spec.ts'],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,

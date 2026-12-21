@@ -14,19 +14,27 @@ export type Selection = {
   add: (id: string) => void
   /** Shift-click and Shift+arrows: selects every photo from the anchor to `id`, keeping the rest. */
   extendTo: (id: string) => void
-  /** Ctrl/Cmd+A: every photo loaded so far. */
+  /** Ctrl/Cmd+A: every photo in the list (on the timeline, the whole index, loaded or not). */
   selectAll: () => void
+  /** Selects or deselects many at once ("Select day"). */
+  setMany: (ids: readonly string[], selected: boolean) => void
   clear: () => void
 }
+
+/** The list in order: an array, or a function that makes it on demand (the timeline's 100 000 ids). */
+export type SelectionOrder = readonly string[] | (() => readonly string[])
+
+const resolve = (order: SelectionOrder): readonly string[] => (typeof order === 'function' ? order() : order)
 
 const EMPTY: ReadonlySet<string> = new Set()
 
 /**
  * The grid's selection, by id. `order` is the list as loaded (the photos the grid holds, whether or not their rows
  * are in the DOM); a selected id that leaves the list (trashed, removed from the album) stops counting. A new
- * `scope` (another view, album or search) starts empty.
+ * `scope` (another view, album or search) starts empty. A function as `order` is only called while something is
+ * selected (and for a range or Select all).
  */
-export function useSelection(order: readonly string[], scope: string): Selection {
+export function useSelection(order: SelectionOrder, scope: string): Selection {
   const [state, setState] = useState<State>({ scope, ids: EMPTY, anchor: null })
   const current = state.scope === scope ? state : { scope, ids: EMPTY, anchor: null }
   const orderRef = useRef(order)
@@ -39,7 +47,7 @@ export function useSelection(order: readonly string[], scope: string): Selection
     [scope],
   )
 
-  const ids = useMemo(() => (current.ids.size ? order.filter((id) => current.ids.has(id)) : []), [order, current.ids])
+  const ids = useMemo(() => (current.ids.size ? resolve(order).filter((id) => current.ids.has(id)) : []), [order, current.ids])
 
   return useMemo<Selection>(
     () => ({
@@ -57,10 +65,19 @@ export function useSelection(order: readonly string[], scope: string): Selection
       extendTo: (id) =>
         update((s) => {
           const next = new Set(s.ids)
-          for (const x of rangeIds(orderRef.current, s.anchor, id)) next.add(x)
+          for (const x of rangeIds(resolve(orderRef.current), s.anchor, id)) next.add(x)
           return { ...s, ids: next, anchor: s.anchor ?? id }
         }),
-      selectAll: () => update((s) => ({ ...s, ids: new Set(orderRef.current) })),
+      selectAll: () => update((s) => ({ ...s, ids: new Set(resolve(orderRef.current)) })),
+      setMany: (many, selected) =>
+        update((s) => {
+          const next = new Set(s.ids)
+          for (const x of many) {
+            if (selected) next.add(x)
+            else next.delete(x)
+          }
+          return { ...s, ids: next, anchor: many[0] ?? s.anchor }
+        }),
       clear: () => update((s) => ({ ...s, ids: EMPTY, anchor: null })),
     }),
     [ids, current.ids, update],

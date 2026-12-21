@@ -3,6 +3,7 @@
  * server-backed store talks through, so tests can pass a fake.
  */
 import { apiRequest, getJson, postJson } from '../api/http'
+import { fetchRows } from '../timeline/indexLoader'
 import type { AlbumRole } from '../types'
 
 export type AssetRow = {
@@ -76,6 +77,8 @@ export interface LibraryApi {
   page(query: PageQuery): Promise<AssetPage>
   changes(since: string): Promise<Changes>
   asset(id: string): Promise<AssetRow>
+  /** Rows for ids, in the order asked (`POST /api/assets/rows`, 500 a request): the timeline's tiles near the viewport. */
+  rows(ids: string[]): Promise<{ items: AssetRow[]; missing: string[] }>
   /** Rejects with an `ApiError` (status 412, `detail.asset` the current row) when `rev` is stale. */
   setFavorite(id: string, favorite: boolean, rev?: number): Promise<AssetRow>
   trash(ids: string[]): Promise<number>
@@ -124,6 +127,7 @@ export function createLibraryApi(): LibraryApi {
     },
     changes: (since) => getJson<Changes>(`/api/changes?since=${enc(since)}`),
     asset: (id) => getJson<{ row: AssetRow }>(`/api/assets/${enc(id)}`).then((d) => d.row),
+    rows: (ids) => fetchRows(ids),
     setFavorite: (id, favorite, rev) =>
       apiRequest<AssetRow>(`/api/assets/${enc(id)}/favorite`, {
         method: favorite ? 'PUT' : 'DELETE',

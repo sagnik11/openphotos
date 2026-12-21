@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
+    "e2e:perf": "playwright test -c playwright.perf.config.ts",
     "e2e:stack": "playwright test -c e2e-stack",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json"
   },

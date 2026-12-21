@@ -100,6 +100,15 @@ export class LocalLibraryStore implements LibraryStore {
   loadMore() {}
   requestPhoto() {}
 
+  /** The browser-only library has no timeline index: its grid keeps the 0.1.0 masonry columns. */
+  timeline() {
+    return null
+  }
+
+  loadPhotos() {
+    return Promise.resolve()
+  }
+
   photo(id: string) {
     return this.photos.find((p) => p.id === id)
   }

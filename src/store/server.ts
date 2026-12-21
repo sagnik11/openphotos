@@ -19,8 +19,14 @@
  *    bump `shareRevision` so the people list fetches again.
  *  - Writes are optimistic: a favorite shows at once and is sent with `If-Match` on the row's revision. A conflict
  *    takes the server's row and says so; any other failure puts the old state back and says so.
+ *  - The timeline (OP-035): `timeline(query)` hands out one `TimelineIndexLoader` per list (Photos, Favorites, an
+ *    album, a search), kept for the next visit. Loaders share this store's one live stream (they never open their
+ *    own) and are told about local edits at once (a trash, a removal from the album, an unfavorite in Favorites).
+ *    `loadPhotos(ids)` fetches the rows of the tiles near the viewport (`POST /api/assets/rows`) into the same row
+ *    map, with a bound on how many such rows stay in memory.
  */
 import { isApiError } from '../api/http'
+import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
@@ -51,6 +57,8 @@ export type EventsHandlers = {
   onAlbum?: (event: AlbumEvent) => void
   /** The stream lost track of shared albums: fetch them all again. */
   onSharedReset?: () => void
+  /** The server's change log was reset (a restore): lists fetch again from scratch. */
+  onReset?: () => void
 }
 
 /** Opens the live stream; calls `onChange` for every library event and `onFail` when the stream cannot be used. */
@@ -65,7 +73,7 @@ export const parseAlbumEvent = (data: unknown): AlbumEvent | null => {
   }
 }
 
-export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail, onAlbum, onSharedReset }) => {
+export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail, onAlbum, onSharedReset, onReset }) => {
   if (typeof EventSource === 'undefined') {
     onFail()
     return () => {}
@@ -74,7 +82,10 @@ export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail
   const change = () => onChange()
   source.addEventListener('hello', change)
   source.addEventListener('change', change)
-  source.addEventListener('reset', change)
+  source.addEventListener('reset', () => {
+    onChange()
+    onReset?.()
+  })
   source.addEventListener('album', (e) => {
     const event = parseAlbumEvent((e as MessageEvent).data)
     if (event) onAlbum?.(event)
@@ -94,7 +105,16 @@ export type ServerStoreOptions = {
   pollMs?: number
   /** Coalesces bursts of events into one sync. */
   syncDelayMs?: number
+  /** `fetch` for the timeline index (a test seam); the global one by default. */
+  timelineFetch?: typeof fetch
 }
+
+/** Timeline loaders kept for lists visited recently (each holds its index, about 3 MB at 100 000 items). */
+export const TIMELINE_LOADERS = 4
+/** Rows fetched for timeline tiles that stay in memory; the oldest beyond this are let go (and fetched again if needed). */
+export const TIMELINE_ROWS = 4000
+
+type TimelineHandlers = Parameters<TimelineEventsConnector>[0]
 
 const filterOf = (query: LibraryQuery): Filter | null => {
   const q = query.query.trim()
@@ -147,12 +167,22 @@ export class ServerLibraryStore implements LibraryStore {
 
   private readonly api: LibraryApi
   private readonly events: EventsConnector | null
+  private readonly timelineFetch: typeof fetch | undefined
+  /** Timeline loaders by list key, least recently used first. */
+  private timelines = new Map<string, TimelineIndexLoader>()
+  private timelineHandlers = new Set<TimelineHandlers>()
+  /** Ids whose rows came through `loadPhotos`, least recently used first (the ones that may be let go). */
+  private fetchedRows = new Map<string, true>()
+  private rowRequests = new Map<string, Promise<void>>()
+  /** Ids the server said are gone or not readable: not asked for again until a sync brings them. */
+  private missingRows = new Set<string>()
 
   constructor(api: LibraryApi, options: ServerStoreOptions = {}) {
     this.api = api
     this.pollMs = options.pollMs ?? 15_000
     this.syncDelayMs = options.syncDelayMs ?? 150
     this.events = options.events === undefined ? eventSourceConnector : options.events
+    this.timelineFetch = options.timelineFetch
   }
 
   /** Loads counts and albums and opens the live stream. Safe to call again after `dispose` (StrictMode). */
@@ -163,10 +193,17 @@ export class ServerLibraryStore implements LibraryStore {
     const events = this.events
     if (events) {
       this.closeEvents = events({
-        onAlbum: (event) => this.onAlbumEvent(event),
+        onAlbum: (event) => {
+          this.onAlbumEvent(event)
+          for (const handlers of [...this.timelineHandlers]) handlers.onAlbum(event.album)
+        },
         onSharedReset: () => {
           for (const album of this.shared.albums) this.albumsToReload.add(album.id)
           this.scheduleAlbumWork()
+          for (const handlers of [...this.timelineHandlers]) handlers.onReset()
+        },
+        onReset: () => {
+          for (const handlers of [...this.timelineHandlers]) handlers.onReset()
         },
         onChange: () => this.scheduleSync(),
         onOpen: () => {
@@ -182,6 +219,7 @@ export class ServerLibraryStore implements LibraryStore {
       window.addEventListener('online', this.onWake)
       document.addEventListener('visibilitychange', this.onWake)
     }
+    for (const loader of this.timelines.values()) loader.start()
   }
 
   // --- subscription -------------------------------------------------------------------------------------------
@@ -227,6 +265,106 @@ export class ServerLibraryStore implements LibraryStore {
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.onWake)
       document.removeEventListener('visibilitychange', this.onWake)
+    }
+    for (const loader of this.timelines.values()) loader.dispose()
+  }
+
+  // --- timeline -----------------------------------------------------------------------------------------------
+
+  /** The loaders' view of this store's live stream (they never open a second one). */
+  private readonly timelineEvents: TimelineEventsConnector = (handlers) => {
+    this.timelineHandlers.add(handlers)
+    return () => void this.timelineHandlers.delete(handlers)
+  }
+
+  timeline(query: LibraryQuery): TimelineIndexLoader | null {
+    const filter = filterOf(query)
+    if (!filter || filter.trash) return null
+    const key = keyOf(filter)
+    let loader = this.timelines.get(key)
+    if (loader) {
+      this.timelines.delete(key)
+      this.timelines.set(key, loader)
+      return loader
+    }
+    loader = new TimelineIndexLoader({
+      filter: { favorite: filter.favorite, albumId: filter.albumId, q: filter.q || null },
+      fetchImpl: this.timelineFetch,
+      changes: (since) => this.api.changes(since),
+      events: this.timelineEvents,
+      syncDelayMs: this.syncDelayMs,
+    })
+    this.timelines.set(key, loader)
+    if (!this.disposed) loader.start()
+    for (const [oldKey, old] of this.timelines) {
+      if (this.timelines.size <= TIMELINE_LOADERS) break
+      old.dispose()
+      this.timelines.delete(oldKey)
+    }
+    return loader
+  }
+
+  private albumTimelines(albumId: string): TimelineIndexLoader[] {
+    return [...this.timelines.values()].filter((loader) => loader.filter.albumId === albumId)
+  }
+
+  private dropAlbumTimelines(albumId: string) {
+    for (const [key, loader] of this.timelines) {
+      if (loader.filter.albumId !== albumId) continue
+      loader.dispose()
+      this.timelines.delete(key)
+    }
+  }
+
+  /** Every loader reads the change feed soon (a write went through; the live event may come later or not at all). */
+  private syncTimelines() {
+    for (const loader of this.timelines.values()) loader.schedule('sync')
+  }
+
+  loadPhotos(ids: readonly string[]): Promise<void> {
+    const waits: Promise<void>[] = []
+    const wanted: string[] = []
+    for (const id of ids) {
+      if (this.fetchedRows.delete(id)) this.fetchedRows.set(id, true)
+      if (this.rows.has(id) || this.missingRows.has(id)) continue
+      const pending = this.rowRequests.get(id)
+      if (pending) waits.push(pending)
+      else wanted.push(id)
+    }
+    for (let at = 0; at < wanted.length; at += 500) {
+      const chunk = wanted.slice(at, at + 500)
+      const request = this.api.rows(chunk).then(
+        ({ items, missing }) => {
+          for (const id of chunk) this.rowRequests.delete(id)
+          if (this.disposed) return
+          for (const row of items) {
+            this.put(row)
+            this.fetchedRows.set(row.id, true)
+          }
+          for (const id of missing) this.missingRows.add(id)
+          this.trimFetchedRows()
+          this.emit()
+        },
+        () => {
+          // Offline or a server error: the tiles keep their placeholders and ask again when they come back into view.
+          for (const id of chunk) this.rowRequests.delete(id)
+        },
+      )
+      for (const id of chunk) this.rowRequests.set(id, request)
+      waits.push(request)
+    }
+    return Promise.all(waits).then(() => undefined)
+  }
+
+  /** Lets go of the rows fetched longest ago beyond `TIMELINE_ROWS`, except those a paged list still shows. */
+  private trimFetchedRows() {
+    if (this.fetchedRows.size <= TIMELINE_ROWS) return
+    const listed = new Set<string>()
+    for (const entry of this.entries.values()) for (const id of entry.ids) listed.add(id)
+    for (const id of this.fetchedRows.keys()) {
+      if (this.fetchedRows.size <= TIMELINE_ROWS * 0.9) break
+      this.fetchedRows.delete(id)
+      if (!listed.has(id)) this.rows.delete(id)
     }
   }
 
@@ -429,6 +567,7 @@ export class ServerLibraryStore implements LibraryStore {
   /** Drops the lists of an album the user can no longer see (left, revoked, deleted). */
   private forgetAlbum(albumId: string) {
     for (const [key, entry] of this.entries) if (entry.filter.albumId === albumId) this.entries.delete(key)
+    this.dropAlbumTimelines(albumId)
   }
 
   private onAlbumEvent(event: AlbumEvent) {
@@ -502,6 +641,7 @@ export class ServerLibraryStore implements LibraryStore {
 
   /** Pulls every change after the store's token. Concurrent calls share one run (plus one more if asked meanwhile). */
   sync(): Promise<void> {
+    for (const handlers of [...this.timelineHandlers]) handlers.onChange()
     if (this.syncing) {
       this.syncAgain = true
       return this.syncing
@@ -555,6 +695,9 @@ export class ServerLibraryStore implements LibraryStore {
   private async reset() {
     this.token = null
     this.rows.clear()
+    this.fetchedRows.clear()
+    this.missingRows.clear()
+    for (const loader of this.timelines.values()) loader.schedule('refetch')
     for (const entry of this.entries.values()) {
       entry.ids = []
       entry.started = false
@@ -610,7 +753,10 @@ export class ServerLibraryStore implements LibraryStore {
     // The Trash list is reloaded when something left the library (it may have been trashed) or came back out of it.
     const trashStale = !!trash && (changes.removedAssets.length > 0 || changes.assets.some((row) => inTrash.has(row.id)))
     const fresh = changes.removedAssets.length > 0 || changes.assets.some((row) => !this.rows.has(row.id))
-    for (const row of changes.assets) this.place(this.put(row))
+    for (const row of changes.assets) {
+      this.missingRows.delete(row.id)
+      this.place(this.put(row))
+    }
     for (const id of changes.removedAssets) this.drop(id)
     if (fresh) this.storageChanged()
     if (trash && trashStale) void this.loadPage(trash, true)
@@ -680,6 +826,8 @@ export class ServerLibraryStore implements LibraryStore {
     const next = { ...photo, favorite }
     this.rows.set(photo.id, next)
     this.place(next)
+    // Favorites shows it no longer at once; a new favorite arrives there through the change feed once it is saved.
+    if (!favorite) for (const loader of this.timelines.values()) if (loader.filter.favorite) loader.removeIds([photo.id])
     this.emit()
   }
 
@@ -688,6 +836,7 @@ export class ServerLibraryStore implements LibraryStore {
       const row = await this.api.setFavorite(id, wanted, this.rows.get(id)?.server?.rev)
       this.place(this.put(row))
       this.emit()
+      this.syncTimelines()
     } catch (error) {
       const latest = isApiError(error) && error.status === 412 ? (error.detail.asset as AssetRow | undefined) : undefined
       if (latest) {
@@ -698,6 +847,7 @@ export class ServerLibraryStore implements LibraryStore {
         const photo = this.rows.get(id)
         if (photo) this.setFavoriteLocally(photo, !wanted)
         this.notify('favoriteFailed')
+        for (const loader of this.timelines.values()) if (loader.filter.favorite) loader.schedule('refetch')
       }
       void this.refreshTotals()
     }
@@ -710,6 +860,7 @@ export class ServerLibraryStore implements LibraryStore {
       photos: Math.max(0, this.totals.photos - removed.length),
       favorites: Math.max(0, this.totals.favorites - removed.filter((p) => p.favorite).length),
     }
+    for (const loader of this.timelines.values()) loader.removeIds(ids)
     this.emit()
     this.api.trash(ids).then(
       () => {
@@ -722,6 +873,7 @@ export class ServerLibraryStore implements LibraryStore {
           this.rows.set(photo.id, photo)
           this.place(photo)
         }
+        for (const loader of this.timelines.values()) loader.schedule('refetch')
         this.notify('removeFailed')
         void this.refreshMeta()
         this.emit()
@@ -739,6 +891,7 @@ export class ServerLibraryStore implements LibraryStore {
 
   private reloadAlbum(albumId: string) {
     for (const entry of this.entries.values()) if (entry.filter.albumId === albumId && entry.started) void this.loadPage(entry, true)
+    for (const loader of this.albumTimelines(albumId)) loader.schedule('refetch')
   }
 
   private async albumWrite<T>(run: () => Promise<T>): Promise<T> {
@@ -788,6 +941,7 @@ export class ServerLibraryStore implements LibraryStore {
       for (const entry of this.entries.values()) {
         if (entry.filter.albumId === albumId) entry.ids = entry.ids.filter((id) => !ids.includes(id))
       }
+      for (const loader of this.albumTimelines(albumId)) loader.removeIds(ids)
       this.setAlbums(await this.api.albums())
       this.emit()
       return count
@@ -893,6 +1047,7 @@ export class ServerLibraryStore implements LibraryStore {
       await this.api.deleteAlbum(albumId)
       this.albumRows = this.albumRows.filter((a) => a.id !== albumId)
       for (const [key, entry] of this.entries) if (entry.filter.albumId === albumId) this.entries.delete(key)
+      this.dropAlbumTimelines(albumId)
       this.emit()
     })
   }
@@ -901,6 +1056,7 @@ export class ServerLibraryStore implements LibraryStore {
     try {
       this.place(this.put(await this.api.retry(id)))
       this.emit()
+      this.syncTimelines()
     } catch {
       this.notify('retryFailed')
     }

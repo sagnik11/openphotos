@@ -105,6 +105,9 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
   const own = (id: string) => m.albums.find((a) => a.id === id)
   const withShares = (a: Mock['albums'][number]) => ({ ...albumOut(m, a), role: 'owner', sharedWith: s.shares.get(a.id)?.length ?? 0 })
 
+  // The timeline index and rows of a shared album come from the library mock, which asks here for its rows.
+  m.sharedAlbumRows = (albumId) => s.sharedWithMe.find((a) => a.id === albumId)?.rows
+  m.sharedRows = () => s.sharedWithMe.flatMap((a) => a.rows)
   await page.route('**/api/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())

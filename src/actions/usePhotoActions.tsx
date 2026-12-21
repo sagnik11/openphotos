@@ -16,13 +16,22 @@ type Dialog = { kind: 'album'; ids: string[]; done?: Done } | { kind: 'trash'; i
  * `dialogs` holds the album picker and the trash confirmation; render it once on the page. `done` callbacks run
  * after an action went through (the page clears the selection, the viewer closes).
  */
-export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInput) => void) {
+export type PhotoActionOptions = {
+  /** Whether a photo whose row is not loaded is a favorite (the timeline's index knows). */
+  isFavorite?: (id: string) => boolean | undefined
+}
+
+/** Rows are fetched before an action for selections up to this size (one request); bigger ones go by id. */
+const LOAD_BEFORE_ACTION = 500
+
+export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInput) => void, options: PhotoActionOptions = {}) {
   const { t } = useTranslation()
   const [dialog, setDialog] = useState<Dialog>(null)
   const server = store.mode === 'server'
 
-  /** Favorite all of them, or, when all already are, unfavorite them all. */
-  function favorite(ids: string[]) {
+  /** Favorite all of them, or, when all already are, unfavorite them all. Rows not loaded yet are fetched first. */
+  async function favorite(ids: string[]) {
+    if (ids.some((id) => !store.photo(id))) await store.loadPhotos(ids)
     const photos = ids.map((id) => store.photo(id)).filter((p) => p !== undefined)
     const wanted = !photos.every((p) => p.favorite)
     let changed = 0
@@ -34,7 +43,7 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     if (changed > 1) setToast(wanted ? t('favorites.added', { count: changed }) : t('favorites.removed', { count: changed }))
   }
 
-  const allFavorite = (ids: string[]) => ids.length > 0 && ids.every((id) => store.photo(id)?.favorite)
+  const allFavorite = (ids: string[]) => ids.length > 0 && ids.every((id) => store.photo(id)?.favorite ?? options.isFavorite?.(id) ?? false)
 
   function trash(ids: string[]) {
     store.removePhotos(ids)
@@ -50,6 +59,7 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
 
   async function download(target: DownloadTarget) {
     try {
+      if (!('albumId' in target) && target.length <= LOAD_BEFORE_ACTION && target.some((id) => !store.photo(id))) await store.loadPhotos(target)
       await downloadSelection(target, {
         photo: (id) => store.photo(id),
         albumPhotos: (albumId) => store.albumPhotos(albumId),

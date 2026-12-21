@@ -1,6 +1,6 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
-import { library, loaded, makeRow, mockLibrary } from './libraryMock'
+import { idOf, library, loaded, makeRow, mockLibrary } from './libraryMock'
 import { mockSharing } from './sharingMock'
 
 // Selection, the selection bar and albums on the server library (OP-040, OP-041 part), against the mocked server.
@@ -20,7 +20,7 @@ test('keyboard: one tab stop, arrows, Space, Shift+arrows, Ctrl/Cmd+A and Escape
   await mockLibrary(page, library(12))
   await page.goto('/')
   await expect(cell(page, 'IMG_0012')).toBeVisible()
-  const columns = await page.evaluate(() => getComputedStyle(document.querySelector('.photo-grid')!).gridTemplateColumns.split(' ').length)
+  const top = (name: string) => cell(page, name).evaluate((el) => el.getBoundingClientRect().top)
 
   // Tab from the search field's neighbourhood lands on the grid's one tab stop, the first tile.
   await cell(page, 'IMG_0012').focus()
@@ -28,9 +28,13 @@ test('keyboard: one tab stop, arrows, Space, Shift+arrows, Ctrl/Cmd+A and Escape
   await expect(cell(page, 'IMG_0011')).toBeFocused()
   const ring = await cell(page, 'IMG_0011').evaluate((el) => getComputedStyle(el).outlineStyle)
   expect(ring).toBe('solid')
+  // Down: the tile below in the next justified row (the nearest centre), and back up.
   await page.keyboard.press('ArrowDown')
-  await expect(cell(page, `IMG_${String(11 - columns).padStart(4, '0')}`)).toBeFocused()
+  const below = page.locator('[role="gridcell"]:focus')
+  expect(await below.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThan(await top('IMG_0011'))
   await page.keyboard.press('ArrowUp')
+  expect(await page.locator('[role="gridcell"]:focus').evaluate((el) => el.getBoundingClientRect().top)).toBe(await top('IMG_0011'))
+  await cell(page, 'IMG_0011').focus()
   await page.keyboard.press('Space')
   await expect(cell(page, 'IMG_0011')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('1 selected', { exact: true })).toBeVisible()
@@ -83,14 +87,14 @@ test('mouse: the checkbox, Shift-click for a range, and clicks that select while
 test('the selection is kept by id through row windowing', async ({ page }) => {
   await mockLibrary(page, library(400))
   await page.goto('/')
-  await expect.poll(() => loaded(page)).toBe(100)
+  await expect.poll(() => loaded(page)).toBe(400)
   await cell(page, 'IMG_0400').focus()
   await page.keyboard.press('Space')
-  // To the last loaded tile, far outside the rendered rows, selecting everything on the way.
+  // To the last tile of the timeline, far outside the rendered rows, selecting everything on the way.
   await page.keyboard.press('ControlOrMeta+Shift+End')
-  await expect(page.getByText(/^\d+ selected$/)).toBeVisible()
-  const count = Number((await page.getByText(/^\d+ selected$/).textContent())!.split(' ')[0])
-  expect(count).toBeGreaterThanOrEqual(100)
+  await expect(page.getByText('400 selected', { exact: true })).toBeVisible()
+  const count = 400
+  await expect(cell(page, 'IMG_0001')).toBeFocused()
   await expect(page.locator('[role="gridcell"]:focus')).toHaveAttribute('aria-selected', 'true')
   // Far fewer tiles are in the DOM than are selected; back at the top, the first tile is still selected.
   expect(await grid(page).getByRole('gridcell').count()).toBeLessThan(count)
@@ -101,7 +105,7 @@ test('the selection is kept by id through row windowing', async ({ page }) => {
 
 test('bulk actions: favorite, add to an album with the picker, and Move to Trash with a confirmation and Undo', async ({ page }) => {
   const m = await mockLibrary(page, library(5))
-  m.albums.push({ id: 'al1', name: 'Goa', members: new Set(['a00001']) })
+  m.albums.push({ id: 'al1', name: 'Goa', members: new Set([idOf(1)]) })
   await page.goto('/')
   await expect(cell(page, 'IMG_0005')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select IMG_0005' }).click()
@@ -111,8 +115,8 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await bar(page).getByRole('button', { name: 'Favorite' }).click()
   await expect(bar(page).getByRole('button', { name: 'Unfavorite' })).toBeVisible()
   await expect.poll(() => m.requests.filter((r) => r.method === 'PUT' && r.path.endsWith('/favorite')).map((r) => r.path).sort()).toEqual([
-    '/api/assets/a00004/favorite',
-    '/api/assets/a00005/favorite',
+    `/api/assets/${idOf(4)}/favorite`,
+    `/api/assets/${idOf(5)}/favorite`,
   ])
   await expect(toast(page)).toContainText('Added 2 photos to favorites')
 
@@ -122,7 +126,7 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await expectNoSeriousViolations(page)
   await picker.getByRole('button', { name: 'Goa' }).click()
   await expect(toast(page)).toContainText('Added 2 photos to Goa')
-  expect([...m.albums[0]!.members].sort()).toEqual(['a00001', 'a00004', 'a00005'])
+  expect([...m.albums[0]!.members].sort()).toEqual([idOf(1), idOf(4), idOf(5)])
   await expect(selected(page)).toHaveCount(0)
 
   // "New album…" in the picker asks for a name.
@@ -146,24 +150,24 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await confirm.getByRole('button', { name: 'Move to Trash' }).click()
   await expect(toast(page)).toContainText('Moved 2 photos to Trash')
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(3)
-  expect(m.requests.find((r) => r.path === '/api/assets/trash')!.body).toEqual({ assetIds: ['a00002', 'a00001'] })
+  expect(m.requests.find((r) => r.path === '/api/assets/trash')!.body).toEqual({ assetIds: [idOf(2), idOf(1)] })
   // Undo takes them out of the trash again; they come back through the change feed.
   await toast(page).getByRole('button', { name: 'Undo' }).click()
   await expect(toast(page)).toContainText('Restored 2 photos')
-  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: ['a00002', 'a00001'] })
+  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: [idOf(2), idOf(1)] })
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(5)
 })
 
 test('download: one photo by its direct link, several as one ZIP through a download link, and a whole album', async ({ page }) => {
   const m = await mockLibrary(page, library(4))
   const sharing = await mockSharing(page, m)
-  m.albums.push({ id: 'al1', name: 'Goa', members: new Set(['a00001', 'a00002']) })
+  m.albums.push({ id: 'al1', name: 'Goa', members: new Set([idOf(1), idOf(2)]) })
   await page.goto('/')
   await expect(cell(page, 'IMG_0004')).toBeVisible()
 
   await page.getByRole('checkbox', { name: 'Select IMG_0004' }).click()
   await bar(page).getByRole('button', { name: 'Download' }).click()
-  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00004'])
+  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual([idOf(4)])
   // One file: no notice, no archive.
   await expect(toast(page)).toHaveCount(0)
   expect(sharing.links).toEqual([])
@@ -173,9 +177,9 @@ test('download: one photo by its direct link, several as one ZIP through a downl
   await bar(page).getByRole('button', { name: 'Download' }).click()
   await expect(toast(page)).toContainText('Preparing a ZIP of 3 photos.')
   await expect.poll(() => sharing.zips.length).toBe(1)
-  expect(sharing.links).toEqual([{ assetIds: ['a00004', 'a00003', 'a00002'] }])
+  expect(sharing.links).toEqual([{ assetIds: [idOf(4), idOf(3), idOf(2)] }])
   // One browser download, not one per file, and the page stayed where it was.
-  expect(m.downloads.map((d) => d.id)).toEqual(['a00004'])
+  expect(m.downloads.map((d) => d.id)).toEqual([idOf(4)])
   await expect(page).toHaveURL(/\/$/)
 
   await nav(page, /Albums/).click()
@@ -214,11 +218,11 @@ test('albums: create, add photos with the picker, cover from the selection and t
   await page.getByRole('checkbox', { name: 'Select IMG_0004' }).click()
   await bar(page).getByRole('button', { name: 'Use as album cover' }).click()
   await expect(toast(page)).toContainText('Porto has a new cover')
-  expect(m.albums[0]!.coverAssetId).toBe('a00004')
+  expect(m.albums[0]!.coverAssetId).toBe(idOf(4))
   await page.getByRole('button', { name: 'Open IMG_0005' }).click()
   const viewer = page.getByRole('dialog', { name: 'IMG_0005' })
   await viewer.getByRole('button', { name: 'Use as album cover' }).click()
-  await expect.poll(() => m.albums[0]!.coverAssetId).toBe('a00005')
+  await expect.poll(() => m.albums[0]!.coverAssetId).toBe(idOf(5))
   await viewer.getByRole('button', { name: 'Close photo' }).click()
 
   await page.getByRole('checkbox', { name: 'Select IMG_0006' }).click()
@@ -256,7 +260,7 @@ test('a RAW+JPEG pair is one item: one tile to select, both files in the downloa
   await bar(page).getByRole('button', { name: 'Download' }).click()
   // Two files, so one ZIP; the server adds the RAW of the pair it is asked for.
   await expect.poll(() => sharing.zips.length).toBe(1)
-  expect(sharing.links).toEqual([{ assetIds: ['a00002'] }])
+  expect(sharing.links).toEqual([{ assetIds: [idOf(2)] }])
   expect(m.downloads).toEqual([])
 })
 
@@ -269,7 +273,7 @@ test('the viewer adds to an album and moves to the trash', async ({ page }) => {
   await viewer.getByRole('button', { name: 'Add to album' }).click()
   await page.getByRole('dialog', { name: 'Add 1 photo to an album' }).getByRole('button', { name: /Goa/ }).click()
   await expect(toast(page)).toContainText('Added 1 photo to Goa')
-  expect([...m.albums[0]!.members]).toEqual(['a00002'])
+  expect([...m.albums[0]!.members]).toEqual([idOf(2)])
 
   await viewer.getByRole('button', { name: 'Move to Trash' }).click()
   await page.getByRole('dialog', { name: 'Move 1 photo to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click()

@@ -185,6 +185,17 @@ export async function downloadSelection(
   }
   const photos = (await photosOf(target, deps)).filter((p) => p.server)
   const files = photos.flatMap((p) => downloadsOf(p.server!))
+  // A big timeline selection holds ids whose rows were never fetched: each counts as one file and goes into the
+  // archive by id (the server adds the RAW of a pair).
+  const unknown = 'albumId' in target ? [] : target.filter((id) => !deps.photo(id))
+  if (unknown.length > 0 && files.length + unknown.length > 1) {
+    const count = files.length + unknown.length
+    if (multi.limit !== undefined && count > multi.limit) throw new TooManyFiles(count, multi.limit)
+    const plan: DownloadPlan = { files: count, photos: photos.length + unknown.length, method: multi.method }
+    deps.onStart?.(plan)
+    await multi.run(files, [...photos.map((p) => p.id), ...unknown], deps)
+    return plan
+  }
   if (files.length === 0) return { files: 0, photos: 0, method: 'direct' }
   if (files.length === 1) {
     const plan: DownloadPlan = { files: 1, photos: 1, method: 'direct' }

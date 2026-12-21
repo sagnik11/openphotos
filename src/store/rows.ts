@@ -50,6 +50,7 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
   const medium = v.thumb_m ? mediaUrl(row.id, 'thumb_m', v.thumb_m) : null
   const thumbUrl = small ?? (v.thumb ? mediaUrl(row.id, 'thumb', v.thumb) : null)
   const thumbSrcSet = small && medium ? `${small} 1x, ${medium} 2x` : null
+  const thumbhash = row.thumbhash
   return {
     id: row.id,
     name: baseName(row.fileName),
@@ -75,13 +76,18 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
       width: row.width,
       height: row.height,
       durationMs: row.durationMs,
-      placeholder: placeholderFor(row.thumbhash),
+      // Decoded when a tile first shows it, not for every row fetched: the timeline fetches rows 500 at a time,
+      // and decoding all their ThumbHashes at once would be a long task while scrolling.
+      get placeholder() {
+        return placeholderFor(thumbhash)
+      },
       color: row.color,
       status: row.previewStatus,
       error: row.previewError,
       videoStatus: row.videoStatus,
       thumbUrl,
       thumbSrcSet,
+      thumbMediumUrl: medium,
       previewUrl: v.preview ? mediaUrl(row.id, 'preview', v.preview) : null,
       originalUrl: mediaUrl(row.id, 'original', v.original),
       downloadUrl: `${mediaUrl(row.id, 'original')}?download=1`,

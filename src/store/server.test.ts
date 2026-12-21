@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeLibrary, flush, row } from '../test/library'
+import { uuidFrom } from '../test/timeline'
+import { encodeIndex, MEDIA_TYPE } from '../timeline/format'
+import { entryFromRow } from '../timeline/indexStore'
+import type { AssetRow } from './api'
 import { placeholderFor, rowToPhoto } from './rows'
 import { ServerLibraryStore, type EventsConnector } from './server'
 import type { LibraryQuery, StoreNotice } from './types'
@@ -603,5 +607,55 @@ describe('ServerLibraryStore: albums shared with the user (SHR-5)', () => {
     expect(added.name).toBe('Goa')
     expect(store.album('sh1')?.count).toBe(2)
     await expect(store.removeFromAlbum('sh1', ['o1'])).resolves.toBe(0)
+  })
+})
+
+describe('ServerLibraryStore: the timeline (OP-035)', () => {
+  /** n rows with UUID ids (the index carries 16-byte ids), newest first. */
+  const uuidRows = (n: number) =>
+    Array.from({ length: n }, (_, i) => row({ id: uuidFrom(n - i), sortKey: `2024-01-01T00:00:00.${String(n - i).padStart(6, '0')}` }))
+
+  function timelineStore(lib: ReturnType<typeof fakeLibrary>, all: AssetRow[]) {
+    const fetchImpl = vi.fn(async () => new Response(encodeIndex(all.map((r) => entryFromRow(r)), 1), { status: 200, headers: { ETag: '"t"', 'Content-Type': MEDIA_TYPE } }))
+    const store = new ServerLibraryStore(lib.api, { events: null, syncDelayMs: 0, pollMs: 1000, timelineFetch: fetchImpl as unknown as typeof fetch })
+    store.start()
+    stores.push(store)
+    return store
+  }
+
+  it('gives one loader per list, rows on request in chunks of 500, each id asked for once', async () => {
+    const all = uuidRows(1200)
+    const lib = fakeLibrary(all)
+    const store = timelineStore(lib, all)
+    const loader = store.timeline(timeline)!
+    expect(store.timeline(timeline)).toBe(loader)
+    expect(store.timeline({ view: 'trash', album: null, query: '' })).toBeNull()
+    await loader.load()
+    expect(loader.index!.count).toBe(1200)
+    // Nothing fetched until asked; then in chunks of 500, and an id asked for twice at once goes out once.
+    expect(store.photo(uuidFrom(1200))).toBeUndefined()
+    const ids = all.map((r) => r.id)
+    await Promise.all([store.loadPhotos(ids.slice(0, 1100)), store.loadPhotos(ids.slice(0, 10))])
+    expect(lib.api.rows.mock.calls.map(([chunk]) => chunk.length)).toEqual([500, 500, 100])
+    expect(store.photo(uuidFrom(1200))).toBeDefined()
+    // Loaded and missing ids are not asked for again.
+    await store.loadPhotos([ids[0], uuidFrom(99_999)])
+    await store.loadPhotos([uuidFrom(99_999)])
+    expect(lib.api.rows.mock.calls.map(([chunk]) => chunk)).toEqual([ids.slice(0, 500), ids.slice(500, 1000), ids.slice(1000, 1100), [uuidFrom(99_999)]])
+  })
+
+  it('takes trashed photos out of the index at once, loaded or not', async () => {
+    const all = uuidRows(20)
+    const lib = fakeLibrary(all)
+    const store = timelineStore(lib, all)
+    const loader = store.timeline(timeline)!
+    await loader.load()
+    await store.loadPhotos([uuidFrom(20)])
+    store.removePhotos([uuidFrom(20), uuidFrom(3)])
+    expect(loader.index!.count).toBe(18)
+    expect(loader.index!.indexOf(uuidFrom(3))).toBe(-1)
+    expect(store.photo(uuidFrom(20))).toBeUndefined()
+    await flush()
+    expect(lib.api.trash).toHaveBeenCalledWith([uuidFrom(20), uuidFrom(3)])
   })
 })

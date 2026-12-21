@@ -1,6 +1,6 @@
 # Timeline index and layout
 
-OP-034 builds the data path of the justified timeline ([04 section 3.2](../product-plan/04-browse-sort-filter.md#32-timeline-justified-rows) and [section 5.3](../product-plan/04-browse-sort-filter.md#53-index-and-performance)). OP-035 wires it into the grid, the headers and the scrubber. Nothing here is on screen yet.
+OP-034 builds the data path of the justified timeline ([04 section 3.2](../product-plan/04-browse-sort-filter.md#32-timeline-justified-rows) and [section 5.3](../product-plan/04-browse-sort-filter.md#53-index-and-performance)). OP-035 puts it on screen: the grid, the group headers and the scrubber ("The timeline on screen" below).
 
 The libraries this has to carry hold 100 000 photos and more, many of them large DSLR files. The grid must stay light on the network and the DOM, and load in order near the viewport. So the client never pages through rows to learn what the timeline looks like:
 
@@ -25,6 +25,11 @@ The payload format, the ETag and the access rules are in [server/README.md, "Tim
 | `src/timeline/viewport.ts` | Reading a layout: rows in a band, a tile's rectangle, the group or month at a scroll position |
 | `src/timeline/indexStore.ts` | The index in memory, with insert, remove and update |
 | `src/timeline/indexLoader.ts` | Fetch with ETag, live patches from `/api/changes` and `/api/events`, `fetchRows` |
+| `src/timeline/snapshot.ts` | A copy of the index's columns, paired with the layout made from it (OP-035) |
+| `src/timeline/useTimeline.ts` | The hook: loader events to layouts, the layout options per mode, the mode per page |
+| `src/timeline/navigation.ts` | Arrow keys, Home, End, PageUp and PageDown over justified rows |
+| `src/timeline/labels.ts` | Header, tile and month dates (UTC, cached formatters) |
+| `src/components/Timeline.tsx`, `TimelineTile.tsx`, `Scrubber.tsx`, `Timeline.css` | The grid, a tile, the scrubber |
 
 ## Grouping
 
@@ -101,12 +106,49 @@ From `src/timeline/layout.perf.test.ts` (100 000 items shaped like the owner's l
 
 All of it runs in the worker, so none of it is main-thread time. The server side (`tests/library/test_timeline_api.py`, 100 000 rows in Postgres) is reported in the CI log.
 
-## What OP-035 needs to do
+## The timeline on screen (OP-035)
 
-- Create one `TimelineIndexLoader` per filter (Photos, Favorites, an album; later the filter bar's state) and one `TimelineLayoutClient`. On `reset`, `client.load(index.layoutColumns())` then `client.layout(options)`; on `patch`, `client.patch(ops)`. Lay out again on resize (debounced) and on a mode change.
-- Pass the store's event stream to the loader (`events`) instead of opening a second `EventSource`; the connector shape is `TimelineEventsConnector`.
-- Render with `@tanstack/react-virtual` (or the existing row window) over `rowTop` and `rowHeight`; headers at `groupTop`; sticky headers from `groupAtY`.
-- For the rows in view plus overscan, call `fetchRows` for ids without a row (keep rows in a cache by id, as the store does), then build `srcset` from `variants` as today. Placeholders come from the index (`colorOf(index.colors[i])`) until the row's ThumbHash arrives.
-- Badges from `flags`: video and duration (`durations[i]`), "RAW" for `FLAG_PAIR` or `FLAG_RAW`, no favorite toggle on `FLAG_FOREIGN`.
-- Keep the anchor on mode change: remember the first visible item's index, lay out, scroll to `tileRect(layout, index).y`.
-- The scrubber reads `monthKey`, `monthTop` and `monthCount`.
+Photos, Favorites, albums and shared albums show the timeline; the Trash and the album picker keep the paged grid, and so does a server without the index endpoint (a 404 or 405 falls back to it).
+
+**Data.** The store (`ServerLibraryStore.timeline(query)`) keeps one `TimelineIndexLoader` per list, the four most recent, fed by the store's own event stream (one `EventSource` for everything). `useTimeline` owns a `TimelineLayoutClient` per loader: on `reset` it loads the columns and lays out, on `patch` it sends the ops, and on a width or mode change it lays out again. Each committed layout comes with a `TimelineSnapshot`, a copy of the index columns taken when the layout was asked for, so a tile never shows the next item for the frame between a patch and its layout. Writes the user makes (trash, unfavorite in Favorites, remove from an album) take the ids out of the loaders at once (`removeIds`, one compaction pass for a whole selection); the change feed confirms later.
+
+**Rendering.** The page scrolls (window scrolling, as before). The grid is one absolutely positioned box of `totalHeight`; groups are positioned with `top` and hold their sticky header and their rows; tiles are `translateX` inside a row. Only the rows within a screen above and below the viewport are in the DOM (50 to 60 tiles on a 1280 by 720 window), and the window moves when the viewport comes within a quarter screen of its edge, not on every scroll event. A tile is its index colour until its row arrives, then its ThumbHash, then the thumbnail.
+
+**Rows and thumbnails.** Rows (`POST /api/assets/rows`) are fetched for the tiles within a screen of the viewport, at most every 32 ms while scrolling slowly, and not at all while the thumbnail queue is paused by a fast scroll or fling; the store remembers 4 000 of them and lets the oldest go. Thumbnails keep the existing queue: six at a time, nearest first, cancelled when out of view, paused on fast scrolling. Tiles taller and wider than 200 px use `thumb_m` alone; smaller ones `thumb_s` with `thumb_m` for 2x screens.
+
+**Groups.** Day (180 px rows; 110 px on phones), month (110 px) and year (64 px squares). The switch is remembered per page (`localStorage`, `openphotos.timeline.group.<page>`). Before a new layout is committed the first row below the header is remembered by id and offset, and the new layout puts it back at the same offset (mode switch, resize, live inserts above the viewport). Day and month headers have a select box over the whole group, loaded or not, with a mixed state.
+
+**Scrubber.** A fixed track at the right edge, laid out from `monthTop` and `totalHeight`: year labels and month ticks (thinned so they do not touch), a thumb at the scroll position (moved in whole pixels, on its own layer), a month bubble while dragging or hovering. A click jumps at once; dragging jumps once a frame. It is a vertical `slider` for the keyboard (up and down a month, PageUp and PageDown a year, Home, End) with the month as `aria-valuetext`. On phones it is a thin strip that shows its labels only while dragged, above the tab bar.
+
+**Keyboard and selection.** The grid keeps one tab stop (roving `tabindex`). Left and right go through reading order; up and down to the nearest centre in the next row; Home and End the row (with Ctrl, the timeline); PageUp and PageDown a screen; Alt with up or down the previous or next group. Space, Shift ranges, long press and Ctrl+A work over the index, so a range or Ctrl+A covers items whose rows are not loaded; bulk actions that need rows (favorite, download of up to 500) load them first. Groups are `rowgroup`s named by a header row (`rowheader` with the date, `gridcell` with the select box); `aria-rowcount` and `aria-rowindex` count header and tile rows.
+
+**Viewer.** Previous and next go through the whole index; the rows three either side of the open photo are fetched ahead, and a far step (Home, End, a deep link) fetches its row first.
+
+### Measured
+
+`e2e/timeline.perf.spec.ts` (`npm run e2e:perf`, one browser at a time) mocks the server with the 100 000-item library of the layout benchmark and scrolls 120 px a frame for 240 frames. Frame time is each frame's main-thread work, from its `requestAnimationFrame` callback to the first task after it (by then style, layout and paint are done), so it does not depend on the display's refresh rate. The spec also scrolls a plain tall page in the same tab, to show the engine's own floor on the machine, and asserts p95 of at most 16.7 ms (where the floor itself is over that, the timeline may add at most 8 ms to it). During a fling (two screens every 16 ms with wheel events, 1.5 s) it counts thumbnail and row requests; then it clicks the scrubber and times until the target month's tiles are on screen.
+
+On the laptop (Windows 11), in ms:
+
+| Engine | Frame work p50 / p95 | Plain page p95 | Tiles in the DOM (max) | Fling: thumbnails / row ids | Scrubber jump |
+|---|---|---|---|---|---|
+| Chromium | 0.7 / 4.8 | 0.5 | 54 | 0 / 0 | 39 ms |
+| Firefox | 1 / 12 | 1 | 54 | 0 / 34 | 1 ms |
+| WebKit | 29 / 41 | 16 to 33 | 54 | 0 / 34 | 63 ms |
+
+On the CI runner (GitHub's ubuntu-latest, the `e2e:perf` step of `ci.yml`, which prints `timeline perf {...}`):
+
+| Engine | Frame work p50 / p95 | Plain page p95 | Tiles in the DOM (max) | Fling: thumbnails / row ids | Scrubber jump |
+|---|---|---|---|---|---|
+| Chromium | 0.4 / 2 | 0.3 | 54 | 0 / 0 | 31 ms |
+| Firefox | 2 / 4 | 1 | 54 | 0 / 0 | 1 ms |
+| WebKit | 4 / 6 | 1 | 54 | 0 / 0 | 26 ms |
+
+Playwright's WebKit on Windows takes about 30 ms a frame to scroll a plain page, so its laptop numbers say little about Safari. In Firefox the scrubber was the cost: its thumb moved by a fraction of a pixel every frame over 100 000 items, repainting the track; moving it in whole pixels on its own layer took p95 from 21 ms to 12 ms.
+
+### Left for later
+
+- Place labels in the headers (the index has no place yet).
+- The group switch scrolls away with the page header; a pinch or Ctrl+wheel gesture could switch modes in place.
+- The album picker ("Add photos") still uses the paged grid.
+- Ctrl+A over a very large index selects everything at once with no confirmation.

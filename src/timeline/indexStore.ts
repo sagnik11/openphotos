@@ -131,6 +131,32 @@ export class TimelineIndexStore {
     this.count--
   }
 
+  /**
+   * Removes every item whose id is in `ids`, in one pass (a whole selection trashed). Returns the removed positions,
+   * highest first: as patch operations each is still right after the ones before it.
+   */
+  removeIds(ids: ReadonlySet<string>): number[] {
+    const removed: number[] = []
+    let out = 0
+    for (let i = 0; i < this.count; i++) {
+      if (ids.has(this.idAt(i))) {
+        removed.push(i)
+        continue
+      }
+      if (out !== i) {
+        this.ids.copyWithin(16 * out, 16 * i, 16 * i + 16)
+        this.keys[out] = this.keys[i]
+        this.aspects[out] = this.aspects[i]
+        this.colors[out] = this.colors[i]
+        this.flags[out] = this.flags[i]
+        this.durations[out] = this.durations[i]
+      }
+      out++
+    }
+    this.count = out
+    return removed.reverse()
+  }
+
   set(position: number, entry: IndexEntry) {
     uuidBytes(entry.id, this.ids, 16 * position)
     this.keys[position] = entry.key

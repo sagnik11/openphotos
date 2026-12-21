@@ -1,6 +1,6 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
-import { library, makeRow, mockLibrary } from './libraryMock'
+import { idOf, library, makeRow, mockLibrary } from './libraryMock'
 import { mockSharing } from './sharingMock'
 
 // Sharing albums by email, Shared with me and ZIP downloads (SHR-4/SHR-5 client), against the mocked server.
@@ -15,7 +15,7 @@ const people = (page: Page) => shareDialog(page).getByRole('region', { name: 'Pe
 
 async function ownerWithAlbum(page: Page, options: { fresh?: boolean; smtp?: boolean } = {}) {
   const m = await mockLibrary(page, library(3))
-  m.albums.push({ id: 'al1', name: 'Goa', members: new Set(['a00001', 'a00002']) })
+  m.albums.push({ id: 'al1', name: 'Goa', members: new Set([idOf(1), idOf(2)]) })
   const sharing = await mockSharing(page, m, options)
   return { m, sharing }
 }
@@ -150,6 +150,8 @@ test('an invite with an old session: sign in again, come back to the album and t
 })
 
 test.describe('Shared with me', () => {
+  const olive = (n: number) => makeRow(n, { id: idOf(n, 'o'), fileName: `OLIVE_${n}.jpg`, mine: false, ownerName: 'Olive Owner' })
+
   async function recipient(page: Page, role: 'viewer' | 'contributor') {
     const m = await mockLibrary(page, [makeRow(1, { fileName: 'MINE_0001.jpg' })])
     const sharing = await mockSharing(page, m)
@@ -158,7 +160,8 @@ test.describe('Shared with me', () => {
       name: 'Wedding',
       ownerName: 'Olive Owner',
       role,
-      rows: [makeRow(12, { id: 'o00012', fileName: 'OLIVE_12.jpg' }), makeRow(11, { id: 'o00011', fileName: 'OLIVE_11.jpg' })],
+      // Olive's photos: in her library, not the recipient's (the index marks them foreign).
+      rows: [olive(12), olive(11)],
     })
     return { m, sharing }
   }
@@ -197,7 +200,7 @@ test.describe('Shared with me', () => {
     await expect(viewer.getByRole('button', { name: /^(Favorite|Move to Trash|Add to album)$/ })).toHaveCount(0)
     const original = page.waitForEvent('download')
     await viewer.getByRole('link', { name: 'Download original' }).click()
-    expect(new URL((await original).url()).pathname).toBe('/api/assets/o00011/original')
+    expect(new URL((await original).url()).pathname).toBe(`/api/assets/${idOf(11, 'o')}/original`)
     await viewer.getByRole('button', { name: 'Close photo' }).click()
 
     // Download album: one ZIP through a link, as for the owner.
@@ -234,8 +237,8 @@ test.describe('Shared with me', () => {
     // The owner, in another browser with its own mocked server holding the same album.
     const ownerContext = await browser.newContext({ baseURL: test.info().project.use.baseURL })
     const ownerPage = await ownerContext.newPage()
-    const om = await mockLibrary(ownerPage, [makeRow(12, { id: 'o00012', fileName: 'OLIVE_12.jpg' }), makeRow(11, { id: 'o00011', fileName: 'OLIVE_11.jpg' })])
-    om.albums.push({ id: 'sh1', name: 'Wedding', members: new Set(['o00012', 'o00011']) })
+    const om = await mockLibrary(ownerPage, [makeRow(12, { id: idOf(12, 'o'), fileName: 'OLIVE_12.jpg' }), makeRow(11, { id: idOf(11, 'o'), fileName: 'OLIVE_11.jpg' })])
+    om.albums.push({ id: 'sh1', name: 'Wedding', members: new Set([idOf(12, 'o'), idOf(11, 'o')]) })
     const ownerSharing = await mockSharing(ownerPage, om)
     // What the contributor adds reaches the owner as the server would send it: an `album` event on the live stream.
     sharing.onContributed = (albumId, rows) => {
@@ -304,7 +307,7 @@ test.describe('Shared with me', () => {
     await page.goto('/shared')
     await expect(page.getByRole('link', { name: /Wedding/ })).toContainText('Can add photos')
     await page.getByRole('link', { name: /Wedding/ }).click()
-    await page.getByRole('link', { name: 'Add photos' }).click()
+    await page.getByRole('link', { name: 'Add photos', exact: true }).click()
     await expect(page).toHaveURL(/\/shared\/sh1\/add$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Add photos to Wedding' })).toBeVisible()
     await page.getByRole('button', { name: 'Open MINE_0001' }).click()
@@ -313,12 +316,13 @@ test.describe('Shared with me', () => {
     await expect(toast(page)).toContainText('Added 1 photo to Wedding')
     await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(3)
     await expect(page.getByText('3 photos', { exact: true })).toBeVisible()
-    expect(sharing.sharedWithMe[0]!.rows.map((r) => r.id)).toContain('a00001')
+    expect(sharing.sharedWithMe[0]!.rows.map((r) => r.id)).toContain(idOf(1))
 
-    // Others' photos cannot be taken out: the server skips them and the toast says so.
+    // Others' photos cannot be taken out: with one of them selected, Remove says why instead.
     await page.getByRole('checkbox', { name: 'Select OLIVE_12' }).click()
-    await bar(page).getByRole('button', { name: 'Remove from album' }).click()
-    await expect(toast(page)).toContainText('Only photos you added can be removed from this album.')
+    const remove = bar(page).getByRole('button', { name: 'Remove from album' })
+    await expect(remove).toHaveAttribute('aria-disabled', 'true')
+    await expect(remove).toHaveAttribute('title', 'You can remove only photos you added. Select just your own.')
   })
 
   test('the share mail links to /albums/:id; it opens the shared album', async ({ page }) => {
@@ -356,6 +360,6 @@ test('a server without the ZIP endpoint: several files download one at a time', 
   await page.getByRole('checkbox', { name: 'Select IMG_0003' }).click()
   await page.getByRole('checkbox', { name: 'Select IMG_0002' }).click()
   await bar(page).getByRole('button', { name: 'Download' }).click()
-  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00003', 'a00002'])
+  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual([idOf(3), idOf(2)])
   expect(m.downloads[1]!.at - m.downloads[0]!.at).toBeGreaterThanOrEqual(350)
 })

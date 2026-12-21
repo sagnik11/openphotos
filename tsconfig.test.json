@@ -16,5 +16,5 @@
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "e2e", "e2e-stack", "playwright.config.ts", "vitest.config.ts"]
+  "include": ["src", "e2e", "e2e-stack", "playwright.config.ts", "playwright.perf.config.ts", "vitest.config.ts"]
 }

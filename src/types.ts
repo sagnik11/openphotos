@@ -44,6 +44,8 @@ export type ServerMedia = {
   thumbUrl: string | null
   /** `thumb_s 1x, thumb_m 2x` once the server has made both sizes; null until then (``thumbUrl`` is `thumb`). */
   thumbSrcSet: string | null
+  /** `thumb_m` (short edge 400), for tiles too big for `thumb_s` at 1x (the timeline's taller rows); null until made. */
+  thumbMediumUrl: string | null
   previewUrl: string | null
   originalUrl: string
   downloadUrl: string
