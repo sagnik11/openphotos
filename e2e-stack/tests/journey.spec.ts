@@ -534,10 +534,13 @@ test('album sharing: the owner shares an album by email, the member sees it unde
   await confirm.getByRole('button', { name: 'Remove access' }).click()
   await expect(op.getByRole('dialog', { name: 'Share “Trip”' })).toContainText('Not shared with anyone yet.')
 
-  // Member: the album goes away (the event stream says so at once; a reload is the fallback) and its photos answer 404.
+  // Member: the album goes away (the event stream says so at once; a reload is the fallback) and is closed to them.
   const gone = mp.getByRole('heading', { name: 'This album is no longer shared with you' })
   await waitFor(mp, 'the album is gone for the member', () => gone.isVisible(), 30_000)
-  expect((await mp.request.get(`/api/assets/${assetIds.get('sunset-exif')}/original`)).status()).toBe(404)
+  // (Its photos are also in step 5b's album, still shared, so the check is on this album: no listing, no ZIP.)
+  expect((await mp.request.get(`/api/albums/${albumId}`)).status()).toBe(404)
+  const writes = { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }
+  expect((await mp.request.post('/api/downloads/links', { headers: writes, data: { albumId } })).status()).toBe(404)
   await mp.getByRole('link', { name: 'Go to Shared with me' }).click()
   await expect(mp.getByRole('link', { name: /Trip/ })).toHaveCount(0)
 })
