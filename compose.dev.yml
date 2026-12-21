@@ -1,5 +1,5 @@
 # Development only. Credentials below are throwaway defaults for a local machine.
-# The production stack (Caddy, worker, GPU profile, secrets) is a later issue.
+# The production stack (Caddy, hardening, secrets) is compose.yml; see docs/self-hosting.md.
 #
 #   docker compose -f compose.dev.yml up --build
 #   curl http://localhost:8080/api/health
@@ -106,6 +106,8 @@ services:
       dockerfile: Dockerfile
     # Waits in key setup mode and exits with code 3 on a key error (see server/README.md).
     command: ["worker"]
+    healthcheck:
+      disable: true # the image's healthcheck probes the API port
     environment:
       OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@db:5432/openphotos
       OPENPHOTOS_LOG_FORMAT: console

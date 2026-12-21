@@ -20,6 +20,11 @@
 Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
 storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``setup`` and
 ``rotate``, and read back only through a prompt that does not echo.
+
+``backup create``, ``list --bucket``, ``prune`` and ``keys publish`` use the bucket connection the
+owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings (as the API and the
+worker do). ``backup restore`` starts from an empty database, which has no saved connection, so it
+always takes the bucket from the ``OPENPHOTOS_STORAGE_*`` settings.
 """
 
 import argparse
@@ -48,6 +53,7 @@ from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.errors import StorageError
 from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
+from openphotos.storage.runtime import StoreProvider
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -67,6 +73,32 @@ async def _repo(database_url: str) -> AsyncIterator[KeyRepository]:
 
 def _require_store(settings: Settings) -> ObjectStore:
     return create_store(settings)
+
+
+@asynccontextmanager
+async def _keys_and_bucket(
+    settings: Settings,
+) -> AsyncIterator[tuple[KeyRepository, Keyring, ObjectStore]]:
+    """The key repository, a checked keyring and the bucket the API and the worker use.
+
+    The bucket is the connection saved through the setup wizard (credentials unsealed with the
+    master key), else the ``OPENPHOTOS_STORAGE_*`` settings: the same rule as
+    ``StoreProvider``, so ``backup create`` run from cron finds the bucket the owner connected.
+    """
+    engine = create_engine(settings.database_url)
+    sessionmaker = create_sessionmaker(engine)
+    keyring = Keyring()
+    storage = StoreProvider(
+        settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
+    )
+    try:
+        async with sessionmaker() as session:
+            repo = SqlKeyRepository(session)
+            await keyring.check(repo)
+            yield repo, keyring, await storage.get()
+    finally:
+        await storage.aclose()
+        await engine.dispose()
 
 
 def _optional_store(settings: Settings) -> ObjectStore | None:
@@ -212,10 +244,7 @@ async def keys_restore_file(settings: Settings, secret_prompt: Prompt) -> int:
 
 
 async def keys_publish(settings: Settings) -> int:
-    store = _require_store(settings)
-    async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
-        await keyring.check(repo)
+    async with _keys_and_bucket(settings) as (repo, keyring, store):
         if not await lifecycle.try_publish(keyring, repo, store):
             return EXIT_ERROR
     print("Key envelopes published.")
@@ -223,10 +252,7 @@ async def keys_publish(settings: Settings) -> int:
 
 
 async def backup_create(settings: Settings, *, kind: str | None, prune: bool) -> int:
-    store = _require_store(settings)
-    async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
-        await keyring.check(repo)
+    async with _keys_and_bucket(settings) as (repo, keyring, store):
         row = await backups.create_backup(
             keyring,
             repo,
@@ -250,9 +276,9 @@ async def backup_create(settings: Settings, *, kind: str | None, prune: bool) ->
 
 async def backup_list(settings: Settings, *, bucket: bool) -> int:
     if bucket:
-        store = _require_store(settings)
-        for item in await backups.list_bucket_backups(store):
-            print(f"{item.id}  {item.bytes:>14}  {item.last_modified.isoformat()}")
+        async with _keys_and_bucket(settings) as (_, _, store):
+            for item in await backups.list_bucket_backups(store):
+                print(f"{item.id}  {item.bytes:>14}  {item.last_modified.isoformat()}")
         return EXIT_OK
     async with _repo(settings.database_url) as repo:
         rows = await repo.list_backups()
@@ -262,8 +288,7 @@ async def backup_list(settings: Settings, *, bucket: bool) -> int:
 
 
 async def backup_prune(settings: Settings) -> int:
-    store = _require_store(settings)
-    async with _repo(settings.database_url) as repo:
+    async with _keys_and_bucket(settings) as (repo, _, store):
         deleted = await backups.prune_backups(
             repo,
             store,

@@ -17,6 +17,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run check:i18n
+      - run: npm run check:csp
       - run: npm run build
       - run: npm test
       - run: npx playwright install --with-deps chromium firefox webkit

@@ -546,21 +546,24 @@ Filters travel in POST bodies, not query strings, so that search text and ids do
 
 ### 12.1 Compose stack
 
+`compose.yml` (OP-021); operator guide in [docs/self-hosting.md](../self-hosting.md), security model in [docs/design/security.md](../design/security.md).
+
 | Service | Image | Purpose | Always on |
 |---|---|---|---|
+| `proxy` | `openphotos-web` (Caddy plus the built web client) | TLS with automatic certificates, security headers, the web client, routing to `auth` and `api`. The only service that publishes ports | Yes |
 | `api` | `openphotos-server` | API on port 8080 | Yes |
 | `auth` | `openphotos-auth` (Node) | Auth service on port 8081: `/api/auth/*` ([11 Q19b](./11-decisions.md)) | Yes |
 | `worker` | same image as `api`, `worker` entry point | Job pipeline and ML | Yes |
-| `db` | `pgvector/pgvector` on Postgres 16+ (verify tag) | Database | Yes |
-| `proxy` | Caddy | TLS termination with automatic certificates | Profile `tls` |
-| `minio` | MinIO | A local S3 bucket for trying OpenPhotos out or for development | Profile `local-s3` |
-| `worker-gpu` | `openphotos-server:cuda` | Worker with CUDA onnxruntime | Profile `gpu` |
+| `migrate` | same image as `api`, `alembic upgrade head` | One-shot schema migration before `auth`, `api` and `worker` start | Runs on every `up` |
+| `db` | `pgvector/pgvector` 0.8.7 on Postgres 16, pinned by digest | Database | Yes |
+| `seaweedfs` | SeaweedFS | A local S3 bucket for all-in-one installs and trying OpenPhotos out | Profile `seaweedfs` |
+| `worker-gpu` | `openphotos-server:cuda` | Worker with CUDA onnxruntime | Profile `gpu` (later) |
 
-- Four services (web client as static files, `auth`, `api` + `worker`, `db`) plus the user's bucket, behind one origin: the reverse proxy sends `/api/auth/*` to `auth`, the rest of `/api/*` to `api`, and serves the web client for everything else (OP-021). `auth` and `api` share `BETTER_AUTH_SECRET`, the session-cookie signing secret.
-- Images are built for `linux/amd64` and `linux/arm64`. The CUDA image is amd64 only.
-- Configuration is by environment file: public URL, master key file path, database password, optional storage credentials, feature flags (`OPENPHOTOS_FACES=off` removes face features from the instance; `OPENPHOTOS_VIDEO_PROXY`).
-- HTTPS is required outside `localhost`: cookies are `Secure` and passkeys need a secure context. Operators either enable the `tls` profile or put their own reverse proxy in front. A deployment reachable only over a VPN or tailnet is the recommended default; share links need the instance to be reachable by recipients.
-- Upgrades: pull, `docker compose up -d`; migrations run on API start behind an advisory lock; the worker waits for the schema version it expects. Every release is tested upgrading from the previous one.
+- Four services (web client as static files, `auth`, `api` + `worker`, `db`) plus the user's bucket, behind one origin: the reverse proxy sends `/api/auth/*` to `auth`, the rest of `/api/*` to `api`, and serves the web client for everything else. `auth` and `api` share `BETTER_AUTH_SECRET`, the session-cookie signing secret. `db`, `auth` and `api` sit on internal networks; only `api` and `worker` have outbound access (for the bucket).
+- Images are built for `linux/amd64` and `linux/arm64` (CI builds both natively; nothing is published yet). The CUDA image is amd64 only.
+- Configuration is by environment file (`.env`, from `.env.example`): public host name, database password, session secret, optional setup token, key directory. The bucket is connected in the setup wizard, or through `OPENPHOTOS_STORAGE_*` variables. Feature flags (`OPENPHOTOS_FACES=off`, `OPENPHOTOS_VIDEO_PROXY`) arrive with their features.
+- HTTPS is required outside `localhost`: cookies are `Secure` and passkeys need a secure context. Caddy is always on and gets certificates itself; operators with their own proxy in front list it as a trusted proxy. A deployment reachable only over a VPN or tailnet is the recommended default; share links need the instance to be reachable by recipients.
+- Upgrades: pull, `docker compose up -d`; the one-shot `migrate` service applies migrations under a Postgres advisory lock (concurrent runs are serialized) and `auth`, `api` and `worker` start only after it succeeded. Every release is tested upgrading from the previous one.
 
 ### 12.2 Hardware
 

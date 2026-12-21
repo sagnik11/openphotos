@@ -1,9 +1,17 @@
-"""Alembic environment. Runs migrations with a synchronous psycopg 3 engine."""
+"""Alembic environment. Runs migrations with a synchronous psycopg 3 engine.
+
+Online runs take a Postgres advisory lock inside the migration transaction, so concurrent
+``alembic upgrade`` runs (the compose ``migrate`` service started twice, an operator running it by
+hand while the stack starts) are serialized: the second waits for the first to commit, then reads
+``alembic_version`` again and finds nothing left to do. Postgres runs DDL inside the transaction
+and no revision uses an autocommit block, so the transaction-scoped lock covers the whole run.
+"""
 
 from alembic import context
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, pool, text
 
 from openphotos.config import get_settings
+from openphotos.db import MIGRATION_LOCK_ID
 from openphotos.db.models import Base
 
 config = context.config
@@ -30,6 +38,8 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
+            # Before Alembic reads alembic_version; released when the transaction ends.
+            connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID})
             context.run_migrations()
 
 

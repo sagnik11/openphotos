@@ -1,0 +1,272 @@
+# OpenPhotos production stack. Guide: docs/self-hosting.md (read it first).
+#
+#   cp .env.example .env && chmod 600 .env     # then fill in .env
+#   sudo install -d -o 10001 -g 10001 -m 700 ./keys
+#   docker compose up -d --build                # add --profile seaweedfs for the all-in-one bucket
+#   docker compose logs auth | grep 'Setup token'   # unless OPENPHOTOS_SETUP_TOKEN is set
+#
+# Topology. Only `proxy` publishes ports. Networks marked internal have no route to the outside.
+#
+#   internet ──80/443──> proxy (Caddy: TLS, headers, static web client)
+#                          │ frontend (internal; the proxy has a fixed address the others trust)
+#                          ├──> auth :8081  /api/auth/*  ──┐
+#                          └──> api  :8080  /api/*       ──┤ data (internal)
+#                                   worker ────────────────┼──> db (Postgres 16 + pgvector)
+#                                   migrate (one-shot) ────┘
+#   api, worker ──egress──> your bucket (S3, GCS, R2, ...)   or ──bucket (internal)──> seaweedfs
+#
+# Every container: non-root, read-only root filesystem (tmpfs for /tmp), all capabilities
+# dropped, no-new-privileges, memory/CPU/PID limits, log rotation. Checked by the deploy smoke
+# test (.github/workflows/deploy-smoke.yml, scripts/deploy-smoke.sh).
+
+name: openphotos
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+# Postgres connection for the server image and the auth service. The password goes into a URL:
+# generate it as hex (openssl rand -hex 32), see .env.example.
+x-database-url: &database-url postgresql+psycopg://openphotos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/openphotos
+
+services:
+  proxy:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: deploy/web/Dockerfile
+    image: openphotos-web:local
+    environment:
+      OPENPHOTOS_DOMAIN: ${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
+    ports:
+      # Bind to one address (for example a VPN or tailnet IP) with "100.64.0.5:443" and so on.
+      - "${OPENPHOTOS_PUBLISH_HTTP:-80}:80"
+      - "${OPENPHOTOS_PUBLISH_HTTPS:-443}:443"
+      - "${OPENPHOTOS_PUBLISH_HTTPS:-443}:443/udp" # HTTP/3
+    # Lets the unprivileged Caddy user bind 80 and 443 without any capability. Namespaced: it
+    # affects this container's network namespace only.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - caddy-data:/data # certificates and ACME account keys
+      - caddy-config:/config
+    networks:
+      edge: {}
+      frontend:
+        ipv4_address: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
+    depends_on:
+      auth:
+        condition: service_started
+      api:
+        condition: service_started
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 256M, pids: 256 }
+
+  auth:
+    <<: *hardening
+    build: ./auth
+    image: openphotos-auth:local
+    environment:
+      OPENPHOTOS_ENVIRONMENT: production
+      OPENPHOTOS_DATABASE_URL: *database-url
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
+      # Empty: a token is generated and logged at start while no owner exists.
+      OPENPHOTOS_SETUP_TOKEN: ${OPENPHOTOS_SETUP_TOKEN:-}
+      # Only the proxy's X-Forwarded-For is trusted for the client address (rate limits, audit).
+      OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
+      OPENPHOTOS_LOG_FORMAT: json
+    networks: [frontend, data]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/api/auth/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 384M, pids: 128 }
+
+  api:
+    <<: *hardening
+    build: ./server
+    image: openphotos-server:local
+    init: true
+    environment:
+      OPENPHOTOS_ENVIRONMENT: production
+      OPENPHOTOS_DATABASE_URL: *database-url
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      OPENPHOTOS_MASTER_KEY_FILE: /run/openphotos/keys/master.key
+      OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
+      OPENPHOTOS_LOG_FORMAT: json
+    volumes:
+      # Key setup and master-key rotation write the key file here, so the API needs write access
+      # while they run. Set OPENPHOTOS_KEY_DIR_READ_ONLY=true once the kit is confirmed.
+      - type: bind
+        source: ${OPENPHOTOS_KEY_DIR:-./keys}
+        target: /run/openphotos/keys
+        read_only: ${OPENPHOTOS_KEY_DIR_READ_ONLY:-false}
+        bind:
+          create_host_path: false
+    networks: [frontend, data, egress, bucket]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: "${OPENPHOTOS_API_MEMORY:-1g}", pids: 256 }
+
+  worker:
+    <<: *hardening
+    build: ./server
+    image: openphotos-server:local
+    init: true
+    command: ["worker"]
+    environment:
+      OPENPHOTOS_ENVIRONMENT: production
+      OPENPHOTOS_DATABASE_URL: *database-url
+      OPENPHOTOS_MASTER_KEY_FILE: /run/openphotos/keys/master.key
+      OPENPHOTOS_LOG_FORMAT: json
+      # The CPU limit below is not what os.cpu_count() reports; size the job slots to it.
+      OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${OPENPHOTOS_WORKER_MAX_CONCURRENCY:-2}
+    volumes:
+      - type: bind
+        source: ${OPENPHOTOS_KEY_DIR:-./keys}
+        target: /run/openphotos/keys
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      # Decoder children start in an empty directory here; libvips may spill large images to it.
+      - /tmp:size=512m,mode=1777
+    networks: [data, egress, bucket]
+    # No listener to probe. A key error exits with code 3 and the restart policy retries.
+    healthcheck:
+      disable: true
+    stop_grace_period: 45s # a little over OPENPHOTOS_WORKER_GRACE_SECONDS (30)
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: "${OPENPHOTOS_WORKER_MEMORY:-3g}", pids: 512 }
+
+  # Applies the Alembic migrations, then exits. Runs on every `docker compose up`; the migration
+  # environment takes a Postgres advisory lock, so concurrent runs are serialized
+  # (server/migrations/env.py). auth, api and worker start only after it succeeded.
+  migrate:
+    <<: *hardening
+    build: ./server
+    image: openphotos-server:local
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      OPENPHOTOS_DATABASE_URL: *database-url
+    networks: [data]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 512M, pids: 64 }
+
+  db:
+    <<: *hardening
+    # Postgres 16 with pgvector, Debian 13 (verified on Docker Hub 2026-12-21). The server image's
+    # pg_dump is 16 too; change both together.
+    image: pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
+    # The image's postgres user. Running as it from the start means the entrypoint needs no
+    # capability to chown or switch users.
+    user: "999:999"
+    environment:
+      POSTGRES_USER: openphotos
+      POSTGRES_DB: openphotos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=1m,mode=1777
+    shm_size: 256m
+    networks: [data]
+    healthcheck:
+      # TCP, not the socket: during first-time initialisation the image runs a temporary server
+      # on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "openphotos", "-d", "openphotos"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 10
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: "${OPENPHOTOS_DB_MEMORY:-1g}", pids: 512 }
+
+  # Optional all-in-one bucket: docker compose --profile seaweedfs up -d. Apache-2.0. The S3
+  # identity file is yours to write (.env.example shows the format); create the bucket once
+  # with the command in docs/self-hosting.md, then connect it in the setup wizard with endpoint
+  # http://seaweedfs:8333 and path-style addressing.
+  seaweedfs:
+    <<: *hardening
+    profiles: [seaweedfs]
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    # The image's seaweed user; as non-root the entrypoint skips its chown step.
+    user: "1000:1000"
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data"]
+    volumes:
+      - seaweedfs-data:/data
+      - ${OPENPHOTOS_SEAWEEDFS_S3_CONFIG:-./secrets/seaweedfs-s3.json}:/etc/seaweedfs/s3.json:ro
+    networks: [bucket]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1g, pids: 256 }
+
+networks:
+  # The proxy's public side: port publishing and ACME. Nothing else is attached.
+  edge: {}
+  # Proxy to auth and api. The fixed subnet gives the proxy a known address, the only one whose
+  # X-Forwarded-For the services trust. Change both variables if the subnet collides with yours.
+  frontend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${OPENPHOTOS_PROXY_SUBNET:-172.31.253.0/24}
+  data:
+    internal: true
+  bucket:
+    internal: true
+  # Outbound access for api and worker (your bucket). Restrict it further with a host firewall.
+  egress: {}
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:
+  seaweedfs-data:

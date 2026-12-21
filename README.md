@@ -24,6 +24,10 @@ OpenPhotos is moving to a self-hosted server that keeps your originals in a stor
 
 The full plan is in [docs/product-plan/README.md](./docs/product-plan/README.md). See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways to help.
 
+## Self-hosting
+
+The production stack (Caddy with automatic HTTPS, the auth service, the API, the worker and Postgres, with your own bucket or a bundled SeaweedFS) is [`compose.yml`](./compose.yml). Follow [docs/self-hosting.md](./docs/self-hosting.md): requirements, HTTPS, first-run setup, the master key and recovery kit, backups, upgrades and your duties as the operator. The security model and known gaps are in [docs/design/security.md](./docs/design/security.md).
+
 ## Run locally
 
 ```bash

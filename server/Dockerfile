@@ -1,10 +1,17 @@
 # syntax=docker/dockerfile:1
-# Development-grade image for the OpenPhotos server. The production image (media tools, models,
-# static web client, multi-arch) is a later issue.
+# OpenPhotos server image: the API (`api`, the default command), the job worker (`worker`), the
+# admin CLI (`openphotos`) and the migrations (`alembic upgrade head`). Used by compose.yml
+# (production) and compose.dev.yml. Hardening notes: docs/self-hosting.md.
+#
+# Base images are pinned by the digest of their multi-arch index (verified on Docker Hub and
+# ghcr.io on 2026-12-21). To update: look the tag up again, replace tag and digest together.
+ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9.30@sha256:538e0b39736e7feae937a65983e49d2ab75e1559d35041f9878b7b7e51de91e4
 
-FROM python:3.12-slim AS builder
-# Verify the uv image tag before relying on it.
-COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /uvx /bin/
+FROM ${UV_IMAGE} AS uv
+
+FROM ${PYTHON_IMAGE} AS builder
+COPY --from=uv /uv /uvx /bin/
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 # Dependencies first, so this layer is cached until the lockfile changes.
@@ -13,9 +20,20 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev
+    uv sync --frozen --no-dev --no-editable
 
-FROM python:3.12-slim AS runtime
+FROM ${PYTHON_IMAGE} AS runtime
+# pg_dump and pg_restore for the encrypted database backups. They must match the server's major
+# version (16): an older client refuses a newer server, and a newer pg_dump writes settings
+# (transaction_timeout, from 17) that a 16 server rejects on restore. Debian 13 ships only 17,
+# so the client comes from the PostgreSQL project's apt repository (PGDG). Its signing key is
+# vendored in docker/apt.postgresql.org.asc (fingerprint B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46
+# ACCC 4CF8, from https://www.postgresql.org/media/keys/ACCC4CF8.asc) instead of being fetched
+# at build time. PGDG keeps a few point releases; when this one is dropped the build fails: set
+# PG_CLIENT_VERSION to the current 16.x from
+# https://apt.postgresql.org/pub/repos/apt/dists/trixie-pgdg/main/binary-amd64/Packages.
+ARG PG_CLIENT_VERSION=16.16-1.pgdg13+1
+COPY docker/apt.postgresql.org.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 # Image decoding (OP-026, docs/design/codecs.md). libvips and libheif come from Debian and are
 # linked dynamically (LGPL). HEIC decoding is libde265 (LGPL-3.0), AVIF is dav1d (BSD-2-Clause) with
 # libaom as the fallback (BSD-2-Clause plus the AOM patent licence). The x265 HEVC encoder plugin
@@ -23,29 +41,58 @@ FROM python:3.12-slim AS runtime
 # --no-install-recommends, no other encoder and no ImageMagick delegate comes along either.
 # Video (OP-028): Debian's ffmpeg (a GPL build with libx264) runs only as a separate executable,
 # one process per call; see docs/design/codecs.md section 6. Pinned to the 7.1 series of Debian 13.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN set -eux; \
+    . /etc/os-release; \
+    test "$VERSION_CODENAME" = trixie; \
+    printf '%s\n' \
+        'Types: deb' \
+        'URIs: https://apt.postgresql.org/pub/repos/apt' \
+        "Suites: ${VERSION_CODENAME}-pgdg" \
+        'Components: main' \
+        'Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' \
+        > /etc/apt/sources.list.d/pgdg.sources; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
         libvips42t64 \
         libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
-        ffmpeg=7:7.1.* \
-    && rm -rf /var/lib/apt/lists/*
-RUN groupadd --system --gid 10001 openphotos \
-    && useradd --system --uid 10001 --gid openphotos --no-create-home openphotos
+        'ffmpeg=7:7.1.*' \
+        "postgresql-client-16=${PG_CLIENT_VERSION}"; \
+    rm -rf /var/lib/apt/lists/*; \
+    # pip is not needed at run time (the app runs from /app/.venv); drop it from the image.
+    python -m pip uninstall -y pip; \
+    groupadd --system --gid 10001 openphotos; \
+    useradd --system --uid 10001 --gid openphotos --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin openphotos
 WORKDIR /app
-COPY --from=builder --chown=openphotos:openphotos /app /app
-COPY --chown=openphotos:openphotos alembic.ini ./
-COPY --chown=openphotos:openphotos migrations ./migrations
+# Code and migrations stay owned by root: the service user can read them, not change them.
+COPY --from=builder /app/.venv /app/.venv
+COPY alembic.ini ./
+COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     OPENPHOTOS_HOST=0.0.0.0 \
-    OPENPHOTOS_PORT=8080
-# Fail the build if libvips cannot load HEIF/AVIF, and record what was installed (for OP-032).
-RUN python -c "import pyvips; assert pyvips.type_find('VipsOperation', 'heifload_buffer'), 'no HEIF'" \
-    && ffmpeg -hide_banner -encoders | grep -q libx264 \
-    && (dpkg-query -W -f='${binary:Package} ${Version}\n' 'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' \
+    OPENPHOTOS_PORT=8080 \
+    OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
+    OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore
+# Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or the client tools are
+# not 16, and record what was installed (for OP-032). dpkg-query exits 1 when a pattern matches
+# nothing (libx265 is absent on purpose); the list is still written.
+RUN set -eux; \
+    python -c "import pyvips; assert pyvips.type_find('VipsOperation', 'heifload_buffer'), 'no HEIF'"; \
+    ffmpeg -hide_banner -encoders | grep -q libx264; \
+    "$OPENPHOTOS_PG_DUMP_PATH" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'; \
+    "$OPENPHOTOS_PG_RESTORE_PATH" --version | grep -E '^pg_restore \(PostgreSQL\) 16\.'; \
+    dpkg-query -W -f='${binary:Package} ${Version}\n' \
+        'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' \
         'ffmpeg' 'libav*' 'libsw*' 'libx264*' 'libx265*' 'libzimg*' 'libvpx*' 'libopus*' 'libmp3lame*' \
-        > /usr/share/openphotos-native-components.txt || true) \
-    && ffmpeg -version | sed -n '1p;2p' >> /usr/share/openphotos-native-components.txt
-USER openphotos
+        'postgresql-client*' 'libpq*' \
+        > /usr/share/openphotos-native-components.txt || true; \
+    ffmpeg -version | sed -n '1p;2p' >> /usr/share/openphotos-native-components.txt
+USER 10001:10001
 EXPOSE 8080
+# The API's liveness (503 in key-error mode, see server/README.md). compose.yml turns it off for
+# the worker and the one-shot services, which run the same image without a listener.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4)"]
 CMD ["api"]
