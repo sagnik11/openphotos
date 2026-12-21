@@ -218,6 +218,13 @@ async def test_a_user_edited_date_is_kept(world: World) -> None:
     asset = await world.asset(asset_id)
     assert (asset.taken_at_source, asset.taken_at_local) == ("user", datetime(1999, 9, 9, 9, 9))
     assert asset.orientation == 6  # other fields still update
+    # What the file says now is what "Revert to original" restores (OP-042).
+    assert asset.taken_at_original is not None
+    assert asset.taken_at_original["local"].startswith("2023-12-24T18:15:00")
+    assert (asset.taken_at_original["source"], asset.taken_at_original["tzOffsetMin"]) == (
+        "exif",
+        330,
+    )
 
 
 async def test_bogus_exif_date_falls_back(world: World) -> None:

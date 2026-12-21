@@ -30,6 +30,7 @@ from openphotos.ids import uuid7
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.stages import STAGE_METADATA
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library.dates import Stamp
 from openphotos.media.cameras import normalize_camera, normalize_lens
 from openphotos.media.dates import ResolvedDate, TzLookup, resolve_capture_date
 from openphotos.media.extract import (
@@ -182,6 +183,11 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
         asset.taken_at_utc = date.taken_at_utc
         asset.taken_at_source = date.source.value
         asset.taken_at_confidence = date.confidence.value
+    else:
+        # The user's date stays; what the file says now becomes the value "Revert" restores.
+        asset.taken_at_original = Stamp(
+            date.taken_at_local, date.tz_offset_min, date.taken_at_utc
+        ).snapshot(date.source.value, date.confidence.value)
     if x.gps and asset.gps_source != "user":
         asset.gps_lat, asset.gps_lon, asset.gps_alt = x.gps.lat, x.gps.lon, x.gps.alt
         asset.gps_source = "exif"
