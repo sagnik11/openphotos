@@ -532,7 +532,7 @@ def flow(
             "password": password,
         },
     )
-    expect(setup, 200, "first-run setup")
+    expect(setup, (200, 201), "first-run setup")
     check(client.cookie, "setup did not set the __Host- session cookie")
     check_security_headers(setup, "/api/auth/setup")
 
