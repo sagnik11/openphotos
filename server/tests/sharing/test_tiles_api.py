@@ -32,8 +32,10 @@ T0 = datetime(2026, 6, 1, 12, 0)
 
 
 def tile_bytes(i: int) -> bytes:
-    """Distinct filler; tile 4 spans two 64 KiB chunks, tile 0 starts at chunk 0."""
-    size = 70_000 if i == 4 else 1000 + 997 * i
+    """Distinct filler, about 600 KB in all: over the cache's 512 KiB per object, so the pack is
+    cached as tile windows, as a real one would be. Tile 0 starts at chunk 0 (its window includes
+    the header); tile 4 is 70,000 bytes."""
+    size = 70_000 if i == 4 else 60_000 + 997 * i
     return bytes([i]) * 12 + bytes((i * 7 + j) % 251 for j in range(size - 12))
 
 
@@ -128,7 +130,7 @@ async def test_the_owner_gets_the_manifest_and_every_tile(
         assert r.headers["x-content-type-options"] == "nosniff"
     r = await api.get(f"/api/assets/{photo}/tiles/11/2_1.webp")
     assert r.content == TILES[-1]
-    assert r.headers["cache-control"] == "private, no-cache, no-transform"  # no or old ?v=
+    assert r.headers["cache-control"] == "private, no-cache"  # no or old ?v=
 
 
 async def test_validators_head_and_bad_addresses(
@@ -146,7 +148,7 @@ async def test_validators_head_and_bad_addresses(
     assert r.status_code == 200 and r.content == b""
     assert r.headers["content-length"] == str(len(TILES[3]))
     m = await api.get(f"{base}/manifest")
-    assert m.headers["cache-control"] == "private, no-cache, no-transform"
+    assert m.headers["cache-control"] == "private, no-cache"
     again = await api.get(f"{base}/manifest", headers={"If-None-Match": m.headers["etag"]})
     assert again.status_code == 304
     for path in (
@@ -177,11 +179,20 @@ async def test_no_pyramid_strangers_and_the_trash_get_404(
     for path in (f"/api/assets/{photo}/tiles/manifest", f"/api/assets/{photo}/tiles/9/0_0"):
         r = await api.get(path)
         assert r.status_code == 404 and code(r) == "not_found"
+    # In the trash: the owner still sees it (the trash view), a recipient no longer does, as for
+    # every other variant (``media.access.readable_asset``).
     who.be("alice")
+    album = await make_album(api, "Trip", [photo])
+    await share(api, album, "bob@example.test")
+    who.be("bob")
+    assert (await api.get(f"/api/assets/{photo}/tiles/9/0_0")).status_code == 200
     async with app.state.sessionmaker() as db:
         await db.execute(update(Asset).where(Asset.id == photo).values(trashed_at=func.now()))
         await db.commit()
-    assert (await api.get(f"/api/assets/{photo}/tiles/9/0_0")).status_code == 404
+    for path in (f"/api/assets/{photo}/tiles/manifest", f"/api/assets/{photo}/tiles/9/0_0"):
+        assert (await api.get(path)).status_code == 404
+    who.be("alice")
+    assert (await api.get(f"/api/assets/{photo}/tiles/9/0_0")).status_code == 200
 
 
 async def test_a_recipient_reads_tiles_until_the_share_is_revoked(

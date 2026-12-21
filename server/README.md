@@ -1284,8 +1284,9 @@ is deleted after the commit (a crash leaves an orphan for the sweep, never a bro
 ### Endpoints
 
 Same access rules as the other variants: the owner, or a recipient of a shared album containing
-the photo; trashed photos and photos without a pyramid are 404, with the same body as a missing
-asset. The asset row and `GET /api/assets/{id}` list `variants.tiles` (its `version`) once the
+the photo (`media.access.readable_asset`). A trashed photo is readable by its owner only (the
+trash view), and not at all once a purge is requested; photos without a pyramid are 404, with
+the same body as a missing asset. The asset row and `GET /api/assets/{id}` list `variants.tiles` (its `version`) once the
 pyramid exists.
 
 * `GET /api/assets/{id}/tiles/manifest?v=<version>`:
@@ -1307,7 +1308,7 @@ pyramid exists.
   `image/webp`, with the media security headers. A tile outside the pyramid is 404.
 
 Caching comes from the API itself: with `?v=` equal to the current version, the manifest and
-tiles are `private, max-age=31536000, immutable`; otherwise `private, no-cache, no-transform`.
+tiles are `private, max-age=31536000, immutable`; otherwise `private, no-cache`.
 Strong ETags (per pack, and per tile) answer `If-None-Match` with 304.
 
 The ciphertext cache keeps tiles as the **window of chunks** each was read from (key

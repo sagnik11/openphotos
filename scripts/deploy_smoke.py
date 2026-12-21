@@ -571,7 +571,7 @@ def check_deep_zoom(stack: Stack, client: Client) -> None:
         "import sys, pyvips\n"
         "w, h = 5200, 3400\n"
         "b = (pyvips.Image.xyz(w, h)[0] * 0.01).sin() * 100 + 128\n"
-        "n = pyvips.Image.gaussnoise(w, h, sigma=10, seed=1)\n"
+        "n = pyvips.Image.gaussnoise(w, h, mean=0, sigma=10, seed=1)\n"
         "im = (b + n).bandjoin([b * 0.7, b * 0.4]).cast('uchar').copy(interpretation='srgb')\n"
         "sys.stdout.buffer.write(im.jpegsave_buffer(Q=85))\n"
     )

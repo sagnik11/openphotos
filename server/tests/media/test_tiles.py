@@ -7,6 +7,7 @@ so a child that held more than its limit would be killed there.
 
 import sys
 import time
+import warnings
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -232,7 +233,7 @@ def children_peak_rss() -> int:
 
 def wave(width: int, height: int) -> pyvips.Image:
     base = (pyvips.Image.xyz(width, height)[0] * 0.01).sin() * 100 + 128
-    noise = pyvips.Image.gaussnoise(width, height, sigma=12, seed=1)
+    noise = pyvips.Image.gaussnoise(width, height, mean=0, sigma=12, seed=1)
     return (
         (base + noise).bandjoin([base * 0.7, base * 0.4]).cast("uchar").copy(interpretation="srgb")
     )
@@ -254,9 +255,12 @@ async def test_a_96_megapixel_photo_tiles_within_the_worker_limit(tmp_path: Path
     assert (header.width, header.height) == (12000, 8000)
     assert len(header.lengths) == Pyramid(12000, 8000).count
     peak = children_peak_rss()
-    print(
-        f"\n96 MP: {len(header.lengths)} tiles, {len(pack) / 1e6:.1f} MB, {elapsed:.1f} s, "
-        f"child peak RSS {peak / 2**20:.0f} MiB (before {before / 2**20:.0f} MiB)"
+    # A warning, so the numbers show in the CI log's summary (output is captured).
+    warnings.warn(
+        f"deep-zoom measurement, 96 MP: {len(header.lengths)} tiles, {len(pack) / 1e6:.1f} MB, "
+        f"{elapsed:.1f} s, peak RSS of any child so far {peak / 2**20:.0f} MiB "
+        f"(before {before / 2**20:.0f} MiB)",
+        stacklevel=1,
     )
     if sys.platform.startswith("linux"):
         assert peak < 3 * GIB
