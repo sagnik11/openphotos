@@ -17,7 +17,8 @@ A RAW is never paired with a RAW, and an asset that already has a partner is lef
 rename or a second JPEG export of the same shot does not steal the pair.
 
 ``link_pair`` runs at the end of the ``metadata`` stage, when the capture time is known; whichever
-of the two files finishes its metadata second finds the other and links them.
+of the two files finishes its metadata second finds the other and links them. An advisory lock on
+the library and stem orders the two when they finish at the same time.
 """
 
 from datetime import timedelta
@@ -54,6 +55,12 @@ async def link_pair(session: AsyncSession, asset: Asset) -> Asset | None:
     if not asset.is_raw and asset.mime not in DISPLAY_MIMES:
         return None
     stem = stem_of(asset.file_name)
+    # The two files of a pair are usually processed at the same time, each in its own transaction,
+    # and neither would see the other's capture time before it commits. One lock per library and
+    # stem, held to the end of the transaction, makes the second wait for the first's commit; its
+    # query then runs on a fresh snapshot (read committed) and finds the partner.
+    lock_key = func.hashtextextended(f"pair:{asset.library_id}:{stem}", 0)
+    await session.execute(select(func.pg_advisory_xact_lock(lock_key)))
     skew = timedelta(seconds=MAX_SKEW_SECONDS)
     query = select(Asset).where(
         Asset.library_id == asset.library_id,

@@ -8,7 +8,8 @@ export function stepFor(state: AuthState, hasKit: boolean, hasToken: boolean): {
     return state.tokenRequired && !hasToken ? { next: 'token', allowed: ['token'] } : { next: 'account', allowed: ['token', 'account'] }
   }
   if (state.status !== 'signed-in' || state.user.role !== 'owner') return null
-  if (state.keys === 'setup_required') return { next: 'kit', allowed: ['kit'] }
+  // A kit in memory means the server made the key: the state may just not have refreshed yet.
+  if (state.keys === 'setup_required') return hasKit ? { next: 'kit', allowed: ['kit', 'confirm'] } : { next: 'kit', allowed: ['kit'] }
   if (state.keys === 'kit_unconfirmed') return hasKit ? { next: 'kit', allowed: ['kit', 'confirm'] } : { next: 'confirm', allowed: ['confirm'] }
   return { next: 'storage', allowed: ['storage', 'done'] }
 }

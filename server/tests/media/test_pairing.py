@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -85,6 +86,38 @@ async def test_raw_and_jpeg_of_one_shot_are_linked_both_ways(
     jpg = await _add(sessionmaker, library_id, "img_0042.JPG", taken=TAKEN + timedelta(seconds=1))
     partner = await _link(sessionmaker, jpg)  # whichever finishes its metadata second links
     assert partner is not None and partner.id == raw
+    assert await _paired_with(sessionmaker, raw) == jpg
+    assert await _paired_with(sessionmaker, jpg) == raw
+
+
+async def test_two_files_finishing_their_metadata_together_are_still_linked(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    """An upload sends both files at once: each metadata job writes its capture time and looks for
+    the other before either commits. The advisory lock makes the second wait and see the first."""
+    raw = await _add(sessionmaker, library_id, "DSC_0100.NEF", raw=True, taken=None, source=None)
+    jpg = await _add(sessionmaker, library_id, "DSC_0100.JPG", taken=None, source=None)
+    both_written = anyio.Event()
+    written = 0
+
+    async def metadata(asset_id: uuid.UUID) -> None:
+        nonlocal written
+        async with sessionmaker() as db:
+            asset = (await db.execute(select(Asset).where(Asset.id == asset_id))).scalar_one()
+            asset.taken_at_local, asset.taken_at_source = TAKEN, "exif"
+            await db.flush()
+            written += 1
+            if written == 2:
+                both_written.set()
+            await both_written.wait()  # both capture times written, neither committed
+            await link_pair(db, asset)
+            await anyio.sleep(0.05)  # the job runner commits a moment later
+            await db.commit()
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(metadata, raw)
+            tg.start_soon(metadata, jpg)
     assert await _paired_with(sessionmaker, raw) == jpg
     assert await _paired_with(sessionmaker, jpg) == raw
 

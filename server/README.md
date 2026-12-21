@@ -1730,6 +1730,120 @@ first page and asks `GET /api/changes` from there, looping while `more` is true.
 trash, file name, location). Processing results (dimensions, thumbnails, video facts) do not count,
 so a favorite toggle does not conflict with a thumbnail finishing. `updated_at` follows any change.
 
+## Timeline index
+
+OP-034. The web client lays the timeline out from one compact payload for the whole filtered
+result, before it has a single row, then fetches rows and thumbnails only for what is near the
+viewport. Code: `api/timeline.py` (routes), `library/timeline.py` (query, encoding, ETag). The
+client side (decoder, layout worker, loader) is in `src/timeline/`; the layout algorithm is in
+`docs/design/timeline.md`.
+
+| Route | What |
+|---|---|
+| `POST /api/timeline/index` | The filtered timeline as `application/vnd.openphotos.timeline-index` (below). 304 with `If-None-Match` |
+| `POST /api/assets/rows` | `{ids}` (1 to 500): `{items, missing, syncToken}`. `items` are library rows (the listing's fields) in the order asked, each id once; `missing` are the ids that are gone, in the trash or not readable |
+
+Both need a signed-in user, finished key setup and `X-OpenPhotos-CSRF: 1`, like every POST.
+
+**Body of `POST /api/timeline/index`.** The listing's filter (`POST /api/assets/query`) without
+paging, plus kind and a date range. Every field is optional; unknown fields are refused (422).
+
+| Field | Meaning |
+|---|---|
+| `favorite` | `true`: the user's favorites only |
+| `albumId` | An album the user owns or that is shared with them (404 otherwise), contributors' assets included |
+| `q` | File-name search, case-insensitive substring, up to 200 characters |
+| `includeRawPairs` | Also list the RAW of each RAW+JPEG pair (normally the JPEG alone shows the pair) |
+| `kind` | `photo` or `video` |
+| `takenFrom`, `takenTo` | On the timeline key, the capture wall clock: from inclusive, to exclusive. `YYYY-MM-DD` (midnight) or `YYYY-MM-DDTHH:MM:SS`; a time zone is refused (422), because the key has none. `takenFrom` must be before `takenTo` |
+
+Access and contents are the listing's: the user's own assets that are not in the trash, or the
+assets of a visible album; never an asset marked for purge; a RAW whose JPEG is live is left out
+(unless `includeRawPairs`). The order is the listing's, `(sortKey desc, id desc)`, served by
+`ix_assets_timeline` (no new index or migration).
+
+**Response headers.** `ETag` (strong; `"tl1-<32 hex>"`, with `-gzip` appended when the body is
+gzipped), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding`, `X-OpenPhotos-Sync-Token`
+(also in the payload), and `Content-Encoding: gzip` when the client accepts gzip and the payload is
+at least 1 KiB.
+
+**ETag and 304.** The tag is a hash of the format version, the viewer's library, the filter and
+the change sequence (`library_sequences`, see "Sync and the change log") of every library whose
+changes can alter the result: the viewer's own, and for an album also its owner's and every
+recipient's (a contributor's assets live in their own library). Any committed change to an asset,
+its video facts or an album's membership moves one of those numbers, so an equal tag means an
+equal payload. The sequences are read before the rows: a change committed in between may already
+be in the payload, and the next request then simply gets a new one. `If-None-Match` is compared
+weakly, and a tag with or without `-gzip` matches either encoding. **A browser never caches a
+POST**: the client keeps the payload and the tag itself and sends `If-None-Match` by hand; the 304
+then costs a few small queries.
+
+**Why binary.** As JSON with parallel arrays, the ids alone (36-character strings) would be about
+3.9 MB at 100 000 items, and every number would need parsing on the main thread. The binary form
+is 29 bytes an item, needs no parsing (the browser views each column as a typed array over the
+response buffer), and copies straight into the layout worker. gzip (stdlib, level 1) takes it to
+about 18 bytes an item; the ids are random and do not compress at any level, so higher levels
+cost two to three times the CPU for 4 % fewer bytes. Brotli would need a dependency for the same
+reason to gain little.
+
+### Format
+
+Little-endian. A 32-byte header, then one column per field. Every column starts at an offset
+that is a multiple of its element size, so it can be viewed as a typed array without copying.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `OPTL` |
+| 4 | 2 | version, `1` |
+| 6 | 2 | flags, `0` (reserved) |
+| 8 | 4 | `n`, items |
+| 12 | 4 | `m`, videos among them |
+| 16 | 8 | sync token (float64; a `GET /api/changes?since=` token, exact up to 2^53) |
+| 24 | 8 | zero (reserved) |
+| 32 | 16 n | `ids`: each asset id's 16 bytes (RFC 9562 byte order, as `uuid_send`) |
+| 32 + 16n | 8 n | `keys`: float64, the timeline key (`sortKey`) as microseconds since 1970-01-01T00:00 of the *wall clock*, no time zone. Exact from 1685 to 2255 |
+| 32 + 24n | 2 n | `aspect`: uint16, `round(log2(width / height) * 4096) + 32768` clamped to 1..65535 (1/256 to 256, 0.017 % per step); 0 while the size is unknown. Width and height are after orientation |
+| 32 + 26n | 2 n | `color`: uint16, the dominant colour as RGB565; 0 when unknown (pure black is sent as 1) |
+| 32 + 28n | n | `flags`: uint8, below |
+| | 0 to 3 | zero padding to a multiple of 4 |
+| | 4 m | video positions: uint32, ascending indexes into the item order |
+| | 4 m | video durations: uint32, milliseconds (0 when unknown), in the same order |
+
+The total is `align4(32 + 29 n) + 8 m` bytes: **2.94 MB for 100 000 items with 5 % videos**,
+2.90 MB with none (`tests/library/test_timeline_units.py` measures a synthetic library shaped like
+the owner's; the 100 000-row database test checks the same size end to end).
+
+| Bit | Flag |
+|---|---|
+| 0 | video |
+| 1 | favorite: the viewer's own; never set on another library's asset |
+| 2 | RAW: the file itself is a RAW (a lone RAW, or a RAW listed with `includeRawPairs`) |
+| 3 | pair: it has a live RAW+JPEG partner. On the displayed JPEG this is the "RAW" badge |
+| 4-5 | preview: 0 pending, 1 ready, 2 failed, 3 unsupported |
+| 6 | foreign: the asset lives in another library (an album shared with the user, or a contributor's asset in the user's album). Not the user's to favorite or trash |
+| 7 | reserved, 0 |
+
+Items are in timeline order: key descending, then id descending (bytewise, as Postgres compares
+UUIDs). Group by the key without any time-zone conversion: it is `takenAt.local`, the wall clock
+where the photo was taken (see "Capture date"), or for an asset not processed yet the upload time
+as a UTC wall clock. Day `d` is `floor(key / 86 400 000 000)`.
+
+There is no thumbnail version in the index: a thumbnail URL needs the row's `variants`, and the
+client fetches rows for the items near the viewport (`POST /api/assets/rows`) before it asks for
+their thumbnails, one request for up to 500 tiles. The index carries what layout and placeholders
+need: aspect, colour, the badges and the video length.
+
+**Keeping it current.** The payload's sync token is where the client starts
+`GET /api/changes?since=`. A changed row it receives becomes an index entry by the same rules
+(`entryFromRow` in `src/timeline/indexStore.ts`); a `removedAssets` id leaves. Refetch (with
+`If-None-Match`) after a bulk change, a `reset` event, an `album` event for the album shown, or an
+album change in the feed when the filter is an album (membership is not in a row).
+
+**Cost.** The query is one index scan of `ix_assets_timeline` for the library; aspect, colour and
+flags are computed in SQL, so encoding is column-wise (`zip`, `array`, `bytes.join`) with no
+per-row Python, and runs in a thread, as gzip does. The database test with 100 000 rows asserts
+the server time and prints it with the plan in the CI log's warnings summary.
+
 ## Trash, purge and storage
 
 OP-031. The routes need a signed-in user and finished key setup, are scoped to the user's library,
