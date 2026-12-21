@@ -6,7 +6,7 @@ External backend selection (all optional locally; the tests skip when the bucket
 * ``OPENPHOTOS_TEST_S3_ENDPOINT``: endpoint URL; leave unset for AWS
 * ``OPENPHOTOS_TEST_S3_ACCESS_KEY`` / ``OPENPHOTOS_TEST_S3_SECRET_KEY``; unset uses the AWS chain
 * ``OPENPHOTOS_TEST_S3_REGION`` (default us-east-1), ``OPENPHOTOS_TEST_S3_PATH_STYLE`` (1 or 0)
-* ``OPENPHOTOS_TEST_S3_CHECKSUM_MODE`` (when_supported or when_required)
+* ``OPENPHOTOS_TEST_S3_CHECKSUM_MODE`` (when_supported or when_required; unset picks per endpoint)
 * ``OPENPHOTOS_TEST_S3_FLAVOR``: ``seaweedfs`` enables the SeaweedFS-only xfails below
 * ``OPENPHOTOS_REQUIRE_S3``: fail instead of skip when the bucket is unset (CI sets it)
 """
@@ -90,8 +90,9 @@ def external_config() -> S3Config:
         )
     access = os.environ.get("OPENPHOTOS_TEST_S3_ACCESS_KEY")
     secret = os.environ.get("OPENPHOTOS_TEST_S3_SECRET_KEY")
-    mode = os.environ.get("OPENPHOTOS_TEST_S3_CHECKSUM_MODE", "when_supported")
-    assert mode in ("when_supported", "when_required")
+    # Unset: picked per endpoint, as in production (when_required for R2, else the SDK default).
+    mode = os.environ.get("OPENPHOTOS_TEST_S3_CHECKSUM_MODE") or None
+    assert mode in (None, "when_supported", "when_required")
     return S3Config(
         bucket=bucket,
         endpoint_url=os.environ.get("OPENPHOTOS_TEST_S3_ENDPOINT") or None,
@@ -99,7 +100,7 @@ def external_config() -> S3Config:
         access_key_id=SecretStr(access) if access else None,
         secret_access_key=SecretStr(secret) if secret else None,
         path_style=os.environ.get("OPENPHOTOS_TEST_S3_PATH_STYLE") == "1",
-        checksum_mode=cast(Literal["when_supported", "when_required"], mode),
+        checksum_mode=cast(Literal["when_supported", "when_required"] | None, mode),
     )
 
 
@@ -161,7 +162,8 @@ SEAWEEDFS_XFAILS = {
 
 
 class TestS3StoreOnRealServer(ObjectStoreConformance):
-    """Conformance on SeaweedFS (CI) or AWS S3 (storage-cloud workflow). Skips when unconfigured."""
+    """Conformance on SeaweedFS (CI), or AWS S3 and Cloudflare R2 (storage-cloud workflow). Skips
+    when unconfigured."""
 
     @pytest.fixture(autouse=True)
     def _flavor_xfails(self, request: pytest.FixtureRequest) -> None:

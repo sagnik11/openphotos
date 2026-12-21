@@ -20,7 +20,7 @@ from botocore.exceptions import ClientError
 from openphotos.storage.checks.clock import skew_outcome
 from openphotos.storage.checks.probes import TITLES
 from openphotos.storage.checks.report import CheckResult, Outcome
-from openphotos.storage.s3 import S3Store
+from openphotos.storage.s3 import S3Store, is_r2_endpoint
 
 log = logging.getLogger("openphotos.storage.checks")
 
@@ -325,6 +325,15 @@ class S3Inspector:
             or self._cfg.region
         )
         details = {"region": region, "endpoint": bool(self._cfg.endpoint_url)}
+        if is_r2_endpoint(self._cfg.endpoint_url):
+            return Outcome(
+                "info",
+                "This is a Cloudflare R2 bucket. R2 has no egress fees, so reading photos back "
+                "does not add transfer costs. Storage and requests are still billed.",
+                "Check Cloudflare's R2 pricing for storage and requests before importing a large "
+                "library.",
+                details | {"provider": "r2"},
+            )
         if self._cfg.endpoint_url:
             return Outcome(
                 "info",

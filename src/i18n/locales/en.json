@@ -178,11 +178,22 @@
     "notSaved": "Not saved: your library of {count, plural, one {# photo} other {# photos}} could not be stored because {reason, select, quota {this browser’s storage is full} other {the browser refused to save}}. It is still open here, but reloading will lose your latest changes. Remove some photos to free space.",
     "provider": {
       "s3": "Amazon S3",
-      "s3Compatible": "S3-compatible (MinIO, R2, B2, SeaweedFS…)",
+      "r2": "Cloudflare R2",
+      "s3Compatible": "S3-compatible (MinIO, B2, SeaweedFS…)",
       "gcs": "Google Cloud Storage"
     },
     "form": {
       "provider": "Provider",
+      "accountId": "Cloudflare account ID",
+      "accountIdHint": "32 characters, shown on the R2 overview page of the Cloudflare dashboard.",
+      "accountIdInvalid": "Enter the account ID: 32 characters, 0 to 9 and a to f.",
+      "jurisdiction": "Jurisdiction",
+      "jurisdictionHint": "Choose EU only if the bucket was created in the EU jurisdiction.",
+      "jurisdictions": {
+        "default": "Default",
+        "eu": "European Union (EU)"
+      },
+      "r2TokenHint": "From an R2 API token with Object Read & Write on this bucket only.",
       "bucket": "Bucket name",
       "bucketHint": "The bucket must already exist.",
       "bucketRequired": "Enter the bucket name.",

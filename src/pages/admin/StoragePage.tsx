@@ -10,6 +10,7 @@ import { Button } from '../../ui/Button'
 import { Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
 import { ReportView } from '../storage/ReportView'
+import { isR2Endpoint } from '../storage/r2'
 
 /** Read-only summary of the connected bucket and its last checks, with Recheck. Owner only. */
 export function StoragePage() {
@@ -46,7 +47,10 @@ export function StoragePage() {
 
   const rows: [string, string][] = config?.configured
     ? [
-        [t('admin.storage.provider'), config.provider === 'gcs' ? t('storage.provider.gcs') : t('storage.provider.s3')],
+        [
+          t('admin.storage.provider'),
+          config.provider === 'gcs' ? t('storage.provider.gcs') : isR2Endpoint(config.endpoint) ? t('storage.provider.r2') : t('storage.provider.s3'),
+        ],
         [t('admin.storage.bucket'), config.bucket ?? ''],
         ...(config.prefix ? ([[t('admin.storage.prefix'), config.prefix]] as [string, string][]) : []),
         ...(config.region ? ([[t('admin.storage.region'), config.region]] as [string, string][]) : []),
