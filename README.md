@@ -2,6 +2,16 @@
 
 Your photos, in your hands. OpenPhotos is a privacy-first, open-source photo library for people who want to add, browse, search and share their photos without handing the library to an ad platform.
 
+> **Built at Autter**, the code security and vulnerability management platform.
+
+- **[Features](./docs/FEATURES.md)**: everything OpenPhotos does today and what is planned.
+- **[User guide](./docs/USER_GUIDE.md)**: uploading, albums, sharing by email, downloads and trash.
+- **[Self-hosting](./docs/self-hosting.md)**: running your own server.
+
+## Why OpenPhotos
+
+At Autter, a code security and vulnerability management platform, we kept running out of storage space for our content, much of it very large DSLR photos and RAW files. We needed originals in storage we choose and can grow, a library that stays light to browse, and one album the whole team can upload into with their own accounts, with every file encrypted and nothing public. OpenPhotos is what we built. The full story is in [docs/FEATURES.md](./docs/FEATURES.md#why-we-built-it).
+
 ## What works today
 
 Without a server this is a browser-only photo library; with one, the same screens show the server's library (see [Library on a server](#library-on-a-server)). Everything below is covered by automated tests.

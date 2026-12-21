@@ -1,0 +1,173 @@
+# OpenPhotos features
+
+> **Built at Autter**, the code security and vulnerability management platform.
+
+OpenPhotos is a self-hosted, open-source photo library for people and small teams who want to keep their photos, including very large DSLR and RAW files, in storage they own, and share albums with the people they choose. It is licensed under AGPL-3.0.
+
+- New to OpenPhotos? Start with the [user guide](./USER_GUIDE.md).
+- Setting up a server? Read [self-hosting](./self-hosting.md).
+
+Status labels used below:
+
+- **Available**: on `main` and covered by automated tests.
+- **Planned**: in the [backlog](./product-plan/10-backlog.md), not built yet.
+
+## Why we built it
+
+OpenPhotos started with a problem of our own. At Autter we create a lot of content, and we kept running out of storage space for it. Much of it is shot on DSLR cameras, so single photos are very large and RAW files are larger still, and the space we had filled up quickly.
+
+We wrote down what we actually needed:
+
+- **Storage we choose and can grow.** Originals live in a bucket we pay for directly (S3, Google Cloud Storage or any S3-compatible store), so adding space means growing the bucket, not moving the library.
+- **Heavy files treated as normal.** Big DSLR photos, RAW files and videos upload reliably, resume after a dropped connection, and come back byte for byte when downloaded.
+- **A light library to browse.** The grid loads small thumbnails a few at a time as you scroll, so looking through thousands of large photos stays quick and doesn't pull full-size files.
+- **One album the whole team can add to.** Each person signs in with their own email, uploads straight into a shared album, and everyone sees the photos arrive.
+- **Nothing public by default.** As a security company we wanted every file encrypted before it reaches the bucket, and every view behind a signed-in account. There are no public links.
+
+OpenPhotos is the result: a photo library we run ourselves, built around those needs.
+
+## Built at Autter
+
+Autter is a code security and vulnerability management platform. Security shaped how OpenPhotos is built:
+- encryption at rest for every file;
+- accounts required to see anything;
+- a written threat model in [docs/design/security.md](./design/security.md);
+- the open questions stated plainly rather than hidden.
+
+We built OpenPhotos for our own team and released it under AGPL-3.0 so others with the same problem can run it too.
+
+---
+
+## 1. Your server, your bucket
+
+| Feature | Status |
+|---|---|
+| Self-hosted with Docker Compose: Caddy with automatic HTTPS, web app, auth service, API, background worker, Postgres | Available |
+| Originals and all derived files stored in **your own bucket**: Amazon S3, Google Cloud Storage, or any S3-compatible store (SeaweedFS, MinIO, Cloudflare R2, Backblaze B2 and others) | Available |
+| Bucket connection wizard that tests credentials, permissions and common misconfigurations before saving | Available |
+| Bucket credentials encrypted at rest on the server | Available |
+| Works on amd64 and arm64 servers | Available |
+| Bucket recovery tool: rebuild originals from the bucket and master key without the database | Planned |
+
+## 2. Encryption and keys
+
+| Feature | Status |
+|---|---|
+| Every original, thumbnail, preview and video proxy is encrypted before it reaches the bucket (AES-256-GCM, a separate data key per object) | Available |
+| Master key held by your server, with per-library keys derived from it | Available |
+| Recovery kit shown once at setup and confirmed by typing part of it back | Available |
+| Encrypted database backups with `openphotos backup create / list / prune / restore` | Available |
+| No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
+| Key rotation and re-keying a library from the UI | Planned |
+
+This is encryption at rest with server-held keys. It protects your files from the storage provider and from anyone who only has the bucket. It does not protect them from whoever runs the server. The design is in [docs/design/encryption.md](./design/encryption.md) and has not yet been independently reviewed.
+
+## 3. Accounts and people
+
+| Feature | Status |
+|---|---|
+| Owner setup on first run, protected by a one-time setup token | Available |
+| Sign in with email and password, or with a **passkey** (Face ID, Touch ID, Windows Hello, security keys) | Available |
+| Invite people by link. Invites are single use and expire after 7 days by default | Available |
+| Roles: **owner**, **admin** and **member**. Each member has a private library | Available |
+| Sessions with idle and absolute lifetimes. Sensitive actions require a sign-in less than 12 hours old | Available |
+| Password reset links created by an admin | Available |
+| Rate limits on sign-in and sharing | Available |
+| Users list with paging for large teams | Planned |
+
+## 4. Uploading
+
+| Feature | Status |
+|---|---|
+| Upload many files at once from the picker, a whole folder, or by dragging onto the window | Available |
+| Per-file and overall progress, speed and time left. Pause, resume, cancel and retry per file or for all | Available |
+| **Resumable uploads**: dropped connections retry on their own. After a reload, select the same files again and only the missing parts are sent | Available |
+| Built for **very large files**: chunked 8 MiB parts, streaming encryption on the server, up to 64 GiB per file by default | Available |
+| Duplicate detection: a file already in your library is never uploaded twice | Available |
+| Upload straight into an album, including a shared album you can add to | Available |
+| Photos (JPEG, PNG, HEIC/HEIF, AVIF, WebP, TIFF), camera RAW files and videos | Available |
+| Moving a library from the old browser-only version to the server, without losing names, dates, favorites or albums | Available |
+
+## 5. Processing
+
+| Feature | Status |
+|---|---|
+| Capture date, camera, lens and location read from EXIF/XMP, with sensible fallbacks when a file has no date | Available |
+| Thumbnails in two sizes (about 10 KB and 30 KB WebP) plus a 2048 px preview. Orientation and colour handled | Available |
+| **RAW support** (NEF, CR2/CR3, ARW, DNG, RAF, ORF, RW2 and more through LibRaw). Previews come from the embedded JPEG when possible, read in ranges so huge files are never fully loaded | Available |
+| **RAW+JPEG pairs** detected and shown as one photo with a RAW badge. Both originals stay downloadable | Available |
+| **Video**: probe, poster frame and a 720p H.264 proxy for smooth playback. Originals stay untouched | Available |
+| Decoders run in a sandboxed subprocess with time and memory limits | Available |
+| Failed items show why, with a **Retry** button | Available |
+| Automatic tags and natural-language search ("beach at sunset") | Planned |
+| Text recognition (OCR) for screenshots and documents | Planned |
+| Face grouping (experimental, off by default) | Planned |
+
+## 6. Browsing and viewing
+
+| Feature | Status |
+|---|---|
+| Photo grid built for libraries of 100,000+ photos. Only rows near the screen are on the page, and thumbnails load about one screen ahead, a few at a time | Available |
+| Colour placeholders while thumbnails load. Fast scrolling skips photos you fly past | Available |
+| Thumbnails cached permanently by the browser, and as encrypted copies on the server, so revisiting a screen is instant | Available |
+| Viewer with the full preview, video playback, and keyboard navigation | Available |
+| Search by file name or album with `/` or Ctrl+K | Available |
+| Favorites | Available |
+| **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
+| Justified timeline with day, month and year groups and a date scrubber | Planned (foundation in progress) |
+| Filters (date, place, type, people) and sort | Planned |
+| List view and bento layout | Planned |
+| Deep zoom for very large DSLR images, and an info panel | Planned |
+| Map of your photos (self-hosted map tiles) and place pages | Planned |
+| Graph view connecting photos by date, place and people | Planned |
+
+## 7. Organising
+
+| Feature | Status |
+|---|---|
+| Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A | Available |
+| Bulk actions: favorite, add to album, remove from album, set cover, download, move to Trash | Available |
+| Albums: create, rename, set cover, delete (photos stay in the library), add photos | Available |
+| A photo can be in many albums | Available |
+| **Trash** with **Undo**, restore, delete forever and empty trash. Items are deleted for good after 30 days by default | Available |
+| Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
+| Automatic cleanup of leftover files in the bucket | Available |
+| Correct the date and time of one or many photos | Planned |
+| Smart albums and a near-duplicate finder | Planned |
+
+## 8. Sharing
+
+Everyone needs an account to see anything. There are no public links.
+
+| Feature | Status |
+|---|---|
+| **Share a whole album by email address** | Available |
+| Someone with an account gets the album at once, under **Shared with me** | Available |
+| A new email gets a sign-up link that only creates an account with that email. The album appears after they sign in. The link can be emailed for you, or copied and sent yourself | Available |
+| Two roles: **Can view** (see and download) and **Can add photos** (also upload into the album, ideal for colleagues and events) | Available |
+| See who has access, change roles, remove people. Removal takes effect immediately | Available |
+| People you share with see only that album, never the rest of your library | Available |
+| Optional email notifications through your own SMTP server | Available |
+| Share a single photo to another app with the system share sheet | Available |
+| Remove location and other metadata from shared downloads | Planned |
+
+## 9. Downloading and getting out
+
+| Feature | Status |
+|---|---|
+| **Download original**: the exact file you uploaded, byte for byte | Available |
+| Download a selection or a whole album as **one ZIP**. It streams, so albums of many gigabytes work, with no compression and untouched files | Available |
+| RAW+JPEG pairs download both files | Available |
+| Full export with JSON and XMP sidecars, and re-import of an export | Planned |
+
+## 10. Privacy and quality
+
+| Feature | Status |
+|---|---|
+| The web app makes no requests to third parties: fonts are self-hosted and a strict Content Security Policy is in place | Available |
+| Accessible: keyboard navigation throughout, screen reader labels, 44 px touch targets, reduced motion respected. Tested with axe | Available |
+| Works in Chrome, Edge, Firefox and Safari, on desktop and phone | Available |
+| Ready for translation (English first) | Available |
+| Every change runs unit, integration and browser tests on Chromium, Firefox and WebKit, plus a full-stack test against the real Docker deployment | Available |
+| Third-party licence notices and a GPL source offer for bundled codecs | Available |
+| External security and cryptography review | Planned, before v1.0 |
