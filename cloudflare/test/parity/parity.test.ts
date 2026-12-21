@@ -65,15 +65,11 @@ describe('the Worker sends what Caddy sends', () => {
       expect(worker.status, 'status').toBe(caddy.status);
       const caddyError = isStatic(caddy.path) && caddy.status === 404;
       for (const name of SECURITY_HEADER_NAMES) {
-        const expected = caddy.headers[name] ?? null;
-        if (expected === null && caddyError) {
-          // Deliberate: Caddy answers a missing file with an error response that skips its
-          // deferred `header` block, so that 404 has no security headers. The Worker sends them on
-          // every response, as the Caddyfile's comment intends.
-          expect(worker.headers.get(name), name).toBe(POLICY[name] ?? null);
-        } else {
-          expect(worker.headers.get(name), name).toBe(expected);
-        }
+        // Deliberate: Caddy answers a missing file with an error response that skips its deferred
+        // `header` block, so that 404 has no security headers and keeps `Server: Caddy`. The
+        // Worker applies its policy to every response, as the Caddyfile's comment intends.
+        const expected = caddyError ? (POLICY[name] ?? null) : (caddy.headers[name] ?? null);
+        expect(worker.headers.get(name), name).toBe(expected);
       }
 
       const workerCache = worker.headers.get('cache-control');
