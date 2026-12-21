@@ -18,6 +18,7 @@ dependencies = [
     # Needs the libvips shared library (with libheif) from the system: see Dockerfile and
     # docs/design/codecs.md. Only pyvips itself (MIT) is installed from PyPI.
     "pyvips>=3.0,<4",
+    "rawpy>=0.25,<0.27",
 ]
 
 [project.scripts]

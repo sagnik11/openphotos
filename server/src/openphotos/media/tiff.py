@@ -211,6 +211,33 @@ def _parse_ifd(
     return pointers, (nxt[0] if nxt else None)
 
 
+def _largest_sub_ifd(r: _Reader, result: dict[str, dict[str, Any]], seen: set[int]) -> None:
+    """RAW files keep the picture or the sensor data in SubIFDs (tag 0x014A) while IFD0 is a small
+    thumbnail (NEF, ARW) or a preview (DNG). When one is larger than IFD0, report its size as
+    ``result["Image"]``. At most ``MAX_SUB_IFDS`` are read, each once."""
+    ifd0 = result.get("IFD0", {})
+    pointers = ifd0.get("Tag0x014A")
+    if pointers is None:
+        return
+    offsets = pointers if isinstance(pointers, tuple) else (pointers,)
+    best: tuple[Any, Any] = (ifd0.get("ImageWidth"), ifd0.get("ImageLength"))
+    area = 0
+    if isinstance(best[0], int) and isinstance(best[1], int):
+        area = best[0] * best[1]
+    for offset in offsets[:MAX_SUB_IFDS]:
+        if not isinstance(offset, int):
+            continue
+        sub: dict[str, Any] = {}
+        _parse_ifd(r, offset, IFD0_TAGS, seen, sub)
+        w, h = sub.get("ImageWidth"), sub.get("ImageLength")
+        if not (isinstance(w, int) and isinstance(h, int) and 0 < w < 2**24 and 0 < h < 2**24):
+            continue
+        if w * h > area:
+            area, best = w * h, (w, h)
+    if best != (ifd0.get("ImageWidth"), ifd0.get("ImageLength")):
+        result["Image"] = {"ImageWidth": best[0], "ImageLength": best[1]}
+
+
 def parse_tiff(data: bytes, *, root: str = "IFD0") -> dict[str, dict[str, Any]]:
     """Parse a TIFF structure (header at ``data[0]``). ``root`` names the first IFD, so a bare
     Exif IFD or GPS IFD (as in Canon CR3 boxes) can be read with ``root="Exif"``/``"GPS"``.
@@ -250,6 +277,8 @@ def parse_tiff(data: bytes, *, root: str = "IFD0") -> dict[str, dict[str, Any]]:
 
         names = {"IFD0": IFD0_TAGS, "Exif": EXIF_TAGS, "GPS": GPS_TAGS}.get(root, IFD0_TAGS)
         walk(root, first[0], names, 0)
+        if root == "IFD0":
+            _largest_sub_ifd(r, result, seen)
     except (struct.error, RecursionError, MemoryError, ValueError):
         pass
     return {k: v for k, v in result.items() if v}

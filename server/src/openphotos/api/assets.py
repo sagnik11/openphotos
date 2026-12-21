@@ -142,12 +142,16 @@ class AssetOut(ApiModel):
     mime: str
     kind: str
     is_raw: bool
+    # The other file of a RAW+JPEG pair (OP-027). The JPEG is the display item; a RAW that has a
+    # partner is not shown on its own. Each downloads its own original.
+    paired_with: uuid.UUID | None
     bytes: int
     width: int | None
     height: int | None
     duration_ms: int | None
     preview_status: str | None
     preview_error: str | None
+    preview_source: str | None  # image, embedded (a RAW's JPEG) or demosaic (LibRaw)
     variants: dict[str, VariantOut]
 
 
@@ -187,11 +191,13 @@ def _asset_out(asset: Asset, variants: dict[str, VariantOut]) -> AssetOut:
         mime=asset.mime,
         kind=asset.kind,
         is_raw=asset.is_raw,
+        paired_with=asset.paired_with,
         bytes=asset.bytes,
         width=asset.width,
         height=asset.height,
         duration_ms=asset.duration_ms,
         preview_status=asset.preview_status,
         preview_error=asset.preview_error,
+        preview_source=asset.preview_source,
         variants=variants,
     )

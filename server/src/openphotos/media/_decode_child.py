@@ -12,8 +12,14 @@ original stdout, then exits. Hardening, in order, before any image byte is parse
   sockets, new processes, ``exec`` and ``fork`` for the rest of the run (all platforms);
 * libvips is told to refuse untrusted loaders (``VIPS_BLOCK_UNTRUSTED``, set by the parent).
 
-Request on stdin: one JSON line ``{"max_pixels": int, "want_preview": bool}``, then the image
-bytes up to end of input. Response on the saved stdout: one JSON line, then the binary parts
+Request on stdin: one JSON line ``{"mode": "image" | "raw" | "embedded", "max_pixels": int,
+"want_preview": bool, "path": str | null, "hint": object | null}``, then, unless ``path`` names a
+file to open (large originals: read from scratch space, never held in memory), the image bytes up
+to end of input. ``image`` is any ordinary image; ``raw`` is a whole RAW file (embedded JPEG
+first, LibRaw second, see ``openphotos.media.raw``); ``embedded`` is a JPEG the server cut out of
+a RAW with ranged reads, decoded with the RAW's orientation and size in ``hint``.
+
+Response on the saved stdout: one JSON line, then the binary parts
 whose lengths the line lists (``parts``), in order.
 
 On Windows the resource limits and the namespace step do nothing (the wall-clock timeout in the
@@ -121,20 +127,34 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError):
         _respond(out, {"ok": False, "code": "internal", "message": "bad request"}, [])
         return 0
+    mode = request.get("mode", "image")
     try:
         import pyvips  # noqa: F401
 
-        from openphotos.media import derive
+        from openphotos.media import derive, raw
+
+        if mode == "raw":
+            import rawpy  # noqa: F401  (loads LibRaw before the audit hook closes dlopen)
     except Exception as exc:
-        _respond(out, {"ok": False, "code": "unavailable", "message": f"libvips: {exc}"[:300]}, [])
+        _respond(out, {"ok": False, "code": "unavailable", "message": f"decoder: {exc}"[:300]}, [])
         return 0
     install_audit_hook()
+    source: bytes | str = request["path"] if request.get("path") else data
+    max_pixels = int(request["max_pixels"])
+    want_preview = bool(request.get("want_preview", True))
     try:
-        result = derive.make_derivatives(
-            data,
-            max_pixels=int(request["max_pixels"]),
-            want_preview=bool(request.get("want_preview", True)),
-        )
+        if mode == "raw":
+            result = raw.make_raw_derivatives(
+                source, max_pixels=max_pixels, want_preview=want_preview
+            )
+        elif mode == "embedded":
+            result = raw.embedded_derivatives(
+                data, request.get("hint") or {}, max_pixels=max_pixels, want_preview=want_preview
+            )
+        else:
+            result = derive.make_derivatives(
+                source, max_pixels=max_pixels, want_preview=want_preview
+            )
     except derive.DeriveError as exc:
         _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
         return 0
@@ -152,6 +172,7 @@ def main(argv: list[str]) -> int:
         "phash": result.phash,
         "thumbhash": result.thumbhash.hex(),
         "color": result.color.hex(),
+        "source": result.source,
     }
     _respond(out, header, [result.thumb, result.preview or b""])
     return 0
