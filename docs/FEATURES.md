@@ -14,11 +14,27 @@ Status labels used below:
 
 ## Why we built it
 
-OpenPhotos started with a problem of our own: at Autter we kept running out of storage space for our content, including very large DSLR photos. We wanted that content in storage we choose and control, with an easy way for the team to upload into shared albums and download originals, so we built OpenPhotos.
+OpenPhotos started with a problem of our own. At Autter we create a lot of content, and we kept running out of storage space for it. Much of it is shot on DSLR cameras, so single photos are very large and RAW files are larger still, and the space we had filled up quickly.
+
+We wrote down what we actually needed:
+
+- **Storage we choose and can grow.** Originals live in a bucket we pay for directly (S3, Google Cloud Storage or any S3-compatible store), so adding space means growing the bucket, not moving the library.
+- **Heavy files treated as normal.** Big DSLR photos, RAW files and videos upload reliably, resume after a dropped connection, and come back byte for byte when downloaded.
+- **A light library to browse.** The grid loads small thumbnails a few at a time as you scroll, so looking through thousands of large photos stays quick and doesn't pull full-size files.
+- **One album the whole team can add to.** Each person signs in with their own email, uploads straight into a shared album, and everyone sees the photos arrive.
+- **Nothing public by default.** As a security company we wanted every file encrypted before it reaches the bucket, and every view behind a signed-in account. There are no public links.
+
+OpenPhotos is the result: a photo library we run ourselves, built around those needs.
 
 ## Built at Autter
 
-Autter is a code security and vulnerability management platform. We built OpenPhotos for our own team and released it as open source so others can use it too.
+Autter is a code security and vulnerability management platform. Security shaped how OpenPhotos is built:
+- encryption at rest for every file;
+- accounts required to see anything;
+- a written threat model in [docs/design/security.md](./design/security.md);
+- the open questions stated plainly rather than hidden.
+
+We built OpenPhotos for our own team and released it under AGPL-3.0 so others with the same problem can run it too.
 
 ---
 
