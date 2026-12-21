@@ -16,6 +16,10 @@
     openphotos backup prune
     openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
     openphotos storage sweep-orphans [--dry-run | --no-dry-run] [--grace-hours N]
+    openphotos maps add <url|file> [--name LABEL] [--attribution TEXT] [--no-activate]
+    openphotos maps list
+    openphotos maps remove NAME
+    openphotos maps use NAME|world
     openphotos worker                  run the job worker (same as the ``worker`` script)
 
 Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
@@ -26,8 +30,11 @@ storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``
 owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings (as the API and the
 worker do). ``storage sweep-orphans`` reports bucket objects under ``o/`` and ``d/`` that no row
 refers to and, with ``--no-dry-run``, deletes them; it is a dry run unless told otherwise, and never
-touches an object younger than 24 hours. ``backup restore`` starts from an empty database, which
-has no saved connection, so it always takes the bucket from the ``OPENPHOTOS_STORAGE_*`` settings.
+touches an object younger than 24 hours. ``maps`` manages optional PMTiles map extracts in the
+bucket under ``maps/`` (server/README.md "Maps"); like ``backup create`` it uses the bucket the
+owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings. ``backup restore``
+starts from an empty database, which has no saved connection, so it always takes the bucket from
+the ``OPENPHOTOS_STORAGE_*`` settings.
 """
 
 import argparse
@@ -56,6 +63,8 @@ from openphotos.keys.keyring import READY, SETUP_REQUIRED, Keyring
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import orphans
+from openphotos.maps import registry as maps_registry
+from openphotos.maps.bundled import Bundled, load_bundled
 from openphotos.storage.errors import StorageError
 from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
@@ -383,6 +392,102 @@ async def storage_sweep_orphans(
     return EXIT_OK
 
 
+def _format_bytes(n: int) -> str:
+    value = float(n)
+    for unit in ("B", "KiB", "MiB"):
+        if value < 1024:
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GiB" if value < 1024 else f"{value / 1024:.1f} TiB"
+
+
+def _progress() -> Callable[[int, int | None], None]:
+    """Progress on stderr: a rewritten line on a terminal, a line per 256 MiB otherwise."""
+    state = {"next": 0}
+    tty = sys.stderr.isatty()
+
+    def report(done: int, total: int | None) -> None:
+        if tty:
+            of = f" of {_format_bytes(total)}" if total else ""
+            print(f"\r  {_format_bytes(done)}{of}", end="", file=sys.stderr, flush=True)
+        elif done >= state["next"]:
+            state["next"] = done + 256 * 1024 * 1024
+            print(f"  {_format_bytes(done)} uploaded", file=sys.stderr, flush=True)
+
+    return report
+
+
+async def maps_add(
+    store: ObjectStore,
+    source: str,
+    *,
+    name: str | None,
+    attribution: str | None,
+    activate: bool,
+) -> int:
+    if source.startswith(("http://", "https://")):
+        src = maps_registry.url_source(source)
+    else:
+        src = maps_registry.file_source(Path(source))
+    print(f"Checking and uploading {src.origin} to the bucket under maps/ ...", file=sys.stderr)
+    record = await maps_registry.add_archive(
+        store,
+        src,
+        label=name,
+        attribution=attribution,
+        activate=activate,
+        progress=_progress(),
+    )
+    if sys.stderr.isatty():
+        print(file=sys.stderr)
+    print(
+        f"Added {record.name}: {_format_bytes(record.size)}, "
+        f'zoom {record.min_zoom}-{record.max_zoom}, attribution "{record.attribution}".'
+    )
+    if activate:
+        print("It is now the active map.")
+    else:
+        print(f"Not active. Switch with: openphotos maps use {record.name}")
+    return EXIT_OK
+
+
+async def maps_list(store: ObjectStore | None, bundled: Bundled | None) -> int:
+    manifest = await maps_registry.load_manifest(store) if store is not None else None
+    active = manifest.active if manifest else None
+    if bundled is not None:
+        mark = "*" if active is None else " "
+        print(
+            f"{mark} {bundled.name}  bundled  {_format_bytes(bundled.size)}  "
+            f"zoom {bundled.min_zoom}-{bundled.max_zoom}  world"
+        )
+    if manifest is None:
+        print("(no bucket configured: only the bundled map is available)")
+        return EXIT_OK
+    records = sorted(manifest.archives.values(), key=lambda r: (r.added_at, r.name))
+    for r in records:
+        mark = "*" if r.name == active else " "
+        print(
+            f"{mark} {r.name}  bucket   {_format_bytes(r.size)}  zoom {r.min_zoom}-{r.max_zoom}  "
+            f"added {r.added_at.date()}  {r.source}"
+        )
+    if not records:
+        print("(no extra maps in the bucket; add one with: openphotos maps add <url|file>)")
+    print("* = the map drawn (an active extract is drawn over the bundled world map)")
+    return EXIT_OK
+
+
+async def maps_remove(store: ObjectStore, name: str) -> int:
+    record = await maps_registry.remove_archive(store, name)
+    print(f"Removed {record.name} ({_format_bytes(record.size)}) from the bucket.")
+    return EXIT_OK
+
+
+async def maps_use(store: ObjectStore, name: str) -> int:
+    await maps_registry.set_active(store, None if name == "world" else name)
+    print("Only the bundled world map is drawn." if name == "world" else f"{name} is now active.")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="openphotos", description="OpenPhotos administration")
     groups = parser.add_subparsers(dest="group", required=True)
@@ -428,6 +533,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="skip objects younger than this (default OPENPHOTOS_ORPHAN_GRACE_HOURS; minimum 24)",
     )
+    maps = groups.add_parser("maps", help="optional map extracts in the bucket (PMTiles)")
+    mp = maps.add_subparsers(dest="command", required=True)
+    madd = mp.add_parser("add", help="check a PMTiles file or URL and upload it to maps/")
+    madd.add_argument("source", help="a path or an http(s) URL of a .pmtiles vector-tile archive")
+    madd.add_argument("--name", help="label, used in the archive's name (default: the file name)")
+    madd.add_argument("--attribution", help="credit to show (default: from the file, else OSM)")
+    madd.add_argument(
+        "--no-activate", action="store_true", help="register it but keep the current map"
+    )
+    mp.add_parser("list", help="the bundled map and the archives in the bucket")
+    mrm = mp.add_parser("remove", help="delete an archive from the bucket")
+    mrm.add_argument("name")
+    muse = mp.add_parser("use", help="choose the archive drawn over the world map")
+    muse.add_argument("name", help="an archive name from `maps list`, or 'world' for none")
     groups.add_parser("worker", help="run the job worker (exit 3 in key-error mode)")
     return parser
 
@@ -459,6 +578,24 @@ async def dispatch(
             return await storage_sweep_orphans(
                 settings, dry_run=args.dry_run, grace_hours=args.grace_hours
             )
+        case ("maps", "add"):
+            async with _db_and_bucket(settings) as (_, store):
+                return await maps_add(
+                    store,
+                    args.source,
+                    name=args.name,
+                    attribution=args.attribution,
+                    activate=not args.no_activate,
+                )
+        case ("maps", "list"):
+            async with _db_and_bucket(settings) as (_, store):
+                return await maps_list(store, load_bundled(settings.maps_dir))
+        case ("maps", "remove"):
+            async with _db_and_bucket(settings) as (_, store):
+                return await maps_remove(store, args.name)
+        case ("maps", "use"):
+            async with _db_and_bucket(settings) as (_, store):
+                return await maps_use(store, args.name)
         case ("backup", "create"):
             return await backup_create(settings, kind=args.kind, prune=not args.no_prune)
         case ("backup", "list"):
@@ -484,6 +621,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return asyncio.run(dispatch(args, get_settings()))
     except (KeyLifecycleError, backups.BackupError, MasterKeyError) as exc:
+        print(f"error ({exc.code}): {exc}", file=sys.stderr)
+    except maps_registry.MapsError as exc:
         print(f"error ({exc.code}): {exc}", file=sys.stderr)
     except PgToolError as exc:
         print(f"error (pg_tool_failed): {exc}", file=sys.stderr)

@@ -20,6 +20,7 @@ from openphotos.api import (
     health,
     keys,
     library,
+    maps,
     me,
     shares,
     timeline,
@@ -117,6 +118,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.uploads = UploadRuntime(settings)
     # Per-process limit on share creation (SHR-5), per user.
     app.state.share_limiter = RateLimiter()
+    # Bundled world basemap and the bucket's map manifest (OP-044).
+    app.state.maps = maps.MapsRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
     app.state.events = ChangeHub(listen_dsn(settings.database_url))
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
@@ -128,6 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(keys.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
+    app.include_router(maps.router, prefix="/api")
+    app.include_router(maps.admin_router, prefix="/api")
     app.include_router(uploads.router, prefix="/api")
     # Before the media routes: /api/assets/query, /trash and /restore are not asset ids.
     app.include_router(library.router, prefix="/api")

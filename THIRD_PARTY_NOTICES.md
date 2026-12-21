@@ -87,6 +87,15 @@ Wheels in the Python environment that bundle native libraries: `rawpy` (LibRaw 0
 
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx, moto) are not distributed and are not listed.
 
+### Map data and map assets (bundled in the server image, OP-044)
+
+| Asset | License | Notes |
+|---|---|---|
+| Basemap tiles in `server/assets/maps/world.pmtiles` (zoom 0-5 cut of a Protomaps basemap build, schema 4.15.2, from 2026-12-21, cut with `scripts/build_world_basemap.py`) | Map data: Open Database License 1.0 (ODbL). Attribution required: **(c) OpenStreetMap contributors**, shown on the map and returned by `GET /api/maps`. The build also contains Natural Earth data (public domain). | Data (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright, ODbL text at https://opendatacommons.org/licenses/odbl/1-0/. Protomaps basemap build (https://protomaps.com/, schema and tools BSD-3-Clause), Natural Earth (https://www.naturalearthdata.com/, public domain). The archive is an unmodified subset of the tiles. Extracts an owner adds under `maps/` carry their own attribution. |
+| Glyphs in `server/assets/maps/fonts/` (`Noto Sans Regular` and `Noto Sans Medium`, protobuf glyph ranges for the Latin, Greek and Cyrillic blocks, Latin Extended Additional and General Punctuation) | SIL Open Font License 1.1 (text: `server/assets/maps/fonts/OFL.txt`) | Copyright 2022 The Noto Project Authors (https://github.com/notofonts). Glyph files from https://github.com/protomaps/basemaps-assets at commit `028c18f713baecad011301ff7a69acc39bcc2ae7`, generated with maplibre/font-maker. The fonts are not sold on their own and keep their names. |
+
+The PMTiles format reader and MapLibre are client-side (OP-045) and will be listed with the client dependencies when they are added.
+
 ## Auth service (Node)
 
 Runtime dependencies of the auth service, declared in `auth/package.json` (`dependencies`); exact versions are pinned in `auth/package-lock.json`. `scripts/check-notices.mjs` checks this list as well. Of the packages these bring in, all are MIT-licensed except `pg-int8` and `split2` (ISC, dependencies of `pg`) and, through `@better-auth/passkey`, `asn1js` (BSD-3-Clause), `reflect-metadata` (Apache-2.0) and `tslib` (0BSD), checked against `auth/package-lock.json` for this release; verify again on upgrades.

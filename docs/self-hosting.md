@@ -526,3 +526,47 @@ covered; both policies apply and they agree. `scripts/check-csp.mjs` fails CI if
 | The worker keeps restarting | `docker compose logs worker`: exit code 3 is a key error (as for `/api/health`); an out-of-memory kill means `OPENPHOTOS_WORKER_MEMORY` is too low for your largest images plus a full video scratch tmpfs ([Video scratch space](#video-scratch-space)) |
 | `backup create` fails with `pg_tool_failed` | `docker compose logs db`; the database must be Postgres 16 (the image's `pg_dump` is 16) |
 | The auth service restarted after the database was briefly unavailable | Known: a request that hits a database outage can crash it (Docker restarts it). Tracked as a follow-up |
+
+## 14. Maps
+
+The map view (OP-045) works out of the box: the server image contains a world basemap (zoom 0-5, 15 MB,
+OpenStreetMap data under the ODbL, credited on the map) and its fonts. Your browser asks only your own server
+for tiles; there is no setting to use another tile host, and the CSP would block it.
+
+The world map shows countries, borders, water and the larger places. To see streets and towns when zoomed in,
+add a regional extract. It is stored in your bucket under `maps/` and drawn over the world map.
+
+**Get an extract.** Any vector PMTiles v3 archive works. The usual source is a
+[Protomaps](https://docs.protomaps.com/) basemap build cut to your region with the `pmtiles extract` tool,
+for example Germany to zoom 12:
+
+```bash
+pmtiles extract https://build.protomaps.com/<date>.pmtiles germany.pmtiles --bbox=5.8,47.2,15.1,55.1 --maxzoom=12
+```
+
+(Build dates change daily; pick a current one from https://maps.protomaps.com/builds/.) Host the result
+somewhere you can reach by address, or mount the file into the container. Then add it:
+
+```bash
+docker compose exec api openphotos maps add https://example.org/germany.pmtiles --name "Germany"
+docker compose exec api openphotos maps list
+docker compose exec api openphotos maps use world        # back to the world map only
+docker compose exec api openphotos maps remove germany-1a2b3c4d
+```
+
+`add` streams the file into the bucket (no local disk space needed), checks that it is a valid PMTiles
+vector archive and makes it the active map. If the file carries its own attribution it is shown; otherwise
+"(c) OpenStreetMap contributors". The owner can see and switch archives with `GET /api/admin/maps` and
+`PUT /api/admin/maps/active`.
+
+**Sizes.** A rough guide for Protomaps basemap extracts: a city to zoom 14 is 20-100 MB; a country such as
+Germany to zoom 12 is about 1-2 GB; a continent to zoom 10 is several GB; the whole planet to zoom 15 is well
+over 100 GB. Archives live in the bucket (you pay for the storage and for the ranges read: a map pan reads a
+few hundred KB, and your browser caches what it has seen). Nothing is stored on the server's disk; the world
+map costs 16 MB of the image. Map files are **not encrypted** (public data, no photo content; see
+`server/README.md`, "Maps").
+
+**Backups.** `maps/` in the bucket is not part of the database backup and can be added again at any time.
+
+**Reverse proxy.** `/api/maps/*.pmtiles` is served with `Range` support and must not be compressed or
+buffered by a proxy in front of Caddy (the shipped Caddyfile does neither).

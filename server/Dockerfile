@@ -73,6 +73,9 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 # Written offer of source for the GPL and LGPL components (OP-032, docs/design/codecs.md section 9).
 COPY docker/SOURCE-OFFER.txt /usr/share/doc/openphotos/SOURCE-OFFER.txt
+# The world basemap (zoom 0-5 PMTiles, OpenStreetMap data under the ODbL) and its glyphs, served by
+# /api/maps (OP-044, server/README.md "Maps"). Checksum in assets/maps/world.json.
+COPY assets/maps /usr/share/openphotos/maps
 COPY alembic.ini ./
 COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:$PATH" \
@@ -80,6 +83,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     OPENPHOTOS_HOST=0.0.0.0 \
     OPENPHOTOS_PORT=8080 \
+    OPENPHOTOS_MAPS_DIR=/usr/share/openphotos/maps \
     OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
     OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore
 # Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or is a nonfree build, a

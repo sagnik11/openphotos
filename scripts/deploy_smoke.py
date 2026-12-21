@@ -422,6 +422,39 @@ def check_web(client: Client) -> None:
     log("web client, redirect, headers, compression and body limits ok")
 
 
+def check_maps(client: Client) -> None:
+    """OP-044: the bundled world archive is served with Range, behind sign-in, with no third party."""
+    anonymous = Client(client.ca_file)
+    expect(anonymous.request("GET", "/api/maps"), 401, "/api/maps without a session")
+    info = expect(client.request("GET", "/api/maps"), 200, "/api/maps").json()
+    check("OpenStreetMap" in info["attribution"]["text"], f"map attribution: {info['attribution']!r}")
+    world = info["world"]
+    url = world["url"]
+    expect(anonymous.request("GET", url, headers={"Range": "bytes=0-126"}), 401, "archive, anonymous")
+    head = expect(
+        client.request("GET", url, headers={"Range": "bytes=0-126"}), 206, "archive range"
+    )
+    check(head.body.startswith(b"PMTiles\x03") and len(head.body) == 127, "archive header bytes")
+    size = world["sizeBytes"]
+    check(
+        head.header("Content-Range") == f"bytes 0-126/{size}",
+        f"Content-Range: {head.header('Content-Range')!r}",
+    )
+    check(head.header("Accept-Ranges") == "bytes", "Accept-Ranges")
+    tail = expect(client.request("GET", url, headers={"Range": "bytes=-16"}), 206, "suffix range")
+    check(len(tail.body) == 16, "suffix range length")
+    expect(client.request("GET", url, headers={"Range": f"bytes={size}-"}), 416, "range past the end")
+    style = expect(client.request("GET", "/api/maps/style.json"), 200, "map style").json()
+    refs = [style["glyphs"], *(src["url"] for src in style["sources"].values())]
+    check(
+        all(ref.removeprefix("pmtiles://").startswith(BASE + "/") for ref in refs),
+        f"map style names a foreign host: {refs!r}",
+    )
+    glyphs = client.request("GET", "/api/maps/fonts/Noto%20Sans%20Regular/0-255.pbf")
+    expect(glyphs, 200, "glyphs")
+    log("bundled world map served with Range, style and glyphs from this origin")
+
+
 def psql(stack: Stack, sql: str) -> str:
     return (
         run(
@@ -568,6 +601,7 @@ def flow(
     me = expect(client.request("GET", "/api/me"), 200, "/api/me").json()
     check(me.get("libraryId"), f"/api/me: {me!r}")
     log("owner created, signed in, library created")
+    check_maps(client)
 
     keys = expect(client.request("GET", "/api/admin/keys"), 200, "key status").json()
     check(keys["status"] == "setup_required", f"key status: {keys['status']}")
