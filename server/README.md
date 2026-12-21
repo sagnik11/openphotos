@@ -713,3 +713,131 @@ Owner only, through `require_role("owner")`:
   their errors.
 * `POST /api/admin/jobs/{id}/retry`: queue a `dead` or `cancelled` job again (404 unknown, 409 not
   retryable).
+
+## Connecting your bucket
+
+The owner connects the bucket under `/api/admin/storage` (the setup wizard and Settings call it; OP-016).
+Every route is owner-only and needs a session younger than `OPENPHOTOS_ELEVATED_SESSION_HOURS`.
+
+| Route | What it does |
+|---|---|
+| `POST /api/admin/storage/test` | Runs the checks with the settings and credentials in the body. Stores nothing |
+| `PUT /api/admin/storage` | Runs the checks again and saves the connection, only if no step failed (422 `storage_check_failed` with the report otherwise) |
+| `GET /api/admin/storage` | The current connection and its last report. Credentials are never returned: only `stored`, the kind, and the last four characters of the key id |
+| `POST /api/admin/storage/recheck` | Re-runs the checks on the saved connection with the saved credentials and stores the report |
+
+```json
+{"provider": "s3", "bucket": "my-openphotos", "region": "eu-west-1",
+ "endpoint": null, "pathStyle": false, "prefix": "",
+ "credentials": {"accessKeyId": "AKIA...", "secretAccessKey": "..."}}
+```
+
+For GCS send `"provider": "gcs"` and `"credentials": {"serviceAccountJson": "<the key file's text>"}`. Leave
+`credentials` out to use the server's own identity (the AWS default chain, or Application Default
+Credentials on GCP), or send `"keepCredentials": true` to reuse the saved ones when changing other settings.
+If `OPENPHOTOS_STORAGE_PROVIDER` is `s3` or `gcs` the bucket comes from the environment instead: `GET` shows
+it with `source: "environment"` and `PUT` answers 409 `storage_managed_by_environment`.
+
+**Provider and bucket are fixed once photos exist.** `PUT` answers 409 `storage_locked` if objects are
+stored and the provider, bucket, endpoint or key prefix would change. Credentials, region, path style and
+the checksum mode can still change. Moving a library between buckets is not supported yet.
+
+### What the check does
+
+Each step has a status: `ok`, `info`, `warn`, `fail`, `unknown` (the key may not run that check; the message
+says what to grant or where to look) or `skipped`. Only `fail` blocks saving. Probe objects live under
+`meta/probe/` and are always removed.
+
+| Step | Checks | Not ok means |
+|---|---|---|
+| `connectivity` | Reaches the bucket and writes a probe object with these credentials | fail |
+| `write`, `read`, `range_read` | The object exists, reads back byte for byte, and a range read returns the right slice | fail |
+| `list` | Listing finds the probe object | fail |
+| `conditional_write` | A create-only write refuses to overwrite | warn (a single server is safe without it) |
+| `multipart` | A one-part multipart upload completes and is cleaned up | fail (warn if unsupported) |
+| `delete` | Delete removes the object | fail |
+| `public_access` | S3: public access block, policy status, ACLs. GCS: IAM `allUsers` and `allAuthenticatedUsers`, public access prevention. Both: an unauthenticated read of the probe object | **fail, blocks saving**; unknown if not inspectable |
+| `versioning` | Versioning status | warn when on: deleted data persists and is billed, including face data |
+| `lifecycle` | Enabled rules that delete or move objects under your prefix | warn |
+| `abort_multipart` | A rule that aborts incomplete multipart uploads (GCS: one that removes `!mpu/`) | warn, with a suggested rule |
+| `clock_skew` | Server clock against the provider's `Date` header | warn above 5 minutes |
+| `egress` | Region and a note on egress fees | info |
+
+The anonymous read is the check that works on any provider, including ones with no policy API. It is a
+plain HTTP GET from this server to the object URL; it is skipped for GCS emulators.
+
+### Recommended bucket settings
+
+* **Block all public access.** S3: all four Block Public Access settings on. GCS: public access prevention
+  `enforced`, uniform bucket-level access on. Objects are encrypted, so a public bucket would leak names,
+  sizes and timing, not photos, but it is still refused.
+* **No versioning**, or understand it: with versioning on, deleted and replaced objects stay and are billed,
+  and "delete this person's face data" does not remove old versions. If you need it, add a rule that expires
+  noncurrent versions after a few days.
+* **A rule that aborts incomplete multipart uploads** after 7 days (below).
+* **No lifecycle rule that expires or transitions** `o/`, `d/`, `keys/` or `backups/`.
+* Put the bucket in the region where the server runs: reads that leave the provider's network are billed.
+
+S3 abort rule:
+
+```json
+{"Rules": [{"ID": "openphotos-abort-incomplete-multipart", "Status": "Enabled",
+            "Filter": {"Prefix": ""},
+            "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}]}
+```
+
+GCS cleanup rule (use `matchesPrefix` `<your prefix>!mpu/` if you set a prefix):
+
+```json
+{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1, "matchesPrefix": ["!mpu/"]}}]}
+```
+
+### Minimal permissions
+
+**AWS S3.** The policy under "S3 and S3-compatible storage" is all the server needs to run. The checks use
+more, all read-only and all optional: without them the matching step is `unknown`, never a failure.
+
+```json
+{"Effect": "Allow",
+ "Action": ["s3:GetBucketPublicAccessBlock", "s3:GetBucketPolicyStatus", "s3:GetBucketAcl",
+            "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketLocation"],
+ "Resource": "arn:aws:s3:::BUCKET"}
+```
+
+The server never needs to create buckets or change a bucket policy; do not grant `s3:*`.
+
+**S3-compatible** (MinIO, R2, B2, Wasabi, SeaweedFS, Garage): a key limited to one bucket with read, write,
+delete and list. Many do not implement the bucket-settings APIs, so those steps are `unknown` and the
+anonymous read is the public-access check. Set the endpoint URL, `pathStyle` for self-hosted servers, and the
+checksum mode if uploads fail (see the checksum note above).
+
+**Google Cloud Storage.** `roles/storage.objectUser` on the bucket (permissions in the table above). Optional,
+for the inspection steps: `storage.buckets.get` and `storage.buckets.getIamPolicy`, for example through
+`roles/storage.legacyBucketReader` on the bucket.
+
+### How credentials are stored
+
+Entered credentials are sent over HTTPS to the server and sealed with `seal_secret` under `K_secrets`
+(derived from the master key) into `storage_config.credentials_enc`. The sealed value is bound to the row:
+it is authenticated with the instance id and the name `storage_config.credentials:<row id>`, so copying it to
+another row or instance yields nothing. They are unsealed in memory when the store is built. They never appear
+in a response, a log line, an audit entry, the stored report or an error message (the tests grep for them;
+request validation errors omit the rejected input). Sealing and opening use the master key and instance id
+held by the key ring (see "Keys, recovery kit and backups"): before key setup the API answers 409
+`setup_incomplete` (connecting with the server's own cloud identity needs no key, so it still works), with a
+missing or wrong key it answers the key error's code with 503, and a key that does not open the saved
+credentials answers 409 `credentials_unreadable`. Master-key rotation reseals the saved credentials.
+
+At runtime the app's store comes from `StoreProvider` (`storage/runtime.py`): the saved connection if there
+is one, otherwise the `OPENPHOTOS_STORAGE_*` settings (`file` in development and tests). It is cached,
+reloaded after a save, and refreshed every 60 seconds so other API processes follow a change.
+`storage.save` and `storage.recheck` go to the audit log with the provider, bucket and result counts.
+
+### Limits
+
+* No schedule runs the check daily yet; `POST /recheck` and the stored report are what a job will call.
+* The instance marker (`meta/instance.json`) is checked when key envelopes are published (OP-019), not by
+  this check, so connecting a bucket that belongs to another instance is caught at key setup.
+* The CLI (`openphotos backup`, `keys`) still builds its store from the `OPENPHOTOS_STORAGE_*` settings.
+* A public bucket cannot be overridden: fix the bucket and check again.
+* The anonymous read and the S3 bucket APIs assume the endpoint you enter is yours; the server contacts it.

@@ -236,6 +236,19 @@ class S3Store:
         if stack is not None:
             await stack.aclose()
 
+    @property
+    def config(self) -> S3Config:
+        """The connection settings (the credentials in it are ``SecretStr``)."""
+        return self._config
+
+    async def raw_client(self) -> Any:
+        """The underlying aiobotocore client, for bucket-level inspection only.
+
+        Calls made on it bypass the retry layer and the error translation; the bucket checks in
+        ``openphotos.storage.checks`` handle both themselves. Do not use it for object access.
+        """
+        return await self._client()
+
     # -- plumbing ----------------------------------------------------------------------------
 
     async def _client(self) -> Any:

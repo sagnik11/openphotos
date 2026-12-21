@@ -26,8 +26,8 @@ from openphotos.keys.kit import Challenge
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.errors import StorageError
-from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
+from openphotos.storage.saved import CredentialsUnreadable
 
 log = logging.getLogger("openphotos.api")
 
@@ -59,16 +59,20 @@ async def get_key_repo(db: Db) -> AsyncIterator[KeyRepository]:
     yield SqlKeyRepository(db)
 
 
-def get_store(request: Request) -> ObjectStore | None:
-    """The bucket, if one is configured. Key envelopes are published to it when available."""
+async def get_store(request: Request) -> ObjectStore | None:
+    """The bucket, if one is available. Key envelopes are published to it when it is.
+
+    ``app.state.store`` is an override (tests); otherwise it is the app's ``StoreProvider``: the
+    connection saved through ``/api/admin/storage``, else the ``OPENPHOTOS_STORAGE_*`` settings.
+    """
     state = request.app.state
-    if getattr(state, "store", None) is None and not getattr(state, "store_failed", False):
-        try:
-            state.store = create_store(state.settings)
-        except StorageError as exc:
-            state.store_failed = True
-            log.warning("no object store for key envelopes: %s", exc)
-    return getattr(state, "store", None)
+    if getattr(state, "store", None) is not None:
+        return state.store
+    try:
+        return await state.storage.get()
+    except (StorageError, KeyLifecycleError, CredentialsUnreadable) as exc:
+        log.warning("no object store for key envelopes: %s", type(exc).__name__)
+        return None
 
 
 KeyringDep = Annotated[Keyring, Depends(get_keyring)]

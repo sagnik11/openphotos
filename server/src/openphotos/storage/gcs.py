@@ -229,6 +229,29 @@ class GCSStore:
         if client is not None:
             await client.close()
 
+    @property
+    def config(self) -> GCSConfig:
+        """The connection settings (the inline credentials in it are a ``SecretStr``)."""
+        return self._config
+
+    async def bucket_api_get(self, suffix: str = "") -> tuple[dict[str, Any], str | None]:
+        """GET ``/storage/v1/b/<bucket><suffix>`` and return ``(json, Date header)``.
+
+        For bucket-level inspection only (metadata, IAM policy). One attempt, no retries; provider
+        failures are translated (``PermissionDenied`` for 401/403, and so on).
+        """
+        client = await self._client()
+        url = f"{client._api_root_read}/{self._config.bucket}{suffix}"
+        try:
+            headers = await client._headers()
+            resp = await client.session.get(url, headers=headers, timeout=self._timeout)
+            data: dict[str, Any] = await resp.json(content_type=None)
+            return data, resp.headers.get("Date")
+        except StorageError:
+            raise
+        except Exception as exc:
+            raise map_gcs_error(exc, "bucket inspection") from exc
+
     # -- plumbing ----------------------------------------------------------------------------
 
     def _credentials_text(self) -> str | None:

@@ -32,6 +32,13 @@ class MiniGCS:
         self.generation = 0
         self.fail_next: list[int] = []  # statuses to answer instead of handling the next requests
         self.requests: list[tuple[str, str]] = []
+        # Bucket-level settings for the connection checks (OP-016); tests set these.
+        self.bucket_metadata: dict[str, Any] = {
+            "location": "EUROPE-WEST1",
+            "locationType": "region",
+        }
+        self.iam_policy: dict[str, Any] = {"bindings": []}
+        self.deny_bucket_api = False  # answer 403 to bucket metadata and IAM requests
         self.url = ""
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -80,6 +87,16 @@ class MiniGCS:
     @staticmethod
     def _precondition_failed(request: web.Request, exists: bool) -> bool:
         return request.query.get("ifGenerationMatch") == "0" and exists
+
+    async def get_bucket(self, request: web.Request) -> web.Response:
+        if self.deny_bucket_api:
+            return _error(403, "forbidden", "caller does not have storage.buckets.get")
+        return web.json_response({"name": BUCKET, **self.bucket_metadata})
+
+    async def get_iam(self, request: web.Request) -> web.Response:
+        if self.deny_bucket_api:
+            return _error(403, "forbidden", "caller does not have storage.buckets.getIamPolicy")
+        return web.json_response(self.iam_policy)
 
     async def upload(self, request: web.Request) -> web.Response:
         name = request.query["name"]
@@ -157,6 +174,8 @@ class MiniGCS:
     def _app(self) -> web.Application:
         app = web.Application(middlewares=[self._middleware], client_max_size=1 << 30)
         o = "/storage/v1/b/{bucket}/o"
+        app.router.add_get("/storage/v1/b/{bucket}", self.get_bucket)
+        app.router.add_get("/storage/v1/b/{bucket}/iam", self.get_iam)
         app.router.add_post("/upload/storage/v1/b/{bucket}/o", self.upload)
         app.router.add_get(o, self.list_objects)
         app.router.add_post(o + "/{name:.+}/compose", self.compose)
