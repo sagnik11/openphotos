@@ -38,6 +38,8 @@ export type ServerMedia = {
   /** Videos: whether `videoUrl` plays yet. */
   videoStatus: 'pending' | 'ready' | 'failed' | null
   thumbUrl: string | null
+  /** `thumb_s 1x, thumb_m 2x` once the server has made both sizes; null until then (``thumbUrl`` is `thumb`). */
+  thumbSrcSet: string | null
   previewUrl: string | null
   originalUrl: string
   downloadUrl: string

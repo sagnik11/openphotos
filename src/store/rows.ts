@@ -44,7 +44,12 @@ function capturedAt(row: AssetRow): number {
 
 export function rowToPhoto(row: AssetRow): Photo {
   const v = row.variants
-  const thumbUrl = v.thumb ? mediaUrl(row.id, 'thumb', v.thumb) : null
+  // Sized thumbnails (short edge 200 and 400) for 1x and 2x screens; `thumb` for photos the server has not
+  // regenerated yet, which list no thumb_s.
+  const small = v.thumb_s ? mediaUrl(row.id, 'thumb_s', v.thumb_s) : null
+  const medium = v.thumb_m ? mediaUrl(row.id, 'thumb_m', v.thumb_m) : null
+  const thumbUrl = small ?? (v.thumb ? mediaUrl(row.id, 'thumb', v.thumb) : null)
+  const thumbSrcSet = small && medium ? `${small} 1x, ${medium} 2x` : null
   return {
     id: row.id,
     name: baseName(row.fileName),
@@ -76,6 +81,7 @@ export function rowToPhoto(row: AssetRow): Photo {
       error: row.previewError,
       videoStatus: row.videoStatus,
       thumbUrl,
+      thumbSrcSet,
       previewUrl: v.preview ? mediaUrl(row.id, 'preview', v.preview) : null,
       originalUrl: mediaUrl(row.id, 'original', v.original),
       downloadUrl: `${mediaUrl(row.id, 'original')}?download=1`,

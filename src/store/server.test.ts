@@ -280,6 +280,16 @@ describe('rows', () => {
     expect(photo.url).toBe('/api/assets/abc/thumb?v=t7')
     expect(photo.server!.previewUrl).toBe('/api/assets/abc/preview?v=p3')
     expect(photo.server!.originalUrl).toBe('/api/assets/abc/original?v=o9')
+    expect(photo.server!.thumbSrcSet).toBeNull()
+  })
+
+  it('uses thumb_s at 1x and thumb_m at 2x once both exist, and thumb until then', () => {
+    const sized = rowToPhoto(row({ id: 'abc', variants: { original: 'o', thumb: 't', thumb_s: 's1', thumb_m: 'm1' } }))
+    expect(sized.server!.thumbUrl).toBe('/api/assets/abc/thumb_s?v=s1')
+    expect(sized.server!.thumbSrcSet).toBe('/api/assets/abc/thumb_s?v=s1 1x, /api/assets/abc/thumb_m?v=m1 2x')
+    const small = rowToPhoto(row({ id: 'abc', variants: { original: 'o', thumb: 't', thumb_s: 's1' } }))
+    expect(small.server!.thumbUrl).toBe('/api/assets/abc/thumb_s?v=s1')
+    expect(small.server!.thumbSrcSet).toBeNull()
   })
 
   it('carries the RAW of a RAW+JPEG pair as a second download on the one JPEG tile', () => {

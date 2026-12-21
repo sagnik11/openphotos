@@ -39,7 +39,8 @@ function makeRow(n: number, over: Partial<Row> = {}): Row {
     previewStatus: 'ready',
     previewError: null,
     videoStatus: null,
-    variants: { original: `o${n}`, thumb: `t${n}`, preview: `p${n}` },
+    // Even rows have the sized thumbnails; odd ones are not backfilled yet and list only `thumb`.
+    variants: n % 2 ? { original: `o${n}`, thumb: `t${n}`, preview: `p${n}` } : { original: `o${n}`, thumb: `t${n}`, thumb_s: `s${n}`, thumb_m: `m${n}`, preview: `p${n}` },
     ...over,
   }
 }
@@ -52,6 +53,7 @@ type Mock = {
   seq: number
   changed: Map<string, number>
   thumbs: string[]
+  thumbVariants: string[]
   requests: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>
 }
 
@@ -75,7 +77,7 @@ function albumOut(m: Mock, a: Album) {
 }
 
 async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
-  const m: Mock = { rows: [...rows], albums: [], seq: 1, changed: new Map(), thumbs: [], requests: [] }
+  const m: Mock = { rows: [...rows], albums: [], seq: 1, changed: new Map(), thumbs: [], thumbVariants: [], requests: [] }
   const touch = (id: string) => m.changed.set(id, ++m.seq)
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -151,9 +153,12 @@ async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
         more: false,
       })
     }
-    const media = /^\/api\/assets\/([^/]+)\/(thumb|preview|original)$/.exec(path)
+    const media = /^\/api\/assets\/([^/]+)\/(thumb|thumb_s|thumb_m|preview|original)$/.exec(path)
     if (media) {
-      if (media[2] === 'thumb') m.thumbs.push(media[1]!)
+      if (media[2]!.startsWith('thumb')) {
+        m.thumbs.push(media[1]!)
+        m.thumbVariants.push(media[2]!)
+      }
       return route
         .fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'private, max-age=31536000, immutable' }, body: PNG })
         .catch(() => {})
@@ -218,8 +223,18 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
   expect(Math.max(...firstPaint.map((id) => indexOf(id, 1000)))).toBeLessThan(expected)
   expect(firstPaint[0]).toBe('a01000')
   // Versioned, immutable URLs; nothing else appended.
-  const src = await page.locator('.photo-thumb img').first().getAttribute('src')
-  expect(src).toBe('/api/assets/a01000/thumb?v=t1000')
+  // Sized thumbnails where the server has them (thumb_s at 1x, thumb_m at 2x), `thumb` where it does not yet.
+  const firstImg = page.locator('.photo-thumb img').first()
+  await expect(firstImg).toHaveAttribute('src', '/api/assets/a01000/thumb_s?v=s1000')
+  await expect(firstImg).toHaveAttribute('srcset', '/api/assets/a01000/thumb_s?v=s1000 1x, /api/assets/a01000/thumb_m?v=m1000 2x')
+  const secondImg = page.locator('.photo-thumb img').nth(1)
+  await expect(secondImg).toHaveAttribute('src', '/api/assets/a00999/thumb?v=t999')
+  expect(await secondImg.getAttribute('srcset')).toBeNull()
+  // The browser picks one size by the screen: thumb_s on 1x (Chromium, Firefox here), thumb_m on 2x (WebKit's
+  // Desktop Safari profile); never both.
+  const dpr = await page.evaluate(() => devicePixelRatio)
+  expect(m.thumbVariants.filter((v) => v === (dpr >= 2 ? 'thumb_s' : 'thumb_m'))).toEqual([])
+  expect(m.thumbVariants).toContain(dpr >= 2 ? 'thumb_m' : 'thumb_s')
   await expect(page.locator('.photo-thumb img').first()).toHaveAttribute('fetchpriority', 'high')
   await expect(page.locator('.photo-thumb img').first()).toHaveClass('is-loaded')
   await expectNoSeriousViolations(page)

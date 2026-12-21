@@ -44,6 +44,7 @@ function ServerThumb({ photo, media }: { photo: Photo; media: ServerMedia }) {
       {thumb.src && (
         <img
           src={thumb.src}
+          srcSet={media.thumbSrcSet ?? undefined}
           alt={photo.name}
           width={media.width ?? undefined}
           height={media.height ?? undefined}
