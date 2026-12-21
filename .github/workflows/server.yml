@@ -54,6 +54,8 @@ jobs:
       OPENPHOTOS_REQUIRE_PG_DUMP: "1"
       # Makes the HEIC and AVIF decode tests fail instead of skip if the codecs are missing.
       OPENPHOTOS_REQUIRE_HEIC: "1"
+      # Same for the video tests, which generate their clips with ffmpeg and run ffprobe/ffmpeg.
+      OPENPHOTOS_REQUIRE_FFMPEG: "1"
     steps:
       - uses: actions/checkout@v4
       - name: pg_dump/pg_restore 16 from the Postgres service container
@@ -103,6 +105,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends libvips42t64 \
             libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
             libheif-plugin-x265 libheif-plugin-aomenc
+      - name: ffmpeg for the video tests
+        # The runner's ffmpeg (Ubuntu 24.04, 6.1 series, with libx264, libx265 and libzimg); the
+        # image installs Debian 13's 7.1 series. The tests make their own clips with it.
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -encoders | grep -E "libx264|libx265"
+          ffmpeg -hide_banner -filters | grep -E "zscale|thumbnail"
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true

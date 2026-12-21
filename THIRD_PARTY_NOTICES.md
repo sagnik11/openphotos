@@ -64,6 +64,17 @@ Native components of the server image (Debian packages, dynamically linked, not 
 
 Not installed, on purpose: `x265` (GPL-2.0-or-later, an HEVC encoder), `libaom` and `rav1e` encoder plugins, ImageMagick. The server never encodes HEIC or AVIF.
 
+Video (OP-028). Debian's `ffmpeg` package is installed in the image and run **only as a separate executable** (one `ffprobe` or `ffmpeg` process per call, no linking); the server's own code is not a combined work with it. The Debian build is a GPL build (`--enable-gpl --enable-version3`), so the binary as a whole is GPL-3.0-or-later. Distributing the image conveys these packages as object code: their source is the Debian 13 source packages of the versions listed in `/usr/share/openphotos-native-components.txt` (`apt-get source ffmpeg x264 x265`), and each package's licence text stays in `/usr/share/doc/<package>/copyright`. Analysis, patent notes and the LGPL-only alternative: `docs/design/codecs.md` section 6.
+
+| Component | License | Used for | Homepage |
+|---|---|---|---|
+| `ffmpeg` and `ffprobe` (Debian 13, 7.1 series; libavformat, libavcodec, libavfilter, libswscale, libswresample, libavutil) | GPL-3.0-or-later as built by Debian (the source files are LGPL-2.1-or-later and GPL-2.0-or-later) | probing videos, one poster frame, H.264/AAC proxies; decodes HEVC and other source codecs | https://ffmpeg.org/ |
+| `x264` (`libx264`) | GPL-2.0-or-later | H.264 encoder for the proxy (patent note in `docs/design/codecs.md`) | https://www.videolan.org/developers/x264.html |
+| `x265` (`libx265`) | GPL-2.0-or-later | linked into Debian's ffmpeg, never invoked by OpenPhotos | https://www.videolan.org/developers/x265.html |
+| `zimg` (`libzimg`) | WTFPL-2.0 | colour conversion and HDR tone mapping of poster frames and proxies | https://github.com/sekrit-twc/zimg |
+| Other codec and filter libraries Debian links into ffmpeg (`libvpx`, `libaom`, `dav1d`, `libopus`, `libmp3lame`, ...) | BSD-3-Clause, BSD-2-Clause, LGPL-2.1-or-later (per package) | decoding source files | listed in `/usr/share/openphotos-native-components.txt` |
+
+
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx, moto) are not distributed and are not listed.
 
 ## Auth service (Node)

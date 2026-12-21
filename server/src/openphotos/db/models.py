@@ -109,6 +109,12 @@ TAKEN_AT_SOURCES = (
 )
 DATE_CONFIDENCES = ("high", "medium", "low")
 PREVIEW_STATUSES = ("ready", "failed", "unsupported")  # null: the thumb stage has not run
+# Outcome of the video proxy (OP-028). ``pending``: probed, proxy not finished. ``ready``: a
+# ``video720`` object exists. ``direct``, ``off``
+# and ``skipped``: there is none and the ``video`` variant serves the original (``proxy_reason``:
+# ``browser_playable``, ``disabled``, ``duration`` or ``size``). ``failed``: no proxy (reason is the
+# error code) and ``video`` answers 404.
+PROXY_STATUSES = ("pending", "ready", "direct", "off", "skipped", "failed")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
 KEY_STATES = ("active", "retiring", "retired")
 # "uploading": parts accepted. "verifying": assembled, the whole-file hash is computed by an
@@ -528,6 +534,31 @@ class AssetMetadata(Base):
     gps_direction: Mapped[float | None] = mapped_column()
     width: Mapped[int | None] = mapped_column(Integer)
     height: Mapped[int | None] = mapped_column(Integer)
+
+
+class AssetVideo(Base):
+    """What ``ffprobe`` found in a video and what became of its proxy (OP-028). Kept apart from
+    ``asset_metadata`` because the metadata stage rewrites that row; delivery reads this one."""
+
+    __tablename__ = "asset_videos"
+    __table_args__ = (_in("proxy_status", PROXY_STATUSES, "proxy_status"),)
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    container: Mapped[str | None] = mapped_column(Text)  # ffprobe format_name
+    video_profile: Mapped[str | None] = mapped_column(Text)
+    pix_fmt: Mapped[str | None] = mapped_column(Text)
+    audio_codec: Mapped[str | None] = mapped_column(Text)
+    fps: Mapped[float | None] = mapped_column()
+    fps_variable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)  # whole file
+    rotation: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
+    hdr: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    proxy_status: Mapped[str] = mapped_column(Text)
+    proxy_reason: Mapped[str | None] = mapped_column(Text)
+    probed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 STORED_OBJECT_BYTES_COMMENT = "Ciphertext length in the bucket, for storage accounting"

@@ -4,6 +4,8 @@ Routes (the client contract and header rules are in server/README.md, "Media del
 
 * ``GET|HEAD /api/assets/{id}/{variant}``: ``original``, ``thumb``, ``preview``, ``poster`` or
   ``video``, as decrypted bytes with Range, ETag and cache headers (``openphotos.media.delivery``).
+  ``video`` is the H.264 proxy, or the original itself when the video needed no proxy
+  (``asset_videos.proxy_status`` ``direct``, ``off`` or ``skipped``, OP-028).
   The variant-to-role mapping is ``openphotos.media.delivery.VARIANTS``.
 * ``GET /api/assets/{id}``: the asset's basic facts and which variants exist, with their ETag,
   size and type. There is no list endpoint yet (OP-030); a grid asks for the files it needs.
@@ -28,7 +30,7 @@ from openphotos.db.models import Asset
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.media import access
-from openphotos.media.delivery import VARIANTS, Target, deliver, etag_of
+from openphotos.media.delivery import VARIANTS, VIDEO_ORIGINAL, Target, deliver, etag_of
 from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
@@ -96,7 +98,10 @@ async def get_media(
     asset = await access.readable_asset(db, user_id, _asset_id(asset_id))
     if asset is None:
         raise _not_found()
-    stored = (await access.stored_objects_of(db, asset)).get(spec.role)
+    objects = await access.stored_objects_of(db, asset)
+    stored = objects.get(spec.role)
+    if stored is None and spec.name == "video" and await access.video_is_original(db, asset):
+        stored, spec = objects.get("original"), VIDEO_ORIGINAL  # no proxy: the original plays
     if stored is None:
         raise _not_found()  # not made yet (or not for this kind of file)
     target = Target(
@@ -162,6 +167,16 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
         for spec in VARIANTS.values()
         if (row := stored.get(spec.role)) is not None
     }
+    original = stored.get("original")
+    if (
+        "video" not in variants
+        and original is not None
+        and await access.video_is_original(db, asset)
+    ):
+        tag = etag_of(original.id, original.library_key_version)
+        variants["video"] = VariantOut(
+            etag=tag, size=original.plaintext_bytes, mime=asset.mime, version=tag.strip('"')
+        )
     return _asset_out(asset, variants)
 
 

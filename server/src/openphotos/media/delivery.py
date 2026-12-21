@@ -73,6 +73,10 @@ VARIANTS: Final[dict[str, Variant]] = {
     )
 }
 
+# The ``video`` variant of a video with no proxy (browser-playable original, proxy switched off or
+# skipped by a limit; ``asset_videos.proxy_status``): the original itself, cached like a proxy.
+VIDEO_ORIGINAL: Final = Variant("video", "original", None, "video", "")
+
 ONE_YEAR = 31_536_000
 ONE_DAY = 86_400
 CACHE_ORIGINAL = "private, no-cache, no-transform"

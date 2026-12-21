@@ -12,7 +12,10 @@ import uuid
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.db.models import Asset, Library, StoredObject
+from openphotos.db.models import Asset, AssetVideo, Library, StoredObject
+
+# ``asset_videos.proxy_status`` values for which the ``video`` variant is the original itself.
+ORIGINAL_PLAYS = ("direct", "off", "skipped")
 
 
 def can_read_filter(user_id: uuid.UUID) -> ColumnElement[bool]:
@@ -38,3 +41,11 @@ async def stored_objects_of(db: AsyncSession, asset: Asset) -> dict[str, StoredO
         .order_by(StoredObject.created_at, StoredObject.id)
     )
     return {row.role: row for row in rows}  # later rows win
+
+
+async def video_is_original(db: AsyncSession, asset: Asset) -> bool:
+    """Does the ``video`` variant of this asset mean its original (no proxy was made or needed)?"""
+    if asset.kind != "video":
+        return False
+    status = await db.scalar(select(AssetVideo.proxy_status).where(AssetVideo.asset_id == asset.id))
+    return status in ORIGINAL_PLAYS

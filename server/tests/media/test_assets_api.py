@@ -20,7 +20,7 @@ from openphotos.config import Settings
 from openphotos.crypto import MasterKey
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, Library, StoredObject, User
+from openphotos.db.models import Asset, AssetVideo, Library, StoredObject, User
 from openphotos.db.models import Session as AuthSession
 from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
@@ -97,6 +97,7 @@ async def add_asset(
     *,
     mime: str = "image/jpeg",
     file_name: str = "IMG_0001.jpg",
+    kind: str = "photo",
 ) -> uuid.UUID:
     asset_id = uuid7()
     async with app.state.sessionmaker() as db:
@@ -107,7 +108,7 @@ async def add_asset(
                 sha256=hashlib.sha256(asset_id.bytes).hexdigest(),
                 file_name=file_name,
                 mime=mime,
-                kind="photo",
+                kind=kind,
                 bytes=len(data),
             )
         )
@@ -330,3 +331,86 @@ async def test_nothing_in_the_answers_names_the_bucket(
     ):
         assert key.encode() not in r.content
         assert not any(key in v for v in r.headers.values())
+
+
+async def set_proxy_status(app: FastAPI, asset_id: uuid.UUID, status: str) -> None:
+    async with app.state.sessionmaker() as db:
+        asset = await db.get(Asset, asset_id)
+        assert asset is not None
+        db.add(AssetVideo(asset_id=asset_id, library_id=asset.library_id, proxy_status=status))
+        await db.commit()
+
+
+@pytest.mark.anyio
+async def test_video_variant_serves_the_proxy_and_poster(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library, DATA, mime="video/quicktime", kind="video")
+    proxy = bytes(range(256)) * 600
+    await add_object(app, library, asset, "video720", proxy)
+    await add_object(app, library, asset, "poster", b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(99))
+    await set_proxy_status(app, asset, "ready")
+
+    r = await api.get(f"/api/assets/{asset}/video")
+    assert r.status_code == 200 and r.content == proxy  # the proxy, not the original
+    assert r.headers["content-type"] == "video/mp4"
+    assert r.headers["cache-control"] == "private, max-age=86400"
+    part = await api.get(f"/api/assets/{asset}/video", headers={"Range": "bytes=1000-1999"})
+    assert part.status_code == 206 and part.content == proxy[1000:2000]
+    poster = await api.get(f"/api/assets/{asset}/poster")
+    assert poster.status_code == 200 and poster.headers["content-type"] == "image/webp"
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    assert set(detail["variants"]) == {"original", "video", "poster"}
+    assert detail["variants"]["video"]["size"] == len(proxy)
+    assert detail["variants"]["video"]["mime"] == "video/mp4"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", ["direct", "off", "skipped"])
+async def test_video_variant_is_the_original_when_there_is_no_proxy(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, status: str
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library, DATA, mime="video/mp4", file_name="a.mp4", kind="video")
+    await set_proxy_status(app, asset, status)
+
+    r = await api.get(f"/api/assets/{asset}/video")
+    assert r.status_code == 200 and r.content == DATA
+    assert r.headers["content-type"] == "video/mp4"
+    assert r.headers["cache-control"] == "private, max-age=86400"  # cached like a proxy
+    part = await api.get(f"/api/assets/{asset}/video", headers={"Range": f"bytes={L - 10}-"})
+    assert part.status_code == 206 and part.content == DATA[-10:]
+    assert part.headers["content-range"] == f"bytes {L - 10}-{L - 1}/{L}"
+    original = await api.get(f"/api/assets/{asset}/original")
+    assert r.headers["etag"] == original.headers["etag"]
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    assert detail["variants"]["video"]["size"] == L
+    assert detail["variants"]["video"]["mime"] == "video/mp4"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [None, "pending", "failed"])
+async def test_video_variant_is_404_until_there_is_something_to_play(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, status: str | None
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library, DATA, mime="video/mp4", file_name="a.mp4", kind="video")
+    if status is not None:
+        await set_proxy_status(app, asset, status)
+    assert (await api.get(f"/api/assets/{asset}/video")).status_code == 404
+    assert "video" not in (await api.get(f"/api/assets/{asset}")).json()["variants"]
+
+
+@pytest.mark.anyio
+async def test_a_proxy_wins_over_a_stale_direct_status_and_photos_never_fall_back(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    library = who.users["alice"][1]
+    asset = await add_asset(app, library, DATA, mime="video/mp4", file_name="a.mp4", kind="video")
+    await add_object(app, library, asset, "video720", b"proxy" * 100)
+    await set_proxy_status(app, asset, "pending")  # a rerun is making a new one
+    assert (await api.get(f"/api/assets/{asset}/video")).content == b"proxy" * 100
+
+    photo = await add_asset(app, library)
+    assert (await api.get(f"/api/assets/{photo}/video")).status_code == 404
