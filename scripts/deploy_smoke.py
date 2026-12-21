@@ -670,7 +670,7 @@ def check_db_tls(stack: Stack) -> None:
         " WHERE a.backend_type = 'client backend' AND a.client_addr IS NOT NULL",
     ).split()
     check(rows, "no TCP connections to Postgres")
-    plain = [row for row in rows if not row.endswith(":t")]
+    plain = [row for row in rows if row.rpartition(":")[2] not in ("t", "true")]
     check(not plain, f"connections without TLS: {plain}")
     log(f"all {len(rows)} TCP connections to Postgres use TLS (verify-full)")
 
