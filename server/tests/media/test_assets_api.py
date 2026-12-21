@@ -352,7 +352,9 @@ async def test_video_variant_serves_the_proxy_and_poster(
     await add_object(app, library, asset, "poster", b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(99))
     await set_proxy_status(app, asset, "ready")
 
-    r = await api.get(f"/api/assets/{asset}/video")
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    version = detail["variants"]["video"]["version"]
+    r = await api.get(f"/api/assets/{asset}/video", params={"v": version})
     assert r.status_code == 200 and r.content == proxy  # the proxy, not the original
     assert r.headers["content-type"] == "video/mp4"
     assert r.headers["cache-control"] == "private, max-age=86400"
@@ -375,7 +377,10 @@ async def test_video_variant_is_the_original_when_there_is_no_proxy(
     asset = await add_asset(app, library, DATA, mime="video/mp4", file_name="a.mp4", kind="video")
     await set_proxy_status(app, asset, status)
 
-    r = await api.get(f"/api/assets/{asset}/video")
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    r = await api.get(
+        f"/api/assets/{asset}/video", params={"v": detail["variants"]["video"]["version"]}
+    )
     assert r.status_code == 200 and r.content == DATA
     assert r.headers["content-type"] == "video/mp4"
     assert r.headers["cache-control"] == "private, max-age=86400"  # cached like a proxy

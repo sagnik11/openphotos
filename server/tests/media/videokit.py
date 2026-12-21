@@ -161,6 +161,9 @@ def hdr(directory: Path) -> Path | None:
             "hdr.mp4",
             *VIDEO_SRC,
             *AUDIO_SRC,
+            "-vf",
+            "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"
+            "format=yuv420p10le",
             "-c:v",
             "libx264",
             "-preset",

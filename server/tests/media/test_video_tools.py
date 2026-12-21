@@ -30,7 +30,7 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 
 def workdir_with(tmp_path: Path, source: Path) -> Path:
     work = tmp_path / "work"
-    work.mkdir()
+    work.mkdir(parents=True)
     shutil.copy(source, work / ff.INPUT_NAME)
     return work
 
