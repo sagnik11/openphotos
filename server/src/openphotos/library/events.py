@@ -49,9 +49,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -82,6 +84,14 @@ RESYNC = CatchUp(resync=True)
 
 
 @dataclass(frozen=True)
+class Closed:
+    """Queue marker: the server is shutting down; the stream ends."""
+
+
+CLOSED = Closed()
+
+
+@dataclass(frozen=True)
 class AlbumEvent:
     album_id: uuid.UUID
     library_id: uuid.UUID  # the album's library (its owner's)
@@ -92,7 +102,7 @@ class AlbumEvent:
     foreign: bool  # asset events: the asset lives in another library than the album
 
 
-QueueItem = ChangeRecord | CatchUp | AlbumEvent
+QueueItem = ChangeRecord | CatchUp | AlbumEvent | Closed
 
 
 @dataclass(eq=False)
@@ -101,8 +111,18 @@ class Subscription:
     user_id: uuid.UUID | None = None
     albums: set[uuid.UUID] = field(default_factory=set)  # shared albums being watched
     queue: asyncio.Queue[QueueItem] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
+    closed: bool = False
+
+    def close(self) -> None:
+        """Ends the stream: whatever is queued is dropped, the next read is ``CLOSED``."""
+        self.closed = True
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        self.queue.put_nowait(CLOSED)
 
     def offer(self, item: QueueItem) -> None:
+        if self.closed:
+            return
         try:
             self.queue.put_nowait(item)
         except asyncio.QueueFull:
@@ -148,9 +168,19 @@ def parse_album_notification(payload: str) -> AlbumEvent | None:
 class ChangeHub:
     """One LISTEN connection per process, shared by every event stream in it."""
 
-    def __init__(self, listen_url: str, *, reconnect_delay: float = 2.0) -> None:
+    def __init__(
+        self,
+        listen_url: str,
+        *,
+        reconnect_delay: float = 1.0,
+        max_reconnect_delay: float = 30.0,
+        probe_interval: float = 30.0,
+    ) -> None:
         self._listen_url = listen_url
-        self._reconnect_delay = reconnect_delay
+        self._reconnect_delay = reconnect_delay  # first wait; doubles up to the maximum
+        self._max_reconnect_delay = max_reconnect_delay
+        self._probe_interval = probe_interval  # quiet time after which the connection is tested
+        self._closing = False
         self._subs: dict[uuid.UUID, set[Subscription]] = {}
         self._user_subs: dict[uuid.UUID, set[Subscription]] = {}
         self._album_subs: dict[uuid.UUID, set[Subscription]] = {}
@@ -166,12 +196,15 @@ class ChangeHub:
         albums: Iterable[uuid.UUID] = (),
     ) -> AsyncIterator[Subscription]:
         sub = Subscription(library_id, user_id)
+        if self._closing:
+            sub.close()  # shutting down: the stream ends at once
         self._subs.setdefault(library_id, set()).add(sub)
         if user_id is not None:
             self._user_subs.setdefault(user_id, set()).add(sub)
         self.set_albums(sub, albums)
-        self._ensure_task()
-        if self.listening.is_set():
+        if not self._closing:
+            self._ensure_task()
+        if self.listening.is_set() and not self._closing:
             sub.offer(CATCH_UP)  # the stream reads its start point after this; see event_stream
         try:
             yield sub
@@ -234,33 +267,71 @@ class ChangeHub:
             for sub in list(subs):
                 sub.offer(RESYNC)
 
+    def _delay(self, failures: int) -> float:
+        """Wait before reconnect number ``failures`` (1 for the first): exponential with jitter."""
+        base = min(self._max_reconnect_delay, self._reconnect_delay * 2 ** max(0, failures - 1))
+        return base * random.uniform(0.75, 1.25)  # noqa: S311 - jitter, not security
+
+    async def _listen(self, conn: Any) -> None:
+        """Dispatches notifications until the connection fails. A connection can die without
+        telling us (a firewall drops it, the server host goes away), so after a quiet period the
+        connection is tested: ``SELECT 1`` fails on a dead one, and the caller reconnects."""
+        async for notify in conn.notifies(timeout=self._probe_interval):
+            if notify.channel == ALBUM_CHANNEL:
+                self.dispatch_album(notify.payload)
+            else:
+                self.dispatch(notify.payload)
+        await conn.execute("SELECT 1")
+
     async def _run(self) -> None:
         import psycopg
 
-        while True:
+        failures = 0
+        wait = self._reconnect_delay
+        while not self._closing:
             try:
                 async with await psycopg.AsyncConnection.connect(
-                    self._listen_url, autocommit=True
+                    self._listen_url,
+                    autocommit=True,
+                    connect_timeout=10,
+                    keepalives=1,
+                    keepalives_idle=30,
+                    keepalives_interval=10,
+                    keepalives_count=3,
                 ) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
                     await conn.execute(f"LISTEN {ALBUM_CHANNEL}")
+                    if failures:
+                        log.info("change listener reconnected after %d failed attempts", failures)
+                    failures = 0
                     self.listening.set()
-                    # Anything committed while there was no listener is read from the table.
+                    # Anything committed while there was no listener is read from the table:
+                    # every open stream replays what it missed, or gets a ``reset``.
                     self._catch_up_all()
-                    async for notify in conn.notifies():
-                        if notify.channel == ALBUM_CHANNEL:
-                            self.dispatch_album(notify.payload)
-                        else:
-                            self.dispatch(notify.payload)
+                    while not self._closing:
+                        await self._listen(conn)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("change listener lost (%s); reconnecting", exc)
+                failures += 1
+                wait = self._delay(failures)
+                log.warning("change listener lost (%s); reconnecting in %.1f s", exc, wait)
             finally:
                 self.listening.clear()
-            await asyncio.sleep(self._reconnect_delay)
+            if self._closing:
+                return
+            await asyncio.sleep(wait)
+
+    def close(self) -> None:
+        """Ends every open stream (they finish their response) and refuses new ones. Called when
+        the server begins to shut down: a stream that stays open would hold up the shutdown."""
+        self._closing = True
+        for subs in list(self._subs.values()):
+            for sub in list(subs):
+                sub.close()
 
     async def aclose(self) -> None:
+        self.close()
         task, self._task = self._task, None
         if task is not None:
             task.cancel()
@@ -360,6 +431,8 @@ async def event_stream(
             except TimeoutError:
                 yield ": ping\n\n"
                 continue
+            if isinstance(item, Closed):
+                return
             if isinstance(item, AlbumEvent):
                 yield album_event(item)
                 continue

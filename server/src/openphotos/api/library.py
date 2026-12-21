@@ -38,7 +38,7 @@ from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
 from openphotos.auth.library import library_of
-from openphotos.db.models import Album, Asset, Job
+from openphotos.db.models import Album, Asset, AssetVideo, Job
 from openphotos.jobs import queue
 from openphotos.library import albums as album_service
 from openphotos.library.albums import AlbumOut
@@ -52,7 +52,7 @@ from openphotos.library.listing import (
     last_seq,
     list_assets,
 )
-from openphotos.library.pairs import display_ids, with_partners
+from openphotos.library.pairs import album_scope, display_ids, with_partners
 from openphotos.library.rows import AssetRow, load_rows
 from openphotos.sharing.access import AlbumAccess, album_access
 from openphotos.sharing.views import album_view
@@ -370,6 +370,12 @@ async def retry_asset(asset_id: str, lib: Lib, db: Db) -> AssetRow:
         .where(Asset.id == ident, Asset.preview_status == "failed")
         .values(preview_status=None, preview_error=None)
     )
+    # A failed video proxy shows as failed until the job writes its outcome: back to pending.
+    await db.execute(
+        update(AssetVideo)
+        .where(AssetVideo.asset_id == ident, AssetVideo.proxy_status == "failed")
+        .values(proxy_status="pending", proxy_reason=None)
+    )
     await db.commit()
     return await _row(db, lib, ident)
 
@@ -426,6 +432,24 @@ async def _checked_assets(
     return list(dict.fromkeys(shown[i] for i in wanted))
 
 
+async def _checked_cover(
+    db: AsyncSession, lib: LibraryRef, album_id: uuid.UUID, asset_id: uuid.UUID
+) -> uuid.UUID:
+    """The cover must be a photo in the album (not in the trash), including a contributor's photo
+    in a shared album. 422 ``cover_not_in_album`` for one of the user's own that is not in it;
+    404 for a photo the user cannot see at all."""
+    member = await db.scalar(
+        select(Asset.id).where(
+            Asset.id == asset_id, Asset.trashed_at.is_(None), album_scope(album_id)
+        )
+    )
+    if member is None:
+        if await album_service.own_assets(db, lib.library_id, [asset_id]):
+            raise api_error(422, "cover_not_in_album", "The cover must be a photo in this album.")
+        raise _not_found()
+    return (await display_ids(db, lib.library_id, [asset_id]))[asset_id]
+
+
 @router.get("/albums", response_model=list[AlbumOut])
 async def list_albums(lib: Lib, db: Db) -> list[AlbumOut]:
     return await album_service.list_albums(db, lib.library_id)
@@ -456,9 +480,11 @@ async def update_album(album_id: str, body: AlbumPatch, lib: Lib, db: Db) -> Alb
     if body.name is not None:
         values["name"] = body.name
     if "cover_asset_id" in body.model_fields_set:
-        if body.cover_asset_id is not None:
-            await _checked_assets(db, lib, [body.cover_asset_id])
-        values["cover_asset_id"] = body.cover_asset_id
+        values["cover_asset_id"] = (
+            await _checked_cover(db, lib, album.id, body.cover_asset_id)
+            if body.cover_asset_id is not None
+            else None
+        )
     if values:
         values["updated_at"] = func.now()
         await db.execute(update(Album).where(Album.id == album.id).values(**values))

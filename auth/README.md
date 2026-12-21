@@ -135,7 +135,7 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 | `GET /passkey/list-user-passkeys` | signed in | own passkeys (no public keys) |
 | `POST /passkey/update-passkey` | signed in | `{id, name}`: rename an own passkey |
 | `POST /passkey/delete-passkey` | signed in (fresh) | `{id}`: remove an own passkey |
-| `GET /health` | anyone | liveness, no database |
+| `GET /health` | anyone | `200 {status: ok}` while the database answers (`SELECT 1`, remembered for a second); `503 {status: unhealthy, database: unreachable}` while it does not |
 
 Roles: **owner** (everything; several are allowed), **admin** (manages member invites; cannot
 change roles, disable users or issue reset links), **member**. Owners cannot change their own
@@ -171,6 +171,16 @@ voids the unused links they created that they could no longer create.
 | Telemetry | Off (`telemetry.enabled: false`) |
 
 ## Database
+
+**While Postgres is down or restarting** the service stays up. The pool and every checked-out
+connection have error handlers (an `error` event with no listener would end the process), a
+request that fails because the database cannot be reached answers `503` with
+`{code: "DATABASE_UNAVAILABLE", message}` and `Retry-After: 5` (Better Auth's own 500 is checked
+against `SELECT 1` first, so only real outages become 503), `/health` reports 503, and a stray
+connection error that reaches the top is logged instead of exiting. At startup the service listens
+at once and waits for the database with backoff (0.5 s doubling to 15 s) before it checks the
+schema, instead of exiting while Postgres is still coming up.
+
 
 `src/schema.ts` maps Better Auth's models and fields onto the tables Alembic creates:
 `user` → `users` (`name` → `display_name`), `session` → `sessions`, `account` → `accounts`,
