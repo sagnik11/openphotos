@@ -1,0 +1,20 @@
+// The Worker of the parity test (vitest.parity.config.ts): the build Caddy served, copied from the
+// proxy image to the repository's dist/ by the workflow.
+{
+  "name": "openphotos-parity",
+  "main": "../../src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../../../dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "vars": {
+    "OPENPHOTOS_PUBLIC_URL": "https://photos.example.com",
+    "OPENPHOTOS_DATABASE_URL": "postgresql://test@db.example.com:5432/openphotos?sslmode=verify-full",
+    "BETTER_AUTH_SECRET": "test-secret-test-secret-test-secret-00",
+    "OPENPHOTOS_MASTER_KEY": "test-kit"
+  }
+}

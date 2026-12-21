@@ -8,6 +8,7 @@ Thanks for helping build a private, portable home for personal photos.
 2. Create a focused branch: `git switch -c feat/short-description`.
 3. Run `npm install` and `npm run dev`.
 4. Before opening a pull request, run `npm run lint && npm run build`.
+5. Changed the Cloudflare Worker in `cloudflare/`? It has its own package: `cd cloudflare && npm ci && npm run typecheck && npm run lint && npm test`. A change to the security headers, the CSP, body limits or routing in `deploy/Caddyfile` needs the same change in `cloudflare/src/` (`policy.ts`, `routing.ts`); `npm run check:csp` and the parity test in `.github/workflows/cloudflare-worker.yml` fail otherwise.
 
 Keep pull requests small, explain the user-facing outcome, and attach before/after captures for interface changes. New dependencies need a short rationale, especially if they affect bundle size or privacy. Every new runtime dependency must also be added to [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md); CI fails if it is missing.
 

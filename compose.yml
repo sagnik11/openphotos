@@ -15,8 +15,9 @@
 #                                   migrate (one-shot) ────┘
 #   api, worker ──egress──> your bucket (S3, GCS, R2, ...)   or ──bucket (internal)──> seaweedfs
 #
-# Cloudflare (R2 bucket, DNS, optional Tunnel with no open ports): docs/deploy-cloudflare.md and
-# the overlay deploy/cloudflare/compose.tunnel.yml.
+# Cloudflare in front of this stack (R2 bucket, DNS, optional Tunnel with no open ports):
+# docs/self-hosting.md section 16 and the overlay deploy/cloudflare/compose.tunnel.yml.
+# All of OpenPhotos on Cloudflare instead (no server): docs/deploy-cloudflare.md and cloudflare/.
 #
 # Every container: non-root, read-only root filesystem (tmpfs for /tmp), all capabilities
 # dropped, no-new-privileges, memory/CPU/PID limits, log rotation. Checked by the deploy smoke
@@ -52,7 +53,7 @@ services:
       OPENPHOTOS_DOMAIN: ${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
       # What is in front of Caddy (deploy/edge/): "direct" (nothing, the default) or a Cloudflare
       # mode. Behind a Cloudflare Tunnel use deploy/cloudflare/compose.tunnel.yml instead of
-      # setting this (docs/deploy-cloudflare.md).
+      # setting this (docs/self-hosting.md, section 16).
       OPENPHOTOS_EDGE: ${OPENPHOTOS_EDGE:-direct}
     ports:
       # Bind to one address (for example a VPN or tailnet IP) with "100.64.0.5:443" and so on.

@@ -1,0 +1,104 @@
+// OpenPhotos on Cloudflare (docs/deploy-cloudflare.md, docs/design/cloudflare-native.md).
+//
+// One Worker: the edge (src/edge.ts: static web app, security headers, routing) plus three
+// Container classes (src/containers.ts) built from the same Dockerfiles as compose.yml.
+// Deployed by .github/workflows/deploy-cloudflare.yml, which adds the owner's settings:
+//   --var OPENPHOTOS_PUBLIC_URL:https://<domain>  --domain <domain>
+// Secrets are never in this file: `wrangler secret put NAME` (list in src/env.ts and the guide).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openphotos",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+
+  // The workers.dev address stays on: it redirects to OPENPHOTOS_PUBLIC_URL (src/edge.ts). No
+  // per-version preview URLs: they would serve the app under a second origin.
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // Worker logs and container logs in the dashboard (Workers & Pages > openphotos > Logs).
+  "observability": { "enabled": true },
+
+  // The Vite build of the web client (`npm run build` in the repository root writes ../dist).
+  // Every request runs the Worker first, which serves assets through the binding and adds the
+  // security headers of the Caddyfile to them; the SPA fallback (index.html for client-side routes,
+  // 404 for a missing /assets/ file) is done there too, so html_handling and not_found_handling
+  // are off.
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+
+  // Durable Object scheduling: each Durable Object starts its own container, and the instance type
+  // (auth basic, api standard-2, worker standard-4), environment and entrypoint are chosen in code
+  // (src/containers.ts, *_SPEC). Here only the images: Wrangler builds them with the local Docker
+  // (linux/amd64), pushes them to Cloudflare's registry and hands their digest-pinned references
+  // to the Durable Objects as ctx.container.images.<key>. A running container moves to a new image
+  // when its Durable Object next sees it differs (first request or cron after the deploy).
+  // There is no max_instances with this policy: each class runs one named instance ("main"), and
+  // running instances count against the account's Containers limits.
+  "containers": [
+    {
+      "name": "openphotos-auth",
+      "class_name": "AuthContainer",
+      "scheduling_policy": "durable_object",
+      "images": { "auth": { "dockerfile": "../auth/Dockerfile", "build_context": "../auth" } }
+    },
+    {
+      "name": "openphotos-api",
+      "class_name": "ApiContainer",
+      "scheduling_policy": "durable_object",
+      "images": { "server": { "dockerfile": "../server/Dockerfile", "build_context": "../server" } }
+    },
+    {
+      "name": "openphotos-worker",
+      "class_name": "WorkerContainer",
+      "scheduling_policy": "durable_object",
+      "images": { "server": { "dockerfile": "../server/Dockerfile", "build_context": "../server" } }
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "AUTH", "class_name": "AuthContainer" },
+      { "name": "API", "class_name": "ApiContainer" },
+      { "name": "WORKER", "class_name": "WorkerContainer" }
+    ]
+  },
+  // The Durable Object classes (instead of `migrations`). They store nothing of the app.
+  "exports": {
+    "AuthContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-auth" },
+    "ApiContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-api" },
+    "WorkerContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-worker" }
+  },
+
+  // Every 2 minutes: start the worker container if it stopped, check its /healthz
+  // (src/index.ts, keepWorkerAlive).
+  "triggers": { "crons": ["*/2 * * * *"] },
+
+  // Plain settings. The deploy workflow overrides OPENPHOTOS_PUBLIC_URL with --var and adds the
+  // optional repository variables it finds (docs/deploy-cloudflare.md, "Optional settings"):
+  // OPENPHOTOS_MEMBERS_CAN_INVITE, OPENPHOTOS_WORKER_INSTANCE, OPENPHOTOS_WORKER_MAX_CONCURRENCY,
+  // OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_DB_MAX_OVERFLOW, OPENPHOTOS_AUTH_DB_POOL_MAX,
+  // OPENPHOTOS_RESTART.
+  "vars": {
+    "OPENPHOTOS_PUBLIC_URL": "",
+    "OPENPHOTOS_MEMBERS_CAN_INVITE": "false"
+  },
+
+  // Secrets. OPENPHOTOS_DATABASE_URL comes with every deploy (the workflow's --secrets-file, from
+  // the GitHub secret of the same name). The owner sets the others on the Worker once it exists,
+  // with `wrangler secret put NAME` or in the dashboard (docs/deploy-cloudflare.md, step 10):
+  // OPENPHOTOS_MASTER_KEY and BETTER_AUTH_SECRET (needed: until both are set, /api/* answers 503 and
+  // the worker is not started), and optionally OPENPHOTOS_SETUP_TOKEN, OPENPHOTOS_SMTP_HOST,
+  // OPENPHOTOS_SMTP_PORT, OPENPHOTOS_SMTP_USER, OPENPHOTOS_SMTP_PASSWORD, OPENPHOTOS_SMTP_FROM,
+  // OPENPHOTOS_SMTP_STARTTLS. They are not listed under "required": Wrangler refuses the first deploy
+  // of a Worker whose required secrets are not in the upload, and the master key never goes
+  // through GitHub.
+  "secrets": {
+    "required": ["OPENPHOTOS_DATABASE_URL"]
+  }
+}

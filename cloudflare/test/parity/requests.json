@@ -1,0 +1,11 @@
+[
+  { "path": "/", "why": "index.html" },
+  { "path": "/settings/keys", "why": "SPA fallback" },
+  { "path": "$ASSET", "why": "a hashed build asset, taken from index.html" },
+  { "path": "/favicon.svg", "why": "an unhashed file of the build" },
+  { "path": "/assets/missing-00000000.js", "why": "a missing asset stays a 404" },
+  { "path": "/api/health", "why": "API" },
+  { "path": "/api/auth/health", "why": "auth service" },
+  { "path": "/api/maps/world.pmtiles", "headers": { "range": "bytes=0-15" }, "why": "PMTiles byte range" },
+  { "path": "/api/internal/anything", "why": "reserved, never forwarded" }
+]

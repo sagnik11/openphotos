@@ -1,7 +1,7 @@
-// Fails when the Content-Security-Policy in the production proxy (deploy/Caddyfile), the
-// `vite preview` header (vite.config.ts) and the <meta> tag in index.html drift apart.
-// The Caddyfile and vite.config.ts must be identical; the meta tag is the same policy without
-// frame-ancestors, which browsers ignore in a <meta> tag.
+// Fails when the Content-Security-Policy in the production proxy (deploy/Caddyfile), the Cloudflare
+// edge Worker (cloudflare/src/policy.ts), the `vite preview` header (vite.config.ts) and the <meta>
+// tag in index.html drift apart. The Caddyfile, the Worker and vite.config.ts must be identical; the
+// meta tag is the same policy without frame-ancestors, which browsers ignore in a <meta> tag.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -30,7 +30,11 @@ const caddyMatch = read('deploy/Caddyfile').match(/^\s*\??Content-Security-Polic
 if (!caddyMatch) fail('cannot find the Content-Security-Policy header in deploy/Caddyfile');
 const caddy = directives(caddyMatch[1]);
 
-const metaMatch = read('index.html').match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/);
+const workerMatch = read('cloudflare/src/policy.ts').match(/CONTENT_SECURITY_POLICY =\s*"([^"]+)";/);
+if (!workerMatch) fail('cannot find CONTENT_SECURITY_POLICY in cloudflare/src/policy.ts');
+const worker = directives(workerMatch[1]);
+
+const metaMatch =read('index.html').match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/);
 if (!metaMatch) fail('cannot find the Content-Security-Policy <meta> tag in index.html');
 const meta = directives(metaMatch[1]);
 
@@ -39,8 +43,11 @@ if (!vite.includes("frame-ancestors 'none'")) fail("vite.config.ts policy lacks 
 if (!same(caddy, vite)) {
   fail(`deploy/Caddyfile and vite.config.ts differ:\n  Caddyfile: ${caddy.join('; ')}\n  vite:      ${vite.join('; ')}`);
 }
-const withoutFrameAncestors = vite.filter((d) => !d.startsWith('frame-ancestors'));
+if (!same(worker, vite)) {
+  fail(`cloudflare/src/policy.ts and vite.config.ts differ:\n  Worker: ${worker.join('; ')}\n  vite:   ${vite.join('; ')}`);
+}
+const withoutFrameAncestors =vite.filter((d) => !d.startsWith('frame-ancestors'));
 if (!same(meta, withoutFrameAncestors)) {
   fail(`index.html <meta> differs from vite.config.ts minus frame-ancestors:\n  meta: ${meta.join('; ')}\n  want: ${withoutFrameAncestors.join('; ')}`);
 }
-console.log(`check-csp: deploy/Caddyfile, vite.config.ts and index.html agree (${vite.length} directives).`);
+console.log(`check-csp: deploy/Caddyfile, cloudflare/src/policy.ts, vite.config.ts and index.html agree (${vite.length} directives).`);
