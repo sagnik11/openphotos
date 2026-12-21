@@ -35,7 +35,7 @@ account there): check it the first time you go through the step, and tell us if 
 | Ports 80 and 443 open on the host | yes | **no** | yes |
 | Who terminates TLS for browsers | Caddy, on your host | Cloudflare | Cloudflare |
 | What Cloudflare sees | DNS queries, and the **encrypted** objects in R2 | **all traffic in plain text**, including photos and session cookies | **all traffic in plain text**, including photos and session cookies |
-| Status | **this guide, recommended** | next release (overlay `deploy/cloudflare/compose.tunnel.yml`) | next release |
+| How | [section 2](#2-option-a-recommended-vps-cloudflare-dns-dns-only-and-r2), **recommended** | [section 3](#3-option-b-cloudflare-tunnel), overlay `deploy/cloudflare/compose.tunnel.yml` | [section 4](#4-option-c-cloudflares-proxy-orange-cloud), not recommended |
 
 **Use option A** unless your host cannot accept incoming connections on ports 80 and 443 (some
 home connections, CGNAT, a locked-down network). Only then use option B. Option C gives nothing
@@ -191,48 +191,204 @@ even if you use the wizard.
 
 ## 3. Option B: Cloudflare Tunnel
 
-For hosts that cannot open ports 80 and 443. Coming in the next release, with a tested Compose
-overlay (`deploy/cloudflare/compose.tunnel.yml`): a `cloudflared` container dials out to
-Cloudflare, the proxy publishes no ports at all, and Caddy trusts the visitor address
-(`CF-Connecting-IP`) only from the cloudflared container. The tunnel's public hostname will point
-at `https://proxy:443` with the origin server name set to your host name.
+For a host that cannot accept incoming connections on ports 80 and 443. Read
+[section 7](#7-trust-what-cloudflare-can-see) first: **Cloudflare terminates TLS and sees all
+traffic in plain text**, photos and session cookies included. If you can, finish the first-run
+setup (owner account and recovery kit) before the tunnel is up, for example over an SSH port
+forward, so the kit never passes through Cloudflare.
 
-Until then, use option A. Read [section 7](#7-trust-what-cloudflare-can-see) before choosing B:
-Cloudflare terminates TLS and sees all traffic.
+What the overlay [`deploy/cloudflare/compose.tunnel.yml`](../deploy/cloudflare/compose.tunnel.yml)
+changes:
+
+```
+browser ──https──> Cloudflare ══ tunnel (outbound from your host) ══ cloudflared ──https──> proxy (Caddy) ──> auth, api
+```
+
+* A `cloudflared` container (Cloudflare's official image, pinned by digest, with the same
+  hardening as every other container) dials out to Cloudflare. It sits at a fixed address on the
+  internal frontend network (`OPENPHOTOS_CLOUDFLARED_IP`, default `172.31.253.20`).
+* The proxy **publishes no ports** and leaves the `edge` network, so nothing listens on the host
+  and Caddy has no route out. Caddy runs the `cloudflare-tunnel` edge mode
+  ([`deploy/edge/cloudflare-tunnel.caddy`](../deploy/edge/cloudflare-tunnel.caddy)). Its
+  certificate comes from its own internal CA (`tls internal`), because no ACME challenge can
+  reach it. It trusts `CF-Connecting-IP` from the cloudflared address only, and passes that
+  visitor address on to the auth service and the API for rate limits and the audit log.
+* Browsers see Cloudflare's certificate for your host name, so HSTS and the `__Host-` session
+  cookie work as before.
+
+Do steps [2.1 and 2.2](#21-create-the-r2-bucket-private) (the R2 bucket and token) first; the
+bucket is the same as in option A. Then:
+
+### 3.1 Create the tunnel
+
+In the Cloudflare dashboard, open **Zero Trust > Networks > Tunnels** and choose **Create a
+tunnel**. These labels are current as of this writing; **verify on first deploy**.
+
+1. Connector type: **Cloudflared**. Name: `openphotos`. Save.
+2. On **Install and run a connector**, choose **Docker**. The page shows a command ending in
+   `--token eyJ...`. Copy only the token (the long `eyJ...` string). Do not run the command: the
+   overlay runs cloudflared for you.
+3. Continue to **Route traffic** (also called **Public Hostname** or **Published application
+   routes**) and add one:
+
+   | Field | Value |
+   |---|---|
+   | Subdomain | `photos` |
+   | Domain | `example.com` |
+   | Path | empty |
+   | Service: Type | **HTTPS** |
+   | Service: URL | `proxy:443` |
+
+   Then open **Additional application settings**:
+
+   | Section | Field | Value |
+   |---|---|---|
+   | TLS | **Origin Server Name** | `photos.example.com` (your `OPENPHOTOS_DOMAIN`) |
+   | TLS | **No TLS Verify** | **On** |
+   | HTTP Settings | **HTTP Host Header** | empty (cloudflared keeps the browser's host name) |
+   | Everything else | | defaults |
+
+   **No TLS Verify** is needed because Caddy's certificate comes from its internal CA, which only
+   exists inside your Docker network; the connection never leaves your host. The origin server
+   name makes Caddy pick the certificate and site for your host name.
+4. Save. Cloudflare creates a **proxied** `CNAME` record `photos` pointing at
+   `<tunnel id>.cfargotunnel.com`. If an `A` or `AAAA` record for `photos` exists (from option A),
+   delete it first; the dashboard refuses to create the route otherwise.
+
+A token-managed tunnel is configured in the dashboard only. There is no local `config.yml`, and
+changes to the route take effect without restarting anything.
+
+### 3.2 Configure and start
+
+In `.env` (next to the settings from [self-hosting.md, section 4](./self-hosting.md#4-install)):
+
+```sh
+OPENPHOTOS_DOMAIN=photos.example.com
+OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN=eyJ...          # the token from step 3.1
+COMPOSE_FILE=compose.yml:deploy/cloudflare/compose.tunnel.yml   # optional, see below
+```
+
+Start the stack with both files:
+
+```sh
+sudo install -d -o 10001 -g 10001 -m 700 ./keys
+docker compose -f compose.yml -f deploy/cloudflare/compose.tunnel.yml up -d --build
+docker compose -f compose.yml -f deploy/cloudflare/compose.tunnel.yml ps
+docker compose -f compose.yml -f deploy/cloudflare/compose.tunnel.yml logs cloudflared
+```
+
+Every later command (`logs`, `ps`, `exec`, `down`, upgrades) needs both `-f` options too.
+Without them the proxy comes back with its ports published. The `COMPOSE_FILE` line in `.env`
+makes plain `docker compose ...` use both files; with it set, the commands in self-hosting.md work
+unchanged. The overlay needs Docker Compose 2.24.4 or later (`docker compose version`).
+
+cloudflared logs `Registered tunnel connection` (usually four times) once it is connected
+(**verify on first deploy**). Then open `https://photos.example.com`: the setup wizard, and in it
+the **Cloudflare R2** option as in [step 2.6](#26-connect-r2-in-the-setup-wizard).
+
+Check that nothing is published on the host:
+
+```sh
+docker compose port proxy 443 || echo "not published"    # prints "not published"
+sudo ss -ltnup | grep -E ':(80|443)\b' || echo "nothing on 80/443"
+```
+
+### 3.3 What changes, in short
+
+* No inbound ports at all. You can close 80 and 443 in every firewall; SSH stays as it was.
+* Cloudflare sees all traffic in plain text ([section 7](#7-trust-what-cloudflare-can-see)).
+* The settings in [section 5](#5-cloudflare-settings-that-must-stay-off) now matter: the host
+  name is proxied by Cloudflare.
+* Cloudflare's limits apply ([section 6](#6-limits)).
+* Anyone holding the tunnel token can run your tunnel. Keep `.env` at mode 600. If the token
+  leaks, rotate it in the dashboard (the tunnel's **Refresh token**, or delete and recreate the
+  tunnel) and update `.env`.
+
+To go back to option A: replace the CNAME with the `A`/`AAAA` records of
+[step 2.3](#23-dns-record-dns-only), open the ports, remove `COMPOSE_FILE` from `.env` and run
+`docker compose up -d --remove-orphans` (without the overlay). Caddy gets an ACME certificate on
+the next start.
+
+**Tested in CI without Cloudflare** (`.github/workflows/cloudflare-overlay.yml`,
+`scripts/tunnel_smoke.py`):
+
+* The overlay validates.
+* The proxy publishes no host ports and is on the frontend network only.
+* cloudflared is pinned, hardened and at its fixed address.
+* A stand-in at cloudflared's address connects to `https://proxy:443` as the settings above make
+  cloudflared do: SNI = the host name, no certificate check, `CF-Connecting-IP` set. Through it,
+  the app answers, setup and sign-in work, an 8 MiB upload part goes through, and `/api/events`
+  delivers its heartbeat.
+* The auth service and the API record the visitor address from `CF-Connecting-IP`. A different
+  container on the frontend network that sends `CF-Connecting-IP` itself is not believed: its own
+  address is recorded.
+
+**Verify on first deploy:** the real cloudflared, the dashboard fields above, and Cloudflare's
+network.
 
 ## 4. Option C: Cloudflare's proxy (orange cloud)
 
-Not recommended, documented with its caveats only; the matching Caddy setting (trusting
-Cloudflare's address ranges) comes with option B in the next release. Until then, do not turn
-the orange cloud on: with today's configuration every request would appear to come from a
-Cloudflare address, so all users would share one rate limit and the audit log would record
-Cloudflare's addresses instead of your users'.
+Not recommended: it costs what option B costs (Cloudflare sees all traffic in plain text) and
+gives nothing option A lacks. It is documented here, with its caveats, for completeness.
 
-When it is available, it will need:
+1. **DNS:** set the `A`/`AAAA` records of [step 2.3](#23-dns-record-dns-only) to **Proxied**
+   (orange cloud).
+2. **SSL/TLS > Overview: encryption mode Full (strict).** Never **Flexible** (Cloudflare to your
+   host over plain HTTP) or **Full** (no certificate check).
+3. **`.env`:** set `OPENPHOTOS_EDGE=cloudflare-proxy`, then run `docker compose up -d proxy`.
+   Caddy then trusts `CF-Connecting-IP` only from Cloudflare's published address ranges
+   (<https://www.cloudflare.com/ips/>). They are copied into
+   [`deploy/edge/cloudflare-proxy.caddy`](../deploy/edge/cloudflare-proxy.caddy) with the date
+   they were checked; compare them with that page when you upgrade. A request from any other
+   address keeps its own address, whatever headers it sends. Without this setting every user
+   would appear to come from a Cloudflare address, so they would share one rate limit and the
+   audit log would record Cloudflare's addresses.
+4. **Certificates.** Caddy keeps getting its own certificate. HTTP-01 works through the proxy as
+   long as Cloudflare forwards port 80 and **Always Use HTTPS** (or a redirect rule) does not
+   redirect `/.well-known/acme-challenge/*`. The TLS-ALPN challenge does not work behind the
+   proxy. If issuance or renewal fails (`docker compose logs proxy`), use a **Cloudflare Origin
+   CA** certificate instead (SSL/TLS > Origin Server > Create Certificate). Only Cloudflare
+   trusts it, so the host is then reachable through Cloudflare only. To use it:
+   1. Save the certificate as `secrets/origin.pem` and its key as `secrets/origin-key.pem`,
+      readable by uid 10002.
+   2. Copy `deploy/edge/cloudflare-proxy.caddy` to `secrets/origin-ca.caddy`, and add
+      `tls /certs/origin.pem /certs/origin-key.pem` inside its `(edge-site)` snippet.
+   3. Add a `compose.override.yml`:
+      ```yaml
+      services:
+        proxy:
+          environment:
+            OPENPHOTOS_EDGE: origin-ca
+          volumes:
+            - ./secrets/origin-ca.caddy:/etc/caddy/edge/origin-ca.caddy:ro
+            - ./secrets/origin.pem:/certs/origin.pem:ro
+            - ./secrets/origin-key.pem:/certs/origin-key.pem:ro
+      ```
+5. Optionally, in the host firewall, allow ports 80 and 443 from Cloudflare's ranges only.
+6. Everything in [section 5](#5-cloudflare-settings-that-must-stay-off).
 
-* **SSL/TLS encryption mode: Full (strict)**. Never Flexible (Cloudflare to origin over plain
-  HTTP) or Full (no certificate check).
-* Caddy trusting only Cloudflare's published ranges (<https://www.cloudflare.com/ips/>) and taking
-  the client address from `CF-Connecting-IP`.
-* Certificates behind the proxy: Caddy's HTTP-01 challenge still works if Cloudflare forwards port
-  80 and **Always Use HTTPS** (or a redirect rule) does not redirect
-  `/.well-known/acme-challenge/*`. Otherwise use a **Cloudflare Origin CA** certificate, mounted
-  into the proxy and set with Caddy's `tls` directive.
-* Everything in [section 5](#5-cloudflare-settings-that-must-stay-off).
+**Tested in CI:** `caddy validate` with the pinned Caddy image checks the `cloudflare-proxy` edge
+mode. **Verify on first deploy:** everything that involves Cloudflare's proxy.
 
 ## 5. Cloudflare settings that must stay off
 
-These apply to hostnames that Cloudflare proxies (options B and C). With option A Cloudflare
-does not touch the traffic, so they have no effect, but keep them off anyway in case the cloud
-is turned orange later.
+These apply to host names that Cloudflare proxies (options B and C; a tunnel's public hostname
+is proxied). With option A Cloudflare does not touch the traffic, so they have no effect, but keep
+them off anyway in case the cloud is turned orange later.
+
+The rule behind the table: **nothing may cache, compress, re-encode or rewrite anything under
+`/api/*`**. That includes the map archives (`/api/maps/*.pmtiles`): the map reads them in byte
+ranges and needs each `206` response with its `Content-Range` and strong `ETag` exactly as the
+server sent it.
 
 | Setting (dashboard) | Why it must stay off |
 |---|---|
 | **Rocket Loader** (Speed > Optimization) | Rewrites the page's scripts and injects its own. The strict Content-Security-Policy (`script-src 'self'`) blocks it, and the web client breaks |
 | **Email Address Obfuscation** (Scrape Shield) | Injects a script into HTML responses; blocked by the CSP |
 | **Web Analytics / Real User Monitoring automatic setup** (Analytics & Logs > Web Analytics, "Enable" or automatic injection) | Injects a beacon script that sends page data to a third party; blocked by the CSP, and a third-party request (OpenPhotos itself makes none) |
-| **Cache Everything**, or any **Cache Rule** that makes `/api/*` eligible for cache or overrides the Edge TTL | Private media must never be stored at the edge, where another visitor's request could be answered from it |
-| **Zaraz**, **Polish**, **Image Transformations** on this host | They inject scripts, or re-encode or rewrite responses |
+| **Cache Everything**, or any **Cache Rule** that makes `/api/*` (including `/api/maps/*`) eligible for cache or overrides the Edge TTL | Private media must never be stored at the edge, where another visitor's request could be answered from it. Every `/api/*` response needs a signed-in session |
+| **Zaraz**, **Polish**, **Mirage**, **Image Transformations** or other image optimisation on this host | They inject scripts, or re-encode or rewrite responses: photos must arrive byte for byte |
+| **Compression Rules** or other response transforms that apply to `/api/*` | Media, video and map ranges must not be compressed: a compressed `206` breaks Range, and the server deliberately sends them uncompressed. Cloudflare's default compression leaves them alone because their content types (images, video, `application/octet-stream`, `application/zip`) are not compressible text (**verify on first deploy**) |
 
 **Why the default cache is safe.** By default Cloudflare caches only responses whose URL ends in
 a static file extension (`.jpg`, `.css`, `.js`, ...) and only if the origin's `Cache-Control`
@@ -241,6 +397,14 @@ allows it. Photo, thumbnail, video and download URLs have no extension (`/api/as
 private` or `no-store`, so the default never caches them. Only the web client's hashed files under
 `/assets/` (public, the same for everyone) are cacheable. A "Cache Everything" rule with an edge
 TTL that ignores the origin's header is what would break this, so never add one for this host.
+
+The map archives are fine with the default too: `.pmtiles` is not one of Cloudflare's default
+cacheable extensions, the responses are `private`, and Range requests for content Cloudflare does
+not cache pass through to the origin unchanged, so the server answers each range itself
+(**verify on first deploy**: `curl -sI -H 'Range: bytes=0-126' -b '__Host-openphotos.session_token=<value from the browser>'
+https://photos.example.com/api/maps/world.pmtiles` should show `206`, `Content-Range: bytes
+0-126/...`, no `Content-Encoding`, and `cf-cache-status: DYNAMIC` or `BYPASS`). The tunnel CI test
+checks the same through the cloudflared stand-in.
 
 ## 6. Limits
 
@@ -302,7 +466,15 @@ to signed-in users with access, and nothing is cacheable at the edge
 | Uploads fail with `NotImplemented`, `InvalidRequest` or checksum errors | The checksum mode was set to `when_supported` somewhere. Remove `OPENPHOTOS_STORAGE_S3_CHECKSUM_MODE`, or save the bucket again from the wizard |
 | `clock_skew` warning | The VPS clock is off; enable NTP (`timedatectl set-ntp true`). Signed requests fail if the clock is more than about 15 minutes off |
 | Browser shows a certificate error right after setup | DNS does not point at the VPS yet, the record is proxied (orange) instead of DNS only, or port 80 is closed. `docker compose logs proxy` shows the ACME error |
-| Everyone appears with the same address in the audit log, a Cloudflare address | The DNS record is proxied (orange cloud). Set it to **DNS only** (option C is not supported in this release) |
+| Everyone appears with the same address in the audit log, a Cloudflare address | The DNS record is proxied (orange cloud) without `OPENPHOTOS_EDGE=cloudflare-proxy` ([option C](#4-option-c-cloudflares-proxy-orange-cloud)). Set that, or set the record to **DNS only** |
+| Option B: the audit log shows `172.31.253.20` (cloudflared) for everyone | The proxy is not in tunnel mode. Start with both `-f` files (or `COMPOSE_FILE`), and keep `OPENPHOTOS_CLOUDFLARED_IP` the same for the proxy and cloudflared (the overlay does both) |
+| Option B: `cloudflared` keeps restarting, `Unauthorized` or `invalid token` in its log | `OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN` is wrong or was refreshed: copy the token again from the tunnel's page |
+| Option B: Cloudflare error 1033 or 502 | 1033: cloudflared is not connected (`docker compose logs cloudflared`). 502: the route's service is not `https://proxy:443`, **No TLS Verify** is off, or the proxy is not healthy (`docker compose ps`) |
+| Option B: a blank page for every URL | The **Origin Server Name** or **HTTP Host Header** is not your `OPENPHOTOS_DOMAIN`, so Caddy matches no site |
+| Option B: `docker compose up` fails with `invalid IP address` or `Address already in use` for cloudflared | `OPENPHOTOS_CLOUDFLARED_IP` must lie inside `OPENPHOTOS_PROXY_SUBNET` and differ from `OPENPHOTOS_PROXY_IP` |
+| Option B: the proxy publishes ports 80 and 443 again after an upgrade | A command ran without the overlay. Put `COMPOSE_FILE=compose.yml:deploy/cloudflare/compose.tunnel.yml` in `.env` |
+| `docker compose` rejects `!reset` or `!override` | Compose is older than 2.24.4: upgrade the Docker Compose plugin |
+| The proxy does not start: `File to import not found: /etc/caddy/edge/...` | `OPENPHOTOS_EDGE` names a mode that does not exist: use `direct`, `cloudflare-tunnel` or `cloudflare-proxy` (or your own mounted file) |
 | The page loads without styles or scripts and the console shows CSP errors | A Cloudflare feature is injecting scripts on a proxied host: turn off the settings in [section 5](#5-cloudflare-settings-that-must-stay-off) |
 
 For problems not specific to Cloudflare, see

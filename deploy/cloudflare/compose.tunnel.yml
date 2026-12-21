@@ -1,0 +1,81 @@
+# Cloudflare Tunnel overlay for compose.yml. Guide: docs/deploy-cloudflare.md, option B (read its
+# "Trust" section first: Cloudflare terminates TLS and sees photos and session cookies).
+#
+#   # .env: OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN=<the token of your tunnel>
+#   docker compose -f compose.yml -f deploy/cloudflare/compose.tunnel.yml up -d --build
+#
+# Every later command needs both files too (logs, ps, down, ...). To avoid typing them, put
+#   COMPOSE_FILE=compose.yml:deploy/cloudflare/compose.tunnel.yml
+# in .env; plain `docker compose ...` then uses both.
+#
+# What it changes:
+#
+#   internet ──> Cloudflare ══ outbound tunnel ══ cloudflared ──https──> proxy (Caddy) ──> auth, api
+#                                                 (edge + frontend)       (frontend only)
+#
+# * cloudflared (Cloudflare's connector) dials out to Cloudflare and forwards the tunnel's public
+#   hostname to https://proxy:443. It has a fixed address on the frontend network.
+# * The proxy publishes no ports and leaves the `edge` network: nothing listens on the host and
+#   Caddy has no route out. Caddy runs the "cloudflare-tunnel" edge mode (deploy/edge/): `tls
+#   internal` (no ACME without open ports), and CF-Connecting-IP is trusted from the cloudflared
+#   address only, so the auth service and the API still record the visitor's address.
+#
+# Needs Docker Compose 2.24.4 or later (`!reset` and `!override`). Checked in CI without a
+# Cloudflare account: .github/workflows/cloudflare-overlay.yml (scripts/tunnel_smoke.py).
+
+# Same as x-hardening in compose.yml (YAML anchors do not reach across files). Keep them identical;
+# the tunnel smoke test compares the resolved settings of cloudflared and the proxy.
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  proxy:
+    environment:
+      OPENPHOTOS_EDGE: cloudflare-tunnel
+      # The only address whose CF-Connecting-IP Caddy believes. Must match cloudflared's below.
+      OPENPHOTOS_CLOUDFLARED_IP: ${OPENPHOTOS_CLOUDFLARED_IP:-172.31.253.20}
+    ports: !reset []
+    networks: !override
+      frontend:
+        ipv4_address: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
+
+  cloudflared:
+    <<: *hardening
+    # Cloudflare's official image (distroless, runs as uid 65532), pinned by the digest of its
+    # multi-arch index (verified on Docker Hub on 2026-12-22). To update: look the tag up again,
+    # replace tag and digest together.
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    user: "65532:65532"
+    # A remotely managed tunnel: its public hostname and origin settings live in the Cloudflare
+    # Zero Trust dashboard (docs/deploy-cloudflare.md), not in a local config file. The image's
+    # entrypoint is `cloudflared`; updates come with a new image, never from inside the container.
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Read by `cloudflared tunnel run` (same as --token). It lets anyone holding it run this
+      # tunnel: keep .env private (chmod 600) and rotate the token in the dashboard if it leaks.
+      TUNNEL_TOKEN: ${OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN:?set OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN in .env (docs/deploy-cloudflare.md)}
+    networks:
+      # Outbound to Cloudflare (TCP and UDP 7844). Nothing is published.
+      edge: {}
+      frontend:
+        ipv4_address: ${OPENPHOTOS_CLOUDFLARED_IP:-172.31.253.20}
+    # The image has no shell or HTTP client to probe with. `docker compose logs cloudflared`
+    # shows "Registered tunnel connection" once it is up; the restart policy handles crashes.
+    healthcheck:
+      disable: true
+    depends_on:
+      proxy:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 256M, pids: 128 }

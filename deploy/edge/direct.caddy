@@ -1,0 +1,18 @@
+# Edge mode "direct" (the default, OPENPHOTOS_EDGE unset): Caddy is the edge. Browsers connect to
+# it, it obtains its own certificate (ACME), and X-Forwarded-For or CF-Connecting-IP sent by a
+# client is never trusted: the client address is the TCP peer.
+#
+# Every edge file defines the same three snippets, imported by deploy/Caddyfile:
+#   edge-servers   inside the global `servers` block (trusted proxies, client address headers)
+#   edge-site      inside the site block (certificates)
+#   edge-upstream  inside every reverse_proxy block (what the auth service and the API are told)
+# They are empty here, so the default deployment is exactly the Caddyfile without them.
+
+(edge-servers) {
+}
+
+(edge-site) {
+}
+
+(edge-upstream) {
+}

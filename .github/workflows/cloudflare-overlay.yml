@@ -1,0 +1,45 @@
+name: Cloudflare overlay
+# The Cloudflare Tunnel overlay (deploy/cloudflare/compose.tunnel.yml) and the Caddy edge modes
+# (deploy/edge/), without a Cloudflare account: scripts/tunnel_smoke.py validates the overlay, then
+# runs the stack with a stand-in for cloudflared at its fixed address and checks the app, the
+# client address the services record, untrusted CF-Connecting-IP, closed host ports, SSE and an
+# 8 MiB upload part. See the script's docstring. Cloudflare's own network is "verify on first
+# deploy" (docs/deploy-cloudflare.md).
+#
+# Third-party actions are pinned by commit SHA where deploy-smoke.yml pins them (tag in the comment).
+on:
+  pull_request:
+    paths:
+      - "compose.yml"
+      - ".env.example"
+      - "deploy/**"
+      - "scripts/deploy_smoke.py"
+      - "scripts/tunnel_smoke.py"
+      - "scripts/tunnel_smoke/**"
+      - ".github/workflows/cloudflare-overlay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "compose.yml"
+      - "deploy/**"
+      - "scripts/tunnel_smoke.py"
+      - "scripts/tunnel_smoke/**"
+      - ".github/workflows/cloudflare-overlay.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-overlay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tunnel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Docker versions
+        run: docker version && docker compose version
+      - name: Tunnel overlay smoke test (cloudflared stand-in)
+        run: python3 scripts/tunnel_smoke.py

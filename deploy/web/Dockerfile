@@ -32,6 +32,8 @@ RUN set -eux; \
     mkdir -p /data/caddy /config/caddy; \
     chown -R 10002:10002 /data /config
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
+# Edge modes, selected with OPENPHOTOS_EDGE (deploy/Caddyfile, docs/deploy-cloudflare.md).
+COPY deploy/edge /etc/caddy/edge
 COPY --from=build /src/dist /srv
 USER 10002:10002
 # Plain-http health endpoint on 127.0.0.1:2020, defined in the Caddyfile.
