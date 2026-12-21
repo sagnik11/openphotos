@@ -31,3 +31,8 @@ dist-ssr
 # Test output
 test-results
 playwright-report
+
+# Real-stack browser test (e2e-stack/)
+/e2e-stack/.stack/
+/e2e-stack/test-results/
+/e2e-stack/playwright-report/

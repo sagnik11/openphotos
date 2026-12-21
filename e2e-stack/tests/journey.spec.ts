@@ -1,0 +1,432 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { loadState } from '../lib/stack'
+import { makeMedia, sha256, type Media } from '../lib/media'
+
+// One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
+// photos, invites a member, and signs out and in again. Every step needs the one before it (serial mode).
+// What must not happen is checked in every step: no request may leave the stack's own origin.
+
+test.describe.configure({ mode: 'serial' })
+
+const state = loadState()
+const ORIGIN = new URL(state.baseURL).origin
+const SESSION_COOKIE = '__Host-openphotos.session_token'
+const unique = () => randomBytes(18).toString('base64url')
+
+const owner = { email: 'owner@example.com', name: 'Olivia Owner', password: `owner-${unique()}` }
+const member = { email: 'member@example.com', name: 'Max Member', password: `member-${unique()}` }
+
+type Session = { context: BrowserContext; page: Page }
+
+let media: Media
+let ownerSession: Session
+let memberSession: Session
+/** Requests to any origin other than the stack's own. */
+const foreignRequests: string[] = []
+/** Asset ids of the owner's library, by display name, filled in by the upload step. */
+const assetIds = new Map<string, string>()
+
+async function open(browser: Browser): Promise<Session> {
+  const context = await browser.newContext({
+    baseURL: state.baseURL,
+    ignoreHTTPSErrors: true,
+    acceptDownloads: true,
+    viewport: { width: 1280, height: 900 },
+  })
+  await context.tracing.start({ screenshots: true, snapshots: true })
+  context.on('request', (request) => {
+    const url = new URL(request.url())
+    if (['data:', 'blob:', 'about:'].includes(url.protocol)) return
+    if (url.origin !== ORIGIN) foreignRequests.push(`${request.method()} ${request.url()}`)
+  })
+  return { context, page: await context.newPage() }
+}
+
+test.beforeAll(async ({ browser }) => {
+  media = await makeMedia(browser, mkdtempSync(join(tmpdir(), 'openphotos-e2e-media-')), state.clip, join(import.meta.dirname, '../../e2e/fixtures/forest.png'))
+  ownerSession = await open(browser)
+  memberSession = await open(browser)
+})
+
+test.afterEach(async (_fixtures, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) {
+    for (const [name, session] of [['owner', ownerSession], ['member', memberSession]] as const) {
+      if (!session.page.isClosed()) {
+        await testInfo.attach(`${name}-page`, { body: await session.page.screenshot().catch(() => Buffer.alloc(0)), contentType: 'image/png' })
+        await testInfo.attach(`${name}-url`, { body: session.page.url(), contentType: 'text/plain' })
+      }
+    }
+  }
+  expect.soft(foreignRequests, 'no request may leave the stack').toEqual([])
+})
+
+test.afterAll(async () => {
+  for (const [name, session] of [['owner', ownerSession], ['member', memberSession]] as const) {
+    await session?.context.tracing.stop({ path: join(import.meta.dirname, '..', 'test-results', `trace-${name}.zip`) }).catch(() => {})
+    await session?.context.close().catch(() => {})
+  }
+})
+
+// --- helpers --------------------------------------------------------------------------------------
+
+type AssetRow = {
+  id: string
+  fileName: string
+  kind: 'photo' | 'video'
+  isRaw: boolean
+  pair: { id: string; fileName: string; isRaw: boolean } | null
+  takenAt: { local: string | null }
+  previewStatus: string
+  previewError: string | null
+  videoStatus: string | null
+  durationMs: number | null
+  width: number | null
+}
+
+async function listAssets(page: Page): Promise<AssetRow[]> {
+  const response = await page.request.get('/api/assets?limit=200')
+  expect(response.status(), await response.text()).toBe(200)
+  return ((await response.json()) as { items: AssetRow[] }).items
+}
+
+/** Polls until `ready` holds, reloading the page now and then so the grid shows what the server knows. */
+async function waitFor(page: Page, what: string, ready: () => Promise<boolean>, timeout: number) {
+  await expect
+    .poll(
+      async () => {
+        if (await ready()) return true
+        await page.reload()
+        return false
+      },
+      { message: what, timeout, intervals: [4_000] },
+    )
+    .toBe(true)
+}
+
+const tile = (page: Page, name: string) => page.getByRole('button', { name: `Open ${name}`, exact: true })
+
+async function openViewer(page: Page, name: string) {
+  await tile(page, name).click()
+  const dialog = page.getByRole('dialog', { name })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function closeViewer(page: Page) {
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+}
+
+/** Clicks a download link of the viewer and returns the SHA-256 of what the browser saved. */
+async function downloaded(page: Page, link: string, expectedName: string): Promise<string> {
+  const dialog = page.getByRole('dialog')
+  const [download] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('link', { name: link, exact: true }).click()])
+  expect(download.suggestedFilename()).toBe(expectedName)
+  const path = await download.path()
+  expect(path, 'the download was saved').toBeTruthy()
+  return sha256(path)
+}
+
+async function expectSessionCookie(context: BrowserContext, page: Page) {
+  const cookie = (await context.cookies()).find((c) => c.name === SESSION_COOKIE)
+  expect(cookie, `the ${SESSION_COOKIE} cookie`).toBeTruthy()
+  expect(cookie!.secure, 'Secure').toBe(true)
+  expect(cookie!.httpOnly, 'HttpOnly').toBe(true)
+  expect(['Lax', 'Strict'], 'SameSite').toContain(cookie!.sameSite)
+  expect(cookie!.path).toBe('/')
+  // A __Host- cookie has no Domain attribute (it is bound to the exact host).
+  expect(cookie!.domain.startsWith('.')).toBe(false)
+  expect(await page.evaluate(() => document.cookie), 'script cannot read the session').not.toContain('session_token')
+}
+
+async function signIn(page: Page, who: { email: string; password: string }) {
+  await page.goto('/sign-in')
+  await page.locator('#signin-email').fill(who.email)
+  await page.locator('#signin-password').fill(who.password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible()
+}
+
+async function signOut(page: Page) {
+  await page.goto('/account')
+  await page.locator('.section-heading').getByRole('button', { name: 'Sign out', exact: true }).click()
+  await expect(page).toHaveURL(/\/sign-in/)
+}
+
+// --- 1. first run ---------------------------------------------------------------------------------
+
+test('first run: owner account, recovery kit, bucket, library', async () => {
+  const { page } = ownerSession
+
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/setup\/token$/)
+  await page.locator('#setup-token').fill(state.setupToken)
+  await page.getByRole('button', { name: 'Continue' }).click()
+
+  await expect(page).toHaveURL(/\/setup\/account$/)
+  await page.locator('#owner-name').fill(owner.name)
+  await page.locator('#owner-email').fill(owner.email)
+  await page.locator('#owner-password').fill(owner.password)
+  await page.locator('#owner-confirm').fill(owner.password)
+  await page.getByRole('button', { name: 'Create owner account' }).click()
+
+  // The recovery kit is shown once; two of its groups are typed back to prove it was saved.
+  await expect(page).toHaveURL(/\/setup\/kit$/)
+  await page.getByRole('button', { name: 'Create my recovery kit' }).click()
+  const groups = await page.locator('.kit-groups code').allTextContents()
+  expect(groups).toHaveLength(12)
+  await page.getByLabel('I have saved my recovery kit in a safe place.').check()
+  await page.getByRole('button', { name: 'Continue' }).click()
+
+  await expect(page).toHaveURL(/\/setup\/confirm$/)
+  for (const field of ['kit-group-1', 'kit-group-2']) {
+    const n = Number(/(\d+)/.exec((await page.locator(`label[for="${field}"]`).textContent()) ?? '')?.[1])
+    expect(n).toBeGreaterThan(0)
+    await page.locator(`#${field}`).fill(groups[n - 1]!)
+  }
+  await page.getByRole('button', { name: 'Confirm kit' }).click()
+
+  // The bucket: SeaweedFS inside the compose network, path-style addressing.
+  await expect(page).toHaveURL(/\/setup\/storage$/)
+  await page.locator('#bucket-kind').selectOption('s3-compatible')
+  await page.locator('#bucket-name').fill(state.bucket)
+  await page.locator('#bucket-endpoint').fill('http://seaweedfs:8333')
+  await page.locator('#bucket-region').fill('us-east-1')
+  await page.getByLabel(/path-style/).check()
+  await page.locator('#bucket-key').fill(state.s3Key)
+  await page.locator('#bucket-secret').fill(state.s3Secret)
+  await page.getByRole('button', { name: 'Test connection' }).click()
+  const save = page.getByRole('button', { name: 'Save bucket' })
+  await expect(save).toBeEnabled({ timeout: 60_000 })
+  await save.click()
+
+  await expect(page).toHaveURL(/\/setup\/done$/)
+  await page.getByRole('link', { name: 'Open my library' }).click()
+  await expect(page).toHaveURL(`${ORIGIN}/`)
+  await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible()
+  await expectSessionCookie(ownerSession.context, page)
+})
+
+// --- 2. upload ------------------------------------------------------------------------------------
+
+test('upload: photos, a RAW+JPEG pair, a video and a 60 MB file at once, then processing finishes', async () => {
+  test.setTimeout(12 * 60_000)
+  const { page } = ownerSession
+  await page.goto('/')
+
+  // No HEIC: the repository has none, and an encoder is not worth a dependency here (see README.md).
+  expect(media.all.map((f) => f.name).sort()).toEqual(['DSC_0100.JPG', 'DSC_0100.NEF', 'big-scan.jpg', 'clip.mp4', 'forest.png', 'sunset-exif.jpg'])
+  expect(media.large.bytes).toBeGreaterThanOrEqual(60 * 1024 * 1024)
+  await page.locator('input[type=file]').first().setInputFiles(media.all.map((f) => f.path))
+
+  await expect(page.getByText(/^Uploads finished/).first()).toBeVisible({ timeout: 8 * 60_000 })
+  await expect(page.getByText('Uploads finished with errors')).toHaveCount(0)
+  const files = await page.locator('.upload-row').evaluateAll((rows) => rows.map((r) => `${r.textContent}`))
+  await test.info().attach('upload-rows', { body: files.join('\n'), contentType: 'text/plain' })
+
+  // Processing: the worker makes thumbnails and previews, reads the metadata, pairs the RAW with its JPEG
+  // (the RAW then disappears from the grid) and prepares the video.
+  const pairStem = media.rawPair.stem
+  const wanted = ['sunset-exif', pairStem, 'clip', 'big-scan', 'forest']
+  let rows: AssetRow[] = []
+  const settled = waitFor(
+    page,
+    'every file is processed',
+    async () => {
+      rows = await listAssets(page)
+      for (const row of rows) {
+        expect(row.previewStatus, `${row.fileName}: ${row.previewError}`).not.toBe('failed')
+        expect(row.videoStatus, `${row.fileName} video`).not.toBe('failed')
+      }
+      const done = rows.every((r) => r.previewStatus === 'ready' && (r.kind !== 'video' || r.videoStatus === 'ready'))
+      const paired = rows.find((r) => r.fileName === media.rawPair.jpeg.name)?.pair?.isRaw === true
+      return rows.length === wanted.length && done && paired
+    },
+    9 * 60_000,
+  )
+  await settled.catch(async (error: unknown) => {
+    await test.info().attach('assets', { body: JSON.stringify(rows, null, 2), contentType: 'application/json' })
+    throw error
+  })
+  for (const row of rows) assetIds.set(row.fileName.replace(/\.[^.]+$/, ''), row.id)
+  expect([...assetIds.keys()].sort()).toEqual([...wanted].sort())
+
+  // The EXIF capture date, not the upload time, orders and dates the photo.
+  const exif = rows.find((r) => r.fileName === media.exifJpeg.name)!
+  expect(exif.takenAt.local).toMatch(/^2023-07-15T10:20:30/)
+  expect(rows.find((r) => r.fileName === 'clip.mp4')!.durationMs).toBeGreaterThan(1000)
+
+  // The grid: every tile has its thumbnail, the pair is one tile marked RAW, the video shows its length.
+  await page.reload()
+  for (const name of wanted) {
+    await expect(tile(page, name), name).toHaveCount(1)
+    if (name === 'clip') continue
+    await expect
+      .poll(() => tile(page, name).locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), { message: `thumbnail of ${name}` })
+      .toBe(true)
+  }
+  await expect(page.locator('.photo-tile-state')).toHaveCount(0)
+  await expect(tile(page, pairStem).locator('.photo-badge--end')).toHaveText('RAW')
+  await expect(tile(page, 'clip').locator('.photo-badge')).toContainText(/\d:\d\d/)
+  await expect(tile(page, 'sunset-exif').locator('..')).toContainText('2023')
+})
+
+// --- 3. view --------------------------------------------------------------------------------------
+
+test('view: the viewer shows the preview image and plays the video', async () => {
+  const { page } = ownerSession
+  await page.goto('/')
+
+  for (const name of ['sunset-exif', media.rawPair.stem, 'big-scan', 'forest']) {
+    const dialog = await openViewer(page, name)
+    const image = dialog.locator('.lightbox-media img')
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { message: `preview of ${name}` }).toBeGreaterThan(0)
+    // A derivative made by the worker, not the original.
+    expect(await image.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain('/preview')
+    await closeViewer(page)
+  }
+
+  const dialog = await openViewer(page, 'clip')
+  const video = dialog.locator('video')
+  await expect(video).toBeVisible()
+  expect(await video.getAttribute('src')).toContain(`/api/assets/${assetIds.get('clip')}/video`)
+  const h264 = await video.evaluate((v: HTMLVideoElement) => v.canPlayType('video/mp4; codecs="avc1.640028"') !== '')
+  if (h264) {
+    await video.evaluate((v: HTMLVideoElement) => {
+      v.muted = true
+      return v.play()
+    })
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth > 0 && v.currentTime > 0)).toBe(true)
+  } else {
+    test.info().annotations.push({ type: 'note', description: 'this browser has no H.264: delivery checked, not playback' })
+    const ranged = await page.request.get(`/api/assets/${assetIds.get('clip')}/video`, { headers: { Range: 'bytes=0-99' } })
+    expect(ranged.status()).toBe(206)
+  }
+  await closeViewer(page)
+})
+
+// --- 4. download ----------------------------------------------------------------------------------
+
+test('download: originals come back byte for byte (the decryption round trip)', async () => {
+  test.setTimeout(6 * 60_000)
+  const { page } = ownerSession
+  await page.goto('/')
+
+  await openViewer(page, 'sunset-exif')
+  expect(await downloaded(page, 'Download original', media.exifJpeg.name)).toBe(media.exifJpeg.sha256)
+  await closeViewer(page)
+
+  // A RAW+JPEG pair is one item with a download for each file.
+  await openViewer(page, media.rawPair.stem)
+  expect(await downloaded(page, 'Download RAW', media.rawPair.raw.name)).toBe(media.rawPair.raw.sha256)
+  expect(await downloaded(page, 'Download JPEG', media.rawPair.jpeg.name)).toBe(media.rawPair.jpeg.sha256)
+  await closeViewer(page)
+
+  await openViewer(page, 'clip')
+  expect(await downloaded(page, 'Download original', media.video.name)).toBe(media.video.sha256)
+  await closeViewer(page)
+
+  await openViewer(page, 'big-scan')
+  expect(await downloaded(page, 'Download original', media.large.name)).toBe(media.large.sha256)
+  await closeViewer(page)
+})
+
+// --- 5. invite ------------------------------------------------------------------------------------
+
+test('invite: the owner invites a member, who joins, sees an empty library and cannot read the owner’s photos', async () => {
+  const { page } = ownerSession
+  await page.goto('/admin/users')
+  await page.getByRole('button', { name: 'Create invite link' }).click()
+  const link = await page.locator('.created-link input').inputValue()
+  expect(link).toContain('/invite')
+  expect(new URL(link).origin).toBe(ORIGIN)
+
+  const mp = memberSession.page
+  await mp.goto(link)
+  await mp.locator('#invite-email').fill(member.email)
+  await mp.locator('#invite-name').fill(member.name)
+  await mp.locator('#invite-password').fill(member.password)
+  await mp.locator('#invite-confirm').fill(member.password)
+  await mp.locator('#invite-ack').check()
+  await mp.getByRole('button', { name: 'Create my account' }).click()
+  await expect(mp).toHaveURL(`${ORIGIN}/`)
+  await expect(mp.getByRole('button', { name: 'Upload', exact: true })).toBeVisible()
+  await expectSessionCookie(memberSession.context, mp)
+
+  // An empty library of their own.
+  expect(await listAssets(mp)).toEqual([])
+  await expect(mp.getByRole('button', { name: /^Open / })).toHaveCount(0)
+  const me = await (await mp.request.get('/api/me')).json()
+  expect(me.role).toBe('member')
+  expect(me.email).toBe(member.email)
+
+  // The owner's assets answer 404 (not 403: their existence is not revealed), whatever the variant.
+  expect(assetIds.size).toBe(5)
+  for (const id of assetIds.values()) {
+    for (const path of ['', '/thumb', '/thumb_s', '/preview', '/original', '/original?download=1']) {
+      const response = await mp.request.get(`/api/assets/${id}${path}`)
+      expect(response.status(), `member GET /api/assets/${id}${path}`).toBe(404)
+    }
+  }
+  // And without any session it is a plain refusal.
+  const anonymous = await apiRequest.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true })
+  const [first] = [...assetIds.values()]
+  expect([401, 403]).toContain((await anonymous.get(`/api/assets/${first}/thumb`)).status())
+  await anonymous.dispose()
+
+  // The owner's own view is unchanged.
+  expect((await listAssets(page)).length).toBe(5)
+})
+
+// --- 6. sign out and in again -----------------------------------------------------------------------
+
+test('sign out and sign in again, with the right session cookie flags', async () => {
+  for (const [session, who] of [[ownerSession, owner], [memberSession, member]] as const) {
+    const { page, context } = session
+    await signOut(page)
+    expect((await context.cookies()).find((c) => c.name === SESSION_COOKIE)?.value ?? '').toBe('')
+    expect((await page.request.get('/api/me')).status()).toBe(401)
+    // The library is not reachable signed out.
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/sign-in/)
+
+    await signIn(page, who)
+    await expectSessionCookie(context, page)
+    expect((await page.request.get('/api/me')).status()).toBe(200)
+  }
+  // The owner still sees everything, the member still nothing.
+  await ownerSession.page.goto('/')
+  await expect(ownerSession.page.getByRole('button', { name: /^Open / })).toHaveCount(5)
+  await memberSession.page.goto('/')
+  await expect(memberSession.page.getByRole('button', { name: /^Open / })).toHaveCount(0)
+})
+
+// --- album sharing (the UI is being built in another pull request) --------------------------------------
+
+test.skip('album sharing: the owner shares an album by email, the member sees it under "Shared with me" and downloads', async () => {
+  // TODO(album sharing): enable when the share UI is merged (docs: "share whole albums by email, account required").
+  // Fill in the selectors from that PR; the helpers above (tile, openViewer, downloaded) already do the rest.
+  //
+  // Owner (ownerSession.page):
+  //   1. Albums > "New album", name it "Holiday", add 'sunset-exif' and the RAW pair (DSC_0100).
+  //   2. Open the album, "Share", enter member.email, confirm. Expect the member listed with access.
+  //   3. Sharing with an email that has no account must not leak whether the account exists.
+  // Member (memberSession.page):
+  //   4. Albums > "Shared with me": the album "Holiday" with 2 items, owner named; the tiles' thumbnails load.
+  //   5. Open an item: preview naturalWidth > 0; "Download original" equals media.exifJpeg.sha256
+  //      (and "Download RAW" equals media.rawPair.raw.sha256).
+  //   6. Photos not in the album stay 404: GET /api/assets/<big-scan id>/original through mp.request.
+  // Owner again:
+  //   7. Remove the member's access; the member's next request for the shared asset is 404.
+  void assetIds
+})
+
+// --- 7. no external requests ------------------------------------------------------------------------
+
+test('nothing left the stack: no request to any other origin', () => {
+  expect(foreignRequests).toEqual([])
+})
