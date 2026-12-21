@@ -25,7 +25,7 @@ import os
 import signal
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from openphotos.media.derive import Derived
@@ -58,7 +58,7 @@ class SandboxError(Exception):
 class SandboxLimits:
     timeout: float = 60.0  # wall clock, seconds
     memory_bytes: int = 4096 * 1024 * 1024  # address space; Linux only
-    max_pixels: int = 200_000_000
+    max_pixels: int = 500_000_000  # declared pixels, checked before any pixel is decoded
 
     @property
     def cpu_seconds(self) -> int:
@@ -191,13 +191,21 @@ def parse_response(stdout: bytes) -> tuple[dict[str, object], list[bytes]]:
 
 
 async def decode(
-    data: bytes,
+    data: bytes | None,
     limits: SandboxLimits,
     *,
     want_preview: bool = True,
     command: Sequence[str] | None = None,
+    mode: str = "image",
+    path: str | None = None,
+    hint: Mapping[str, object] | None = None,
 ) -> SandboxResult:
     """Make the derivatives of ``data`` in a child process. Raises ``SandboxError``.
+
+    ``mode`` is ``image`` (any ordinary image), ``raw`` (a whole RAW file) or ``embedded`` (a
+    JPEG cut out of a RAW, with the RAW's ``hint``). With ``path`` the child opens that file
+    (a decrypted original in scratch space, for files too big to hold in memory) and ``data``
+    is not sent.
 
     ``command`` replaces the child program (tests only): it receives the same stdin and is
     held to the same deadline and output cap.
@@ -207,9 +215,17 @@ async def decode(
     else:
         argv = list(command)
     request = (
-        json.dumps({"max_pixels": limits.max_pixels, "want_preview": want_preview}).encode()
+        json.dumps(
+            {
+                "mode": mode,
+                "max_pixels": limits.max_pixels,
+                "want_preview": want_preview,
+                "path": path,
+                "hint": hint,
+            }
+        ).encode()
         + b"\n"
-        + data
+        + (b"" if path else data or b"")
     )
     returncode, stdout, stderr, overflow = await run_child(argv, request, timeout=limits.timeout)
     if overflow:
@@ -240,6 +256,7 @@ async def decode(
             phash=int(header["phash"]),  # type: ignore[call-overload]
             thumbhash=bytes.fromhex(str(header["thumbhash"])),
             color=bytes.fromhex(str(header["color"])),
+            source=str(header.get("source", "image")),
         )
     except (KeyError, ValueError, TypeError, IndexError):
         raise SandboxError("output", "the decoder's response is incomplete") from None

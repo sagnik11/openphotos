@@ -105,13 +105,22 @@ class Settings(BaseSettings):
     # with payload {"preview": true} runs (OP-029 enqueues it when a viewer asks for one).
     previews: Literal["eager", "lazy"] = "eager"
     # Decoders run in a sandboxed child process (openphotos.media.sandbox).
-    decode_timeout_seconds: float = Field(
-        default=60.0, ge=1
-    )  # wall clock, then the child is killed
-    decode_memory_mb: int = Field(default=4096, ge=256)  # address space limit (Linux only)
-    decode_max_pixels: int = Field(default=200_000_000, ge=1_000_000)  # decompression-bomb guard
-    # The original is held in memory (decrypted) while it is decoded; larger files get no preview.
+    # Base wall clock; the job adds time for big files (``decode_seconds_per_mb`` per MiB of
+    # original), so a 60 MP file and a 400 MP one both get a fair deadline.
+    decode_timeout_seconds: float = Field(default=60.0, ge=1)
+    decode_seconds_per_mb: float = Field(default=0.5, ge=0)
+    # Address-space limit (Linux only). Files opened from scratch add their size on top, because
+    # libvips maps them.
+    decode_memory_mb: int = Field(default=4096, ge=256)
+    # Decompression-bomb guard: declared pixels, checked before anything is decoded. Larger
+    # images are decoded with shrink-on-load and sequential access, so memory does not grow with
+    # the pixel count (see server/README.md "Heavy files").
+    decode_max_pixels: int = Field(default=500_000_000, ge=1_000_000)
+    # Up to this size the decrypted original is held in memory while it is decoded; between this
+    # and ``decode_max_scratch_bytes`` it is streamed into the scratch directory instead
+    # (OPENPHOTOS_SCRATCH_DIR, same operator duty as video); above that: no preview (``too_large``).
     decode_max_original_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
+    decode_max_scratch_bytes: int = Field(default=4 * 1024**3, ge=1024 * 1024)
     # Video (OP-028); see server/README.md "Video". ffmpeg and ffprobe run as sandboxed children.
     # "off" stores and serves originals only (no transcode; the poster frame is still made).
     video_proxy: Literal["on", "off"] = "on"

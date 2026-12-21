@@ -476,6 +476,7 @@ class BmffResult:
     brand: bytes | None = None
     video: VideoInfo | None = None
     heif: HeifInfo | None = None
+    crx: dict[bytes, bytes] = field(default_factory=dict)  # Canon CR3 CMT1..CMT4 boxes
     errors: list[str] = field(default_factory=list)
 
 
@@ -495,7 +496,30 @@ async def probe(read: Reader, size: int) -> BmffResult:
             if len(data) != box.end - box.start:
                 result.errors.append("moov box is truncated")
                 continue
-            result.video = parse_moov(data, Box(b"moov", 0, box.body - box.start, len(data)))
+            moov = Box(b"moov", 0, box.body - box.start, len(data))
+            result.video = parse_moov(data, moov)
+            result.crx = crx_metadata(data, moov)
         elif box.type == b"meta" and result.heif is None:
             result.heif = await read_heif(read, box)
     return result
+
+
+# --- Canon CR3 ---------------------------------------------------------------------------------
+
+CANON_UUID = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
+CMT_LIMIT = 1024 * 1024
+
+
+def crx_metadata(data: bytes, moov: Box) -> dict[bytes, bytes]:
+    """The ``CMT1``..``CMT4`` boxes of a CR3's Canon ``uuid`` box inside ``moov``: CMT1 is a TIFF
+    structure with IFD0, CMT2 one whose first IFD is the Exif IFD, CMT3 the Canon MakerNote and
+    CMT4 a GPS IFD. Each is at most ``CMT_LIMIT`` bytes; unknown or malformed boxes are skipped."""
+    out: dict[bytes, bytes] = {}
+    for box in iter_boxes(data, moov.body, moov.end):
+        if box.type != b"uuid" or data[box.body : box.body + 16] != CANON_UUID:
+            continue
+        for cmt in iter_boxes(data, box.body + 16, box.end):
+            wanted = cmt.type in (b"CMT1", b"CMT2", b"CMT3", b"CMT4") and cmt.type not in out
+            if wanted and cmt.end - cmt.body <= CMT_LIMIT:
+                out[cmt.type] = data[cmt.body : cmt.end]
+    return out

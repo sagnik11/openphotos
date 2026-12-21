@@ -38,6 +38,7 @@ from openphotos.media.extract import (
     extract_metadata,
     sanitize_raw,
 )
+from openphotos.media.pairing import link_pair
 from openphotos.storage.types import ByteRange
 
 EXTRACT_TIMEOUT = 90.0  # seconds for all reads and parsing of one file
@@ -199,3 +200,6 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
     if camera is not None:
         asset.camera_id = camera
     await session.flush()
+    partner = await link_pair(session, asset)  # RAW+JPEG of one shot (OP-027)
+    if partner is not None:
+        ctx.log.info("paired", extra={"partner": str(partner.id), "raw": asset.is_raw})

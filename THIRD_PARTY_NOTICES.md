@@ -46,6 +46,8 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `cffi` (dependency of `cryptography`) | MIT-0 | https://cffi.readthedocs.io/ |
 | `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
 | `pyvips` (thumbnails, previews and perceptual hashes, OP-026; binds the libvips shared library, which the Docker image installs from Debian; see below and `docs/design/codecs.md`) | MIT | https://github.com/libvips/pyvips |
+| `rawpy` (RAW development and embedded-preview extraction, OP-027; the wheel bundles LibRaw, see below and `docs/design/codecs.md` section 7) | MIT | https://github.com/letmaik/rawpy |
+| `numpy` (dependency of `rawpy`; arrays only) | BSD-3-Clause (the wheel also bundles OpenBLAS and libgfortran under their own permissive licences; see its `LICENSES_bundled.txt`) | https://numpy.org/ |
 | `pyvips-binary` (Windows development only, in the `dev` group; wheel that bundles libvips 8.18 and its codecs; never installed in the image) | LGPL-3.0-or-later | https://github.com/kleisauke/pyvips-binary |
 
 Native components of the server image (Debian packages, dynamically linked, not Python packages). Versions are written to `/usr/share/openphotos-native-components.txt` in the image. Findings and patent notes: `docs/design/codecs.md`.
@@ -63,6 +65,7 @@ Native components of the server image (Debian packages, dynamically linked, not 
 | `libtiff` | libtiff (BSD-like) | TIFF decoding | https://libtiff.gitlab.io/libtiff/ |
 | `giflib` or `libnsgif` | MIT | GIF decoding | https://giflib.sourceforge.net/ |
 | `glib`, `lcms2`, `libexif`, `orc` | LGPL-2.1-or-later, MIT, LGPL-2.1-or-later, BSD-2-Clause | libvips dependencies (colour management, utilities) | https://www.libvips.org/install.html |
+| `LibRaw` (inside the `rawpy` wheel as a shared library, built without the GPL demosaic packs and without RawSpeed; OP-027) | LGPL-2.1-only terms chosen from the LGPL-2.1 / CDDL-1.0 dual licence (the wheel ships the LGPL-2.1 text as `LICENSE.LibRaw`) | RAW demosaicing and thumbnail extraction | https://www.libraw.org/ |
 
 Not installed, on purpose: `x265` (GPL-2.0-or-later, an HEVC encoder), `libaom` and `rav1e` encoder plugins, ImageMagick. The server never encodes HEIC or AVIF.
 

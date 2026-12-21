@@ -6,7 +6,8 @@ decides where bytes come from (the decrypting object store, or a ``bytes`` in te
 * JPEG, WebP, TIFF-based RAW (DNG, NEF, ARW, CR2, ORF, RW2): the first ``HEAD_BYTES``;
 * PNG: chunk headers up to the first ``IDAT``;
 * MP4/MOV/3GP/HEIC/AVIF: top-level box headers, then ``moov`` or ``meta`` only (wherever they are);
-* Fuji RAF: the embedded JPEG.
+* Fuji RAF: the embedded JPEG;
+* Canon CR3: the CMT boxes (EXIF IFD0, Exif and GPS IFDs) of the ``moov`` box.
 
 Nothing here raises for malformed content: sections that fail are skipped and named in
 ``errors``. ``recognized`` is False only when the bytes are none of the formats above.
@@ -158,8 +159,30 @@ def _apply_exif(out: Extracted, blob: bytes, dates: dict[str, Any]) -> None:
     if not parsed:
         out.errors.append("exif block unreadable")
         return
+    _apply_parsed(out, parsed, dates)
+
+
+def _crx_parsed(cmt: dict[bytes, bytes]) -> dict[str, dict[str, Any]]:
+    """Canon CR3: CMT1 is a TIFF with IFD0, CMT2 one whose first IFD is the Exif IFD, CMT4 one
+    whose first IFD is the GPS IFD (CMT3, the MakerNote, is not read)."""
+    parsed: dict[str, dict[str, Any]] = {}
+    if b"CMT1" in cmt:
+        parsed.update(tiff.parse_tiff(cmt[b"CMT1"]))
+    if b"CMT2" in cmt:
+        parsed.update(tiff.parse_tiff(cmt[b"CMT2"], root="Exif"))
+    if b"CMT4" in cmt:
+        parsed.update(tiff.parse_tiff(cmt[b"CMT4"], root="GPS"))
+    return parsed
+
+
+def _apply_parsed(out: Extracted, parsed: dict[str, dict[str, Any]], dates: dict[str, Any]) -> None:
     ifd0, exif, gps = parsed.get("IFD0", {}), parsed.get("Exif", {}), parsed.get("GPS", {})
     out.raw["exif"] = parsed
+    image = parsed.get("Image")  # a RAW's sensor or full picture, larger than IFD0's thumbnail
+    if image and out.width is None:
+        w, h = image.get("ImageWidth"), image.get("ImageLength")
+        if isinstance(w, int) and isinstance(h, int):
+            out.width, out.height = w, h
     out.make = out.make or _text(ifd0.get("Make"))
     out.model = out.model or _text(ifd0.get("Model"))
     out.software = out.software or _text(ifd0.get("Software"))
@@ -289,13 +312,21 @@ async def _dispatch(
         _apply_parts(out, images.ImageParts(exif=head), dates)
     elif sniff.startswith(b"FUJIFILMCCD-RAW"):
         out.format, out.recognized = "raf", True
-        offset, length = struct.unpack_from(">II", sniff.ljust(96, b"\x00"), 84)
+        header = await _read_clamped(read, 0, 96, size)  # the offsets are past the 64-byte sniff
+        offset, length = struct.unpack_from(">II", header.ljust(96, b"\x00"), 84)
         jpeg = await _read_clamped(read, offset, min(length, HEAD_BYTES), size)
         _apply_parts(out, images.parse_jpeg(jpeg), dates)
     elif sniff[4:8] == b"ftyp" or sniff[4:8] in (b"moov", b"mdat", b"free", b"wide", b"skip"):
         out.format, out.recognized = "bmff", True
         result = await bmff.probe(read, size)
         out.errors.extend(result.errors)
+        if result.crx:  # Canon CR3: EXIF lives in the CMT boxes
+            parsed = _crx_parsed(result.crx)
+            if parsed:
+                _apply_parsed(out, parsed, dates)
+            else:
+                out.errors.append("cr3: no readable CMT boxes")
+            result.video = None  # a CR3 has tracks, not a video
         if result.brand is not None:
             out.format = result.brand.decode("latin-1").strip() or "bmff"
         if result.heif is not None:

@@ -943,8 +943,9 @@ role in the header), so a thumbnail is as protected as the photo. `thumbhash`, `
 design section 4.2).
 
 Formats: JPEG, PNG, WebP, GIF (first frame), TIFF (first page), HEIC/HEIF (primary image) and AVIF.
-EXIF orientation 1 to 8 is applied. RAW files get `preview_status = unsupported`
-(`preview_error` is `raw`) and the job succeeds; OP-027 adds them (TODO in `jobs/thumbs.py`).
+EXIF orientation 1 to 8 is applied. RAW files are described under [RAW](#raw), originals of
+many megapixels or hundreds of megabytes under [Heavy files](#heavy-files). `assets.preview_source`
+says which pixels the derivatives came from (`image`, `embedded` or `demosaic`).
 Videos are the `video` stage's: see [Video](#video).
 
 ### Failures
@@ -961,20 +962,22 @@ problem: the job retries and the status is not touched.
 Decoders parse hostile input, so the server process never does. Each image is decoded by a child
 process (`python -I -m openphotos.media._decode_child`, started by `openphotos.media.sandbox`):
 
-* **Deadline**: `OPENPHOTOS_DECODE_TIMEOUT_SECONDS` (60); the child is killed, not asked.
-* **Memory**: `OPENPHOTOS_DECODE_MEMORY_MB` (4096) as an address-space limit (`RLIMIT_AS`), plus a
-  CPU limit; Linux only. On Windows (development) there is no memory limit, only the deadline.
+* **Deadline**: `OPENPHOTOS_DECODE_TIMEOUT_SECONDS` (60) plus `OPENPHOTOS_DECODE_SECONDS_PER_MB`
+  (0.5) per MiB of original; the child is killed, not asked.
+* **Memory**: `OPENPHOTOS_DECODE_MEMORY_MB` (4096) as an address-space limit (`RLIMIT_AS`), plus the
+  file's size when the child maps a scratch file, plus a CPU limit; Linux only. On Windows (development) there is no memory limit, only the deadline.
 * **No network**: the child leaves the network namespace when the kernel allows it, and an audit
   hook refuses sockets, new processes, `exec` and `fork` in its Python code on every platform.
   Docker's default seccomp profile blocks the namespace call, so in a container this is the hook
   only: also restrict the worker container's network. See `docs/design/codecs.md` section 5.
 * **Clean environment**: no database URL, keys or proxy variables are passed; the working
   directory is an empty temporary directory.
-* **Input**: the decrypted original is passed over a pipe from memory, so no unencrypted file is
-  ever written; the price is memory, so originals over `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES`
-  (256 MiB) get `too_large`. Each worker slot holds at most one original plus the child's copy.
+* **Input**: up to `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES` (256 MiB) the decrypted original is passed
+  over a pipe from memory, so no unencrypted file is written. Larger originals (up to
+  `OPENPHOTOS_DECODE_MAX_SCRATCH_BYTES`, 4 GiB) are streamed into the scratch directory and the
+  child opens the path: see [Heavy files](#heavy-files). Over that, `too_large`.
 * **Decompression bombs**: the header is read first; images over `OPENPHOTOS_DECODE_MAX_PIXELS`
-  (200 million) are refused with `pixel_limit` before any pixel is decoded.
+  (500 million) are refused with `pixel_limit` before any pixel is decoded.
 * **Allow-list**: the format is taken from the magic bytes and only the formats above are decoded;
   libvips is run with `VIPS_BLOCK_UNTRUSTED=1`.
 
@@ -988,8 +991,10 @@ short.
 * `OPENPHOTOS_PREVIEWS`: `eager` (default) makes both sizes at upload; `lazy` makes only the
   thumbnail. In lazy mode a `thumb` job with payload `{"preview": true}` makes the preview (the
   media endpoint, OP-029, enqueues it when a viewer asks).
-* `OPENPHOTOS_DECODE_TIMEOUT_SECONDS`, `OPENPHOTOS_DECODE_MEMORY_MB`,
-  `OPENPHOTOS_DECODE_MAX_PIXELS` and `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES`, as above.
+* `OPENPHOTOS_DECODE_TIMEOUT_SECONDS`, `OPENPHOTOS_DECODE_SECONDS_PER_MB`,
+  `OPENPHOTOS_DECODE_MEMORY_MB`, `OPENPHOTOS_DECODE_MAX_PIXELS`,
+  `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES` and `OPENPHOTOS_DECODE_MAX_SCRATCH_BYTES`, as above and
+  under [Heavy files](#heavy-files).
 
 ### Rerunning and versions
 
@@ -1011,8 +1016,105 @@ HEIC tests skip locally and are required in CI with `OPENPHOTOS_REQUIRE_HEIC=1`)
 
 ### Not here yet
 
-RAW previews (OP-027), serving derivatives (OP-029), the 8 photos/s
-measurement (OP-033), and a seccomp filter for the child.
+The 8 photos/s measurement (OP-033), and a seccomp filter for the child.
+
+## RAW
+
+RAW files (OP-027) are photos with `is_raw` set. The original is stored and downloaded untouched
+(byte for byte what was uploaded); the previews are WebP like every other photo's.
+
+### Where the pixels come from
+
+1. **The camera's own JPEG** (`assets.preview_source = embedded`) when the file carries one with a
+   long edge of at least 1600 px. Most RAW formats do: NEF, CR2, ARW, DNG, ORF, RW2, PEF in the
+   TIFF structure (IFD0, IFD chain, SubIFDs, Panasonic's `JpgFromRaw`), RAF in its fixed header,
+   CR3 in the `PRVW` box and the JPEG track in `mdat`. `openphotos.media.rawscan` finds the
+   largest one with a few ranged reads (see [Heavy files](#heavy-files)), without decoding.
+2. **LibRaw** (`demosaic`) when there is no embedded JPEG of 1600 px or more: camera white balance,
+   AHD demosaicing, sRGB, 8 bits. Files of 4096 px or more on the long edge are developed at half
+   size (each 2x2 sensor block becomes one pixel), which still gives a 2048 px preview and costs
+   a quarter of the memory and time. For makers `rawscan` does not know (CRW, MRW, X3F, previews
+   hidden in a MakerNote) LibRaw's own thumbnail extractor is asked first.
+3. **A smaller embedded JPEG** (`embedded`) when LibRaw cannot develop the file (a camera newer
+   than the LibRaw in the image): a 640 px picture is better than a placeholder.
+4. Otherwise the file is **undecodable**: it is stored, `preview_status = unsupported` with
+   `preview_error = raw_undecodable`, the job succeeds (retrying cannot help until LibRaw is
+   updated; `rerun_stale(stage="thumb")` after an upgrade), and the client shows a placeholder
+   with the reason. A damaged RAW (truncated, corrupt) fails like any file: `preview_status =
+   failed`, a permanent job error.
+
+Orientation comes from the RAW. The embedded JPEG may carry its own orientation tag, none, or
+pixels the camera already rotated; `rawscan.choose_orientation` compares the JPEG's shape with the
+sensor's shape and the RAW's tag and picks the one that makes the picture the shape the RAW says
+it is. LibRaw rotates its own output from the RAW's flip (it supports 0, 180 and 90 degrees; the
+mirrored values 2, 4, 5 and 7 are not in RAW files in practice). `assets.width` and `height` are
+the RAW's size when the picture has the RAW's shape (so a 61 MP file reports 61 MP although
+the preview is 1620 px), the picture's own otherwise (a square crop mode).
+
+### Metadata
+
+TIFF-based RAW files report the sensor size from the largest SubIFD (IFD0 is a thumbnail in NEF
+and ARW, a preview in DNG), camera, lens (`LensModel`), exposure, ISO, focal length and capture
+time from EXIF; CR3 from its CMT boxes (EXIF IFD0, Exif and GPS IFDs); RAF from its embedded JPEG.
+MakerNotes are not parsed, so a lens that only the maker's note names (older Nikon and Canon
+bodies) is missing.
+
+### RAW+JPEG pairs
+
+A RAW and a JPEG (or HEIF) of the same library with the same file name stem (case-insensitive),
+capture times at most 2 seconds apart (both from a real EXIF, XMP, IPTC or GPS stamp), neither
+trashed, are linked in `assets.paired_with` (both rows point at each other) at the end of the
+`metadata` stage (`openphotos.media.pairing`). The JPEG is the display item: the client shows its
+tile and hides a RAW that has a `paired_with`, offering the RAW as "download original (RAW)" of
+the same item. Both stay independent assets with their own original, derivatives and download.
+Ambiguity (two JPEGs for one RAW), an already paired file, two RAWs and other libraries never
+pair. `GET /api/assets/{id}` returns `paired_with` and `preview_source`.
+
+### Decoder, licences and limits
+
+LibRaw through [`rawpy`](https://github.com/letmaik/rawpy) (MIT) in the sandboxed decoder child;
+LibRaw is LGPL-2.1 or CDDL-1.0 and ships in the rawpy wheel as a shared library built without the
+GPL demosaic packs. Why rawpy, and the alternatives, in `docs/design/codecs.md` section 7. Limits:
+no RawSpeed, no lens correction, no vendor colour profiles (the camera's JPEG has them, the
+development does not), AHD only, 8-bit output, a camera newer than the LibRaw in the image
+is `raw_undecodable` until the image is updated, and CR3 files from cameras that use the C-RAW
+codec are developed only when LibRaw supports the model.
+
+## Heavy files
+
+The owner's library has 60 to 100 MP bodies (45 to 120 MB RAW), medium format (100 to 400 MB),
+pixel-shift composites (180 to 400 MP) and 16-bit TIFF exports of 300 MB to 2 GB. Three rules keep
+all of them cheap or bounded, for every image type:
+
+* **A RAW preview costs a few megabytes of I/O however big the file is.** The `thumb` job does not
+  decrypt a RAW. It reads the IFDs or boxes through `EncryptedStore.get_range` (only the 64 KiB
+  chunks that cover each range are fetched and decrypted), picks the largest embedded JPEG,
+  reads just that range and sends it to the decoder child (`mode=embedded`). The structure
+  parser (`rawscan`, pure Python, memory safe, bounded: IFDs, entries, boxes, segments, bytes)
+  runs in the worker process; every byte that reaches a native decoder (the JPEG) is decoded in
+  the sandbox. The log line `raw preview by ranged reads` records `scan_bytes`, `preview_bytes`
+  and `original_bytes`.
+* **Above `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES` (256 MiB) the original is streamed to scratch.**
+  When a full decode is needed (any image over the cap, or a RAW without a usable preview), the
+  decrypted original is streamed into `OPENPHOTOS_SCRATCH_DIR` with the same rules as video
+  (`jobs/scratch.py`: a 0700 directory per job, a 0600 fixed-name file, a free-space check, removed
+  in a `finally`, stale directories swept after two days). The child gets the path and opens it
+  with libvips sequential access; `RLIMIT_AS` is `OPENPHOTOS_DECODE_MEMORY_MB` plus the file's
+  size (libvips maps the file). Up to `OPENPHOTOS_DECODE_MAX_SCRATCH_BYTES` (4 GiB); above that
+  `too_large`. **Operator duty, the same as for video:** mount a tmpfs at the scratch directory
+  (size it for the largest original you accept) or point it at the encrypted volume; with disk
+  encryption off, a decrypted original can survive on disk after a crash until the next sweep.
+* **Pixels are bounded by shrink-on-load and a declared-size check.** The header's declared size is
+  compared with `OPENPHOTOS_DECODE_MAX_PIXELS` (500 million, so 400 MP pixel-shift files fit)
+  before anything is decoded. JPEGs are decoded with DCT scaling (one eighth of the pixels at most
+  at the preview size), TIFF and PNG sequentially through `vips_thumbnail`, so memory does not grow with
+  the pixel count. LibRaw development of a RAW over 4096 px is done at half size.
+* **The deadline scales with the file**: `OPENPHOTOS_DECODE_TIMEOUT_SECONDS` (60) plus
+  `OPENPHOTOS_DECODE_SECONDS_PER_MB` (0.5) per MiB; the `thumb` job's own timeout is 30 minutes.
+
+Measured on the development machine (Windows, 12-core x86-64, libvips 8.18 from `pyvips-binary`,
+decoder child included, one image at a time; Linux timings are in the PR): see the pull request
+for OP-027.
 
 ## Video
 

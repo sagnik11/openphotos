@@ -109,6 +109,10 @@ TAKEN_AT_SOURCES = (
 )
 DATE_CONFIDENCES = ("high", "medium", "low")
 PREVIEW_STATUSES = ("ready", "failed", "unsupported")  # null: the thumb stage has not run
+# Which pixels the derivatives came from (OP-027): ``image`` (an ordinary decoder), ``embedded``
+# (the JPEG a RAW carries) or ``demosaic`` (LibRaw developed the sensor data). Null: not made yet,
+# or made before the column existed.
+PREVIEW_SOURCES = ("image", "embedded", "demosaic")
 # Outcome of the video proxy (OP-028). ``pending``: probed, proxy not finished. ``ready``: a
 # ``video720`` object exists. ``direct``, ``off``
 # and ``skipped``: there is none and the ``video`` variant serves the original (``proxy_reason``:
@@ -453,6 +457,7 @@ class Asset(Base):
         CheckConstraint("orientation BETWEEN 1 AND 8", name="orientation"),
         CheckConstraint("length(sha256) = 64", name="sha256_hex"),
         _in("preview_status", PREVIEW_STATUSES, "preview_status"),
+        _in("preview_source", PREVIEW_SOURCES, "preview_source"),
         Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
         Index("ix_assets_library_id_trashed_at", "library_id", "trashed_at"),
     )
@@ -505,9 +510,11 @@ class Asset(Base):
     # thumbnail loads. Like phash and dominant_color it is derived from content at low resolution.
     thumbhash: Mapped[Blob | None] = mapped_column(LargeBinary)
     # Outcome of the thumb stage: ready, failed (preview_error says why: corrupt, pixel_limit,
-    # too_large, timeout, memory, crashed, unsupported) or unsupported (video, raw: later issues).
+    # too_large, timeout, memory, crashed, unsupported) or unsupported (a RAW LibRaw cannot read:
+    # preview_error is raw_undecodable).
     preview_status: Mapped[str | None] = mapped_column(Text)
     preview_error: Mapped[str | None] = mapped_column(Text)
+    preview_source: Mapped[str | None] = mapped_column(Text)
     rev: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
 
 

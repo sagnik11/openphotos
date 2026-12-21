@@ -193,7 +193,77 @@ ffmpeg off the network), and only four demuxers (MP4/MOV/3GP, Matroska/WebM, AVI
 ever selected, by magic bytes and `-f`, which keeps playlists, `concat` scripts and other text
 formats away from ffmpeg altogether.
 
-## 7. Open items for OP-032
+## 7. RAW: LibRaw through rawpy (OP-027)
+
+Written with OP-027; same status as the rest of this file (input for OP-032, not legal advice).
+
+### 7.1 Decision
+
+RAW files are handled in two steps, both in the sandboxed decoder child (section 5):
+
+1. the **embedded JPEG** the camera rendered, found by our own bounded parser
+   (`openphotos.media.rawscan`: TIFF IFDs, the RAF header, CR3 boxes) and decoded by libvips like
+   any JPEG;
+2. when there is none of at least 1600 px, **LibRaw develops the sensor data**, through the
+   `rawpy` Python wrapper (camera white balance, AHD, sRGB, 8 bit, half size over 4096 px).
+
+| Option | Verdict |
+|---|---|
+| `rawpy` (MIT wrapper; the wheel bundles LibRaw as a shared library) in the child (chosen) | One `pip`/`uv` wheel per platform (manylinux, Windows, macOS), so development, CI and the image run the same decoder and the tests need no system package. In-process calls with a memory buffer or a path: no temp files, no extra process, and the child's audit hook, rlimits and deadline already apply. LibRaw knows more cameras than any alternative here and tracks new models. The wheel's LibRaw is built **without the GPL2 and GPL3 demosaic packs** (`rawpy.flags` reports `DEMOSAIC_PACK_GPL2: False`, `DEMOSAIC_PACK_GPL3: False`) and without RawSpeed. |
+| libvips's own RAW loader | None exists: libvips has no LibRaw loader (its `rawload` reads headerless pixel data). RAW files reach libvips only through ImageMagick's delegates, and the image installs no ImageMagick (section 2) and the child sets `VIPS_BLOCK_UNTRUSTED`. Rejected. |
+| `dcraw_emu` / `dcraw` as a subprocess through `_tool_child.py` | Needs the `libraw-bin` Debian package (a second copy of LibRaw to patch), writes PPM/TIFF through files or a pipe, and each call is one more process to sandbox. It would be the fallback if the wheel stopped being maintained; Debian's `libraw23t64` is the same LibRaw, so the licence position is the same. Not used. |
+| `libraw` Debian package plus our own binding | We would own a C binding for a decoder that `rawpy` already wraps. Rejected. |
+| ExifTool for the embedded preview (`-b -PreviewImage`) | Perl, a second large parser on hostile input and a licence (Artistic/GPL) to carry; `rawscan` is a few hundred lines of bounded Python and needs no process. Rejected. |
+
+The server process never imports `rawpy` and never decodes RAW pixels. It does run `rawscan`
+(pure Python, memory safe, bounded: IFD, entry, box and segment counts, and bytes read) on ranged
+reads of the original to find the preview, because decrypting a 100 to 400 MB file to look at its
+header is what the "Heavy files" rules in `server/README.md` avoid. The only thing that leaves that
+parser is a byte range of a JPEG, and a JPEG goes to the sandbox.
+
+### 7.2 Licences
+
+| Component | Licence | Notes |
+|---|---|---|
+| `rawpy` 0.26 | MIT | Cython wrapper. |
+| LibRaw 0.22 (inside the wheel: `raw_r.dll` on Windows, `libraw_r-*.so` in `rawpy.libs/` on Linux) | LGPL-2.1 **or** CDDL-1.0 (dual) | We rely on the LGPL-2.1 option. The wheel ships the LGPL text as `LICENSE.LibRaw`. |
+| numpy | BSD-3-Clause | Dependency of `rawpy` for pixel arrays. Its wheel bundles OpenBLAS (BSD-3-Clause) and, on some platforms, libgfortran and libgcc (GPL-3.0 with the GCC Runtime Library Exception). |
+| OpenMP runtime (`libgomp`, `vcomp140.dll`) | GPL-3.0 with the GCC Runtime Library Exception; Microsoft redistributable | Bundled in the wheels for LibRaw's `OPENMP` flag. |
+
+* **LGPL-2.1 and an AGPL-3.0 server.** `rawpy` (MIT) loads LibRaw as a shared library; our code
+  calls only `rawpy`. LibRaw is therefore a separate library used dynamically, not part of our
+  source. LGPL-2.1 section 6 requires that a user can replace the library with a modified version:
+  the shared object sits in `site-packages/rawpy.libs/` and can be swapped, or the operator can
+  `pip install --no-binary rawpy rawpy` against a LibRaw of their own. Section 6 also asks us not to
+  forbid reverse engineering for debugging such modifications, which AGPL does not.
+  Conveying the image conveys LibRaw as object code: the licence text and the source offer follow
+  the same route as the Debian packages (section 3: `LICENSE.LibRaw` stays in the image; the
+  corresponding source is LibRaw 0.22 from https://www.libraw.org/ and the rawpy sdist on PyPI; the
+  exact versions are in `uv.lock`). OP-032 settles the wording.
+* **CDDL-1.0 option.** If LGPL-2.1 were ever a problem (it is not an AGPL-compatibility issue,
+  since AGPL-3.0 works may link LGPL libraries dynamically), LibRaw can be taken under CDDL-1.0:
+  file-level copyleft, no restriction on the larger work. Either way the answer is the same for
+  us, which is why the choice is documented here rather than made in code.
+* **No GPL code is added.** The demosaic packs (GPL-2.0 and GPL-3.0) are off in the wheel; if an
+  operator builds `rawpy` against a LibRaw with them enabled, the combined binary is theirs.
+* **Camera patents and maker colour data.** LibRaw decodes the file formats; it embeds no
+  camera maker's patents or ICC profiles of ours. DNG is an open specification (Adobe grants a
+  royalty-free patent licence for it). Verify for OP-032 that nothing in the Canon CR3 (C-RAW)
+  path needs a licence: LibRaw implements it from reverse engineering.
+
+### 7.3 What the sandbox does for LibRaw
+
+LibRaw is C++ that parses hostile input (it has had memory-safety CVEs in format parsers), so it
+runs only in the child of section 5: `RLIMIT_AS`, CPU limit, deadline, no network (namespace or
+audit hook), clean environment, magic-byte allow-list (TIFF family, RAF, CR3, CRW, MRW, X3F; a
+JPEG or PNG named `.cr2` goes to the ordinary image path instead) and the declared-pixel check
+(`sizes.raw_width * raw_height` against `OPENPHOTOS_DECODE_MAX_PIXELS`) before `postprocess`. The
+child imports `rawpy` before the audit hook is installed, because loading the extension needs
+`ctypes.dlopen`-like calls that the hook then forbids. Half-size development keeps a 100 MP file
+near 1.5 GB of address space (the 4 GiB default holds up to the pixel-shift sizes: those are
+developed at half size too).
+
+## 8. Open items for OP-032
 
 * Record the exact versions and the full dependency list of `libvips42t64`, `libheif1` and the
   plugins in the published image (`/usr/share/openphotos-native-components.txt` has the versions).
@@ -205,3 +275,6 @@ formats away from ffmpeg altogether.
   image; whether to publish an LGPL-only image variant without libx264; the AVC and AAC patent
   position for an image that contains an encoder; the exact `ffmpeg -version` configuration of the
   published image.
+* RAW (section 7): confirm the LibRaw and OpenMP licence texts shipped in the `rawpy` and `numpy`
+  wheels of the exact versions in `uv.lock`; the wording of the source offer for LibRaw; whether the
+  CR3 C-RAW path needs any patent position.

@@ -286,7 +286,7 @@ async def test_failed_rerun_keeps_the_derivatives_it_has(world: World) -> None:
     assert (await world.asset(asset_id)).preview_status == "ready"
 
 
-async def test_videos_are_left_to_the_video_stage_and_raw_files_are_marked_unsupported(
+async def test_videos_are_left_to_the_video_stage_and_undecodable_raw_files_are_marked_unsupported(
     world: World,
 ) -> None:
     video = await world.add(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 40, name="v.mp4", kind="video")
@@ -295,7 +295,8 @@ async def test_videos_are_left_to_the_video_stage_and_raw_files_are_marked_unsup
     assert await world.derivatives(video) == {}
     raw = await world.add(b"II*\x00" + b"\x00" * 40, name="r.cr2", raw=True)
     await world.run(raw)
-    assert (await world.asset(raw)).preview_error == "raw"
+    asset = await world.asset(raw)
+    assert (asset.preview_status, asset.preview_error) == ("unsupported", "raw_undecodable")
     assert await world.derivatives(raw) == {}
 
 
