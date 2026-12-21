@@ -1,0 +1,35 @@
+# Edge mode "cloudflare-tunnel" (OPENPHOTOS_EDGE=cloudflare-tunnel, set by
+# deploy/cloudflare/compose.tunnel.yml). Guide: docs/deploy-cloudflare.md, option B.
+#
+# Browsers connect to Cloudflare; the cloudflared container (a fixed address on the internal
+# frontend network) forwards each request to https://proxy:443. Nothing is published on the host.
+#
+# Cloudflare terminates TLS and sees every request and response in plain text, including photos
+# and session cookies. Read the guide's "Trust" section before using this mode.
+
+(edge-servers) {
+	# Only the cloudflared container may say who the client is, through CF-Connecting-IP (set by
+	# Cloudflare's edge). A request from any other address, including another container on the
+	# frontend network, keeps its own TCP peer address however it sets the header.
+	trusted_proxies static {$OPENPHOTOS_CLOUDFLARED_IP:172.31.253.20}
+	trusted_proxies_strict
+	client_ip_headers CF-Connecting-IP
+	# cloudflared speaks HTTP/1.1 and HTTP/2 to the origin. No HTTP/3: no UDP listener, and no
+	# Alt-Svc header that would point browsers at this origin.
+	protocols h1 h2
+}
+
+(edge-site) {
+	# No ports are open, so ACME cannot reach this host: the certificate comes from Caddy's own
+	# CA (in the caddy-data volume). Only cloudflared sees it; it connects with No TLS Verify and
+	# the origin server name set to OPENPHOTOS_DOMAIN. Browsers see Cloudflare's certificate.
+	tls internal
+}
+
+(edge-upstream) {
+	# The auth service and the API trust X-Forwarded-For from this proxy only, and take the
+	# address in it as the client's. Send the address Caddy resolved above ({client_ip}: the
+	# CF-Connecting-IP value for cloudflared, the TCP peer for anyone else), not the
+	# cloudflared container's.
+	header_up X-Forwarded-For {client_ip}
+}

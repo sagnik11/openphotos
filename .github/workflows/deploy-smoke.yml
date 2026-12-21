@@ -51,11 +51,38 @@ jobs:
           docker compose version
           docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml config --quiet
           docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml --profile seaweedfs config --quiet
-      - name: The Caddyfile is valid (caddy validate, in the pinned image)
+      - name: The Cloudflare Tunnel overlay is valid
         run: |
-          docker run --rm -e OPENPHOTOS_DOMAIN=photos.example.com \
-            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          printf 'OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN=placeholder\n' >> "$RUNNER_TEMP/lint.env"
+          docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml \
+            -f deploy/cloudflare/compose.tunnel.yml config --quiet
+      - name: The Caddyfile is valid in every edge mode (caddy validate, in the pinned image)
+        run: |
+          caddy() {
+            docker run --rm -e OPENPHOTOS_DOMAIN=photos.example.com ${1:+-e OPENPHOTOS_EDGE=$1} \
+              -v "$2:/etc/caddy/Caddyfile:ro" -v "$PWD/deploy/edge:/etc/caddy/edge:ro" \
+              "$CADDY_IMAGE" caddy "$3" --config /etc/caddy/Caddyfile --adapter caddyfile
+          }
+          for edge in "" direct cloudflare-tunnel cloudflare-proxy; do
+            echo "edge mode: ${edge:-(unset)}"
+            caddy "$edge" "$PWD/deploy/Caddyfile" validate
+          done
+          # An unknown edge mode stops Caddy instead of falling back to something.
+          if caddy no-such-edge "$PWD/deploy/Caddyfile" validate; then
+            echo "::error::an unknown OPENPHOTOS_EDGE was accepted"; exit 1
+          fi
+          # The default mode adds nothing: the adapted configuration equals that of the Caddyfile
+          # with every edge import removed.
+          sed -E '/^[[:space:]]*import /d' deploy/Caddyfile > "$RUNNER_TEMP/Caddyfile.no-edge"
+          caddy "" "$RUNNER_TEMP/Caddyfile.no-edge" adapt | jq -S . > "$RUNNER_TEMP/no-edge.json"
+          caddy "" "$PWD/deploy/Caddyfile" adapt | jq -S . > "$RUNNER_TEMP/direct.json"
+          diff -u "$RUNNER_TEMP/no-edge.json" "$RUNNER_TEMP/direct.json"
+          # The tunnel mode trusts only the cloudflared address and uses an internal certificate.
+          caddy cloudflare-tunnel "$PWD/deploy/Caddyfile" adapt > "$RUNNER_TEMP/tunnel.json"
+          cat "$RUNNER_TEMP/tunnel.json" | jq -S '{servers: [.apps.http.servers[] | {trusted_proxies, client_ip_headers}], tls: .apps.tls.automation}'
+          jq -e '[.apps.http.servers[].trusted_proxies.ranges | map(sub("/32$"; ""))] | unique == [["172.31.253.20"]]' "$RUNNER_TEMP/tunnel.json"
+          jq -e '[.apps.http.servers[].client_ip_headers] | unique == [["CF-Connecting-IP"]]' "$RUNNER_TEMP/tunnel.json"
+          jq -e '[.apps.tls.automation.policies[] | select(.subjects // [] | index("photos.example.com")) | .issuers[].module] == ["internal"]' "$RUNNER_TEMP/tunnel.json"
       - name: CSP is identical in the Caddyfile, vite.config.ts and index.html
         run: node scripts/check-csp.mjs
 

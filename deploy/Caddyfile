@@ -8,8 +8,17 @@
 #   OPENPHOTOS_DOMAIN  the public host name, e.g. photos.example.com. Caddy obtains and renews its
 #                      certificate automatically (ACME, Let's Encrypt or ZeroSSL); "localhost" or
 #                      an IP address gets a certificate from Caddy's own local CA instead.
+#   OPENPHOTOS_EDGE    what is in front of this proxy: one of the files in deploy/edge/ (baked into
+#                      the image at /etc/caddy/edge/). "direct" (the default): nothing, Caddy is the
+#                      edge. "cloudflare-tunnel": cloudflared (deploy/cloudflare/compose.tunnel.yml).
+#                      "cloudflare-proxy": Cloudflare's proxy (orange cloud). An unknown name stops
+#                      Caddy at start. docs/deploy-cloudflare.md explains the Cloudflare modes.
 #
-# Checked in CI with `caddy validate` (.github/workflows/deploy-smoke.yml).
+# Checked in CI with `caddy validate`, once per edge mode (.github/workflows/deploy-smoke.yml).
+
+# Defines the snippets edge-servers, edge-site and edge-upstream used below. They are empty in the
+# default "direct" mode. (Snippets must be defined before use, so this comes first.)
+import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 
 {
 	# No admin API: the configuration only changes with a restart, and nothing can reach it.
@@ -20,11 +29,11 @@
 	default_sni {$OPENPHOTOS_DOMAIN}
 
 	servers {
-		# Caddy is the edge: X-Forwarded-For from clients is never trusted, so the auth service and
-		# the API (which trust only this proxy's address) see the real client address. If you put
-		# another proxy or a CDN in front of Caddy, list its addresses here, for example:
-		#   trusted_proxies static 192.0.2.10
-		#   trusted_proxies_strict
+		# Caddy is the edge by default: X-Forwarded-For from clients is never trusted, so the auth
+		# service and the API (which trust only this proxy's address) see the real client address.
+		# If a proxy or a CDN is in front of Caddy, its edge file lists its addresses here
+		# (trusted_proxies) and names the header that carries the client address.
+		import edge-servers
 		timeouts {
 			# Slow-header clients are cut off early. Bodies and responses have no total limit, so
 			# 8 MiB upload parts over a slow uplink and long media streams keep working; Caddy's
@@ -37,6 +46,9 @@
 }
 
 {$OPENPHOTOS_DOMAIN} {
+	# Certificates: nothing in the default mode (automatic HTTPS); `tls internal` behind a tunnel.
+	import edge-site
+
 	# Security headers on every response of this site (web client, API and auth service). `defer`
 	# applies them when the response is written. Plain fields replace any value an upstream set;
 	# fields with `?` are defaults, written only when the upstream sent none, so the stricter
@@ -86,6 +98,7 @@
 			max_size 1MiB
 		}
 		reverse_proxy auth:8081 {
+			import edge-upstream
 			transport http {
 				dial_timeout 5s
 			}
@@ -104,6 +117,7 @@
 			max_size 16MiB
 		}
 		reverse_proxy api:8080 {
+			import edge-upstream
 			transport http {
 				dial_timeout 5s
 			}
@@ -121,6 +135,7 @@
 			max_size 1MiB
 		}
 		reverse_proxy api:8080 {
+			import edge-upstream
 			flush_interval -1
 			transport http {
 				dial_timeout 5s
@@ -137,6 +152,7 @@
 		# conditional headers and 206 responses pass unchanged. They are never compressed (only
 		# the web client's text assets are, below).
 		reverse_proxy api:8080 {
+			import edge-upstream
 			flush_interval -1
 			transport http {
 				dial_timeout 5s

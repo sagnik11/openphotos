@@ -102,14 +102,18 @@ proxy:/data/caddy/pki/authorities/local/root.crt .`).
 
 ### 3.3 Another proxy in front
 
-Cloudflare's proxy (orange cloud) and Cloudflare Tunnel are this case; see
+Cloudflare's proxy (orange cloud) and Cloudflare Tunnel are this case, with edge modes built in
+(`OPENPHOTOS_EDGE=cloudflare-proxy`, and the overlay `deploy/cloudflare/compose.tunnel.yml`); see
 [deploy-cloudflare.md](./deploy-cloudflare.md) for what they change and what Cloudflare then sees.
 
-If a CDN or another reverse proxy terminates TLS in front of Caddy, list its addresses under
-`servers { trusted_proxies static ... }` in `deploy/Caddyfile` (and consider
-`trusted_proxies_strict`), otherwise every client appears to come from that proxy and shares one
-rate limit. Never trust addresses you do not control: the client address decides rate limiting
-and is written to the audit log.
+For another CDN or reverse proxy that terminates TLS in front of Caddy, write an edge file like
+those in `deploy/edge/`: its `edge-servers` snippet lists the proxy's addresses
+(`trusted_proxies static ...`, `trusted_proxies_strict`) and the header that carries the client
+address, and its `edge-upstream` snippet passes the resolved address on
+(`header_up X-Forwarded-For {client_ip}`). Mount it into the proxy at
+`/etc/caddy/edge/<name>.caddy` and set `OPENPHOTOS_EDGE=<name>`. Otherwise every client appears to
+come from that proxy and shares one rate limit. Never trust addresses you do not control: the
+client address decides rate limiting and is written to the audit log.
 
 ## 4. Install
 

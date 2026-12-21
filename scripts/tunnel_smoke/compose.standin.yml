@@ -1,0 +1,19 @@
+# CI only (scripts/tunnel_smoke.py), on top of compose.yml and deploy/cloudflare/compose.tunnel.yml.
+# There is no Cloudflare account in CI, so the cloudflared service runs standin.py instead: same
+# service, same networks, same fixed frontend address and hardening, doing what cloudflared does
+# to each request (see standin.py). Its visitor side is published on the runner's loopback only.
+# Never use this file in a deployment.
+
+services:
+  cloudflared:
+    image: openphotos-server:local # built by `docker compose build` (api, worker); has Python
+    user: "10001:10001"
+    entrypoint: ["python", "-I", "/standin/standin.py"]
+    command: !reset []
+    environment:
+      STANDIN_SNI: ${OPENPHOTOS_DOMAIN}
+      STANDIN_CLIENT_IP: ${OPENPHOTOS_STANDIN_CLIENT_IP:-203.0.113.7}
+    volumes:
+      - ${OPENPHOTOS_STANDIN_SCRIPT:?set by scripts/tunnel_smoke.py}:/standin/standin.py:ro
+    ports:
+      - "127.0.0.1:${OPENPHOTOS_STANDIN_PORT:-18080}:8080"
