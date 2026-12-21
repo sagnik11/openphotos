@@ -1,0 +1,105 @@
+/**
+ * Typed calls to the OpenPhotos routes that are not part of Better Auth's own client: the auth service's plugin
+ * (setup, invites, reset links; auth/README.md "Routes") and FastAPI (`/api/me`, keys, storage; server/README.md).
+ * All go through `apiRequest`, so they send the CSRF header and report errors as `ApiError`.
+ */
+import { apiRequest, getJson, postJson } from '../api/http'
+
+export type Role = 'owner' | 'admin' | 'member'
+export const ROLES: readonly Role[] = ['owner', 'admin', 'member']
+
+export type Me = { id: string; email: string; displayName: string; role: Role; libraryId: string; createdAt: string }
+
+export const fetchMe = () => apiRequest<Me>('/api/me', { emit: false }).then((r) => r.data)
+
+// --- Auth service plugin -------------------------------------------------------------------------------------
+
+export type SetupStatus = { needsSetup: boolean; setupTokenRequired: boolean }
+export const fetchSetupStatus = () => getJson<SetupStatus>('/api/auth/setup/status', { emit: false })
+
+export const setupOwner = (body: { setupToken?: string; email: string; name: string; password: string }) =>
+  postJson<{ user: unknown }>('/api/auth/setup', body, { emit: false })
+
+export type LinkInfo = { purpose: 'invite' | 'reset'; role: Role; expiresAt: string; email: string | null; name: string | null }
+export const inspectLink = (token: string) => postJson<LinkInfo>('/api/auth/link/inspect', { token }, { emit: false })
+
+export const acceptInvite = (body: { token: string; email: string; name: string; password: string; acknowledgeOperatorAccess: boolean }) =>
+  postJson<{ user: unknown }>('/api/auth/invite/accept', body, { emit: false })
+
+export const resetPassword = (body: { token: string; newPassword: string }) =>
+  postJson<{ user: unknown }>('/api/auth/link/reset-password', body, { emit: false })
+
+export type CreatedLink = { id: string; purpose: 'invite' | 'reset'; role: Role; token: string; link: string; expiresAt: string }
+export const createInvite = (role: Role) => postJson<CreatedLink>('/api/auth/invite/create', { role })
+export const createResetLink = (userId: string) => postJson<CreatedLink>('/api/auth/admin/create-reset-link', { userId })
+
+export type PendingLink = { id: string; purpose: 'invite' | 'reset'; role: Role; userId: string | null; createdAt: string; expiresAt: string }
+export const listInvites = () => getJson<PendingLink[]>('/api/auth/invite/list')
+export const revokeInvite = (id: string) => postJson<{ status: boolean }>('/api/auth/invite/revoke', { id })
+
+// --- FastAPI: keys (owner only) ------------------------------------------------------------------------------
+
+export type KeyChallenge = { purpose: 'setup' | 'rotation' | 'reminder'; groups: number[] }
+export type KeyStatus = {
+  status: string
+  message: string
+  keyFile: string | null
+  kitConfirmedAt: string | null
+  challenge: KeyChallenge | null
+}
+export type Kit = { kit: string; masterKeyId: string; instanceId: string; keyFile: string; challenge: KeyChallenge; warning: string }
+
+export const fetchKeyStatus = () => getJson<KeyStatus>('/api/admin/keys')
+export const setupKeys = () => postJson<Kit>('/api/admin/keys/setup')
+export const fetchKitChallenge = () => postJson<KeyChallenge>('/api/admin/keys/challenge')
+export const confirmKit = (groups: [string, string]) => postJson<KeyStatus>('/api/admin/keys/confirm', { groups })
+
+// --- FastAPI: storage (owner only) ---------------------------------------------------------------------------
+
+export type Provider = 's3' | 'gcs'
+export type StorageSettings = {
+  provider: Provider
+  bucket: string
+  prefix: string
+  region?: string | null
+  endpoint?: string | null
+  pathStyle: boolean
+  credentials?: { accessKeyId?: string; secretAccessKey?: string; serviceAccountJson?: string }
+  keepCredentials?: boolean
+}
+
+export type StepStatus = 'ok' | 'info' | 'warn' | 'fail' | 'unknown' | 'skipped'
+export type CheckStep = { id: string; title: string; status: StepStatus; message: string; remediation?: string | null }
+export type CheckReport = {
+  provider: string
+  bucket: string
+  checkedAt: string
+  canSave: boolean
+  overall: 'ok' | 'warn' | 'unknown' | 'fail'
+  counts: Record<string, number>
+  results: CheckStep[]
+}
+
+export type StorageConfig = {
+  configured: boolean
+  source: 'database' | 'environment' | 'none'
+  provider: string | null
+  bucket: string | null
+  prefix: string
+  region: string | null
+  endpoint: string | null
+  pathStyle: boolean
+  credentials: { stored: boolean; kind: string | null; hint: string | null }
+  locked: boolean
+  lastCheckAt: string | null
+  report: CheckReport | null
+}
+
+export const fetchStorage = () => getJson<StorageConfig>('/api/admin/storage')
+export const testStorage = (settings: StorageSettings) => postJson<CheckReport>('/api/admin/storage/test', settings)
+export const saveStorage = (settings: StorageSettings) =>
+  apiRequest<StorageConfig>('/api/admin/storage', { method: 'PUT', json: settings }).then((r) => r.data)
+export const recheckStorage = () => postJson<CheckReport>('/api/admin/storage/recheck')
+
+/** Members cannot read key status; any upload route answers 409 `setup_incomplete` until the owner finishes setup. */
+export const probeKeysReady = () => apiRequest('/api/uploads', { emit: false }).then(() => true)

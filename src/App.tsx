@@ -1,5 +1,5 @@
-import { useRef } from 'react'
-import { Navigate, Route, Routes, useSearchParams } from 'react-router'
+import { lazy, Suspense, useRef } from 'react'
+import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
 import { Sidebar } from './components/Sidebar'
@@ -11,12 +11,73 @@ import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
 import { useSearchShortcut } from './hooks/useSearchShortcut'
 import { useToast } from './hooks/useToast'
 import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
+import { AuthGate } from './auth/AuthGate'
+import { isPublicAuthPath, isSetupPath } from './auth/guard'
+import { AuthProvider } from './auth/AuthProvider'
+import { useAuth, type Bootstrap } from './auth/session'
+import { Splash } from './pages/auth/StatusPages'
 import { useLibrary } from './store/library'
 import type { View } from './types'
 import { useImport } from './upload/useImport'
-import { useKeepTabOpen, useServerAvailable, useUploads } from './upload/useUploads'
+import { useKeepTabOpen, useUploads } from './upload/useUploads'
 
-export default function App() {
+// Account, admin and auth screens (and the Better Auth client they use) load on demand, so local mode downloads none of it.
+const SignInPage = lazy(() => import('./pages/auth/SignInPage').then((m) => ({ default: m.SignInPage })))
+const SetupWizard = lazy(() => import('./pages/auth/SetupWizard').then((m) => ({ default: m.SetupWizard })))
+const InvitePage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.InvitePage })))
+const ResetPage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.ResetPage })))
+const AccountPage = lazy(() => import('./pages/account/AccountPage').then((m) => ({ default: m.AccountPage })))
+const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
+const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
+
+/** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
+function AuthRoutes() {
+  return (
+    <Suspense fallback={<Splash />}>
+    <Routes>
+      <Route path="/sign-in" element={<SignInPage />} />
+      <Route path="/setup/*" element={<SetupWizard />} />
+      <Route path="/invite" element={<InvitePage />} />
+      <Route path="/invite/:token" element={<InvitePage />} />
+      <Route path="/reset" element={<ResetPage />} />
+      <Route path="/reset/:token" element={<ResetPage />} />
+    </Routes>
+    </Suspense>
+  )
+}
+
+/** Account and admin pages exist only with a server; owners (and for users, admins) may open the admin ones. */
+function Guarded({ roles, children }: { roles?: string[]; children: React.ReactNode }) {
+  const { state } = useAuth()
+  if (state.status !== 'signed-in' || (roles && !roles.includes(state.user.role))) {
+    return (
+      <RouteBoundary>
+        <NotFound />
+      </RouteBoundary>
+    )
+  }
+  return (
+    <RouteBoundary>
+      <Suspense fallback={null}>{children}</Suspense>
+    </RouteBoundary>
+  )
+}
+
+/** `bootstrap` replaces the server calls of the session bootstrap (tests). */
+export default function App({ bootstrap }: { bootstrap?: Bootstrap }) {
+  return (
+    <AuthProvider deps={bootstrap}>
+      <AuthedApp />
+    </AuthProvider>
+  )
+}
+
+function AuthedApp() {
+  const { pathname } = useLocation()
+  return <AuthGate>{isPublicAuthPath(pathname) || isSetupPath(pathname) ? <AuthRoutes /> : <Shell />}</AuthGate>
+}
+
+function Shell() {
   const { photos, saveError, addPhotos, toggleFavorite, removePhotos } = useLibrary()
   const [params, setParams] = useSearchParams()
   const [toast, setToast] = useToast()
@@ -26,7 +87,8 @@ export default function App() {
   const importFiles = useImport(addPhotos, setToast)
   // With an OpenPhotos server behind this page, files go to the upload queue; otherwise they stay in the
   // browser-only library as before (see README, "Uploading").
-  const serverUploads = useServerAvailable()
+  const { state: auth } = useAuth()
+  const serverUploads = auth.status === 'signed-in' && auth.keys === 'ready'
   const uploads = useUploads(serverUploads)
   useKeepTabOpen(uploads.snapshot.summary.busy)
 
@@ -77,6 +139,9 @@ export default function App() {
           <Route path="/favorites" element={page('favorites')} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/:albumId" element={page('albums')} />
+          <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
+          <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
+          <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage /></Guarded>} />
           <Route
             path="*"
             element={

@@ -5,11 +5,15 @@
   "nav": {
     "photos": "Photos",
     "favorites": "Favorites",
-    "albums": "Albums"
+    "albums": "Albums",
+    "account": "Account",
+    "users": "Users",
+    "storage": "Storage"
   },
   "landmark": {
     "library": "Library",
-    "tabs": "Library tabs"
+    "tabs": "Library tabs",
+    "account": "Account and administration"
   },
   "sidebar": {
     "storedOnDevice": "Stored on this device",
@@ -30,7 +34,11 @@
     "goPhotos": "Go to Photos",
     "remove": "Remove",
     "favorite": "Favorite",
-    "share": "Share"
+    "share": "Share",
+    "continue": "Continue",
+    "back": "Back",
+    "save": "Save",
+    "cancel": "Cancel"
   },
   "chip": {
     "remove": "Remove {label}"
@@ -74,14 +82,105 @@
     "reload": "Reload",
     "copy": "Copy error details",
     "copied": "Error details copied",
-    "copyFailed": "Couldn’t copy the details"
+    "copyFailed": "Couldn’t copy the details",
+    "generic": "Something went wrong. Try again.",
+    "network": "Cannot reach the server. Check your connection and try again.",
+    "server": "The server had a problem. Try again in a moment.",
+    "rateLimited": "Too many attempts. Wait a minute and try again.",
+    "rateLimitedIn": "Too many attempts. Try again in {seconds, plural, one {# second} other {# seconds}}.",
+    "code": {
+      "invalid_email_or_password": "The email or password is not correct.",
+      "banned_user": "This account is disabled. Ask the owner of this server.",
+      "auth_cancelled": "Passkey sign-in was cancelled, or no passkey was found.",
+      "error_authenticator_previously_registered": "This device already has a passkey for your account.",
+      "error_ceremony_aborted": "Passkey setup was cancelled.",
+      "unauthorized": "Sign in to continue.",
+      "forbidden": "You do not have permission to do this.",
+      "session_not_fresh": "Sign in again to continue.",
+      "reauth_required": "Sign in again to continue.",
+      "cannot_change_self": "You cannot do this to your own account.",
+      "link_invalid": "This link is not valid.",
+      "link_used": "This link has already been used.",
+      "link_expired": "This link has expired. Ask for a new one.",
+      "email_taken": "An account with this email already exists.",
+      "user_not_found": "No such user.",
+      "invalid_password": "The current password is not correct.",
+      "password_too_short": "Use at least 12 characters.",
+      "password_too_long": "Use at most 1024 characters.",
+      "password_too_common": "This password is too easy to guess. Try a few unrelated words.",
+      "invalid_setup_token": "The setup token is not correct.",
+      "setup_complete": "This server is already set up. Sign in instead.",
+      "acknowledgement_required": "Confirm that you understand the server operator can access your photos.",
+      "kit_mismatch": "Those groups do not match the recovery kit. Check the kit and the group numbers, then try again.",
+      "kit_invalid": "That is not a valid recovery kit group.",
+      "keys_already_set_up": "The recovery kit was already created. Use the kit you saved.",
+      "setup_incomplete": "Setup is not finished yet.",
+      "storage_check_failed": "The bucket did not pass the checks, so nothing was saved.",
+      "storage_managed_by_environment": "The bucket is set by the server's configuration and cannot be changed here.",
+      "storage_locked": "Photos are already stored, so the provider and bucket can no longer change.",
+      "storage_not_configured": "No bucket is connected yet.",
+      "validation_error": "Check the values you entered.",
+      "invalid_passkey_name": "A passkey name has at most 64 characters.",
+      "last_owner": "There must always be one active owner."
+    }
   },
   "notFound": {
     "title": "Page not found",
     "body": "There is nothing at this address. It may have been moved, or the link may be mistyped."
   },
   "storage": {
-    "notSaved": "Not saved: your library of {count, plural, one {# photo} other {# photos}} could not be stored because {reason, select, quota {this browser’s storage is full} other {the browser refused to save}}. It is still open here, but reloading will lose your latest changes. Remove some photos to free space."
+    "notSaved": "Not saved: your library of {count, plural, one {# photo} other {# photos}} could not be stored because {reason, select, quota {this browser’s storage is full} other {the browser refused to save}}. It is still open here, but reloading will lose your latest changes. Remove some photos to free space.",
+    "provider": {
+      "s3": "Amazon S3",
+      "s3Compatible": "S3-compatible (MinIO, R2, B2, SeaweedFS…)",
+      "gcs": "Google Cloud Storage"
+    },
+    "form": {
+      "provider": "Provider",
+      "bucket": "Bucket name",
+      "bucketHint": "The bucket must already exist.",
+      "bucketRequired": "Enter the bucket name.",
+      "endpoint": "Endpoint URL",
+      "endpointHint": "For example https://minio.example.com:9000",
+      "endpointRequired": "Enter the endpoint URL, starting with http:// or https://.",
+      "region": "Region",
+      "regionHint": "For example eu-west-1. Use auto for Cloudflare R2.",
+      "pathStyle": "Use path-style addresses (most self-hosted servers)",
+      "prefix": "Key prefix (optional)",
+      "prefixHint": "To share a bucket, for example openphotos/",
+      "ambient": "Use the server's own credentials (instance role or default chain)",
+      "accessKeyId": "Access key ID",
+      "keyRequired": "Enter the access key ID.",
+      "secretAccessKey": "Secret access key",
+      "secretRequired": "Enter the secret access key.",
+      "serviceAccountJson": "Service account key (JSON)",
+      "serviceAccountHint": "Paste the contents of the key file.",
+      "jsonRequired": "Paste the service account key.",
+      "test": "Test connection",
+      "testing": "Testing…",
+      "save": "Save bucket",
+      "changed": "The settings changed since the last test. Test again to save.",
+      "cannotSave": "At least one check failed, so this bucket cannot be saved. Fix it and test again.",
+      "warnings": "The bucket works, with warnings. You can save it or fix the warnings first."
+    },
+    "report": {
+      "label": "Bucket checks",
+      "whatToDo": "What to do:"
+    },
+    "overall": {
+      "ok": "All checks passed",
+      "warn": "Passed with warnings",
+      "unknown": "Passed, some checks could not run",
+      "fail": "Some checks failed"
+    },
+    "status": {
+      "ok": "OK",
+      "info": "Info",
+      "warn": "Warning",
+      "fail": "Failed",
+      "unknown": "Unknown",
+      "skipped": "Skipped"
+    }
   },
   "skip": {
     "reason": {
@@ -196,6 +295,259 @@
       "offline": "Offline. Uploads continue when you reconnect.",
       "online": "Back online. Uploads resumed.",
       "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed."
+    }
+  },
+  "role": {
+    "owner": "Owner",
+    "admin": "Admin",
+    "member": "Member"
+  },
+  "field": {
+    "email": "Email",
+    "name": "Name",
+    "password": "Password",
+    "newPassword": "New password",
+    "confirmPassword": "Confirm new password",
+    "passwordHint": "At least 12 characters. A few unrelated words work well.",
+    "emailRequired": "Enter your email address.",
+    "nameRequired": "Enter a name.",
+    "passwordRequired": "Enter a password.",
+    "passwordMismatch": "The two passwords do not match."
+  },
+  "form": {
+    "summaryTitle": "{count, plural, one {There is a problem} other {There are # problems}}"
+  },
+  "status": {
+    "loading": "Loading…",
+    "retry": "Try again",
+    "checkAgain": "Check again",
+    "unreachable": {
+      "title": "Cannot reach your server",
+      "body": "OpenPhotos could not get an answer from the server. Check that it is running and that you are online, then try again."
+    },
+    "keyError": {
+      "title": "The server needs attention",
+      "body": "The server is running but will not open your library until its master key problem is fixed. The operator can find the fix in the server documentation."
+    },
+    "ownerFinishing": {
+      "title": "The owner is finishing setup",
+      "body": "Your account is ready. The owner still has to finish setting up this server before photos can be added. Check back soon."
+    }
+  },
+  "signIn": {
+    "title": "Sign in",
+    "lead": "Welcome back to your private library.",
+    "submit": "Sign in",
+    "submitting": "Signing in…",
+    "or": "or",
+    "passkey": "Sign in with a passkey",
+    "emailRequired": "Enter your email address.",
+    "passwordRequired": "Enter your password.",
+    "noticeExpired": "Your session ended. Sign in again to continue.",
+    "noticeReauth": "For your security, sign in again to continue."
+  },
+  "link": {
+    "invalidTitle": "This link does not work",
+    "toSignIn": "Go to sign in",
+    "copy": "Copy link",
+    "copied": "Copied"
+  },
+  "invite": {
+    "title": "Join OpenPhotos",
+    "lead": "You have been invited as {role}. Choose how you will sign in.",
+    "ack": "I understand that the person who runs this server can access my photos.",
+    "ackRequired": "Confirm that you understand this to continue.",
+    "submit": "Create my account"
+  },
+  "reset": {
+    "title": "Choose a new password",
+    "lead": "Set a new password for {email}. Your other sessions will end.",
+    "leadAnon": "Set a new password. Your other sessions will end.",
+    "submit": "Set password and sign in"
+  },
+  "setup": {
+    "progress": {
+      "label": "Setup progress",
+      "step": "Step {current} of {total}"
+    },
+    "steps": {
+      "token": "Setup token",
+      "account": "Owner account",
+      "kit": "Recovery kit",
+      "storage": "Bucket",
+      "done": "Done"
+    },
+    "token": {
+      "title": "Set up your server",
+      "lead": "Welcome. You are the first person here, so you will be the owner. First, prove you control this server.",
+      "label": "Setup token",
+      "hint": "The server prints it when it starts. Find it in the server log:",
+      "required": "Enter the setup token."
+    },
+    "account": {
+      "title": "Create the owner account",
+      "lead": "The owner manages users, keys and the bucket.",
+      "submit": "Create owner account"
+    },
+    "kit": {
+      "title": "Your recovery kit",
+      "lead": "The recovery kit is the only way to get your photos back if the server's key file is lost.",
+      "point1": "It is shown once. OpenPhotos cannot show it again.",
+      "point2": "Store a printed copy or a file in a safe place that is not on this server.",
+      "point3": "Anyone with the kit and a copy of your bucket can read your photos. Keep it private.",
+      "create": "Create my recovery kit",
+      "showTitle": "Save your recovery kit",
+      "showLead": "Download or print it now, and keep it somewhere safe.",
+      "sheet": "Recovery kit",
+      "printTitle": "OpenPhotos recovery kit",
+      "keyId": "Key ID",
+      "prefix": "Prefix",
+      "download": "Download kit",
+      "print": "Print kit",
+      "noReload": "Do not reload or close this page until you have saved the kit: it cannot be shown again.",
+      "saved": "I have saved my recovery kit in a safe place.",
+      "savedRequired": "Save the kit and tick this box to continue."
+    },
+    "confirm": {
+      "title": "Confirm your recovery kit",
+      "lead": "To prove you saved it, type two groups from your kit.",
+      "group": "Group {n}",
+      "required": "Enter group {n} from your kit.",
+      "submit": "Confirm kit",
+      "noKit": "This page was reloaded, so the kit cannot be shown again. If you kept it, enter the groups below. The kit is also in the key file on the server: {path}",
+      "noKitPath": "the file set by OPENPHOTOS_MASTER_KEY_FILE"
+    },
+    "storage": {
+      "title": "Connect your bucket",
+      "lead": "Photos are encrypted and stored in a bucket you control. Test the connection before saving.",
+      "skip": "Skip for now",
+      "managed": "The bucket ({bucket}) is set by the server's configuration.",
+      "connected": "A bucket ({bucket}) is already connected.",
+      "change": "Change bucket"
+    },
+    "done": {
+      "title": "Your server is ready",
+      "lead": "You can add photos now, or invite the people you share this server with.",
+      "open": "Open my library",
+      "invite": "Invite someone"
+    }
+  },
+  "reauth": {
+    "body": "For your security, sign in again to do this.",
+    "action": "Sign in again"
+  },
+  "account": {
+    "eyebrow": "Your account",
+    "title": "Account",
+    "signOut": "Sign out",
+    "profile": {
+      "title": "Profile",
+      "email": "{email} · {role}",
+      "saved": "Name saved."
+    },
+    "password": {
+      "title": "Change password",
+      "current": "Current password",
+      "currentRequired": "Enter your current password.",
+      "note": "Changing your password signs you out everywhere else.",
+      "submit": "Change password",
+      "done": "Password changed. Your other sessions were signed out."
+    },
+    "sessions": {
+      "title": "Where you are signed in",
+      "unknownDevice": "Unknown device",
+      "started": "Started {date}",
+      "current": "This device",
+      "revoke": "Sign out",
+      "revokeNamed": "Sign out {name}",
+      "revokeOthers": "Sign out all other devices",
+      "revoked": "That device was signed out.",
+      "revokedOthers": "All other devices were signed out."
+    },
+    "admin": {
+      "title": "Administration"
+    }
+  },
+  "passkeys": {
+    "title": "Passkeys",
+    "lead": "A passkey lets you sign in with your fingerprint, face or device PIN instead of typing a password.",
+    "none": "You have no passkeys yet.",
+    "unnamed": "Passkey",
+    "created": "Added {date}",
+    "synced": "Synced across devices",
+    "rename": "Rename",
+    "renameNamed": "Rename {name}",
+    "nameLabel": "Passkey name",
+    "remove": "Remove",
+    "removeNamed": "Remove {name}",
+    "removeTitle": "Remove this passkey?",
+    "removeBody": "{name} will no longer sign you in. You can still use your password.",
+    "newName": "Name for the new passkey",
+    "newNameHint": "For example “Laptop” or “Phone”.",
+    "add": "Add a passkey",
+    "added": "Passkey added.",
+    "renamed": "Passkey renamed.",
+    "removed": "Passkey removed.",
+    "unsupported": "This browser cannot create passkeys."
+  },
+  "admin": {
+    "eyebrow": "Administration",
+    "users": {
+      "title": "Users",
+      "inviteTitle": "Invite someone",
+      "inviteLead": "OpenPhotos does not send email. Create a link and send it to them yourself.",
+      "inviteRole": "Role",
+      "membersOnly": "Admins can invite members.",
+      "createInvite": "Create invite link",
+      "inviteLink": "Invite link for a new {role}",
+      "resetLink": "Password reset link for {name}",
+      "linkOnce": "Copy it now: it is shown once and works until {date}.",
+      "pending": "Open invites",
+      "expires": "Expires {date}",
+      "revoke": "Revoke",
+      "revokeNamed": "Revoke the {role} invite",
+      "revoked": "Invite revoked.",
+      "listTitle": "People on this server",
+      "you": "You",
+      "disabled": "Disabled",
+      "roleOf": "Role of {name}",
+      "selfRole": "You cannot change your own role.",
+      "roleChanged": "Role of {name} changed.",
+      "disable": "Disable",
+      "disableNamed": "Disable {name}",
+      "disabledDone": "{name} was disabled and signed out.",
+      "enable": "Enable",
+      "enableNamed": "Enable {name}",
+      "enabled": "{name} was enabled.",
+      "reset": "Reset password",
+      "resetNamed": "Reset password for {name}"
+    },
+    "storage": {
+      "title": "Storage",
+      "summary": "Connected bucket",
+      "recheck": "Recheck",
+      "rechecking": "Checking…",
+      "rechecked": "Checks finished.",
+      "provider": "Provider",
+      "bucket": "Bucket",
+      "prefix": "Prefix",
+      "region": "Region",
+      "endpoint": "Endpoint",
+      "source": "Set by",
+      "sources": {
+        "database": "This page",
+        "environment": "Server configuration",
+        "none": "Nothing"
+      },
+      "credentials": "Credentials",
+      "credentialsStored": "Stored, key ending {hint}",
+      "credentialsAmbient": "The server's own identity",
+      "lastCheck": "Last checked",
+      "locked": "Photos are stored, so the provider and bucket can no longer change.",
+      "noReport": "No checks have run yet. Press Recheck.",
+      "noneTitle": "No bucket connected",
+      "noneBody": "Photos cannot be uploaded until a bucket is connected.",
+      "connect": "Connect a bucket"
     }
   }
 }

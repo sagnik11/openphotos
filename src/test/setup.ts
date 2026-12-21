@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach } from 'vitest'
 // Initialises i18next (English) before any test renders; tests that need the pseudo-locale switch to it.
 import '../i18n'
@@ -17,6 +17,9 @@ if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.sho
     this.dispatchEvent(new Event('close'))
   }
 }
+
+// The auth screens are lazy chunks; give async queries room when the machine is busy.
+configure({ asyncUtilTimeout: 5000 })
 
 afterEach(() => {
   cleanup()

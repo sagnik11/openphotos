@@ -12,6 +12,7 @@
  * Unsafe requests carry `X-OpenPhotos-CSRF: 1`; everything is same-origin (the CSP allows `connect-src 'self'`).
  * Parts go through XMLHttpRequest because `fetch` reports no upload progress.
  */
+import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse } from '../api/http'
 import {
   AbortedError,
   TransportError,
@@ -23,33 +24,30 @@ import {
   type UploadTransport,
 } from './transport'
 
-export const CSRF_HEADER = 'X-OpenPhotos-CSRF'
+export { CSRF_HEADER }
 /** A part request with no progress for this long is treated as a dropped connection. */
 export const PART_STALL_MS = 45_000
 
 type Json = Record<string, unknown>
 
-function retryAfterMs(value: string | null): number | undefined {
-  if (!value) return undefined
-  const seconds = Number(value)
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
-  const at = Date.parse(value)
-  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now())
+/** Maps a normalised API error onto the transport error the upload engine understands. */
+function toTransportError(error: ApiError): TransportError {
+  if (error.network) return new TransportError('network')
+  return new TransportError('http', {
+    status: error.status,
+    code: error.code,
+    message: error.message,
+    retryAfterMs: error.retryAfterMs,
+    detail: error.detail,
+  })
 }
 
 /** Builds the error for a non-2xx answer. Errors are `{"detail": {"code", "message", ...}}`. */
 function httpError(status: number, body: unknown, retryAfter: string | null): TransportError {
-  const detailValue = (body as Json | null)?.detail
-  const detail: Json = detailValue && typeof detailValue === 'object' && !Array.isArray(detailValue) ? (detailValue as Json) : {}
-  const message =
-    typeof detail.message === 'string' ? detail.message : typeof detailValue === 'string' ? detailValue : undefined
-  return new TransportError('http', {
-    status,
-    code: typeof detail.code === 'string' ? detail.code : undefined,
-    message,
-    retryAfterMs: retryAfterMs(retryAfter),
-    detail,
-  })
+  const error = errorFromResponse(status, body, retryAfter)
+  if (status === 401) emitApiEvent('unauthenticated')
+  else if (status === 409 && error.code === 'setup_incomplete') emitApiEvent('setup-incomplete')
+  return toTransportError(error)
 }
 
 const parseJson = (text: string): unknown => {
@@ -75,21 +73,19 @@ function toSession(raw: Json): SessionInfo {
 
 export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch(...args)): UploadTransport {
   async function send(path: string, init: RequestInit & { signal?: AbortSignal }): Promise<{ status: number; body: Json }> {
-    const method = init.method ?? 'GET'
-    const headers: Record<string, string> = { Accept: 'application/json' }
-    if (method !== 'GET') headers[CSRF_HEADER] = '1'
-    if (init.body) headers['Content-Type'] = 'application/json'
-    let response: Response
     try {
-      response = await fetchImpl(path, { ...init, method, headers, credentials: 'same-origin' })
-    } catch {
+      const response = await apiRequest<Json | null>(path, {
+        method: init.method,
+        body: init.body ?? undefined,
+        headers: init.body ? { 'Content-Type': 'application/json' } : undefined,
+        signal: init.signal,
+        fetchImpl: fetchImpl,
+      })
+      return { status: response.status, body: response.data ?? {} }
+    } catch (error) {
       if (init.signal?.aborted) throw new AbortedError()
-      throw new TransportError('network')
+      throw error instanceof ApiError ? toTransportError(error) : error
     }
-    const text = await response.text().catch(() => '')
-    const body = parseJson(text)
-    if (!response.ok) throw httpError(response.status, body, response.headers.get('Retry-After'))
-    return { status: response.status, body: (body ?? {}) as Json }
   }
 
   return {
@@ -170,9 +166,7 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
     },
 
     async list({ signal }) {
-      const response = await fetchImpl('/api/uploads', { credentials: 'same-origin', signal, headers: { Accept: 'application/json' } })
-      if (!response.ok) throw httpError(response.status, parseJson(await response.text().catch(() => '')), null)
-      const body = parseJson(await response.text().catch(() => ''))
+      const { body } = await send('/api/uploads', { signal })
       return Array.isArray(body) ? body.map((raw) => toSession(raw as Json)) : []
     },
 
@@ -193,24 +187,46 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
   }
 }
 
+
+/** What `GET /api/health` says about the deployment. */
+export type ServerProbe =
+  | { kind: 'none' }
+  | { kind: 'ok' }
+  /** The server is there but refuses to run (missing or wrong master key); `message` says why (server/README.md, "Startup checks"). */
+  | { kind: 'key_error'; code?: string; message?: string }
+
 /**
- * Decides, once at startup, whether this deployment has an OpenPhotos server to upload to.
+ * Decides, once at startup, whether this deployment has an OpenPhotos server behind it.
  *
- * `VITE_OPENPHOTOS_UPLOADS` (a build-time variable) can force the answer: `off` never uploads to a server (the
+ * `VITE_OPENPHOTOS_UPLOADS` (a build-time variable) can force the answer: `off` never uses a server (the
  * browser-only library stays in charge), `on` always does. Left unset, `GET /api/health` decides: a JSON answer
- * `{"status": "ok"}` means a server is there. A static host or `vite preview` answers that path with the app's
- * HTML (or a 404), which is not JSON, so the app stays in browser-only mode with no server to configure.
+ * `{"status": "ok"}` means a server is there (`{"status": "key_error"}` with 503 means it is there but refusing
+ * to run). A static host or `vite preview` answers that path with the app's HTML (or a 404), which is not JSON,
+ * so the app stays in browser-only mode with no server to configure.
  */
-export async function detectServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<boolean> {
+export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<ServerProbe> {
   const forced = import.meta.env.VITE_OPENPHOTOS_UPLOADS
-  if (forced === 'off') return false
-  if (forced === 'on') return true
+  if (forced === 'off') return { kind: 'none' }
+  if (forced === 'on') return { kind: 'ok' }
   try {
     const response = await fetchImpl('/api/health', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    if (!response.ok || !(response.headers.get('Content-Type') ?? '').includes('json')) return false
+    if (!(response.headers.get('Content-Type') ?? '').includes('json')) return { kind: 'none' }
     const body = (await response.json()) as Json
-    return body.status === 'ok'
+    if (response.ok && body.status === 'ok') return { kind: 'ok' }
+    if (body.status === 'key_error') {
+      return {
+        kind: 'key_error',
+        code: typeof body.code === 'string' ? body.code : undefined,
+        message: typeof body.message === 'string' ? body.message : undefined,
+      }
+    }
+    return { kind: 'none' }
   } catch {
-    return false
+    return { kind: 'none' }
   }
+}
+
+/** True when there is a working server to upload to. */
+export async function detectServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<boolean> {
+  return (await probeServer(fetchImpl)).kind === 'ok'
 }

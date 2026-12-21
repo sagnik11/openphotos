@@ -53,6 +53,17 @@ async function mockServer(page: Page): Promise<Mock> {
     const { pathname } = new URL(request.url())
     const method = request.method()
     if (pathname === '/api/health') return json(route, 200, { status: 'ok', version: 'test' })
+    // A signed-in member of a ready server (sign-in is covered by auth.spec.ts).
+    if (pathname === '/api/auth/setup/status') return json(route, 200, { needsSetup: false, setupTokenRequired: true })
+    if (pathname === '/api/auth/get-session') {
+      return json(route, 200, {
+        session: { id: 's1', token: 't', userId: 'u1', createdAt: new Date().toISOString() },
+        user: { id: 'u1', email: 'm@example.com', name: 'Max', role: 'member' },
+      })
+    }
+    if (pathname === '/api/me') {
+      return json(route, 200, { id: 'u1', email: 'm@example.com', displayName: 'Max', role: 'member', libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' })
+    }
     if (pathname === '/api/uploads/check') return json(route, 200, { known: {} })
     if (pathname === '/api/uploads' && method === 'GET') {
       return json(route, 200, [...mock.sessions.values()].map(describeSession))
@@ -151,10 +162,21 @@ test('uploads several files in parallel with progress, then finishes', async ({ 
   await expect(page.getByRole('region', { name: /Upload/ })).toHaveCount(0)
 })
 
+test('an upload refused with 401 ends the session and asks to sign in', async ({ page }) => {
+  const mock = await mockServer(page)
+  mock.onPart = () => ({ status: 401, code: 'unauthenticated', message: 'Sign in' })
+  await openApp(page)
+  await page.locator('input[type=file]').first().setInputFiles([jpeg('flaky.jpg', PART * 2)])
+  // The session provider hears about the 401 and returns to the sign-in screen, keeping the page to come back to.
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
+  await expect(page).toHaveURL(/\/sign-in\?next=%2F$/)
+  await expectNoSeriousViolations(page)
+})
+
 test('shows a failure with its reason and retries it', async ({ page }) => {
   const mock = await mockServer(page)
-  let signedIn = false
-  mock.onPart = () => (signedIn ? undefined : { status: 401, code: 'not_authenticated', message: 'Sign in' })
+  let ok = false
+  mock.onPart = () => (ok ? undefined : { status: 403, code: 'forbidden', message: 'Not allowed' })
   await openApp(page)
   await page.locator('input[type=file]').first().setInputFiles([jpeg('flaky.jpg', PART * 2)])
 
@@ -164,7 +186,7 @@ test('shows a failure with its reason and retries it', async ({ page }) => {
   await expect(region.locator('.upload-status')).toHaveText('Failed')
   await expectNoSeriousViolations(page)
 
-  signedIn = true
+  ok = true
   await region.getByRole('button', { name: 'Retry flaky.jpg' }).click()
   await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible()
   await expect(page.locator('.upload-status', { hasText: 'Uploaded' })).toHaveCount(1)

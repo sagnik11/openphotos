@@ -1,0 +1,105 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
+import { fetchStorage, recheckStorage, type StorageConfig } from '../../auth/api'
+import { errorText, needsReauth } from '../../auth/errors'
+import { useAction } from '../../auth/useAction'
+import { Button } from '../../ui/Button'
+import { Panel, ReauthPrompt } from '../account/shared'
+import { formatDate } from '../account/format'
+import { ReportView } from '../storage/ReportView'
+
+/** Read-only summary of the connected bucket and its last checks, with Recheck. Owner only. */
+export function StoragePage() {
+  const { t } = useTranslation()
+  const [config, setConfig] = useState<StorageConfig | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reauth, setReauth] = useState(false)
+  const [status, setStatus] = useState('')
+  const check = useAction()
+
+  const load = useCallback(async () => {
+    try {
+      setConfig(await fetchStorage())
+      setLoadError(null)
+      setReauth(false)
+    } catch (error) {
+      if (needsReauth(error)) setReauth(true)
+      else setLoadError(errorText(t, error))
+    }
+  }, [t])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const recheck = async () => {
+    setStatus('')
+    if (await check.run(async () => void (await recheckStorage()))) {
+      setStatus(t('admin.storage.rechecked'))
+      await load()
+    }
+  }
+
+  const rows: [string, string][] = config?.configured
+    ? [
+        [t('admin.storage.provider'), config.provider === 'gcs' ? t('storage.provider.gcs') : t('storage.provider.s3')],
+        [t('admin.storage.bucket'), config.bucket ?? ''],
+        ...(config.prefix ? ([[t('admin.storage.prefix'), config.prefix]] as [string, string][]) : []),
+        ...(config.region ? ([[t('admin.storage.region'), config.region]] as [string, string][]) : []),
+        ...(config.endpoint ? ([[t('admin.storage.endpoint'), config.endpoint]] as [string, string][]) : []),
+        [t('admin.storage.source'), t(`admin.storage.sources.${config.source}`)],
+        [
+          t('admin.storage.credentials'),
+          config.credentials.stored ? t('admin.storage.credentialsStored', { hint: config.credentials.hint ?? '' }) : t('admin.storage.credentialsAmbient'),
+        ],
+        ...(config.lastCheckAt ? ([[t('admin.storage.lastCheck'), formatDate(config.lastCheckAt)]] as [string, string][]) : []),
+      ]
+    : []
+
+  return (
+    <section className="content settings-page">
+      <div className="section-heading">
+        <div>
+          <p className="eyebrow">{t('admin.eyebrow')}</p>
+          <h1>{t('admin.storage.title')}</h1>
+        </div>
+        {config?.configured && (
+          <Button variant="primary" onClick={() => void recheck()} disabled={check.pending}>
+            {check.pending ? t('admin.storage.rechecking') : t('admin.storage.recheck')}
+          </Button>
+        )}
+      </div>
+      {reauth || check.reauth ? <ReauthPrompt /> : null}
+      {loadError && <p className="field-error" role="alert">{loadError}</p>}
+      {check.error && <p className="field-error" role="alert">{check.error}</p>}
+      {config && !config.configured && (
+        <Panel id="storage-none" title={t('admin.storage.noneTitle')}>
+          <p>{t('admin.storage.noneBody')}</p>
+          <Link className="btn btn--primary" to="/setup/storage">
+            {t('admin.storage.connect')}
+          </Link>
+        </Panel>
+      )}
+      {config?.configured && (
+        <>
+          <Panel id="storage-summary" title={t('admin.storage.summary')}>
+            <dl className="facts">
+              {rows.map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
+            {config.locked && <p className="field-hint">{t('admin.storage.locked')}</p>}
+          </Panel>
+          {config.report ? <ReportView report={config.report} headingLevel={2} /> : <p>{t('admin.storage.noReport')}</p>}
+        </>
+      )}
+      <p role="status" className="sr-only">
+        {status}
+      </p>
+    </section>
+  )
+}

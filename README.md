@@ -53,6 +53,30 @@ When the page is served next to an OpenPhotos server, the top bar shows an **Upl
 
 The client talks to the server only through `src/upload/api.ts`; the contract is in `server/README.md` ("Uploads").
 
+## Signing in and first-run setup
+
+Everything here applies only when the page is served next to an OpenPhotos server (the same `GET /api/health` check as uploading). Without one the app is the browser-only library it always was: there is no sign-in, `/sign-in` and the other account addresses redirect to the library, and nothing is downloaded for them.
+
+On load the client asks, in order: is there a server (`/api/health`), is it in setup mode (`GET /api/auth/setup/status`), is someone signed in (`GET /api/auth/get-session`), who (`GET /api/me`), and are the keys ready (owner: `GET /api/admin/keys`; others: `GET /api/uploads`, which answers 409 `setup_incomplete` until the owner confirms the recovery kit). The route guard (`src/auth/guard.ts`) turns the answer into a redirect:
+
+| State | Where you go |
+|---|---|
+| No server | The library, as before |
+| Fresh server (no users) | `/setup` |
+| Signed out | `/sign-in?next=<the page you asked for>`; after signing in you return there (only in-app paths are accepted as `next`) |
+| Owner, keys not set up or kit unconfirmed | `/setup/kit` until the kit is confirmed |
+| Member, keys not ready | "The owner is finishing setup" |
+| Server unreachable | "Cannot reach your server" with Try again |
+| A request answers 401 | The session ended: back to sign-in, then back to the same page |
+
+**First-run wizard** (`/setup/*`, owner only; the step is in the URL and focus moves to the heading on each step): setup token (printed in the auth service log), owner account, recovery kit, connect the bucket, done. The kit is created by `POST /api/admin/keys/setup`, shown once (download as text or print; it lives only in page memory, never in storage), and confirmed by typing two groups the server picks. If the page is reloaded before confirming, the kit cannot be shown again; the confirm step says where the key file is on the server. The bucket step (S3, S3-compatible or GCS) runs `POST /api/admin/storage/test` and lists every check with its status (ok, info, warning, failed, unknown, skipped; always as text as well as colour) and what to do about it; **Save** is enabled only for an unchanged form whose last test had no failure.
+
+**Other screens.** `/invite/:token` (and `/invite#token`, the form the server issues) and `/reset/:token` for links an owner or admin hands out; `/account` (name, password, signed-in devices with sign-out, passkeys, sign out); `/admin/users` (invite with a role, copy the link, open invites, change roles, disable or enable, reset-password links; owners cannot change or disable themselves); `/admin/storage` (connected bucket, last checks, Recheck). Owner and admin routes need a session younger than 12 hours; when the server says so (`SESSION_NOT_FRESH`, `reauth_required`) the screen offers **Sign in again** and returns to the same page.
+
+**Passkeys.** Add, rename and remove them under `/account`; **Sign in with a passkey** is on the sign-in page, and where the browser supports conditional UI the email field offers saved passkeys (`autocomplete="username webauthn"`). Registration and removal need a fresh session. The relying party ID and origins are server settings (`OPENPHOTOS_PASSKEY_RP_ID`, `OPENPHOTOS_PASSKEY_ORIGINS`, `auth/README.md`).
+
+**Requests.** `src/api/http.ts` is the one place the client talks to the server: same-origin, cookies included, `X-OpenPhotos-CSRF: 1` on every POST, PUT, PATCH and DELETE (the upload client and the Better Auth client both use it), and errors from either service normalised to an `ApiError` with a lower-case `code`, translated through `error.code.*` in the message catalogue. Sign-in answers a wrong password and an unknown email with the same text, and shows the retry time of a rate limit. The auth screens, and the Better Auth client they use, are loaded on demand.
+
 ## Principles
 
 1. **Private by default.** A feature should not require a cloud account when a local solution works.

@@ -17,7 +17,9 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json"
   },
   "dependencies": {
+    "@better-auth/passkey": "^1.7.31",
     "@fontsource-variable/manrope": "^5.3.2",
+    "better-auth": "^1.7.31",
     "i18next": "^27.2.16",
     "i18next-icu": "^2.7.1",
     "intl-messageformat": "^12.2.2",

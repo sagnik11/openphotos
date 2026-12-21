@@ -12,6 +12,8 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 | `i18next-icu` | ^2.7.1 | MIT | https://github.com/i18next/i18next-icu |
 | `intl-messageformat` | ^12.2.2 | BSD-3-Clause | https://github.com/formatjs/formatjs |
 | `@fontsource-variable/manrope` | ^5.3.2 | OFL-1.1 (SIL Open Font License 1.1) | https://fontsource.org/fonts/manrope |
+| `better-auth` (the browser client `better-auth/client` and its admin plugin; brings `@better-fetch/fetch` and `nanostores`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
+| `@better-auth/passkey` (the passkey client plugin; brings `@simplewebauthn/browser`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
 
 ## Fonts
 
