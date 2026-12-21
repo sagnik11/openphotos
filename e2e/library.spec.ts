@@ -189,6 +189,8 @@ async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
 
 const library = (n: number) => Array.from({ length: n }, (_, i) => makeRow(i + 1))
 const tiles = (page: Page) => page.locator('.photo-card')
+/** How many photos the grid holds (only the rows near the viewport are in the DOM). */
+const loaded = (page: Page) => page.locator('.photo-grid').getAttribute('data-count').then(Number)
 /** Index (0 = newest) of a row id in a library of n. */
 const indexOf = (id: string, n: number) => n - Number(id.slice(1))
 
@@ -196,7 +198,7 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
   test.setTimeout(150_000)
   const m = await mockLibrary(page, library(1000))
   await page.goto('/')
-  await expect(tiles(page)).toHaveCount(100)
+  await expect.poll(() => loaded(page)).toBe(100)
   await expect(page.getByRole('heading', { name: 'Photos', level: 1 })).toBeVisible()
   await expect(page.getByText('1,000 photos', { exact: true })).toBeVisible()
   // Every tile has its placeholder from the list response; no request per row.
@@ -231,7 +233,7 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
         const started = performance.now()
         const timer = setInterval(() => {
           const atEnd = innerHeight + scrollY >= document.body.scrollHeight - 4
-          if ((atEnd && document.querySelectorAll('.photo-card').length === 1000) || performance.now() - started > 60_000) {
+          if ((atEnd && document.querySelector('.photo-grid')?.getAttribute('data-count') === '1000') || performance.now() - started > 60_000) {
             clearInterval(timer)
             return resolve()
           }
@@ -240,8 +242,10 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
         }, 16)
       }),
   )
-  await expect(tiles(page)).toHaveCount(1000)
+  await expect.poll(() => loaded(page)).toBe(1000)
   await page.waitForTimeout(1000)
+  // Windowed: only the rows near the viewport are in the DOM, not all 1,000 tiles.
+  expect(await tiles(page).count()).toBeLessThanOrEqual(expected * 3)
   const indices = m.thumbs.map((id) => indexOf(id, 1000))
   const middle = indices.filter((i) => i >= 150 && i < 850)
   expect(middle).toEqual([])

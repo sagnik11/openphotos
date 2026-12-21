@@ -60,6 +60,7 @@ export function rowToPhoto(row: AssetRow): Photo {
       pair: row.pair
         ? {
             fileName: row.pair.fileName,
+            mime: row.pair.mime,
             isRaw: row.pair.isRaw,
             downloadUrl: `${mediaUrl(row.pair.id, 'original')}?download=1`,
           }

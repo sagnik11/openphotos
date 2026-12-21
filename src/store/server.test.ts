@@ -292,6 +292,7 @@ describe('rows', () => {
     )
     expect(photo.server!.pair).toEqual({
       fileName: 'DSC_1.NEF',
+      mime: 'image/x-nikon-nef',
       isRaw: true,
       downloadUrl: '/api/assets/raw1/original?download=1',
     })

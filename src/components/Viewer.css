@@ -135,6 +135,6 @@ video.lightbox-media {
   background: var(--color-paper);
 }
 
-.lightbox-info a {
-  color: var(--color-focus);
+.lightbox-actions a.btn {
+  text-decoration: none;
 }

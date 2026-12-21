@@ -96,13 +96,14 @@
     "next": "Next photo",
     "close": "Close photo",
     "meta": "{album} · {date}",
-    "original": "Download original",
     "processing": "This photo is still being processed. It will appear here shortly.",
     "noPreview": "There is no preview of this file. You can download the original.",
     "videoProcessing": "This video is still being prepared for playback.",
     "videoFailed": "This video could not be prepared for playback. You can download the original.",
-    "originalNamed": "Download {name}",
-    "originalRaw": "Download RAW ({name})"
+    "downloadOriginal": "Download original",
+    "downloadJpeg": "Download JPEG",
+    "downloadHeif": "Download HEIF",
+    "downloadRaw": "Download RAW"
   },
   "error": {
     "title": "Something went wrong",

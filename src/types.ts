@@ -22,7 +22,7 @@ export type ServerMedia = {
   mime: string
   isRaw: boolean
   /** The other file of a RAW+JPEG pair (shown as one tile, the JPEG): its original, for download. */
-  pair: { fileName: string; isRaw: boolean; downloadUrl: string } | null
+  pair: { fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
   /** For If-Match on edits. */
   rev: number
   /** The timeline key; lists are ordered by (sortKey desc, id desc). */

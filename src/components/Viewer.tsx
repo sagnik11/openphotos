@@ -70,6 +70,25 @@ function ServerMediaView({ photo, media }: { photo: Photo; media: ServerMedia })
   )
 }
 
+type Download = { url: string; label: string }
+
+/** The originals the viewer offers: the file itself, and for a RAW+JPEG pair both files, each named by type. */
+function downloadsOf(media: ServerMedia, t: (key: 'viewer.downloadOriginal' | 'viewer.downloadRaw' | 'viewer.downloadJpeg' | 'viewer.downloadHeif') => string): Download[] {
+  const label = (file: { isRaw: boolean; mime: string }) =>
+    file.isRaw
+      ? t('viewer.downloadRaw')
+      : file.mime === 'image/jpeg'
+        ? t('viewer.downloadJpeg')
+        : file.mime === 'image/heic' || file.mime === 'image/heif'
+          ? t('viewer.downloadHeif')
+          : t('viewer.downloadOriginal')
+  if (!media.pair) return [{ url: media.downloadUrl, label: t('viewer.downloadOriginal') }]
+  return [
+    { url: media.downloadUrl, label: label(media) },
+    { url: media.pair.downloadUrl, label: label(media.pair) },
+  ]
+}
+
 export function Viewer({
   photo,
   hasPrev,
@@ -120,22 +139,7 @@ export function Viewer({
           <div>
             <h2>{photo.name}</h2>
             {photo.server ? (
-              <p>
-                {formatDate(photo.createdAt)} ·{' '}
-                <a href={photo.server.downloadUrl} download>
-                  {photo.server.pair ? t('viewer.originalNamed', { name: photo.server.fileName }) : t('viewer.original')}
-                </a>
-                {photo.server.pair && (
-                  <>
-                    {' · '}
-                    <a href={photo.server.pair.downloadUrl} download>
-                      {photo.server.pair.isRaw
-                        ? t('viewer.originalRaw', { name: photo.server.pair.fileName })
-                        : t('viewer.originalNamed', { name: photo.server.pair.fileName })}
-                    </a>
-                  </>
-                )}
-              </p>
+              <p>{formatDate(photo.createdAt)}</p>
             ) : (
               <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
             )}
@@ -161,6 +165,13 @@ export function Viewer({
               <Icon name="heart" />
               {t('action.favorite')}
             </Button>
+            {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
+            {photo.server &&
+              downloadsOf(photo.server, t).map((d) => (
+                <a key={d.url} className="btn btn--secondary" href={d.url} download>
+                  {d.label}
+                </a>
+              ))}
             <Button onClick={() => onShare(photo)}>
               <Icon name="share" />
               {t('action.share')}

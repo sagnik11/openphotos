@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssetRow } from './store/api'
@@ -171,6 +171,33 @@ describe('the server library', () => {
     renderApp('/')
     await waitFor(() => expect(names()).toEqual(['DSC_1']))
     expect(screen.getAllByText('RAW')).toHaveLength(1)
+    // The viewer offers both originals.
+    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_1' }))
+    const viewer = await screen.findByRole('dialog', { name: 'DSC_1' })
+    expect(within(viewer).getByRole('link', { name: 'Download JPEG' })).toHaveAttribute('href', '/api/assets/p0001/original?download=1')
+    expect(within(viewer).getByRole('link', { name: 'Download RAW' })).toHaveAttribute('href', '/api/assets/r1/original?download=1')
+    expect(within(viewer).getByRole('img', { name: 'DSC_1' })).toHaveAttribute('src', '/api/assets/p0001/preview?v=p1')
+  })
+
+  it('plays a video once it is ready, and says when it is still being prepared', async () => {
+    serve([
+      row({ id: 'v2', kind: 'video', mime: 'video/mp4', fileName: 'ready.mp4', durationMs: 65_000, videoStatus: 'ready', variants: { original: 'o', thumb: 't', poster: 'pp', video: 'vv' } }),
+      row({ id: 'v1', kind: 'video', mime: 'video/mp4', fileName: 'busy.mov', videoStatus: 'pending', variants: { original: 'o', thumb: 't' } }),
+    ])
+    renderApp('/')
+    await waitFor(() => expect(names()).toEqual(['ready', 'busy']))
+    expect(screen.getByText('1:05')).toBeInTheDocument()
+    expect(screen.getByText('Preparing…')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Open ready' }))
+    const viewer = await screen.findByRole('dialog', { name: 'ready' })
+    const video = viewer.querySelector('video')!
+    expect(video).toHaveAttribute('src', '/api/assets/v2/video?v=vv')
+    expect(video).toHaveAttribute('poster', '/api/assets/v2/poster?v=pp')
+    expect(within(viewer).getByRole('link', { name: 'Download original' })).toHaveAttribute('href', '/api/assets/v2/original?download=1')
+    await userEvent.click(within(viewer).getByRole('button', { name: 'Next photo' }))
+    const next = await screen.findByRole('dialog', { name: 'busy' })
+    expect(next.querySelector('video')).toBeNull()
+    expect(within(next).getByText('This video is still being prepared for playback.')).toBeInTheDocument()
   })
 
   it('says a photo is still processing instead of showing a broken image', async () => {

@@ -120,7 +120,8 @@ export function PhotoCard({
       </button>
       <div className="photo-meta">
         <b>{photo.name}</b>
-        <span>{media ? formatDate(photo.createdAt) : photo.album}</span>
+        {/* One line either way, so every server tile has the same height (the grid windows by rows). */}
+        {media?.status !== 'failed' && <span>{media ? formatDate(photo.createdAt) : photo.album}</span>}
         {media?.status === 'failed' && (
           <span className="photo-actions">
             {onRetry && (

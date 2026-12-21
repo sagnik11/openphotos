@@ -41,3 +41,14 @@
     gap: var(--space-4);
   }
 }
+
+/* Windowed rows re-mount tiles as they scroll in: no reveal animation, and one-line captions. */
+.photo-grid--rows .photo-card {
+  animation: none;
+}
+
+.photo-grid--rows .photo-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
