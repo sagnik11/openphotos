@@ -22,6 +22,7 @@ from openphotos.api import (
     library,
     me,
     shares,
+    timeline,
     trash,
     uploads,
     usage,
@@ -130,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(uploads.router, prefix="/api")
     # Before the media routes: /api/assets/query, /trash and /restore are not asset ids.
     app.include_router(library.router, prefix="/api")
+    app.include_router(timeline.router, prefix="/api")
     app.include_router(trash.router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
