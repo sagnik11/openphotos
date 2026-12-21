@@ -42,9 +42,13 @@ async def objects_exist(db: AsyncSession) -> bool:
 def row_settings(row: StorageConfig) -> StorageSettings:
     options: dict[str, Any] = row.options or {}
     provider: Provider = "gcs" if row.provider == "gcs" else "s3"
-    mode: ChecksumMode = (
-        "when_required" if options.get("checksum_mode") == "when_required" else "when_supported"
-    )
+    # Rows saved before the per-endpoint default store an explicit mode; newer rows store None
+    # unless the owner chose one, and the mode is then picked per endpoint.
+    mode: ChecksumMode | None = None
+    if options.get("checksum_mode") == "when_required":
+        mode = "when_required"
+    elif options.get("checksum_mode") == "when_supported":
+        mode = "when_supported"
     return StorageSettings(
         provider=provider,
         bucket=row.bucket,

@@ -36,7 +36,8 @@ class StorageSettings:
     region: str | None = None
     endpoint: str | None = None
     path_style: bool = False
-    checksum_mode: ChecksumMode = "when_supported"
+    # None: chosen per endpoint (``openphotos.storage.s3.resolve_checksum_mode``).
+    checksum_mode: ChecksumMode | None = None
 
     def same_bucket(self, other: "StorageSettings") -> bool:
         """Whether both point at the same place objects live (provider, bucket, endpoint, prefix).

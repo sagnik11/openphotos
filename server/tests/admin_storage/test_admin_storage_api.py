@@ -579,3 +579,33 @@ class TestRuntimeCache:
         second = await provider.get()
         assert second is not first
         await provider.aclose()
+
+
+class TestCloudflareR2:
+    R2 = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+
+    async def test_an_unset_checksum_mode_is_picked_per_endpoint(
+        self, api: httpx.AsyncClient, app: FastAPI, backend: Backend
+    ) -> None:
+        body = s3_body(region="auto", endpoint=self.R2, pathStyle=True)
+        response = await api.put("/api/admin/storage", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["checksumMode"] == "when_required"
+        assert backend.calls[-1][0].checksum_mode is None  # resolved by S3Config
+        (row,) = await rows(app)
+        assert row.options["checksum_mode"] is None
+        assert (await api.get("/api/admin/storage")).json()["checksumMode"] == "when_required"
+
+    async def test_an_explicit_checksum_mode_is_kept(
+        self, api: httpx.AsyncClient, app: FastAPI
+    ) -> None:
+        body = s3_body(region="auto", endpoint=self.R2, checksumMode="when_supported")
+        response = await api.put("/api/admin/storage", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["checksumMode"] == "when_supported"
+        (row,) = await rows(app)
+        assert row.options["checksum_mode"] == "when_supported"
+
+    async def test_other_endpoints_keep_the_sdk_default(self, api: httpx.AsyncClient) -> None:
+        response = await api.put("/api/admin/storage", json=s3_body())
+        assert response.json()["checksumMode"] == "when_supported"

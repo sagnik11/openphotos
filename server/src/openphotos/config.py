@@ -71,8 +71,9 @@ class Settings(BaseSettings):
     storage_s3_secret_access_key: SecretStr | None = None
     storage_s3_path_style: bool = False  # MinIO and most self-hosted servers need True
     # "when_required" for providers that reject botocore's default CRC checksums (verify per
-    # provider; see server/README.md).
-    storage_s3_checksum_mode: Literal["when_supported", "when_required"] = "when_supported"
+    # provider; see server/README.md). Unset: "when_required" for Cloudflare R2 endpoints
+    # (*.r2.cloudflarestorage.com), "when_supported" (the SDK default) for everything else.
+    storage_s3_checksum_mode: Literal["when_supported", "when_required"] | None = None
     # Google Cloud Storage (storage_provider="gcs"). Credentials, first match wins: the inline
     # service-account JSON, the key file, then Application Default Credentials. An endpoint URL
     # targets an emulator (fake-gcs-server) and turns authentication off.

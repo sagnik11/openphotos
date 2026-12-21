@@ -118,6 +118,43 @@ test.describe('first-run setup wizard', () => {
     await expect(page.getByText(/This page was reloaded, so the kit cannot be shown again/)).toContainText('/keys/openphotos.key')
     await expectNoSeriousViolations(page)
   })
+
+  test('connects Cloudflare R2 from the account ID, with the EU jurisdiction', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner' }))
+    await page.goto('/setup/storage')
+    await expect(page.getByRole('heading', { level: 1, name: 'Connect your bucket' })).toBeFocused()
+    await page.getByLabel('Provider').selectOption('r2')
+    // R2 needs no region, endpoint or path-style choice, and has no server identity to fall back on.
+    await expect(page.getByLabel('Region')).toHaveCount(0)
+    await expect(page.getByLabel('Endpoint URL')).toHaveCount(0)
+    await expect(page.getByLabel(/server's own credentials/)).toHaveCount(0)
+    await page.getByLabel('Cloudflare account ID').fill('photos.example.com')
+    await page.getByLabel('Bucket name').fill('warn-r2')
+    await page.getByLabel('Access key ID').fill('r2-key-id')
+    await page.getByLabel('Secret access key').fill('r2-secret')
+    await page.getByRole('button', { name: 'Test connection' }).click()
+    await expect(page.locator('#bucket-account-error')).toHaveText('Enter the account ID: 32 characters, 0 to 9 and a to f.')
+    expect(world.requests.some((r) => r.path === '/api/admin/storage/test')).toBe(false)
+
+    await page.getByLabel('Cloudflare account ID').fill(' 0123456789ABCDEF0123456789abcdef ')
+    await page.getByLabel('Jurisdiction').selectOption('eu')
+    await page.getByRole('button', { name: 'Test connection' }).click()
+    await expect(page.getByRole('region', { name: 'Bucket checks' }).getByText('Passed with warnings')).toBeVisible()
+    await expectNoSeriousViolations(page)
+    const sent = world.requests.find((r) => r.path === '/api/admin/storage/test')
+    expect(sent?.body).toEqual({
+      provider: 's3',
+      bucket: 'warn-r2',
+      prefix: '',
+      endpoint: 'https://0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com',
+      region: 'auto',
+      pathStyle: true,
+      credentials: { accessKeyId: 'r2-key-id', secretAccessKey: 'r2-secret' },
+    })
+    await page.getByRole('button', { name: 'Save bucket' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Your server is ready' })).toBeFocused()
+    expect(world.storage).toMatchObject({ provider: 's3', bucket: 'warn-r2' })
+  })
 })
 
 test.describe('sign in and out', () => {

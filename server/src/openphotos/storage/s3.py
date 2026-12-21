@@ -69,6 +69,34 @@ T = TypeVar("T")
 
 ChecksumMode = Literal["when_supported", "when_required"]
 
+#: Cloudflare R2's S3 API host names: ``<account_id>.r2.cloudflarestorage.com`` and the
+#: jurisdiction variants (``<account_id>.eu.r2.cloudflarestorage.com``, ``...fedramp.r2...``).
+R2_HOST_SUFFIX = ".r2.cloudflarestorage.com"
+
+
+def is_r2_endpoint(endpoint_url: str | None) -> bool:
+    """Whether ``endpoint_url`` is a Cloudflare R2 S3 API endpoint (by host name)."""
+    if not endpoint_url:
+        return False
+    host = (urlsplit(endpoint_url).hostname or "").rstrip(".").lower()
+    return host.endswith(R2_HOST_SUFFIX)
+
+
+def resolve_checksum_mode(endpoint_url: str | None, mode: ChecksumMode | None) -> ChecksumMode:
+    """The checksum mode to use. An explicit ``mode`` always wins. Unset, R2 endpoints get
+    ``when_required`` and everything else the SDK default ``when_supported``.
+
+    Why R2: since botocore 1.36 the SDK adds CRC checksums (``x-amz-checksum-*`` and
+    ``x-amz-sdk-checksum-algorithm`` headers) to uploads by default, and R2 has rejected them
+    (``NotImplemented`` or ``InvalidRequest`` errors). ``when_required`` sends a checksum only
+    where the S3 API demands one, as SDKs did before 1.36. Integrity does not depend on these
+    checksums: originals and derivatives are AEAD-encrypted and authenticated when read back.
+    """
+    if mode is not None:
+        return mode
+    return "when_required" if is_r2_endpoint(endpoint_url) else "when_supported"
+
+
 DEFAULT_PART_SIZE = 8 * 1024 * 1024
 DELETE_BATCH = 1000  # S3 DeleteObjects limit
 MAX_PRESIGN_TTL_S = 7 * 24 * 3600  # SigV4 limit
@@ -176,7 +204,9 @@ class S3Config:
     #: "when_supported" is the AWS SDK default. "when_required" stops botocore (>= 1.36) adding CRC
     #: checksums to requests and validating them on responses, which some S3-compatible providers
     #: reject (Cloudflare R2, Backblaze B2, older MinIO). verify per provider, see server/README.md.
-    checksum_mode: ChecksumMode = "when_supported"
+    #: ``None`` (unset) picks per endpoint (``resolve_checksum_mode``): ``when_required`` for R2,
+    #: ``when_supported`` otherwise. After construction it always holds the resolved mode.
+    checksum_mode: ChecksumMode | None = None
     part_size: int = DEFAULT_PART_SIZE
     connect_timeout_s: float = 5.0
     read_timeout_s: float = 30.0
@@ -196,6 +226,9 @@ class S3Config:
                 raise ValueError("endpoint_url must be an http(s) URL")
             if parts.username or parts.password or parts.query or parts.fragment:
                 raise ValueError("endpoint_url must not contain credentials or a query string")
+        object.__setattr__(
+            self, "checksum_mode", resolve_checksum_mode(self.endpoint_url, self.checksum_mode)
+        )
         # The key prefix is stored normalised: "" or "a/b/" (validated like a key prefix).
         cleaned = self.prefix.strip("/")
         if cleaned:

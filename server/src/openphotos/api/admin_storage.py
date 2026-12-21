@@ -44,6 +44,7 @@ from openphotos.storage.connection import (
 )
 from openphotos.storage.errors import StorageError
 from openphotos.storage.runtime import StoreProvider, is_environment_managed
+from openphotos.storage.s3 import resolve_checksum_mode
 from openphotos.storage.saved import (
     CredentialsUnreadable,
     load_row,
@@ -98,7 +99,9 @@ class StorageSettingsIn(RequestModel):
     # Custom S3-compatible endpoint (MinIO, R2, B2, Wasabi) or a GCS emulator. Omit for AWS or GCS.
     endpoint: Annotated[str, StringConstraints(max_length=2048)] | None = None
     path_style: bool = False
-    checksum_mode: ChecksumMode = "when_supported"
+    # Omit to have it picked per endpoint: "when_required" for Cloudflare R2
+    # (*.r2.cloudflarestorage.com), "when_supported" (the SDK default) otherwise.
+    checksum_mode: ChecksumMode | None = None
     # Omit both to use the provider's ambient credentials (AWS default chain, GCP ADC).
     credentials: CredentialsIn | None = None
     # Reuse the saved credentials (to change other settings or re-test without retyping them).
@@ -140,6 +143,7 @@ class StorageConfigOut(ApiModel):
     region: str | None = None
     endpoint: str | None = None
     path_style: bool = False
+    # The mode in effect (an unset mode is resolved per endpoint).
     checksum_mode: str = "when_supported"
     credentials: CredentialsOut
     # Provider and bucket can no longer change because objects exist.
@@ -296,7 +300,7 @@ def _config_out(row: StorageConfig, *, locked: bool) -> StorageConfigOut:
         region=row.region,
         endpoint=row.endpoint,
         path_style=row.path_style,
-        checksum_mode=options.get("checksum_mode", "when_supported"),
+        checksum_mode=resolve_checksum_mode(row.endpoint, row_settings(row).checksum_mode),
         credentials=CredentialsOut(
             stored=row.credentials_enc is not None,
             kind=kind,
@@ -320,7 +324,9 @@ def _environment_out(settings: AppSettings) -> StorageConfigOut:
             region=settings.storage_s3_region,
             endpoint=settings.storage_s3_endpoint_url,
             path_style=settings.storage_s3_path_style,
-            checksum_mode=settings.storage_s3_checksum_mode,
+            checksum_mode=resolve_checksum_mode(
+                settings.storage_s3_endpoint_url, settings.storage_s3_checksum_mode
+            ),
             credentials=CredentialsOut(stored=False, kind="environment"),
         )
     if settings.storage_provider == "gcs":
