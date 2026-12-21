@@ -925,11 +925,17 @@ async def timed(
             assert (await post(api, path, **body)).status_code == 200
     gc.collect()
     out: list[float] = []
-    for _ in range(runs):
-        started = time.perf_counter()
-        r = await post(api, path, **body)
-        out.append((time.perf_counter() - started) * 1000)
-        assert r.status_code == 200, r.text
+    # The garbage collector would otherwise run a full pass inside the timed calls, over the
+    # heap left by the big unfiltered index just before; a server pays that cost in idle time.
+    gc.disable()
+    try:
+        for _ in range(runs):
+            started = time.perf_counter()
+            r = await post(api, path, **body)
+            out.append((time.perf_counter() - started) * 1000)
+            assert r.status_code == 200, r.text
+    finally:
+        gc.enable()
     return out
 
 
