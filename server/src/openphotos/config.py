@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 from pydantic import AfterValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# server/assets/maps in a checkout (src/openphotos/config.py is two levels below server/).
+DEFAULT_MAPS_DIR = Path(__file__).resolve().parents[2] / "assets" / "maps"
+
 CHUNK_BYTES = 64 * 1024  # OPHE v1 chunk size; upload parts are whole chunks
 
 
@@ -198,6 +201,10 @@ class Settings(BaseSettings):
     smtp_from: str | None = None
     smtp_starttls: bool = True
     smtp_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    # Maps (OP-044): the directory with the bundled world basemap (world.pmtiles, world.json) and
+    # the glyphs (fonts/). In a checkout it is server/assets/maps; the image sets it to
+    # /usr/share/openphotos/maps. See server/README.md "Maps".
+    maps_dir: Path = DEFAULT_MAPS_DIR
 
     @property
     def smtp_enabled(self) -> bool:

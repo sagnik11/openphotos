@@ -414,7 +414,7 @@ def cache_control(target: Target, requested_version: str | None) -> str:
     return CACHE_IMMUTABLE if kind == "derivative" else CACHE_VIDEO
 
 
-def _etag_matches(header: str, etag: str, *, weak: bool) -> bool | None:
+def etag_matches(header: str, etag: str, *, weak: bool) -> bool | None:
     items = _etag_list(header)
     if items is None:
         return None
@@ -463,10 +463,10 @@ async def deliver(
 
     # RFC 9110 13.2.2: If-Match, then If-None-Match, then Range with If-Range.
     if_match = request.headers.get("if-match")
-    if if_match is not None and _etag_matches(if_match, etag, weak=False) is False:
+    if if_match is not None and etag_matches(if_match, etag, weak=False) is False:
         return _plain(412, base)
     if_none_match = request.headers.get("if-none-match")
-    if if_none_match is not None and _etag_matches(if_none_match, etag, weak=True):
+    if if_none_match is not None and etag_matches(if_none_match, etag, weak=True):
         response = _plain(304, base)
         del response.headers["content-length"]
         return response

@@ -2205,3 +2205,95 @@ data: {"album":"0194...","entity":"asset","id":"0194...","op":"upsert"}
   revoke therefore stops the stream's album events at once.
 - If a stream falls behind or the LISTEN connection drops, the stream gets `shared-reset`
   (`data: {}`). The client then refetches `GET /api/shared-albums` and the albums it shows.
+
+## Maps
+
+Self-hosted map tiles (OP-044). The browser never contacts a tile host: tiles, style and glyphs come
+from this server, and the CSP keeps `connect-src 'self'`. Everything needs a signed-in user (owner
+decision Q20); nothing is public.
+
+### What ships
+
+`server/assets/maps/` goes into the image at `/usr/share/openphotos/maps` (`OPENPHOTOS_MAPS_DIR`):
+
+| File | What | Size |
+|---|---|---|
+| `world.pmtiles` | Zoom 0-5 vector tiles of the whole world (land, water, borders, place names) | 15.1 MB |
+| `world.json` | SHA-256, size, zoom range, attribution, licence and source of the archive | |
+| `fonts/` | Noto Sans Regular and Medium glyphs (Latin, Greek, Cyrillic, Latin Extended Additional, punctuation) | 1.4 MB |
+
+Source: a [Protomaps](https://protomaps.com/) basemap build of 2026-12-21 (schema 4.15.2), whose data is
+(c) OpenStreetMap contributors under the ODbL, with Natural Earth (public domain). The archive is a
+byte-for-byte subset of the build's tiles (`scripts/build_world_basemap.py --max-zoom 5`). It is committed
+with its checksum instead of being downloaded during the image build, because the build host keeps only the
+latest few daily builds, so a pinned URL would stop working. A test checks the file against `world.json`;
+the notices are in `THIRD_PARTY_NOTICES.md`. Zoom 0-5 is 15 MB; zoom 0-6 would be 45 MB. Past zoom 5
+MapLibre overzooms the tiles, and an extract (below) adds real detail. Glyphs cover the scripts above; names
+in other scripts draw without those characters, and the style prefers `name:en`.
+
+The attribution ((c) OpenStreetMap contributors, link, licence `ODbL-1.0`) is in `world.json`, in the
+`attribution` field of `GET /api/maps`, and in each source of the style, so MapLibre's attribution control
+shows it.
+
+### Extracts in the bucket
+
+```
+openphotos maps add <url|file> [--name LABEL] [--attribution TEXT] [--no-activate]
+openphotos maps list
+openphotos maps use NAME|world
+openphotos maps remove NAME
+```
+
+`add` takes a path or an `http(s)` URL (streamed, nothing is written to local disk). The header is checked
+before the upload starts; after it, the root directory and metadata are read back from the bucket with
+ranged reads, and an object that fails is deleted. Only vector (MVT) PMTiles v3 archives with gzip or no
+directory compression are accepted. The object is stored as `maps/<label>-<8 hex>.pmtiles` (a name is never
+reused for other bytes, so it can be cached forever) and listed in `maps/manifest.json`. The new archive
+becomes the active one unless `--no-activate`. Attribution is the file's own, reduced to plain text (markup
+in a downloaded file is never passed on), or `--attribution`.
+
+**Not encrypted, on purpose.** The no-plaintext rule protects what users put into the library. A map extract
+is public OpenStreetMap data, identical for everyone, with nothing about the library in it. Plain objects keep
+ranged reads cheap (a pan is dozens of small reads), work without keys and can be inspected with
+`pmtiles show`. The bucket provider can see which areas the owner added. The manifest is plain JSON for the
+same reason.
+
+The active extract is drawn over the bundled world map with the same layers, so outside the extract the map
+falls back to the world archive. Only one extract is active at a time. The manifest is read-modify-written
+without a lock: run one `maps` command at a time.
+
+### Endpoints
+
+| Route | Who | |
+|---|---|---|
+| `GET /api/maps` | signed in | `styleUrl`, `attribution`, `world` and the active `extract` (name, url, zoom range, bounds, size, attribution) |
+| `GET /api/maps/style.json[?lang=de]` | signed in | MapLibre style; every URL is absolute on the origin of the request |
+| `GET`, `HEAD /api/maps/{name}.pmtiles` | signed in | byte ranges of one archive |
+| `GET /api/maps/fonts/{fontstack}/{range}.pbf` | signed in | glyphs; a range that is not shipped is an empty glyph set |
+| `GET /api/admin/maps` | owner | bundled and bucket archives (sha256, source, added), and the active one |
+| `PUT /api/admin/maps/active` | owner | `{"name": "<archive>"}` or `{"name": null}`; audited as `maps.activate` |
+
+**Range proxy, not a tile endpoint.** The PMTiles reader in the browser walks the directory itself with a few
+ranged reads and caches them; the server stays a byte server that treats a file on disk and a bucket object
+alike (`ObjectStore.get` with a `ByteRange`) and needs no tile or Hilbert-curve code. It works for any valid
+archive. A `/tiles/{z}/{x}/{y}` endpoint would be a second implementation of the format on the hot path.
+
+Range rules (shared with media delivery): one range gives `206` and `Content-Range`; a suffix range
+(`bytes=-N`) works; a range past the end gives `416` with `Content-Range: bytes */size`; several ranges,
+another unit or a malformed header are ignored (`200`, whole file); `If-Range` with another version gives the
+whole file. Archive responses are `private, max-age=31536000, immutable` with the strong ETag `"<name>"`;
+`If-None-Match` gives `304`. The style and the archive list use `private, no-cache`. There is no server-side
+range cache: the browser caches ranges and archives are immutable, so a cache here would add little.
+
+If the bucket cannot be read, the bundled map keeps working; a listed archive whose object is gone answers
+`502 map_missing`.
+
+### Settings
+
+`OPENPHOTOS_MAPS_DIR` (default: `server/assets/maps` in a checkout, `/usr/share/openphotos/maps` in the image).
+
+### For the client (OP-045)
+
+Register the `pmtiles` protocol, fetch `/api/maps/style.json` (pass `lang` for the UI language) and show the
+`attribution` of the style's sources. MapLibre must use its CSP build with a self-hosted worker (see
+`docs/design/security.md`, "Map tiles and the CSP"). No sprite is referenced.

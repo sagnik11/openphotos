@@ -1,0 +1,19 @@
+{
+  "name": "world",
+  "file": "world.pmtiles",
+  "sha256": "870e88467b95330d3a82ebf5b1a33ba9c960949172685a455dfc62613f025204",
+  "size": 15059636,
+  "minZoom": 0,
+  "maxZoom": 5,
+  "bounds": [-180, -85.0511287, 180, 85.0511287],
+  "attribution": "© OpenStreetMap contributors",
+  "attributionUrl": "https://www.openstreetmap.org/copyright",
+  "license": "ODbL-1.0",
+  "source": {
+    "name": "Protomaps basemap",
+    "build": "https://build.protomaps.com/20261221.pmtiles",
+    "schemaVersion": "4.15.2",
+    "osmDataTime": "2026-12-21T04:00:00Z",
+    "cutBy": "scripts/build_world_basemap.py --max-zoom 5"
+  }
+}

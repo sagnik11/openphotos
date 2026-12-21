@@ -169,3 +169,24 @@ link-only access, and no media URL works with a token alone.
 * **libvips carries loaders OpenPhotos never uses** (PDF, SVG and others from Debian's package).
   They are unreachable from user data (magic-byte allow-list, `VIPS_BLOCK_UNTRUSTED`), but a
   slimmer libvips build would remove the code entirely (codecs.md sections 2 and 9.4: the inventory found ImageMagick's libmagickcore, poppler and librsvg as hard dependencies of the Debian package).
+
+## 7. Map tiles and the CSP
+
+Tiles, style and glyphs are served by the API under `/api/maps/*` (server/README.md, "Maps") and need a
+session. The policy stays as it is (`default-src 'self'; img-src 'self' data: blob:; connect-src 'self'`
+and so on). What the client map (OP-045) must do to work under it:
+
+* Use MapLibre's **CSP build** (`maplibre-gl-csp`) and call `setWorkerUrl()` with the worker file served
+  from `'self'` (a hashed asset). The default build starts its worker from a `blob:` URL, which
+  `worker-src` (falling back to `script-src`, then `default-src 'self'`) would refuse. If that cannot be done,
+  the alternative is to add `worker-src 'self' blob:` to the policy in `deploy/Caddyfile`, `vite.config.ts`
+  and `index.html` together (`scripts/check-csp.mjs` keeps them equal). That is a loosening and is not
+  needed for the assets served here.
+* Tile, style and glyph requests are `fetch()` to the same origin: covered by `connect-src 'self'`. The
+  style's URLs are absolute on the request's own origin, because MapLibre resolves them in workers.
+* Images drawn on the canvas (photo markers) need `img-src blob: data:`, already present.
+* The style uses no sprite and no external font, so no `font-src` or `img-src` entry is added.
+
+The map data is public OpenStreetMap data. The extra archives in the bucket are not encrypted (see "Maps" in
+the server README); they hold nothing about the library. An anonymous request for any `/api/maps` URL gets
+401, headers included.
