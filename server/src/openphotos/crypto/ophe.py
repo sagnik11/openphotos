@@ -295,6 +295,32 @@ async def _iter_plaintext(
             yield chunk
 
 
+def new_header(
+    kek: Kek, *, role: Role, object_id: uuid.UUID, log2_chunk: int = DEFAULT_LOG2_CHUNK
+) -> tuple[Header, ChunkCipher]:
+    """A fresh random DEK for a new object: its header (with the DEK wrapped under ``kek``) and
+    the chunk cipher under its payload key. The DEK itself is not returned or kept.
+
+    The only place a DEK is generated. ``ObjectEncryptor`` uses it for one-pass writes;
+    ``openphotos.crypto.upload.new_upload_header`` for resumable uploads (design 7.1).
+    """
+    role = Role(role)
+    if (role is Role.DB_BACKUP) != (kek.kind is KekKind.SYSTEM):
+        raise ValueError("database backups, and only they, are written under the system key")
+    if not MIN_LOG2_CHUNK <= log2_chunk <= MAX_LOG2_CHUNK:
+        raise ValueError("chunk size out of range")
+    fixed = _fixed_bytes(log2_chunk, role, kek.owner_id, object_id, kek.version, kek.kind)
+    dek = p.random_bytes(p.KEY_LEN)
+    wrap_nonce = p.random_bytes(p.NONCE_LEN)
+    wrapped = p.aes_gcm(kek.key).encrypt(wrap_nonce, dek, L_DEK_WRAP + fixed)
+    header = Header(
+        log2_chunk, role, kek.owner_id, object_id, kek.version, kek.kind, wrap_nonce, wrapped
+    )
+    cipher = ChunkCipher(derive_payload_key(dek, fixed), header.encode())
+    del dek
+    return header, cipher
+
+
 class ObjectEncryptor:
     """Encrypts one new object: a fresh random DEK, wrapped under ``kek`` into the header.
 
@@ -311,21 +337,10 @@ class ObjectEncryptor:
         log2_chunk: int = DEFAULT_LOG2_CHUNK,
     ) -> None:
         """``log2_chunk`` exists for the design's test vectors; writers MUST keep the default."""
-        role = Role(role)
-        if (role is Role.DB_BACKUP) != (kek.kind is KekKind.SYSTEM):
-            raise ValueError("database backups, and only they, are written under the system key")
-        if not MIN_LOG2_CHUNK <= log2_chunk <= MAX_LOG2_CHUNK:
-            raise ValueError("chunk size out of range")
-        fixed = _fixed_bytes(log2_chunk, role, kek.owner_id, object_id, kek.version, kek.kind)
-        dek = p.random_bytes(p.KEY_LEN)
-        wrap_nonce = p.random_bytes(p.NONCE_LEN)
-        wrapped = p.aes_gcm(kek.key).encrypt(wrap_nonce, dek, L_DEK_WRAP + fixed)
-        self.header = Header(
-            log2_chunk, role, kek.owner_id, object_id, kek.version, kek.kind, wrap_nonce, wrapped
+        self.header, self._cipher = new_header(
+            kek, role=role, object_id=object_id, log2_chunk=log2_chunk
         )
         self.header_bytes = self.header.encode()
-        self._cipher = ChunkCipher(derive_payload_key(dek, fixed), self.header_bytes)
-        del dek
         self._used = False
         #: Set when the whole plaintext has been encrypted.
         self.plaintext_bytes: int | None = None
@@ -432,6 +447,17 @@ def _unwrap_dek(kek: Kek, header: Header) -> bytes:
     )
 
 
+def open_header(header_bytes: bytes, kek: Kek, expect: Expect) -> tuple[Header, ChunkCipher]:
+    """Parse a stored header, match it against ``expect`` (before any key is used), unwrap its
+    DEK and return the chunk cipher under the payload key. Design 3.4 steps 1, 2, 4 and 5."""
+    header = Header.parse(header_bytes)
+    check_expectation(header, expect, kek)
+    dek = _unwrap_dek(kek, header)
+    cipher = ChunkCipher(derive_payload_key(dek, header.fixed()), bytes(header_bytes))
+    del dek
+    return header, cipher
+
+
 @dataclass(frozen=True, slots=True)
 class RangePlan:
     """The ciphertext to fetch for an inclusive plaintext range (design 3.5)."""
@@ -470,12 +496,8 @@ class OpenedObject:
     __slots__ = ("_cipher", "header", "header_bytes")
 
     def __init__(self, header_bytes: bytes, kek: Kek, expect: Expect) -> None:
-        self.header = Header.parse(header_bytes)
-        check_expectation(self.header, expect, kek)
+        self.header, self._cipher = open_header(header_bytes, kek, expect)
         self.header_bytes = bytes(header_bytes)
-        dek = _unwrap_dek(kek, self.header)
-        self._cipher = ChunkCipher(derive_payload_key(dek, self.header.fixed()), self.header_bytes)
-        del dek
 
     def __repr__(self) -> str:
         return f"OpenedObject(object_id={self.header.object_id})"

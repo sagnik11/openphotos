@@ -22,6 +22,7 @@ from openphotos.jobs.runner import Worker, listen_dsn
 from openphotos.keys.keyring import Keyring, KeyStatus
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.logging import configure_logging
+from openphotos.storage.runtime import StoreProvider
 
 log = logging.getLogger(__name__)
 
@@ -107,10 +108,16 @@ async def run_worker(settings: Settings, stop: asyncio.Event, hurry: asyncio.Eve
             return EXIT_KEY_ERROR
         if status is None:
             return 0
+        sessionmaker = create_sessionmaker(engine)
+        # The same bucket as the API: the saved connection, else the environment settings.
+        storage = StoreProvider(
+            settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
+        )
         worker = Worker(
-            create_sessionmaker(engine),
+            sessionmaker,
             settings,
             keyring,
+            storage=storage,
             registry=load_handlers(),
             listen_url=listen_dsn(settings.database_url),
             poll_interval=settings.worker_poll_seconds,
@@ -118,7 +125,10 @@ async def run_worker(settings: Settings, stop: asyncio.Event, hurry: asyncio.Eve
             grace=settings.worker_grace_seconds,
             max_concurrency=settings.worker_max_concurrency,
         )
-        await worker.run(stop, hurry)
+        try:
+            await worker.run(stop, hurry)
+        finally:
+            await storage.aclose()
         return 0
     finally:
         await engine.dispose()

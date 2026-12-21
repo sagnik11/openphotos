@@ -16,6 +16,15 @@ def _public_url(value: str | None) -> str | None:
     return value.rstrip("/")
 
 
+CHUNK_BYTES = 64 * 1024  # OPHE v1 chunk size; upload parts are whole chunks
+
+
+def _part_size(value: int) -> int:
+    if value % CHUNK_BYTES:
+        raise ValueError("must be a multiple of 65536 (64 KiB)")
+    return value
+
+
 def _setup_token(value: SecretStr | None) -> SecretStr | None:
     if value is not None and len(value.get_secret_value()) < 16:
         raise ValueError("must be at least 16 characters")
@@ -85,6 +94,22 @@ class Settings(BaseSettings):
     worker_reclaim_seconds: float = Field(default=30.0, gt=0)  # how often expired leases are swept
     worker_grace_seconds: float = Field(default=30.0, ge=0)  # running jobs get this long on SIGTERM
     worker_max_concurrency: int | None = Field(default=None, ge=1)  # default: CPU cores - 1
+    # Resumable uploads (OP-023); see server/README.md "Uploads".
+    upload_max_file_bytes: int = Field(default=64 * 1024**3, ge=1, le=1 << 40)
+    # Plaintext bytes per part. Raised automatically for files that would need over 10,000 parts.
+    # S3 needs at least 5 MiB for every part but the last; keep the default outside tests.
+    upload_part_size_bytes: Annotated[int, Field(ge=CHUNK_BYTES), AfterValidator(_part_size)] = (
+        8 * 1024 * 1024
+    )
+    upload_session_ttl_hours: int = Field(default=7 * 24, ge=24)  # resumable for at least a day
+    upload_max_sessions_per_user: int = Field(default=32, ge=1)  # open sessions at once
+    upload_max_parallel_parts: int = Field(default=8, ge=1)  # part requests in memory, per process
+    # Completion hashes by reading the object back when the API process did not see every part in
+    # order; up to this size inline, above it in an ``upload-verify`` job.
+    upload_inline_verify_max_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
+    # Per user and per API process, requests per minute.
+    upload_rate_create_per_minute: int = Field(default=240, ge=1)  # create, check, complete, abort
+    upload_rate_parts_per_minute: int = Field(default=1200, ge=1)
 
 
 @lru_cache

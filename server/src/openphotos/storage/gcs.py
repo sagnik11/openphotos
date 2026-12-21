@@ -19,7 +19,8 @@ quirks):
   object. A composite object may have an unlimited number of components (GCS quotas page).
 * The temp area name contains ``!``, which ``validate_key`` rejects, so it cannot collide with a
   user key and ``list`` skips it. Abandoned uploads leave objects behind: add a lifecycle rule that
-  deletes objects older than a day under ``!mpu/`` (see server/README.md).
+  deletes objects older than 8 days under ``!mpu/`` (longer than an upload session lives; see
+  server/README.md).
 
 Other design notes mirror ``S3Store``: ``retry_async`` is the only retry layer, error messages
 carry the operation, HTTP status and GCS error reason only (never the provider's text, URL or

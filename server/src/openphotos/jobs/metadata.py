@@ -83,7 +83,7 @@ async def metadata(ctx: JobContext) -> None:
     kek = await ctx.keyring.library_kek(
         SqlKeyRepository(session), asset.library_id, original.library_key_version
     )
-    encrypted = EncryptedStore(ctx.store)
+    encrypted = EncryptedStore(await ctx.object_store())  # the bucket the API writes to
     expect = Expect.for_kek(
         kek,
         role=Role.from_label(original.role),

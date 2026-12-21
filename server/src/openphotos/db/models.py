@@ -105,7 +105,21 @@ TAKEN_AT_SOURCES = (
 DATE_CONFIDENCES = ("high", "medium", "low")
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
 KEY_STATES = ("active", "retiring", "retired")
-UPLOAD_STATES = ("created", "uploading", "completing", "complete", "aborted", "expired")
+# "uploading": parts accepted. "verifying": assembled, the whole-file hash is computed by an
+# ``upload-verify`` job. "complete": an asset (new or an existing duplicate) is linked. "failed":
+# invalidated (a part re-sent with different bytes, a hash mismatch, a damaged object).
+# "created" and "completing" are kept from schema v1 and not used.
+UPLOAD_STATES = (
+    "created",
+    "uploading",
+    "completing",
+    "verifying",
+    "complete",
+    "aborted",
+    "expired",
+    "failed",
+)
+UPLOAD_OUTCOMES = ("created", "duplicate")
 # Stages are open-ended text: handlers register them in code (``openphotos.jobs.registry``), so a
 # new stage needs no migration. "dead" is the dead-letter state (retries exhausted or permanent
 # failure); "cancelled" is set by an owner or when an asset goes away.
@@ -466,12 +480,37 @@ class StoredObject(Base):
 
 
 class Upload(Base):
-    """Resumable upload session; survives 7 days."""
+    """Resumable upload session (OP-023, encryption design 7.1); survives 7 days.
+
+    ``crypto_header`` is the OPHE header of the object being written: it holds the session's data
+    key wrapped under the library key (``library_key_version``). The data key is never stored
+    unwrapped. ``part_size`` and ``bytes`` fix the chunk grid and never change.
+    """
 
     __tablename__ = "uploads"
     __table_args__ = (
         _in("state", UPLOAD_STATES, "state"),
+        _in("kind", ASSET_KINDS, "kind"),
+        _in("outcome", UPLOAD_OUTCOMES, "outcome"),
         CheckConstraint("received_bytes >= 0", name="received_bytes_nonneg"),
+        CheckConstraint("bytes >= 0 AND received_bytes <= bytes", name="bytes_range"),
+        CheckConstraint("length(crypto_header) = 108", name="crypto_header_len"),
+        CheckConstraint("part_size > 0 AND mod(part_size, 65536) = 0", name="part_size_chunks"),
+        CheckConstraint("part_count BETWEEN 1 AND 10000", name="part_count_range"),
+        CheckConstraint("declared_sha256 ~ '^[0-9a-f]{64}$'", name="declared_sha256_hex"),
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="sha256_hex"),
+        CheckConstraint(
+            "(state = 'complete') = (outcome IS NOT NULL)", name="outcome_when_complete"
+        ),
+        Index("ix_uploads_user_id_state", "user_id", "state"),
+        Index("ix_uploads_state_expires_at", "state", "expires_at"),
+        Index(
+            "ix_uploads_library_id_cleanup",
+            "library_id",
+            postgresql_where=text(
+                "cleaned_at IS NULL AND state IN ('aborted', 'expired', 'failed')"
+            ),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _pk()
@@ -480,13 +519,68 @@ class Upload(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
     )
     file_name: Mapped[str] = mapped_column(Text)
-    bytes: Mapped[int] = mapped_column(BigInteger)
+    bytes: Mapped[int] = mapped_column(BigInteger)  # declared plaintext length
     received_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     client_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     multipart_id: Mapped[str | None] = mapped_column(Text)
     state: Mapped[str] = mapped_column(Text, default="created")
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # OP-023
+    mime: Mapped[str] = mapped_column(Text)  # canonical type for the extension
+    kind: Mapped[str] = mapped_column(Text)
+    is_raw: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), unique=True)
+    object_key: Mapped[str] = mapped_column(Text, unique=True)
+    crypto_header: Mapped[Blob] = mapped_column(LargeBinary)
+    library_key_version: Mapped[int] = mapped_column(Integer)
+    part_size: Mapped[int] = mapped_column(Integer)
+    part_count: Mapped[int] = mapped_column(Integer)
+    declared_sha256: Mapped[str | None] = mapped_column(String(64))  # from the client, optional
+    sha256: Mapped[str | None] = mapped_column(String(64))  # computed by the server
+    capture_hints: Mapped[Any] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")
+    )
+    outcome: Mapped[str | None] = mapped_column(Text)
+    failure: Mapped[str | None] = mapped_column(Text)  # part_mismatch, hash_mismatch, ...
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the multipart upload and any assembled object no asset uses were removed.
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UploadPart(Base):
+    """The write-ahead record of one part (encryption design 7.1 item 3).
+
+    ``sha256`` and ``plaintext_bytes`` are inserted, first writer wins, and committed **before**
+    the part is encrypted; they never change. A part whose bytes differ from its record is never
+    encrypted, which is what keeps a chunk nonce from being used with two plaintexts. ``etag`` is
+    set once the encrypted part is in the bucket.
+    """
+
+    __tablename__ = "upload_parts"
+    __table_args__ = (
+        CheckConstraint("part_number BETWEEN 1 AND 10000", name="part_number_range"),
+        CheckConstraint("length(sha256) = 32", name="sha256_len"),
+        CheckConstraint("plaintext_bytes >= 0", name="plaintext_bytes_nonneg"),
+    )
+
+    upload_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("uploads.id", ondelete="CASCADE"), primary_key=True
+    )
+    part_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    sha256: Mapped[Blob] = mapped_column(LargeBinary)  # plaintext SHA-256, 32 bytes
+    plaintext_bytes: Mapped[int] = mapped_column(Integer)
+    etag: Mapped[str | None] = mapped_column(Text)
+    ciphertext_bytes: Mapped[int | None] = mapped_column(Integer)
+    hashed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    stored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Job(Base):
