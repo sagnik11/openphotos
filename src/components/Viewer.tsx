@@ -131,7 +131,12 @@ export function Viewer({
     >
       <div className="lightbox-card">
         {photo.server ? (
-          <ServerMediaView key={photo.id} photo={photo} media={photo.server} />
+          // Keyed by its sources too: a preview made while the viewer is open restarts the fallbacks.
+          <ServerMediaView
+            key={[photo.id, photo.server.previewUrl, photo.server.originalUrl, photo.server.videoUrl].join(' ')}
+            photo={photo}
+            media={photo.server}
+          />
         ) : (
           <img src={photo.url} alt={photo.name} />
         )}

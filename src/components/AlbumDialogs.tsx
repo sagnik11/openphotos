@@ -93,16 +93,21 @@ export function RenameAlbum({
   const { t } = useTranslation()
   const [name, setName] = useState(album.name)
   const [error, setError] = useState<string | undefined>()
+  const [pending, setPending] = useState(false)
 
   async function submit(e: FormEvent) {
     e.preventDefault()
+    // One rename at a time: a slow earlier request must not land after a later one.
+    if (pending) return
     const trimmed = name.trim()
     if (!trimmed) return setError(t('albums.nameRequired'))
+    setPending(true)
     try {
       await onRename(trimmed)
       onClose()
     } catch {
       // The store showed a notice; the dialog stays open to try again.
+      setPending(false)
     }
   }
 
@@ -116,6 +121,7 @@ export function RenameAlbum({
           maxLength={MAX_NAME}
           error={error}
           autoCapitalize="sentences"
+          readOnly={pending}
           onChange={(e) => {
             setName(e.target.value)
             setError(undefined)
@@ -125,7 +131,7 @@ export function RenameAlbum({
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary">
+          <Button type="submit" variant="primary" disabled={pending}>
             {t('action.save')}
           </Button>
         </div>
