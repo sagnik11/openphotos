@@ -139,12 +139,18 @@ jobs:
       - name: Apply Alembic migrations
         working-directory: server
         run: uv run alembic upgrade head
+      # The API runs from the synced virtualenv, not through `uv run`: a long-running `uv run`
+      # holds uv's cache lock, and setup-uv's post-job cache prune would wait for it.
       - name: Start FastAPI
         working-directory: server
-        run: nohup uv run api > "$RUNNER_TEMP/api.log" 2>&1 &
+        run: |
+          nohup .venv/bin/api > "$RUNNER_TEMP/api.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/api.pid"
       - name: Start the auth service
         working-directory: auth
-        run: nohup node dist/main.js > "$RUNNER_TEMP/auth.log" 2>&1 &
+        run: |
+          nohup node dist/main.js > "$RUNNER_TEMP/auth.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/auth.pid"
       - name: Wait for both services
         run: |
           for url in http://127.0.0.1:8080/api/health http://127.0.0.1:8081/api/auth/health; do
@@ -162,6 +168,12 @@ jobs:
         run: |
           echo "--- auth ---"; cat "$RUNNER_TEMP/auth.log" || true
           echo "--- api ---"; cat "$RUNNER_TEMP/api.log" || true
+      - name: Stop both services
+        if: always()
+        run: |
+          for name in api auth; do
+            if [ -f "$RUNNER_TEMP/$name.pid" ]; then kill "$(cat "$RUNNER_TEMP/$name.pid")" 2>/dev/null || true; fi
+          done
 
   docker:
     runs-on: ubuntu-latest
