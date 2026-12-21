@@ -150,24 +150,35 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         .cte("r")
     )
     c = r.c
+    # The flag counts are taken from a few hundred groups, not from 100 000 rows: one hash
+    # aggregate over the flag columns, then sums of those counts.
+    flag_cols = [
+        c.miss, c.video, c.raw, c.shot, c.landscape, c.portrait, c.square, c.panorama,
+        c.gps, c.fav,
+    ]  # fmt: skip
+    g = select(*flag_cols, func.count().label("n")).group_by(*flag_cols).cte("g")
+    k = g.c
 
     def counted(facet: str, *extra: ColumnElement[bool]):
         """Rows that satisfy every facet but ``facet`` (and ``extra``)."""
-        return func.count().filter(and_(c.miss.in_((0, BIT[facet])), *extra))
+        return cast(
+            func.coalesce(func.sum(k.n).filter(and_(k.miss.in_((0, BIT[facet])), *extra)), 0),
+            Integer,
+        )
 
     flags: dict[tuple[str, str], ColumnElement[int]] = {
-        ("kind", "photo"): counted("kind", c.video.is_(False)),
-        ("kind", "video"): counted("kind", c.video.is_(True)),
-        ("kind", "raw"): counted("kind", c.raw.is_(True)),
-        ("kind", "screenshot"): counted("kind", c.shot.is_(True)),
-        ("orientation", "landscape"): counted("orientation", c.landscape.is_(True)),
-        ("orientation", "portrait"): counted("orientation", c.portrait.is_(True)),
-        ("orientation", "square"): counted("orientation", c.square.is_(True)),
-        ("orientation", "panorama"): counted("orientation", c.panorama.is_(True)),
-        ("location", "with"): counted("location", c.gps.is_(True)),
-        ("location", "without"): counted("location", c.gps.is_(False)),
-        ("favorite", ""): counted("favorite", c.fav.is_(True)),
-        ("total", ""): func.count().filter(c.miss == 0),
+        ("kind", "photo"): counted("kind", k.video.is_(False)),
+        ("kind", "video"): counted("kind", k.video.is_(True)),
+        ("kind", "raw"): counted("kind", k.raw.is_(True)),
+        ("kind", "screenshot"): counted("kind", k.shot.is_(True)),
+        ("orientation", "landscape"): counted("orientation", k.landscape.is_(True)),
+        ("orientation", "portrait"): counted("orientation", k.portrait.is_(True)),
+        ("orientation", "square"): counted("orientation", k.square.is_(True)),
+        ("orientation", "panorama"): counted("orientation", k.panorama.is_(True)),
+        ("location", "with"): counted("location", k.gps.is_(True)),
+        ("location", "without"): counted("location", k.gps.is_(False)),
+        ("favorite", ""): counted("favorite", k.fav.is_(True)),
+        ("total", ""): cast(func.coalesce(func.sum(k.n).filter(k.miss == 0), 0), Integer),
     }
     names = list(flags)
     s = select(*(expr.label(f"f{i}") for i, expr in enumerate(flags.values()))).cte("s")
