@@ -136,7 +136,15 @@ On the laptop (Windows 11), in ms:
 | Firefox | 1 / 12 | 1 | 54 | 0 / 34 | 1 ms |
 | WebKit | 29 / 41 | 16 to 33 | 54 | 0 / 34 | 63 ms |
 
-Playwright's WebKit on Windows takes about 30 ms a frame to scroll a plain page, so its numbers there say little about Safari; the CI runner (Linux) has its numbers in the log (`timeline perf {...}`). In Firefox the scrubber was the cost: its thumb moved by a fraction of a pixel every frame over 100 000 items, repainting the track; moving it in whole pixels on its own layer took p95 from 21 ms to 12 ms.
+On the CI runner (GitHub's ubuntu-latest, the `e2e:perf` step of `ci.yml`, which prints `timeline perf {...}`):
+
+| Engine | Frame work p50 / p95 | Plain page p95 | Tiles in the DOM (max) | Fling: thumbnails / row ids | Scrubber jump |
+|---|---|---|---|---|---|
+| Chromium | 0.4 / 2 | 0.3 | 54 | 0 / 0 | 31 ms |
+| Firefox | 2 / 4 | 1 | 54 | 0 / 0 | 1 ms |
+| WebKit | 4 / 6 | 1 | 54 | 0 / 0 | 26 ms |
+
+Playwright's WebKit on Windows takes about 30 ms a frame to scroll a plain page, so its laptop numbers say little about Safari. In Firefox the scrubber was the cost: its thumb moved by a fraction of a pixel every frame over 100 000 items, repainting the track; moving it in whole pixels on its own layer took p95 from 21 ms to 12 ms.
 
 ### Left for later
 

@@ -281,7 +281,9 @@ test('upload: photos, a RAW+JPEG pair, a video and a 60 MB file at once, then pr
   await expect(page.locator('.photo-tile-state')).toHaveCount(0)
   await expect(tile(page, pairStem).locator('.photo-badge--end')).toHaveText('RAW')
   await expect(tile(page, 'clip').locator('.photo-badge')).toContainText(/\d:\d\d/)
-  await expect(tile(page, 'sunset-exif').locator('..')).toContainText('2023')
+  // The EXIF date: the tile's name says it (on the timeline the date shows in the group header, not under the tile).
+  await expect(tile(page, 'sunset-exif').locator('..')).toHaveAttribute('aria-label', /2023/)
+  await expect(page.getByRole('rowheader', { name: /2023/ }).first()).toBeVisible()
 })
 
 // --- 3. view --------------------------------------------------------------------------------------
