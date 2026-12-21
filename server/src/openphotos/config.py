@@ -7,7 +7,6 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 CHUNK_BYTES = 64 * 1024  # OPHE v1 chunk size; upload parts are whole chunks
 
 

@@ -171,3 +171,28 @@ async def test_no_library_key_under_a_superseded_master_key(
     assert response.status_code == 503, response.text
     assert response.json()["detail"]["code"] == "master_key_changed"
     assert user_id not in _libraries(engine)
+
+
+async def test_uploads_need_keys_and_create_the_library_with_its_key(
+    keyed_app: FastAPI, api: httpx.AsyncClient, seed: Seeder, engine: sa.Engine
+) -> None:
+    owner_id = seed.user("owner")
+    owner = seed.session(owner_id)
+    check = {"sha256": ["a" * 64]}
+    before = await api.post("/api/uploads/check", headers=_post(owner), json=check)
+    assert before.status_code == 409, before.text
+    assert before.json()["detail"]["code"] == "setup_incomplete"
+    assert owner_id not in _libraries(engine)
+
+    await _set_up_keys(api, owner)
+    # A user whose first request is an upload call (no /api/me before) gets a keyed library.
+    user_id = seed.user("member")
+    member = seed.session(user_id)
+    response = await api.post("/api/uploads/check", headers=_post(member), json=check)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"known": {}}
+    assert _libraries(engine)[user_id] is True
+    listed = await api.get("/api/uploads", headers=cookie(member))
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == []
+    assert (await api.get("/api/uploads")).status_code == 401

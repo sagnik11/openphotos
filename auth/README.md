@@ -122,7 +122,7 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 
 Roles: **owner** (everything; several are allowed), **admin** (manages member invites; cannot
 change roles, disable users or issue reset links), **member**. Owners cannot change their own
-role or disable themselves, and a database trigger (revision 0008) refuses any change that would
+role or disable themselves, and a database trigger (revision 0009) refuses any change that would
 leave no active owner, also when two owners demote each other at the same moment. "Fresh" means
 signed in within the last 12 hours; an older session gets 403 `SESSION_NOT_FRESH` and the client
 signs in again.

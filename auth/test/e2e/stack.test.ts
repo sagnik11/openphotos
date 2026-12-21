@@ -128,6 +128,9 @@ describe.skipIf(!enabled)('auth service + FastAPI on one database', () => {
 
     // The owner-only key routes work with the Better Auth session and keep the CSRF rule.
     const csrf = { [CSRF_HEADER]: '1' };
+    const check = { sha256: ['a'.repeat(64)] };
+    // Uploads need finished key setup.
+    expect((await api('POST', '/api/uploads/check', owner, csrf, check)).body.detail.code).toBe('setup_incomplete');
     expect((await api('POST', '/api/admin/keys/setup', member, csrf)).status).toBe(403);
     expect((await api('POST', '/api/admin/keys/setup', owner)).body.detail.code).toBe('csrf_failed');
     const setup = await api('POST', '/api/admin/keys/setup', owner, csrf);
@@ -150,11 +153,15 @@ describe.skipIf(!enabled)('auth service + FastAPI on one database', () => {
     });
     expect(late.status).toBe(201);
     expect(Object.keys(await libraries())).not.toContain(late.body.user.id);
-    const me = await api('GET', '/api/me', late.cookie);
-    expect(me.status).toBe(200);
+    // Their first request is an upload call (no /api/me before it): the library is created there.
+    const checked = await api('POST', '/api/uploads/check', late.cookie, csrf, check);
+    expect(checked.status).toBe(200);
+    expect(checked.body).toEqual({ known: {} });
     const after = await libraries();
     expect(after[late.body.user.id]).toBe(true);
     expect(Object.values(after).every(Boolean)).toBe(true);
+    expect((await api('GET', '/api/uploads', late.cookie)).status).toBe(200);
+    expect((await api('GET', '/api/me', late.cookie)).status).toBe(200);
   });
 
   it('a tampered cookie is refused', async () => {

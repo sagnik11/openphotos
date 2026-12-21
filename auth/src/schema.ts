@@ -1,5 +1,5 @@
 // How Better Auth's models map onto the tables Alembic creates (server/migrations, revision
-// 0008). Better Auth addresses models and fields in camelCase; the database uses the server's
+// 0009). Better Auth addresses models and fields in camelCase; the database uses the server's
 // plural, snake_case names. Keep this file and server/src/openphotos/db/models.py in step: the
 // auth service checks at startup that every table and column named here exists (Better Auth's
 // runtime schema validation) and refuses to serve requests otherwise.
