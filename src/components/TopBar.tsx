@@ -1,7 +1,10 @@
-import type { RefObject } from 'react'
+import { useRef, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shortcutLabel } from '../hooks/useSearchShortcut'
+import type { UploadInput } from '../upload/engine'
+import { ACCEPT, fromFileList, supportsFolderPick } from '../upload/files'
 import { Button } from '../ui/Button'
+import { Menu } from '../ui/Menu'
 import { VisuallyHidden } from '../ui/VisuallyHidden'
 import { Icon } from './Icon'
 
@@ -11,10 +14,17 @@ type Props = {
   searchRef: RefObject<HTMLInputElement | null>
   onQueryChange: (query: string) => void
   onFiles: (files: File[]) => void
+  /**
+   * Set when an OpenPhotos server is available: the button becomes an Upload menu (files, folder) and chosen
+   * files go to the upload queue instead of `onFiles` (the browser-only library).
+   */
+  uploads?: { onInputs: (inputs: UploadInput[]) => void }
 }
 
-export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: Props) {
+export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles, uploads }: Props) {
   const { t } = useTranslation()
+  const folderRef = useRef<HTMLInputElement>(null)
+  const folders = uploads !== undefined && supportsFolderPick()
   return (
     <header className="topbar">
       <label className="search">
@@ -32,19 +42,52 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles }: P
         ref={inputRef}
         className="file-input"
         type="file"
-        accept="image/*"
+        accept={uploads ? ACCEPT : 'image/*'}
         multiple
         onChange={(e) => {
           // Copy first: clearing the value empties the live FileList and lets the same file be picked again.
           const files = Array.from(e.target.files ?? [])
           e.target.value = ''
-          onFiles(files)
+          if (uploads) uploads.onInputs(fromFileList(files))
+          else onFiles(files)
         }}
       />
-      <Button variant="primary" className="upload-btn" onClick={() => inputRef.current?.click()}>
-        <Icon name="upload" />
-        <span>{t('action.addPhotos')}</span>
-      </Button>
+      {folders && (
+        <input
+          ref={folderRef}
+          className="file-input"
+          type="file"
+          multiple
+          aria-hidden="true"
+          tabIndex={-1}
+          {...{ webkitdirectory: '' }}
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? [])
+            e.target.value = ''
+            uploads?.onInputs(fromFileList(files))
+          }}
+        />
+      )}
+      {uploads ? (
+        <Menu
+          label={t('upload.menu.label')}
+          variant="primary"
+          align="end"
+          className="upload-menu"
+          icon={<Icon name="upload" />}
+          items={[
+            { id: 'files', label: t('upload.menu.files'), icon: <Icon name="photos" />, onSelect: () => inputRef.current?.click() },
+            ...(folders
+              ? [{ id: 'folder', label: t('upload.menu.folder'), icon: <Icon name="folder" />, onSelect: () => folderRef.current?.click() }]
+              : []),
+          ]}
+        />
+      ) : (
+        <Button variant="primary" className="upload-btn" onClick={() => inputRef.current?.click()}>
+          <Icon name="upload" />
+          <span>{t('action.addPhotos')}</span>
+        </Button>
+      )}
     </header>
   )
 }

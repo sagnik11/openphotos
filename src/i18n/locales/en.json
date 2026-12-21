@@ -95,5 +95,107 @@
     "removed": "Moved out of your library",
     "saved": "Saved {name} to your downloads",
     "shareFailed": "Couldn’t share this photo"
+  },
+  "upload": {
+    "menu": {
+      "label": "Upload",
+      "files": "Upload files",
+      "folder": "Upload folder"
+    },
+    "perSecond": "{value}/s",
+    "eta": {
+      "seconds": "{count, plural, one {# second} other {# seconds}} left",
+      "minutes": "about {count, plural, one {# minute} other {# minutes}} left",
+      "hours": "about {count, plural, one {# hour} other {# hours}} left"
+    },
+    "head": {
+      "active": "Uploading {done, number} of {total, number}",
+      "paused": "Uploads paused",
+      "done": "Uploads finished",
+      "doneErrors": "Uploads finished with errors",
+      "skipped": "Nothing to upload",
+      "interrupted": "{count, plural, one {# upload interrupted} other {# uploads interrupted}}",
+      "offline": "You are offline. Uploads continue when you reconnect."
+    },
+    "counts": {
+      "done": "{count, number} uploaded",
+      "duplicate": "{count, number} already in your library",
+      "failed": "{count, number} failed"
+    },
+    "progress": {
+      "overall": "Overall upload progress",
+      "valueText": "{percent, number}%, {done} of {total}"
+    },
+    "control": {
+      "collapse": "Collapse uploads",
+      "expand": "Expand uploads",
+      "pauseAll": "Pause all",
+      "resumeAll": "Resume all",
+      "cancelAll": "Cancel all",
+      "clearFinished": "Clear finished"
+    },
+    "row": {
+      "pause": "Pause {name}",
+      "resume": "Resume {name}",
+      "cancel": "Cancel {name}",
+      "retry": "Retry {name}",
+      "remove": "Remove {name} from the list",
+      "progress": "Upload progress of {name}",
+      "of": "{done} of {total}",
+      "valueText": "{percent, number}%, {done} of {total}"
+    },
+    "status": {
+      "queued": "Queued",
+      "hashing": "Checking",
+      "uploading": "Uploading",
+      "finishing": "Verifying…",
+      "paused": "Paused",
+      "done": "Uploaded",
+      "duplicate": "Already in your library",
+      "failed": "Failed",
+      "interrupted": "Select the file again",
+      "waitingNetwork": "Waiting for network",
+      "retrying": "Retrying"
+    },
+    "error": {
+      "network": "The connection dropped. Check your network and retry.",
+      "server": "The server is busy or not answering. Retry in a moment.",
+      "auth": "You are signed out. Sign in, then retry.",
+      "setup": "Finish setting up your library keys, then retry.",
+      "tooLarge": "This file is larger than the server accepts.",
+      "tooLargeLimit": "This file is larger than the server accepts (limit {limit}).",
+      "unsupported": "The server does not accept this file type.",
+      "changed": "The file changed while it was uploading. Retry to send it again.",
+      "expired": "The upload expired on the server. Retry to start again.",
+      "rejected": "The server refused this file.",
+      "unknown": "Something went wrong. Retry."
+    },
+    "skip": {
+      "unsupported": "{count, plural, one {# is not a photo or video} other {# are not photos or videos}}",
+      "empty": "{count, plural, one {# file is empty} other {# files are empty}}"
+    },
+    "notice": {
+      "summary": "{added, plural, =0 {No new files} one {# file added} other {# files added}}{resumed, plural, =0 {} other {, # resumed}}{skipped, plural, =0 {} other {, # skipped}}",
+      "skipped": "{count, plural, one {# file was skipped} other {# files were skipped}}: {reasons}.",
+      "showNames": "Show names",
+      "more": "and {count, number} more",
+      "dismiss": "Dismiss"
+    },
+    "interrupted": {
+      "body": "{count, plural, one {# upload was interrupted} other {# uploads were interrupted}}. Select the same files again to resume; parts already sent are not sent twice.",
+      "select": "Select files",
+      "discard": "Discard"
+    },
+    "keepOpen": "Keep this tab open while files upload. On an iPhone or iPad, uploads pause when the screen locks or you switch apps; reopen this page and select the files again to continue.",
+    "drop": {
+      "title": "Drop to upload",
+      "body": "Photos and videos, or whole folders, are added to your library."
+    },
+    "announce": {
+      "progress": "{percent, number}% uploaded",
+      "offline": "Offline. Uploads continue when you reconnect.",
+      "online": "Back online. Uploads resumed.",
+      "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed."
+    }
   }
 }
