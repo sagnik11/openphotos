@@ -174,12 +174,10 @@ def test_the_query_string_form() -> None:
     assert defaults["limit"] == 100
 
 
-def test_the_query_string_is_strict_too() -> None:
+def test_the_query_string_is_validated_too() -> None:
     client = make_app()
     unknown = client.get("/list", params={"bogus": "1"})
-    assert unknown.status_code == 422
-    assert unknown.json()["detail"][0]["type"] == "extra_forbidden"
-    assert unknown.json()["detail"][0]["loc"] == ["query", "bogus"]
+    assert unknown.status_code == 200  # unknown parameters of a GET are ignored
     bad = client.get("/list", params={"sort": "nope", "bbox": "1,2,3", "months": "2024-13"})
     assert bad.status_code == 422
     found = {(e["loc"][-1], e["type"]) for e in bad.json()["detail"]}
@@ -190,7 +188,6 @@ def test_the_query_string_is_strict_too() -> None:
     }
     assert client.get("/list", params={"limit": "0"}).status_code == 422
     assert client.get("/list", params={"limit": "501"}).status_code == 422
-    assert "bogus" not in unknown.json()["detail"][0].get("msg", "")
 
 
 # --- Cursors ----------------------------------------------------------------------------------

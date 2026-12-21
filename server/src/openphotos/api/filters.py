@@ -11,6 +11,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    ConfigDict,
     Field,
     NaiveDatetime,
     StringConstraints,
@@ -141,6 +142,10 @@ class FilterBody(FilterFields):
 class FilterParams(FilterFields):
     """The query-string form: lists are repeated parameters (``years=2023&years=2024``),
     ``bbox`` is ``west,south,east,north``, and ``album`` is the earlier single-album name."""
+
+    # A GET may carry parameters this API does not know (a cache buster, a proxy's): they are
+    # ignored, as in 04-browse-sort-filter.md section 6. Bodies stay strict.
+    model_config = ConfigDict(extra="ignore")
 
     album: uuid.UUID | None = None
 

@@ -53,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from openphotos.db.models import Album, AlbumShare, Asset, Library, LibrarySequence
-from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, sort_spec
+from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
 
 MAGIC = b"OPTL"
 VERSION = 1
@@ -278,6 +278,7 @@ def index_select(viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SOR
 async def index_rows(
     db: AsyncSession, viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SORT
 ) -> list[IndexTuple]:
+    await no_jit(db)
     result = await db.execute(index_select(viewer_library, flt, sort))
     return cast("list[IndexTuple]", list(result))
 

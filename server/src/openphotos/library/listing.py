@@ -30,7 +30,7 @@ from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
-from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, sort_spec
+from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
 from openphotos.library.rows import AssetRow, build_rows, row_select, sort_key_of
 
 DEFAULT_LIMIT = 100
@@ -155,6 +155,7 @@ async def list_assets(
     the page (applying them again is harmless) but none before it is missing."""
     limit = max(1, min(limit, MAX_LIMIT))
     token = await last_seq(db, library_id)
+    await no_jit(db)
     where = conditions(library_id, flt)
     if cursor:
         where.append(_after(sort, cursor))

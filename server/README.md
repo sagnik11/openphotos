@@ -2176,12 +2176,13 @@ exactly its count. The tests check this for 200 random filters, every value. Con
 
 ### Validation
 
-Unknown fields are refused with 422 `extra_forbidden`, in a body and in a query string (the
-`loc` names the field). Other mistakes are 422 with `detail[].type` as the code:
+Unknown fields in a JSON body are refused with 422 `extra_forbidden` (the `loc` names the
+field). `GET /api/assets` ignores query parameters it does not know, as a URL may carry some
+(its known ones are validated the same way). Other mistakes are 422 with `detail[].type` as the code:
 
 | `type` | Cause |
 |---|---|
-| `extra_forbidden` | An unknown field or parameter |
+| `extra_forbidden` | An unknown field in a body |
 | `invalid_month` | A `months` entry that is not `YYYY-MM` |
 | `invalid_on_this_day` | `onThisDay` that is not a real `MM-DD` |
 | `date_range_inverted` | `takenFrom` not before `takenTo` |

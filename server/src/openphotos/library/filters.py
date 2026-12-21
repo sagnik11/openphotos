@@ -18,7 +18,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from sqlalchemy import ColumnElement, and_, case, exists, extract, false, func, not_, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    exists,
+    extract,
+    false,
+    func,
+    not_,
+    or_,
+    select,
+    text,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from openphotos.db.models import Asset, Camera
@@ -304,6 +317,13 @@ def conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[boo
     ]
 
 
+async def no_jit(db: AsyncSession) -> None:
+    """These statements are cheap per row but their estimated cost is high (they scan a
+    library), which makes Postgres JIT-compile them: about 0.6 s at 100 000 assets, more than
+    the query itself. Off for the current transaction."""
+    await db.execute(text("SET LOCAL jit = off"))
+
+
 # --- Sort -------------------------------------------------------------------------------------
 
 
@@ -356,6 +376,7 @@ __all__ = [
     "facet_conditions",
     "has_gps",
     "kind_test",
+    "no_jit",
     "orientation_test",
     "scope_condition",
     "sort_spec",

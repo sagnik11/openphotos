@@ -248,6 +248,7 @@ async def facet_counts(
     db: AsyncSession, viewer_library: uuid.UUID, user_id: uuid.UUID, flt: Filter
 ) -> Facets:
     token = await last_seq(db, viewer_library)
+    await filters.no_jit(db)
     flat: dict[tuple[str, str], int] = {}
     months: dict[tuple[int, int], int] = {}
     mimes: dict[str, int] = {}
