@@ -904,6 +904,8 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
             + " | ".join(explain)
             + " ## Index plans: "
             + " ## ".join(plans)
+            + " ## Phases: "
+            + await phases(app, who.library("alice"))
         ),
         stacklevel=1,
     )
@@ -929,6 +931,33 @@ async def timed(
         out.append((time.perf_counter() - started) * 1000)
         assert r.status_code == 200, r.text
     return out
+
+
+async def phases(app: FastAPI, library: uuid.UUID) -> str:
+    """Where the time of a filtered index goes: the query, the encoding, the compression."""
+    from openphotos.library import timeline
+
+    out = []
+    for name, flt in (
+        ("year", Filter(years=(2025,))),
+        ("camera+year", Filter(camera_makes=("Canon",), years=(2024, 2025))),
+        ("location", Filter(has_location=True)),
+    ):
+        async with app.state.sessionmaker() as db:
+            started = time.perf_counter()
+            rows = await timeline.index_rows(db, library, flt)
+            query_ms = (time.perf_counter() - started) * 1000
+        started = time.perf_counter()
+        payload = timeline.encode_index(rows, 0)
+        encode_ms = (time.perf_counter() - started) * 1000
+        started = time.perf_counter()
+        timeline.gzip_payload(payload)
+        gzip_ms = (time.perf_counter() - started) * 1000
+        out.append(
+            f"{name}: {len(rows)} rows, query {query_ms:.0f} ms, encode {encode_ms:.0f} ms, "
+            f"gzip {gzip_ms:.0f} ms"
+        )
+    return "; ".join(out)
 
 
 async def explain(app: FastAPI, stmt: Any) -> list[str]:

@@ -178,31 +178,49 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         select(literal(facet), literal(value), nothing, s.c[f"f{i}"])
         for i, (facet, value) in enumerate(names)
     ]
-    branches.append(
-        select(
-            literal("month"),
-            cast(c.yr, Text),
-            cast(c.mo, Text),
-            func.count(),
-        )
+    # Each grouped facet is one pass over ``r`` into a small table; the text casts for the union
+    # are done on the few groups, not on 100 000 rows.
+    month = (
+        select(c.yr, c.mo, func.count().label("n"))
         .where(c.miss.in_((0, BIT["date"])))
         .group_by(c.yr, c.mo)
+        .cte("month")
+    )
+    branches.append(
+        select(literal("month"), cast(month.c.yr, Text), cast(month.c.mo, Text), month.c.n)
     )
     branches.append(
         select(literal("fileType"), c.mime, nothing, func.count())
         .where(c.miss.in_((0, BIT["fileType"])))
         .group_by(c.mime)
     )
+    # The three camera facets share one pass: a count per camera for each of them.
+    cam = (
+        select(
+            c.camera,
+            *(
+                func.count().filter(c.miss.in_((0, BIT[f]))).label(f"n_{f}")
+                for f in ("cameraMake", "cameraModel", "lens")
+            ),
+        )
+        .where(c.camera.is_not(None))
+        .group_by(c.camera)
+        .cte("cam")
+    )
     for facet in ("cameraMake", "cameraModel", "lens"):
         branches.append(
-            select(literal(facet), cast(c.camera, Text), nothing, func.count())
-            .where(c.miss.in_((0, BIT[facet])), c.camera.is_not(None))
-            .group_by(c.camera)
+            select(literal(facet), cast(cam.c.camera, Text), nothing, cam.c[f"n_{facet}"]).where(
+                cam.c[f"n_{facet}"] > 0
+            )
         )
-    branches.append(
-        select(literal("uploadedBy"), cast(c.uploader, Text), nothing, func.count())
+    uploader = (
+        select(c.uploader, func.count().label("n"))
         .where(c.miss.in_((0, BIT["uploadedBy"])), c.uploader.is_not(None))
         .group_by(c.uploader)
+        .cte("uploader")
+    )
+    branches.append(
+        select(literal("uploadedBy"), cast(uploader.c.uploader, Text), nothing, uploader.c.n)
     )
     return union_all(*branches)
 
