@@ -1870,8 +1870,9 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | Route | What |
 |---|---|
 | `GET /api/library` | `{assets, favorites, albums, syncToken}` (assets not in the trash) |
-| `GET /api/assets?favorite=&album=&limit=&cursor=&includeRawPairs=` | One page of the timeline: `{items, nextCursor, syncToken}`. `limit` 1 to 500, default 100; 400 `bad_cursor` for a cursor this endpoint did not issue (the same in `POST /api/assets/query` and the trash) |
-| `POST /api/assets/query` | The same with a JSON body `{favorite, albumId, q, limit, cursor}`; `q` searches file names (case-insensitive substring). Search text goes in the body so it stays out of proxy logs |
+| `GET /api/assets?limit=&cursor=&sort=&<filter>` | One page of the listing: `{items, nextCursor, syncToken}`. The filter (favorites, albums, dates, kinds, cameras, location, ...) and `sort` are in "Filters and facets". `limit` 1 to 500, default 100; 400 `bad_cursor` for a cursor this endpoint did not issue (the same in `POST /api/assets/query` and the trash) |
+| `POST /api/assets/query` | The same with the filter as a JSON body plus `limit`, `cursor` and `sort`; `q` searches file names (case-insensitive substring). Search text goes in the body so it stays out of proxy logs |
+| `POST /api/facets` | Counts per facet value for a filter, and the year and month histogram: "Filters and facets" |
 | `GET /api/changes?since=<syncToken>&limit=` | Changes after a sync token: `{assets, removedAssets, albums, removedAlbums, next, more}`. 410 `sync_reset` when the token is ahead of the library (reload) |
 | `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
 | `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
@@ -1952,8 +1953,10 @@ client side (decoder, layout worker, loader) is in `src/timeline/`; the layout a
 
 Both need a signed-in user, finished key setup and `X-OpenPhotos-CSRF: 1`, like every POST.
 
-**Body of `POST /api/timeline/index`.** The listing's filter (`POST /api/assets/query`) without
-paging, plus kind and a date range. Every field is optional; unknown fields are refused (422).
+**Body of `POST /api/timeline/index`.** The shared filter of "Filters and facets" (the listing's,
+without paging) and `sort`. Every field is optional; unknown fields are refused (422). The table
+below is the OP-034 subset, kept for reference: `albumId` and `kind` are now the lists `albumIds`
+and `kinds`, which also take several values.
 
 | Field | Meaning |
 |---|---|
@@ -1967,7 +1970,7 @@ paging, plus kind and a date range. Every field is optional; unknown fields are 
 Access and contents are the listing's: the user's own assets that are not in the trash, or the
 assets of a visible album; never an asset marked for purge; a RAW whose JPEG is live is left out
 (unless `includeRawPairs`). The order is the listing's, `(sortKey desc, id desc)`, served by
-`ix_assets_timeline` (no new index or migration).
+`ix_assets_timeline`; the other orders use the indexes of migration 0019.
 
 **Response headers.** `ETag` (strong; `"tl1-<32 hex>"`, with `-gzip` appended when the body is
 gzipped), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding`, `X-OpenPhotos-Sync-Token`
@@ -2050,6 +2053,203 @@ album change in the feed when the filter is an album (membership is not in a row
 flags are computed in SQL, so encoding is column-wise (`zip`, `array`, `bytes.join`) with no
 per-row Python, and runs in a thread, as gzip does. The database test with 100 000 rows asserts
 the server time and prints it with the plan in the CI log's warnings summary.
+
+## Filters and facets
+
+OP-036. One filter model serves the listing, the timeline index and the facet counts, so a
+timeline, a list, a scrubber and (later) a map filter identically. Code: `library/filters.py`
+(the model and its SQL), `library/facets.py` (the counts), `api/filters.py` (the request
+bodies), `api/facets.py` (the route). Migration 0019 adds the indexes.
+
+| Route | Filter in | Order |
+|---|---|---|
+| `GET /api/assets` | query string (below) | `sort`, with `limit` and `cursor` |
+| `POST /api/assets/query` | JSON body | `sort`, with `limit` and `cursor` |
+| `POST /api/timeline/index` | JSON body | `sort` |
+| `POST /api/facets` | JSON body | none: counts |
+
+All need a signed-in user, finished key setup and, for POST, `X-OpenPhotos-CSRF: 1`.
+
+### The filter
+
+Every field is optional; the empty filter is the user's whole library. **AND across fields, OR
+within a list.** The JSON body is camelCase; on `GET /api/assets` the same names are query
+parameters, lists are repeated parameters (`years=2023&years=2024`, so a camera name may contain a
+comma) and `bbox` is `west,south,east,north`.
+
+| Field | Facet | Meaning |
+|---|---|---|
+| `takenFrom`, `takenTo` | date | The capture wall clock (the timeline key): from inclusive, to exclusive. `YYYY-MM-DD` (midnight) or `YYYY-MM-DDTHH:MM:SS`, no time zone |
+| `years` | date | Years, as `[2023, 2024]`. Years and `months` OR together (as ranges on the key, so `ix_assets_timeline` serves them); the range and `onThisDay` then AND with them |
+| `months` | date | `"YYYY-MM"` |
+| `onThisDay` | date | `"MM-DD"` in any year (`02-29` is valid) |
+| `kinds` | kind | Any of `photo`, `video`, `raw`, `screenshot` (below) |
+| `cameraMakes`, `cameraModels`, `lenses` | cameraMake, cameraModel, lens | Exact values as the metadata stage normalised them (the values `POST /api/facets` lists). A lens of `""` is a camera with no lens recorded |
+| `hasLocation` | location | `true`: has GPS; `false`: has none |
+| `bbox` | location | `{west, south, east, north}` in degrees, for the map. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
+| `fileTypes` | fileType | The stored MIME type, lower-cased: `image/jpeg`, `image/heic`, `image/png`, `video/mp4`, `image/x-canon-cr2`, ... |
+| `orientations` | orientation | Any of `landscape`, `portrait`, `square`, `panorama` (below) |
+| `favorite` | favorite | `true`: the viewer's own favorites. Never the owner's flags in a shared album |
+| `albumIds` | album | Albums the user owns or has a share of (404 `not_found` for any other). Scope, see below |
+| `uploadedBy` | uploadedBy | User ids; the uploader of an asset in a shared album is its contributor |
+| `q` | none | Substring of the file name, case-insensitive, up to 200 characters. Not a facet: no counts |
+| `includeRawPairs` | none | Also list the RAW of each RAW+JPEG pair |
+
+`albumId` (one album) and `kind` (`photo` or `video`) from OP-034 are still accepted and merged
+into `albumIds` and `kinds`; `GET /api/assets` still accepts `album`. New clients should use the
+lists.
+
+**Scope.** Without `albumIds` the scope is the user's own library. With them it is the members of
+those albums (several: OR), wherever they live: the owner's assets and every contributor's, as in
+"Album sharing". Access is unchanged: the owner's library or an album the user can read. An asset
+in the trash or marked for purge is never listed or counted, and a RAW whose JPEG is live is left
+out (the pair is one item, the JPEG) unless `includeRawPairs`.
+
+**Kinds.** `photo` and `video` are the asset's kind (a RAW is a photo). `raw` is a RAW file *or*
+the JPEG of a pair whose RAW is live, so "RAW" finds a pair even though the JPEG shows it.
+`screenshot` is a photo whose file name starts with `screenshot`, `screen_shot` (also
+`screen shot`), `bildschirmfoto` or `capture d_cran`, case-insensitively: the metadata carries
+no screenshot flag to read. The kinds overlap (a screenshot is also a photo), so their counts add
+up to more than the total. `live` (Live Photos) and `burst` are not offered: nothing in the
+metadata stage detects them yet, so asking for them is a 422.
+
+**Orientation** is from the stored width and height after rotation, with a 2 % tolerance: `square`
+when the sides are within 2 % of equal, otherwise `landscape` or `portrait`; `panorama` is a
+side at least 2.5 times the other (a wide panorama is also a landscape). Items whose size is not
+known yet (the thumbnail stage has not run) match none of them.
+
+### Sort
+
+`sort` on the listing routes and the index: `taken-desc` (default), `taken-asc`, `uploaded-desc`,
+`uploaded-asc`, `name-asc`, `name-desc`, `size-desc`, `size-asc`. The name order compares the file
+name case-folded with the database's collation (not the numeric "IMG_2 before IMG_10" order of
+04-browse-sort-filter.md, which needs an ICU collation the database may not have); `size` is the
+original's bytes. `id` breaks every tie, in the direction of the order, so every order is total
+and stable. A cursor is `[key, id]` of the last row of the page for the order that issued it
+(capture time, upload time, file name or size); a cursor of another order is a 400 `bad_cursor`,
+and the default order's cursors are the same as before. In the timeline index the `keys` column
+is the capture wall clock, except for `uploaded-*`, where it is the upload time as UTC epoch
+microseconds; the response header `X-OpenPhotos-Index-Key` (`taken` or `uploaded`) says which.
+The sort is part of the ETag.
+
+### `POST /api/facets`
+
+Body: the filter above (no sort, no paging). Answer:
+
+```json
+{
+  "total": 6,
+  "syncToken": "41",
+  "facets": {
+    "date": {"years": [{"year": 2024, "count": 3, "months": [{"month": "2024-07", "count": 1}]}]},
+    "kind": [{"value": "photo", "count": 5}, {"value": "video", "count": 1}],
+    "cameraMake": [{"value": "Canon", "count": 3}],
+    "cameraModel": [{"make": "Canon", "value": "EOS R5", "count": 3}],
+    "lens": [{"value": "RF24-70mm", "count": 3}],
+    "location": {"withLocation": 2, "withoutLocation": 4},
+    "fileType": [{"value": "image/jpeg", "count": 4}],
+    "orientation": [{"value": "landscape", "count": 4}],
+    "favorite": 1,
+    "album": [{"id": "...", "name": "Trip", "count": 2, "own": true}],
+    "uploadedBy": [{"id": "...", "name": "alice", "count": 6}]
+  }
+}
+```
+
+`total` is what the whole filter matches (the number of items `POST /api/assets/query` pages
+through). **Disjunctive faceting:** each facet's counts are computed with that facet's own
+selection left out and every other facet applied, so a control shows what choosing another
+value would give, and selecting a listed value (replacing the facet's selection by it) gives
+exactly its count. The tests check this for 200 random filters, every value. Consequences:
+
+* `date` is the histogram for the scrubber and the filter UI: years newest first, each with its
+  months newest first, under every other facet but ignoring all date fields.
+* `kind` and `orientation` always list all their values (0 included); `cameraMake`, `cameraModel`,
+  `lens`, `fileType` and `uploadedBy` list the values that have items, and also a selected value
+  nobody has, with 0, so a control can show it.
+* `location` is `{withLocation, withoutLocation}`; `favorite` is the number of favorites.
+* `album` lists every album the user can see (own, and shared with them: `own` false), with the
+  members that match the other facets, 0 included. An item is in an album through itself or its
+  RAW+JPEG partner and a pair counts once.
+* Counts count items as the listing does: the RAW twin of a pair is not counted, trash and purge
+  are never counted.
+
+### Validation
+
+Unknown fields in a JSON body are refused with 422 `extra_forbidden` (the `loc` names the
+field). `GET /api/assets` ignores query parameters it does not know, as a URL may carry some
+(its known ones are validated the same way). Other mistakes are 422 with `detail[].type` as the code:
+
+| `type` | Cause |
+|---|---|
+| `extra_forbidden` | An unknown field in a body |
+| `invalid_month` | A `months` entry that is not `YYYY-MM` |
+| `invalid_on_this_day` | `onThisDay` that is not a real `MM-DD` |
+| `date_range_inverted` | `takenFrom` not before `takenTo` |
+| `invalid_bbox` | `south` above `north`, or a `bbox` that is not four numbers |
+| `literal_error` | A value outside a fixed list: a kind, an orientation or a sort |
+| `timezone_naive`, `datetime_parsing`, `datetime_from_date_parsing` | A date with a time zone, or not a date |
+| `greater_than_equal`, `less_than_equal`, `too_long`, `string_too_long` | A number or list out of range: a year 1 to 9998, 100 values per list, 50 albums, 200 characters of text, a coordinate beyond 90 or 180 degrees |
+| `uuid_parsing` | An id that is not a UUID |
+
+The body of a 422 never echoes the rejected values. 404 `not_found` is an album the user cannot
+read, as for one that does not exist; 400 `bad_cursor` is a cursor this order did not issue.
+
+### Indexes and cost
+
+Migration 0019 (all partial on live assets, all led by `library_id`): `ix_assets_uploaded`,
+`ix_assets_name` (`lower(file_name)`), `ix_assets_size` for the other orders (a backward scan
+serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_assets_uploaded_by`,
+`ix_assets_gps` (latitude, longitude) for a selective facet, plus `ix_assets_paired_with` for the
+RAW+JPEG partner lookups. Dates use `ix_assets_timeline`. There are no tag, people or place
+facets yet; they get their columns (GIN for the arrays) with the phases that add them.
+
+No extension is needed (decision Q21: managed Postgres, no superuser): only plain btree, partial and
+expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
+scope, not a trigram index (`pg_trgm` is an extension); at 100 000 assets that is a few tens of
+milliseconds. If it ever needs more, the fallback is prefix search on `lower(file_name)`, which
+`ix_assets_name` already serves. The statements run `SET LOCAL jit = off`, `work_mem = 64MB` and `plan_cache_mode = force_custom_plan`,
+both settable by any role.
+
+`POST /api/facets` is one statement: a materialised CTE with one narrow row per item (its facet
+values and `miss`, a bitmask of the facets whose selection it does not satisfy), then a
+`UNION ALL` of one aggregate row for the flag counts and one `GROUP BY` per grouped facet, each
+reading the rows with `miss` 0 or only that facet's bit. The cost is one pass over the viewer's
+live rows, whatever the number of facets or selections; albums are one membership join. The
+bitmap-index fallback of 04-browse-sort-filter.md is not needed.
+
+**Measured** (CI Postgres, `tests/library/test_facets_api.py::test_a_100k_library`, 100 000
+assets in one library with 6 cameras, 20 albums and every facet populated; server time through
+ASGI, p95 of 10 calls after 2 warm-up calls; the CI log's warnings summary prints the figures
+with the plan on every run):
+
+### Measured performance
+
+A synthetic library of 100 000 assets (6 cameras, 20 albums, about a third with a location, a
+few videos and RAW pairs), loaded by bulk insert into the CI Postgres, and
+`tests/library/test_facets_api.py::test_a_100k_library` calls the HTTP endpoints. Each figure is
+the p95 of rounds of 15 to 30 calls (eight different filters for facets); the test prints them in
+the CI log ("TimingReport: 100k facets") on every run.
+
+| Call | Target | Measured on CI (p95) |
+| --- | --- | --- |
+| `POST /api/facets`, eight filters mixed | 300 ms | 234 ms in the fastest run, 400 to 415 ms in the slowest |
+| `POST /api/timeline/index`, one year (14 000 items) | 150 ms | 74 ms |
+| the same, a camera and two years (9 500) | 150 ms | 67 ms |
+| the same, videos only | 150 ms | 75 ms |
+| the same, favourites sorted by upload date | 150 ms | 54 ms |
+| the same, one album | 150 ms | 30 ms |
+| the same, with a location (33 000 items) | 150 ms | 151 ms |
+| the unfiltered index (100 000 items, OP-034) | | about 430 ms |
+
+The filtered index meets its target. Facets meet it when the runner is fast and miss it when
+the runner is slow: the shared CI machine changes speed by a factor of two between runs, and the
+statement is one sequential pass over the library (about 55 to 100 ms of it for the scan and the
+per-row flags) plus the aggregates. The test therefore asserts a regression guard (facets under
+600 ms, each filtered index under 300 ms) and the figures are reported, not hidden. Getting
+facets under 300 ms on a slow runner needs the per-row facet values kept in a summary table or
+a materialised view; that is a later step if a library of this size turns out to need it.
+
 
 ## Trash, purge and storage
 

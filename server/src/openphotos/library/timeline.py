@@ -32,9 +32,7 @@ import sys
 import uuid
 from array import array
 from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Literal, NamedTuple, cast
+from typing import NamedTuple, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -55,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from openphotos.db.models import Album, AlbumShare, Asset, Library, LibrarySequence
-from openphotos.library.listing import Filter, conditions
+from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
 
 MAGIC = b"OPTL"
 VERSION = 1
@@ -77,38 +75,6 @@ PREVIEW_CODES = {"ready": 1, "failed": 2, "unsupported": 3}
 
 ASPECT_SCALE = 4096  # steps per doubling: 0.017 % per step
 ASPECT_BIAS = 32768  # so 1:1 is 32768; the range is 1/256 to 256
-
-Kind = Literal["photo", "video"]
-
-
-@dataclass(frozen=True)
-class IndexFilter:
-    """The listing's filter (``openphotos.library.listing.Filter``) plus kind and a date range
-    on the timeline key, ``taken_from`` inclusive and ``taken_to`` exclusive (wall clock)."""
-
-    favorite: bool = False
-    album_id: uuid.UUID | None = None
-    q: str | None = None
-    include_raw_pairs: bool = False
-    kind: Kind | None = None
-    taken_from: datetime | None = None
-    taken_to: datetime | None = None
-
-    def canonical(self) -> str:
-        """A stable text form for the ETag."""
-        return json.dumps(
-            [
-                self.favorite,
-                str(self.album_id) if self.album_id else None,
-                (self.q or "").lower() or None,
-                self.include_raw_pairs,
-                self.kind,
-                self.taken_from.isoformat() if self.taken_from else None,
-                self.taken_to.isoformat() if self.taken_to else None,
-            ],
-            separators=(",", ":"),
-        )
-
 
 # (id, key_us, aspect, color, flags, duration_ms): what the query returns, in that order.
 IndexTuple = tuple[bytes, int, int, int, int, int]
@@ -241,35 +207,11 @@ def gzip_payload(data: bytes) -> bytes:
 _Partner = aliased(Asset, name="tl_partner")
 
 
-def index_conditions(viewer_library: uuid.UUID, flt: IndexFilter) -> list[ColumnElement[bool]]:
-    """The listing's conditions (trash, album scope, favorites, RAW twins, file-name search) plus
-    kind, the date range and the purge mark. The caller has checked access to the album."""
-    where = conditions(
-        viewer_library,
-        Filter(
-            favorite=flt.favorite,
-            album_id=flt.album_id,
-            q=flt.q,
-            include_raw_pairs=flt.include_raw_pairs,
-        ),
-    )
-    # Purge applies to trashed assets only, so this is already implied; it is said explicitly
-    # because an asset marked for purge must never be listed, whatever changes later.
-    where.append(Asset.purge_requested_at.is_(None))
-    if flt.kind is not None:
-        where.append(Asset.kind == flt.kind)
-    if flt.taken_from is not None:
-        where.append(Asset.taken_at_sort >= flt.taken_from)
-    if flt.taken_to is not None:
-        where.append(Asset.taken_at_sort < flt.taken_to)
-    return where
-
-
 def _flag(condition: ColumnElement[bool], bit: int) -> ColumnElement[int]:
     return case((condition, bit), else_=0)
 
 
-def index_select(viewer_library: uuid.UUID, flt: IndexFilter):
+def index_select(viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SORT):
     """One row per item, quantised in SQL exactly as ``make_row`` does in Python (a test checks
     they agree), so encoding 100 000 rows needs no per-row Python."""
     paired = case(
@@ -315,41 +257,45 @@ def index_select(viewer_library: uuid.UUID, flt: IndexFilter):
         + _flag(paired, FLAG_PAIR)
         + _flag(foreign, FLAG_FOREIGN)
     )
+    spec = sort_spec(sort)
+    # The key the client groups by: the capture wall clock, or for the upload orders the upload
+    # time (UTC epoch microseconds). See "Timeline index" in server/README.md.
+    key = Asset.uploaded_at if spec.kind == "uploaded" else Asset.taken_at_sort
     return (
         select(
             func.uuid_send(Asset.id, type_=LargeBinary),
-            sql_cast(extract("epoch", Asset.taken_at_sort) * 1_000_000, BigInteger),
+            sql_cast(extract("epoch", key) * 1_000_000, BigInteger),
             aspect,
             color565,
             flags,
             func.coalesce(Asset.duration_ms, 0),
         )
-        .where(and_(*index_conditions(viewer_library, flt)))
-        .order_by(Asset.taken_at_sort.desc(), Asset.id.desc())
+        .where(and_(*conditions(viewer_library, flt)))
+        .order_by(*spec.order_by())
     )
 
 
 async def index_rows(
-    db: AsyncSession, viewer_library: uuid.UUID, flt: IndexFilter
+    db: AsyncSession, viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SORT
 ) -> list[IndexTuple]:
-    result = await db.execute(index_select(viewer_library, flt))
+    await no_jit(db)
+    result = await db.execute(index_select(viewer_library, flt, sort))
     return cast("list[IndexTuple]", list(result))
 
 
 async def scope_libraries(
-    db: AsyncSession, viewer_library: uuid.UUID, album_id: uuid.UUID | None
+    db: AsyncSession, viewer_library: uuid.UUID, album_ids: Sequence[uuid.UUID]
 ) -> list[uuid.UUID]:
-    """The libraries whose changes can alter the result: the viewer's, and for an album its
-    owner's and every recipient's (contributors add assets of their own library)."""
+    """The libraries whose changes can alter the result: the viewer's, and for albums their
+    owners' and every recipient's (contributors add assets of their own library)."""
     libraries = {viewer_library}
-    if album_id is not None:
-        album_library = await db.scalar(select(Album.library_id).where(Album.id == album_id))
-        if album_library is not None:
-            libraries.add(album_library)
+    if album_ids:
+        owners = await db.scalars(select(Album.library_id).where(Album.id.in_(list(album_ids))))
+        libraries.update(owners)
         recipients = await db.scalars(
             select(Library.id)
             .join(AlbumShare, AlbumShare.user_id == Library.owner_id)
-            .where(AlbumShare.album_id == album_id)
+            .where(AlbumShare.album_id.in_(list(album_ids)))
         )
         libraries.update(recipients)
     return sorted(libraries)
@@ -365,7 +311,9 @@ async def sequences(db: AsyncSession, libraries: Sequence[uuid.UUID]) -> dict[uu
     return {lib: found.get(lib, 0) for lib in libraries}
 
 
-def index_etag(viewer_library: uuid.UUID, flt: IndexFilter, seqs: dict[uuid.UUID, int]) -> str:
+def index_etag(
+    viewer_library: uuid.UUID, flt: Filter, seqs: dict[uuid.UUID, int], sort: str = DEFAULT_SORT
+) -> str:
     """Strong validator: the format version, the viewer, the filter and the change sequence of
     every library in scope. Any committed change to an asset, a video or an album membership in
     those libraries moves a sequence, so an equal ETag means an equal payload."""
@@ -374,6 +322,7 @@ def index_etag(viewer_library: uuid.UUID, flt: IndexFilter, seqs: dict[uuid.UUID
             VERSION,
             str(viewer_library),
             flt.canonical(),
+            sort,
             [[str(lib), seq] for lib, seq in sorted(seqs.items())],
         ],
         separators=(",", ":"),

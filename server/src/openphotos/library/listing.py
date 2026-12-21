@@ -14,6 +14,9 @@ Order, ties and missing dates (documented in server/README.md, "Library API"):
 
 A cursor is the (sort key, id) of the last row of a page, base64url-encoded JSON. It stays valid
 while rows change: a page boundary is a position in the order, not an offset.
+
+Other orders (``sort``, openphotos.library.filters): upload time, file name (case-folded) and size,
+each with ``id`` breaking ties, in either direction. The filter is the shared one (OP-036).
 """
 
 import base64
@@ -23,28 +26,33 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, func, select, tuple_
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
-from openphotos.library.pairs import album_scope, displayed
+from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
 from openphotos.library.rows import AssetRow, build_rows, row_select, sort_key_of
 
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
 
+__all__ = [
+    "DEFAULT_LIMIT",
+    "MAX_LIMIT",
+    "BadCursor",
+    "Filter",
+    "Page",
+    "conditions",
+    "count_assets",
+    "decode_cursor",
+    "encode_cursor",
+    "last_seq",
+    "list_assets",
+]
+
 
 class BadCursor(ValueError):
     pass
-
-
-@dataclass(frozen=True)
-class Filter:
-    favorite: bool = False
-    album_id: uuid.UUID | None = None
-    q: str | None = None  # substring of the file name, case-insensitive
-    # The RAW of a RAW+JPEG pair is normally left out (the JPEG shows the pair).
-    include_raw_pairs: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,45 +62,77 @@ class Page:
     sync_token: int
 
 
-def encode_cursor(sort_key: datetime, asset_id: uuid.UUID) -> str:
-    raw = json.dumps([sort_key_of(sort_key), str(asset_id)], separators=(",", ":"))
+def _pack(values: list[object]) -> str:
+    raw = json.dumps(values, separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _unpack(cursor: str) -> list[object]:
+    padded = cursor + "=" * (-len(cursor) % 4)
+    values = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    if not isinstance(values, list) or len(values) != 2:
+        raise ValueError("not a cursor")
+    return values
+
+
+def encode_cursor(sort_key: datetime, asset_id: uuid.UUID) -> str:
+    """The cursor of the default order (capture time)."""
+    return _pack([sort_key_of(sort_key), str(asset_id)])
 
 
 def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
     try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        key, ident = json.loads(base64.urlsafe_b64decode(padded.encode()))
-        when = datetime.fromisoformat(key)
+        key, ident = _unpack(cursor)
+        when = datetime.fromisoformat(str(key))
         if when.tzinfo is not None:  # the sort key is a naive wall clock (see sort_key_of)
             raise ValueError("timestamp with a zone")
-        return when, uuid.UUID(ident)
+        return when, uuid.UUID(str(ident))
     except (ValueError, TypeError, AttributeError, OverflowError, binascii.Error):
         raise BadCursor(cursor) from None
 
 
-def _like_escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def conditions(library_id: uuid.UUID, flt: Filter) -> list[ColumnElement[bool]]:
-    """``library_id`` is the viewer's library. With ``album_id`` the scope is the album instead,
-    including assets that live in other libraries (a shared album's owner and contributors);
-    the caller has checked that the viewer may see the album. Favorites are always the viewer's
-    own: a recipient never sees or filters on the owner's favorite flags."""
-    where: list[ColumnElement[bool]] = [Asset.trashed_at.is_(None)]
-    if flt.album_id is not None:
-        where.append(album_scope(flt.album_id))
+def encode_sort_cursor(sort: str, asset: Asset) -> str:
+    """The position of ``asset`` in the order ``sort``: ``[key, id]``."""
+    kind = sort_spec(sort).kind
+    key: object
+    if kind == "taken":
+        key = sort_key_of(asset.taken_at_sort)
+    elif kind == "uploaded":
+        key = asset.uploaded_at.isoformat(timespec="microseconds")
+    elif kind == "name":
+        key = asset.file_name  # lower-cased by the database when compared
     else:
-        where.append(Asset.library_id == library_id)
-    if flt.favorite:
-        where.append(Asset.favorite.is_(True))
-        where.append(Asset.library_id == library_id)
-    if not flt.include_raw_pairs:
-        where.append(displayed())
-    if flt.q:
-        where.append(Asset.file_name.ilike(f"%{_like_escape(flt.q)}%", escape="\\"))
-    return where
+        key = asset.bytes
+    return _pack([key, str(asset.id)])
+
+
+def _after(sort: str, cursor: str):
+    spec = sort_spec(sort)
+    try:
+        key, ident = _unpack(cursor)
+        asset_id = uuid.UUID(str(ident))
+        value: object
+        if spec.kind == "taken":
+            value = datetime.fromisoformat(str(key))
+            if value.tzinfo is not None:
+                raise ValueError("timestamp with a zone")
+        elif spec.kind == "uploaded":
+            value = datetime.fromisoformat(str(key))
+            if value.tzinfo is None:
+                raise ValueError("timestamp without a zone")
+        elif spec.kind == "name":
+            if not isinstance(key, str):
+                raise ValueError("name")
+            value = func.lower(key)
+        else:
+            if isinstance(key, bool) or not isinstance(key, int):
+                raise ValueError("size")
+            value = key
+    except (ValueError, TypeError, AttributeError, OverflowError, binascii.Error):
+        raise BadCursor(cursor) from None
+    here = tuple_(spec.key(), Asset.id)
+    there = tuple_(value, asset_id)
+    return here < there if spec.descending else here > there
 
 
 async def last_seq(db: AsyncSession, library_id: uuid.UUID) -> int:
@@ -109,20 +149,18 @@ async def list_assets(
     *,
     limit: int = DEFAULT_LIMIT,
     cursor: str | None = None,
+    sort: str = DEFAULT_SORT,
 ) -> Page:
     """One page. ``sync_token`` is read before the rows, so changes after it may already show in
     the page (applying them again is harmless) but none before it is missing."""
     limit = max(1, min(limit, MAX_LIMIT))
     token = await last_seq(db, library_id)
+    await no_jit(db)
     where = conditions(library_id, flt)
     if cursor:
-        key, ident = decode_cursor(cursor)
-        where.append(tuple_(Asset.taken_at_sort, Asset.id) < tuple_(key, ident))
+        where.append(_after(sort, cursor))
     result = await db.execute(
-        row_select()
-        .where(and_(*where))
-        .order_by(Asset.taken_at_sort.desc(), Asset.id.desc())
-        .limit(limit + 1)
+        row_select().where(and_(*where)).order_by(*sort_spec(sort).order_by()).limit(limit + 1)
     )
     found = [(a, s) for a, s in result.tuples()]
     more = len(found) > limit
@@ -130,8 +168,7 @@ async def list_assets(
     items = await build_rows(db, found, viewer_library=library_id)
     next_cursor = None
     if more and found:
-        last = found[-1][0]
-        next_cursor = encode_cursor(last.taken_at_sort, last.id)
+        next_cursor = encode_sort_cursor(sort, found[-1][0])
     return Page(items=items, next_cursor=next_cursor, sync_token=token)
 
 

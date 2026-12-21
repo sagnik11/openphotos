@@ -33,6 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
+from openphotos.api.filters import FilterBody, FilterParams, check_albums
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
@@ -43,11 +44,11 @@ from openphotos.jobs import queue
 from openphotos.library import albums as album_service
 from openphotos.library.albums import AlbumOut
 from openphotos.library.changes import CursorAhead, changes_since
+from openphotos.library.filters import DEFAULT_SORT, Filter, Sort
 from openphotos.library.listing import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     BadCursor,
-    Filter,
     count_assets,
     last_seq,
     list_assets,
@@ -126,14 +127,12 @@ class LibrarySummary(ApiModel):
 Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
 
 
-async def _page(db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None):
-    if (
-        flt.album_id is not None
-        and await album_access(db, lib.user_id, lib.library_id, flt.album_id) is None
-    ):
-        raise _not_found("album")
+async def _page(
+    db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None, sort: str
+):
+    await check_albums(db, lib.user_id, lib.library_id, flt)
     try:
-        page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor)
+        page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor, sort=sort)
     except BadCursor:
         raise api_error(400, "bad_cursor", "This page link is not valid. Reload.") from None
     return AssetPage(
@@ -155,45 +154,30 @@ async def library_summary(lib: Lib, db: Db) -> LibrarySummary:
     )
 
 
+class AssetListParams(FilterParams):
+    """``GET /api/assets``: the shared filter as query parameters, plus paging and the order."""
+
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="Rows per page")
+    cursor: Annotated[str, StringConstraints(max_length=512)] | None = None
+    sort: Sort = DEFAULT_SORT
+
+
 @router.get("/assets", response_model=AssetPage, responses=error_responses(400))
-async def list_library(
-    lib: Lib,
-    db: Db,
-    favorite: Annotated[bool, Query(description="Favorites only")] = False,
-    album: Annotated[uuid.UUID | None, Query(description="Assets of this album only")] = None,
-    limit: Limit = DEFAULT_LIMIT,
-    cursor: Annotated[str | None, Query(max_length=512)] = None,
-    include_raw_pairs: Annotated[
-        bool,
-        Query(
-            alias="includeRawPairs",
-            description="Also list the RAW file of each RAW+JPEG pair (normally the JPEG only)",
-        ),
-    ] = False,
-) -> AssetPage:
-    """The timeline, newest capture first: (takenAt desc, id desc), 100 rows by default."""
-    flt = Filter(favorite=favorite, album_id=album, include_raw_pairs=include_raw_pairs)
-    return await _page(db, lib, flt, limit, cursor)
+async def list_library(lib: Lib, db: Db, params: Annotated[AssetListParams, Query()]) -> AssetPage:
+    """The listing, newest capture first by default: (takenAt desc, id desc), 100 rows a page.
+    The filter and `sort` are documented in server/README.md, "Filters and facets"."""
+    return await _page(db, lib, params.to_filter(), params.limit, params.cursor, params.sort)
 
 
-class AssetQuery(RequestModel):
-    favorite: bool = False
-    album_id: uuid.UUID | None = None
-    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+class AssetQuery(FilterBody):
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     cursor: Annotated[str, StringConstraints(max_length=512)] | None = None
-    include_raw_pairs: bool = False
+    sort: Sort = DEFAULT_SORT
 
 
 @router.post("/assets/query", response_model=AssetPage, responses=error_responses(400))
 async def query_library(body: AssetQuery, lib: Lib, db: Db) -> AssetPage:
-    flt = Filter(
-        favorite=body.favorite,
-        album_id=body.album_id,
-        q=body.q or None,
-        include_raw_pairs=body.include_raw_pairs,
-    )
-    return await _page(db, lib, flt, body.limit, body.cursor)
+    return await _page(db, lib, body.to_filter(), body.limit, body.cursor, body.sort)
 
 
 class ChangesOut(ApiModel):

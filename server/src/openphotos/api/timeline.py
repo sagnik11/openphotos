@@ -14,19 +14,20 @@ from typing import Annotated
 
 import anyio
 from fastapi import APIRouter, Depends, Header, Response
-from pydantic import Field, NaiveDatetime, StringConstraints, model_validator
+from pydantic import Field
 
-from openphotos.api.errors import api_error, error_responses
+from openphotos.api.errors import error_responses
+from openphotos.api.filters import FilterBody, check_albums
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import Db
 from openphotos.db.models import Asset, Library
 from openphotos.library import timeline
+from openphotos.library.filters import DEFAULT_SORT, Sort
 from openphotos.library.listing import last_seq
 from openphotos.library.rows import AssetRow, build_rows, row_select
 from openphotos.media.access import can_read_filter
-from openphotos.sharing.access import album_access
 
 router = APIRouter(
     tags=["timeline"],
@@ -39,35 +40,10 @@ MAX_ROW_IDS = 500
 GZIP_MIN_BYTES = 1024
 
 
-class IndexQuery(RequestModel):
-    """The listing's filter (``POST /api/assets/query``) without paging, plus kind and dates."""
+class IndexQuery(FilterBody):
+    """The shared filter (``POST /api/assets/query``) without paging, plus the order."""
 
-    favorite: bool = False
-    album_id: uuid.UUID | None = None
-    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
-    include_raw_pairs: bool = False
-    kind: timeline.Kind | None = None
-    # On the timeline key (the capture wall clock): from inclusive, to exclusive. A date alone
-    # means its midnight. No time zone: the key is never converted.
-    taken_from: NaiveDatetime | None = None
-    taken_to: NaiveDatetime | None = None
-
-    @model_validator(mode="after")
-    def _range(self) -> "IndexQuery":
-        if self.taken_from and self.taken_to and self.taken_from >= self.taken_to:
-            raise ValueError("takenFrom must be before takenTo")
-        return self
-
-    def to_filter(self) -> timeline.IndexFilter:
-        return timeline.IndexFilter(
-            favorite=self.favorite,
-            album_id=self.album_id,
-            q=self.q or None,
-            include_raw_pairs=self.include_raw_pairs,
-            kind=self.kind,
-            taken_from=self.taken_from,
-            taken_to=self.taken_to,
-        )
+    sort: Sort = DEFAULT_SORT
 
 
 def _accepts_gzip(header: str | None) -> bool:
@@ -97,7 +73,8 @@ def _matches(if_none_match: str | None, tag: str) -> bool:
     return False
 
 
-INDEX_DESCRIPTION = f"""The filtered timeline, newest first, as `{timeline.MEDIA_TYPE}` (format:
+INDEX_DESCRIPTION = f"""The filtered timeline in the order `sort` names (newest capture first by
+default), as `{timeline.MEDIA_TYPE}` (format:
 server/README.md, "Timeline index"). Send the ETag back in `If-None-Match` to get 304 when nothing
 changed. A POST is never cached by a browser: keep the payload and the ETag yourself."""
 
@@ -119,16 +96,12 @@ async def timeline_index(
     accept_encoding: Annotated[str | None, Header()] = None,
 ) -> Response:
     flt = body.to_filter()
-    if (
-        flt.album_id is not None
-        and await album_access(db, lib.user_id, lib.library_id, flt.album_id) is None
-    ):
-        raise api_error(404, "not_found", "No such album.")
+    await check_albums(db, lib.user_id, lib.library_id, flt)
     # Read before the rows (as the listing does): a change after it may already be in the
     # payload, none before it is missing.
-    libraries = await timeline.scope_libraries(db, lib.library_id, flt.album_id)
+    libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
     seqs = await timeline.sequences(db, libraries)
-    tag = timeline.index_etag(lib.library_id, flt, seqs)
+    tag = timeline.index_etag(lib.library_id, flt, seqs, body.sort)
     headers = {
         "Cache-Control": "private, no-cache",
         "Vary": "Accept-Encoding",
@@ -136,7 +109,7 @@ async def timeline_index(
     if _matches(if_none_match, tag):
         return Response(status_code=304, headers={**headers, "ETag": f'"{tag}"'})
     sync_token = seqs.get(lib.library_id, 0)
-    rows = await timeline.index_rows(db, lib.library_id, flt)
+    rows = await timeline.index_rows(db, lib.library_id, flt, body.sort)
     await db.rollback()  # nothing to write; frees the connection before the CPU work
     payload = await anyio.to_thread.run_sync(timeline.encode_index, rows, sync_token)
     if len(payload) >= GZIP_MIN_BYTES and _accepts_gzip(accept_encoding):
@@ -146,6 +119,7 @@ async def timeline_index(
     else:
         headers["ETag"] = f'"{tag}"'
     headers["X-OpenPhotos-Sync-Token"] = str(sync_token)
+    headers["X-OpenPhotos-Index-Key"] = "uploaded" if body.sort.startswith("uploaded") else "taken"
     return Response(content=payload, media_type=timeline.MEDIA_TYPE, headers=headers)
 
 

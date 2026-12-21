@@ -1,0 +1,415 @@
+"""The one filter model (OP-036): the listing, the timeline index and the facet counts all compile
+the same ``Filter`` to the same SQL, so a view, its scrubber and its counts always agree.
+
+Logic (documented in server/README.md, "Filters and facets"): AND across facets, OR within a
+facet. A facet is one filter control; the ``FACETS`` below name them, and ``facet_conditions``
+returns one condition per facet that has a selection, so ``POST /api/facets`` can leave out the
+facet it is counting (disjunctive faceting) while every other consumer ANDs them all.
+
+Scope is not a facet: without albums the scope is the viewer's own library; with albums (the
+album facet) it is the members of those albums, wherever they live (a shared album's owner and
+contributors). The caller has checked that the viewer may read each album.
+"""
+
+import json
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal, get_args
+
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    exists,
+    extract,
+    false,
+    func,
+    not_,
+    or_,
+    select,
+    text,
+    union,
+    union_all,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute, aliased
+
+from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library
+from openphotos.library.pairs import displayed
+
+Sort = Literal[
+    "taken-desc",
+    "taken-asc",
+    "uploaded-desc",
+    "uploaded-asc",
+    "name-asc",
+    "name-desc",
+    "size-desc",
+    "size-asc",
+]
+SORTS: tuple[str, ...] = get_args(Sort)
+DEFAULT_SORT: Sort = "taken-desc"
+
+MediaKind = Literal["photo", "video", "raw", "screenshot"]
+MEDIA_KINDS: tuple[str, ...] = get_args(MediaKind)
+Orientation = Literal["landscape", "portrait", "square", "panorama"]
+ORIENTATIONS: tuple[str, ...] = get_args(Orientation)
+
+# Every facet, in the order the response lists them.
+FACETS = (
+    "date",
+    "kind",
+    "cameraMake",
+    "cameraModel",
+    "lens",
+    "location",
+    "fileType",
+    "orientation",
+    "favorite",
+    "album",
+    "uploadedBy",
+)
+
+# Shapes, in integer percent, so the predicates stay integer arithmetic on the dimension columns.
+SQUARE_TOLERANCE = 2  # within 2 % of equal sides
+PANORAMA_RATIO_X10 = 25  # the long side is at least 2.5 times the short one
+
+# Names start with these (case-insensitive) for ``screenshot``: what phones and desktops call the
+# files they write. The metadata has no screenshot flag to read.
+SCREENSHOT_PREFIXES = ("screenshot", "screen_shot", "bildschirmfoto", "capture d%cran")
+SCREENSHOT_INITIALS = tuple(c for p in SCREENSHOT_PREFIXES for c in (p[0], p[0].upper()))
+
+
+@dataclass(frozen=True)
+class BBox:
+    """A map rectangle. ``west`` greater than ``east`` crosses the antimeridian."""
+
+    west: float
+    south: float
+    east: float
+    north: float
+
+
+@dataclass(frozen=True)
+class Filter:
+    """What to list. Every field narrows; the default lists the viewer's whole library."""
+
+    favorite: bool = False
+    albums: tuple[uuid.UUID, ...] = ()
+    q: str | None = None  # substring of the file name, case-insensitive
+    # The RAW of a RAW+JPEG pair is normally left out (the JPEG shows the pair).
+    include_raw_pairs: bool = False
+    # Date: ``taken_from`` inclusive and ``taken_to`` exclusive on the timeline key (wall clock),
+    # AND any of ``years`` / ``months`` (OR together), AND ``on_this_day``.
+    taken_from: datetime | None = None
+    taken_to: datetime | None = None
+    years: tuple[int, ...] = ()
+    months: tuple[str, ...] = ()  # "YYYY-MM"
+    on_this_day: str | None = None  # "MM-DD"
+    kinds: tuple[str, ...] = ()
+    camera_makes: tuple[str, ...] = ()
+    camera_models: tuple[str, ...] = ()
+    lenses: tuple[str, ...] = ()
+    has_location: bool | None = None
+    bbox: BBox | None = None
+    file_types: tuple[str, ...] = ()  # stored MIME types, lowercase
+    orientations: tuple[str, ...] = ()
+    uploaded_by: tuple[uuid.UUID, ...] = ()
+
+    @property
+    def album_id(self) -> uuid.UUID | None:
+        """The single album, for callers that scope to one."""
+        return self.albums[0] if len(self.albums) == 1 else None
+
+    def canonical(self) -> str:
+        """A stable text form (sets sorted, text folded) for the ETag."""
+        box = self.bbox
+        return json.dumps(
+            [
+                self.favorite,
+                sorted(str(a) for a in self.albums),
+                (self.q or "").lower() or None,
+                self.include_raw_pairs,
+                self.taken_from.isoformat() if self.taken_from else None,
+                self.taken_to.isoformat() if self.taken_to else None,
+                sorted(self.years),
+                sorted(self.months),
+                self.on_this_day,
+                sorted(self.kinds),
+                sorted(self.camera_makes),
+                sorted(self.camera_models),
+                sorted(self.lenses),
+                self.has_location,
+                [box.west, box.south, box.east, box.north] if box else None,
+                sorted(self.file_types),
+                sorted(self.orientations),
+                sorted(str(u) for u in self.uploaded_by),
+            ],
+            separators=(",", ":"),
+        )
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# --- Facet conditions -------------------------------------------------------------------------
+
+
+def _month_range(month: str) -> tuple[datetime, datetime]:
+    year, mon = int(month[:4]), int(month[5:7])
+    nxt = datetime(year + (mon == 12), mon % 12 + 1, 1)
+    return datetime(year, mon, 1), nxt
+
+
+def date_condition(flt: Filter) -> ColumnElement[bool] | None:
+    parts: list[ColumnElement[bool]] = []
+    if flt.taken_from is not None:
+        parts.append(Asset.taken_at_sort >= flt.taken_from)
+    if flt.taken_to is not None:
+        parts.append(Asset.taken_at_sort < flt.taken_to)
+    spans = [(datetime(y, 1, 1), datetime(y + 1, 1, 1)) for y in sorted(set(flt.years))]
+    spans += [_month_range(m) for m in sorted(set(flt.months))]
+    if spans:
+        # Ranges on the key, so ``ix_assets_timeline`` serves them.
+        parts.append(
+            or_(*(and_(Asset.taken_at_sort >= a, Asset.taken_at_sort < b) for a, b in spans))
+        )
+    if flt.on_this_day:
+        month, day = int(flt.on_this_day[:2]), int(flt.on_this_day[3:5])
+        parts.append(extract("month", Asset.taken_at_sort) == month)
+        parts.append(extract("day", Asset.taken_at_sort) == day)
+    return and_(*parts) if parts else None
+
+
+def has_raw() -> ColumnElement[bool]:
+    """The item is a RAW, or is the JPEG of a pair whose RAW is live."""
+    partner = aliased(Asset, name="kind_partner")
+    return or_(
+        Asset.is_raw.is_(True),
+        case(
+            (Asset.paired_with.is_(None), false()),
+            else_=exists().where(
+                partner.id == Asset.paired_with,
+                partner.is_raw.is_(True),
+                partner.trashed_at.is_(None),
+            ),
+        ),
+    )
+
+
+def is_screenshot() -> ColumnElement[bool]:
+    # ILIKE is slow (about a microsecond a row in a UTF-8 locale), so the first letter, which
+    # almost every name fails, goes first: the test is evaluated in this order.
+    return and_(
+        Asset.kind == "photo",
+        func.left(Asset.file_name, 1).in_(SCREENSHOT_INITIALS),
+        or_(*(Asset.file_name.ilike(f"{p}%", escape="\\") for p in SCREENSHOT_PREFIXES)),
+    )
+
+
+def kind_test(kind: str) -> ColumnElement[bool]:
+    if kind == "raw":
+        return has_raw()
+    if kind == "screenshot":
+        return is_screenshot()
+    return Asset.kind == kind
+
+
+def orientation_test(name: str) -> ColumnElement[bool]:
+    w, h = Asset.width, Asset.height
+    known = and_(w > 0, h > 0)
+    if name == "landscape":
+        return and_(known, w * 100 > h * (100 + SQUARE_TOLERANCE))
+    if name == "portrait":
+        return and_(known, h * 100 > w * (100 + SQUARE_TOLERANCE))
+    if name == "square":
+        return and_(
+            known,
+            w * 100 <= h * (100 + SQUARE_TOLERANCE),
+            h * 100 <= w * (100 + SQUARE_TOLERANCE),
+        )
+    return and_(  # panorama
+        known,
+        or_(w * 10 >= h * PANORAMA_RATIO_X10, h * 10 >= w * PANORAMA_RATIO_X10),
+    )
+
+
+def has_gps() -> ColumnElement[bool]:
+    return and_(Asset.gps_lat.is_not(None), Asset.gps_lon.is_not(None))
+
+
+def location_condition(flt: Filter) -> ColumnElement[bool] | None:
+    parts: list[ColumnElement[bool]] = []
+    if flt.has_location is True:
+        parts.append(has_gps())
+    elif flt.has_location is False:
+        parts.append(not_(has_gps()))
+    if flt.bbox is not None:
+        b = flt.bbox
+        lon = (
+            and_(Asset.gps_lon >= b.west, Asset.gps_lon <= b.east)
+            if b.west <= b.east
+            else or_(Asset.gps_lon >= b.west, Asset.gps_lon <= b.east)
+        )
+        parts.append(and_(Asset.gps_lat >= b.south, Asset.gps_lat <= b.north, lon))
+    return and_(*parts) if parts else None
+
+
+def _camera_in(column: InstrumentedAttribute[str], values: tuple[str, ...]) -> ColumnElement[bool]:
+    return Asset.camera_id.in_(select(Camera.id).where(column.in_(list(values))))
+
+
+def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, ColumnElement[bool]]:
+    """One condition per facet that has a selection (OR within the facet). The album facet is
+    the scope, not a condition: see ``scope_condition``."""
+    out: dict[str, ColumnElement[bool]] = {}
+    date = date_condition(flt)
+    if date is not None:
+        out["date"] = date
+    if flt.kinds:
+        out["kind"] = or_(*(kind_test(k) for k in sorted(set(flt.kinds))))
+    if flt.camera_makes:
+        out["cameraMake"] = _camera_in(Camera.make, flt.camera_makes)
+    if flt.camera_models:
+        out["cameraModel"] = _camera_in(Camera.model, flt.camera_models)
+    if flt.lenses:
+        out["lens"] = _camera_in(Camera.lens, flt.lenses)
+    location = location_condition(flt)
+    if location is not None:
+        out["location"] = location
+    if flt.file_types:
+        out["fileType"] = Asset.mime.in_(sorted(set(flt.file_types)))
+    if flt.orientations:
+        out["orientation"] = or_(*(orientation_test(o) for o in sorted(set(flt.orientations))))
+    if flt.favorite:
+        out["favorite"] = and_(Asset.favorite.is_(True), Asset.library_id == viewer_library)
+    if flt.uploaded_by:
+        out["uploadedBy"] = Asset.uploaded_by.in_(sorted(set(flt.uploaded_by)))
+    return out
+
+
+def album_members(album_id: uuid.UUID) -> ColumnElement[bool]:
+    """The assets of an album, wherever they live (the album's library, or a recipient's: a
+    contributor adds assets of their own). Same set as ``pairs.album_scope``, written as a
+    semi-join on the album's few thousand ids at most (an asset, or the other file of its
+    RAW+JPEG pair, is a member) rather than a membership test per asset of the library."""
+    partner = aliased(Asset, name="member_partner")
+    members = union(
+        select(AlbumAsset.asset_id).where(AlbumAsset.album_id == album_id),
+        select(partner.id)
+        .join(AlbumAsset, AlbumAsset.asset_id == partner.paired_with)
+        .where(AlbumAsset.album_id == album_id),
+    )
+    recipients = (
+        select(Library.id)
+        .join(AlbumShare, AlbumShare.user_id == Library.owner_id)
+        .where(AlbumShare.album_id == album_id)
+    )
+    libraries = union_all(select(Album.library_id).where(Album.id == album_id), recipients)
+    return and_(Asset.library_id.in_(libraries), Asset.id.in_(members))
+
+
+def scope_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool]:
+    """The viewer's library, or the members of the selected albums (one of them: OR)."""
+    if flt.albums:
+        return or_(*(album_members(a) for a in dict.fromkeys(flt.albums)))
+    return Asset.library_id == viewer_library
+
+
+def base_conditions(flt: Filter) -> list[ColumnElement[bool]]:
+    """What is never listed or counted, and the file-name search: not facets."""
+    where: list[ColumnElement[bool]] = [
+        Asset.trashed_at.is_(None),
+        # Purge applies to trashed assets only, so this is implied; it is said explicitly
+        # because an asset marked for purge must never be listed, whatever changes later.
+        Asset.purge_requested_at.is_(None),
+    ]
+    if not flt.include_raw_pairs:
+        where.append(displayed())
+    if flt.q:
+        where.append(Asset.file_name.ilike(f"%{_like_escape(flt.q)}%", escape="\\"))
+    return where
+
+
+def conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[bool]]:
+    """Every condition of the filter, for a listing. Favorites are always the viewer's own: a
+    recipient never sees or filters on the owner's favorite flags."""
+    return [
+        scope_condition(viewer_library, flt),
+        *base_conditions(flt),
+        *facet_conditions(viewer_library, flt).values(),
+    ]
+
+
+async def no_jit(db: AsyncSession) -> None:
+    """These statements are cheap per row but their estimated cost is high (they scan a
+    library), which makes Postgres JIT-compile them: about 0.6 s at 100 000 assets, more than
+    the query itself. Off for the current transaction. Also room for the facet statement's
+    row set (100 000 narrow rows) so it stays in memory instead of spilling to a temp file."""
+    await db.execute(text("SET LOCAL jit = off"))
+    await db.execute(text("SET LOCAL work_mem = '64MB'"))
+    # The driver prepares a statement after a few calls and Postgres then reuses a generic plan,
+    # which cannot see the dates or ids in it: a year of 14 000 rows planned like a whole library.
+    await db.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+
+
+# --- Sort -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SortSpec:
+    name: str
+    key: Callable[[], Any]  # the primary key expression; ``Asset.id`` breaks ties
+    descending: bool
+    kind: Literal["taken", "uploaded", "name", "size"]
+
+    def order_by(self) -> list[ColumnElement]:
+        primary = self.key()
+        if self.descending:
+            return [primary.desc(), Asset.id.desc()]
+        return [primary.asc(), Asset.id.asc()]
+
+
+def _spec(name: str) -> SortSpec:
+    field, _, direction = name.partition("-")
+    keys: dict[str, Callable[[], Any]] = {
+        "taken": lambda: Asset.taken_at_sort,
+        "uploaded": lambda: Asset.uploaded_at,
+        "name": lambda: func.lower(Asset.file_name),
+        "size": lambda: Asset.bytes,
+    }
+    return SortSpec(name, keys[field], direction == "desc", field)  # type: ignore[arg-type]
+
+
+SORT_SPECS = {name: _spec(name) for name in SORTS}
+
+
+def sort_spec(sort: str) -> SortSpec:
+    return SORT_SPECS[sort]
+
+
+__all__ = [
+    "DEFAULT_SORT",
+    "FACETS",
+    "MEDIA_KINDS",
+    "ORIENTATIONS",
+    "SORTS",
+    "BBox",
+    "Filter",
+    "MediaKind",
+    "Orientation",
+    "Sort",
+    "SortSpec",
+    "base_conditions",
+    "conditions",
+    "facet_conditions",
+    "has_gps",
+    "kind_test",
+    "no_jit",
+    "orientation_test",
+    "scope_condition",
+    "sort_spec",
+]
