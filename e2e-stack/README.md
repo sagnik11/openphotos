@@ -1,0 +1,36 @@
+# Real-stack browser test
+
+A real browser (Chrome, through Playwright) against the real production stack from
+[`compose.yml`](../compose.yml): Caddy, the web client, auth, api, worker, Postgres and SeaweedFS as the
+bucket. The mocked suite in `e2e/` stays the fast check; this one proves the deployment works.
+
+One serial story in `tests/journey.spec.ts`:
+
+1. first run: setup token, owner account, recovery kit (two groups typed back), bucket through the wizard
+2. upload six files at once: EXIF JPEG, RAW+JPEG pair, PNG, a short video, a 61 MiB file; wait for processing
+3. view: preview image loads, the video plays a frame
+4. download: "Download original" is byte for byte the uploaded file (SHA-256), also for the RAW of the pair
+5. invite: a member joins through the invite link, sees an empty library and gets 404 on the owner's assets
+   (then, through the API, an album is shared to the member by email and downloaded as a ZIP whose files match)
+6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
+7. no request goes to any origin other than the stack (checked after every step)
+
+There is no HEIC: the repository has no HEIC and encoding one needs an HEVC encoder. The media is generated
+in the test (`lib/media.ts`); nothing binary is committed, and the 61 MiB file is made at run time.
+The album sharing steps are a `test.skip` placeholder at the end of the journey.
+
+## Run it
+
+Linux with Docker and the compose plugin, `sudo` for the key directory, Node 22, and Chrome
+(`npx playwright install chrome`). From the repository root:
+
+```sh
+npm ci
+python3 e2e-stack/stack.py up            # builds the images, starts the stack, creates the bucket
+npm run e2e:stack                        # or: npx playwright test -c e2e-stack
+python3 e2e-stack/stack.py down          # removes containers and volumes
+```
+
+`stack.py` reuses the helpers of `scripts/deploy_smoke.py` and writes `.stack/stack.json` (setup token and
+bucket credentials, git-ignored). The test needs a fresh stack: run `down` and `up` again between runs.
+CI: `.github/workflows/e2e-stack.yml` (pull requests touching the app, nightly).

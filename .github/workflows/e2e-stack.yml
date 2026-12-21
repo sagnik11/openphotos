@@ -1,0 +1,71 @@
+name: E2E stack
+# A real browser against the real production stack (compose.yml: Caddy, web client, auth, api, worker,
+# Postgres, SeaweedFS as the bucket): first-run setup, upload of real files, viewing, downloading originals
+# (SHA-256 round trip), inviting a member, signing out and in. See e2e-stack/README.md.
+# The mocked Playwright suite (e2e/, in ci.yml) stays the fast check; this one is the deployment check.
+#
+# Third-party actions are pinned by commit SHA where deploy-smoke.yml pins them (tag in the comment).
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "server/**"
+      - "auth/**"
+      - "deploy/**"
+      - "compose.yml"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "scripts/deploy_smoke.py"
+      - "e2e-stack/**"
+      - ".github/workflows/e2e-stack.yml"
+  push:
+    branches: [main]
+    paths:
+      - "e2e-stack/**"
+      - ".github/workflows/e2e-stack.yml"
+  schedule:
+    - cron: "41 3 * * *" # nightly, 03:41 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Browser (Chrome, because the video proxy is H.264 and Playwright's Chromium cannot play it)
+        run: google-chrome --version || npx playwright install --with-deps chrome
+      - name: Build the images and start the stack
+        run: python3 e2e-stack/stack.py up
+      - name: Browser test
+        run: npx playwright test -c e2e-stack
+      - name: Compose logs
+        if: failure()
+        run: python3 e2e-stack/stack.py logs
+      - name: Upload the Playwright report, traces and compose logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-stack-report
+          path: |
+            e2e-stack/playwright-report/
+            e2e-stack/test-results/
+            e2e-stack/.stack/compose.log
+          retention-days: 14
+      - name: Tear down
+        if: always()
+        run: python3 e2e-stack/stack.py down
