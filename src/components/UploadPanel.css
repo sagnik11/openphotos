@@ -13,7 +13,6 @@
   color: var(--color-ink);
   background: var(--color-paper);
   box-shadow: var(--shadow-soft);
-  animation: toast-in var(--duration-base) var(--ease-out);
 }
 
 .upload-panel--collapsed {
