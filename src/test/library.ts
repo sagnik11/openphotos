@@ -33,6 +33,8 @@ export function row(over: Partial<AssetRow> & { id?: string } = {}): AssetRow {
     previewError: null,
     videoStatus: null,
     variants: { original: 'o1', thumb: 't1', preview: 'p1' },
+    mine: true,
+    ownerName: null,
     ...over,
   }
 }

@@ -198,19 +198,21 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
 })
 
 describe('Shared with me (recipient)', { timeout: 20_000 }, () => {
-  const others = [photo(12, { fileName: 'OTHER_12.jpg' }), photo(11, { fileName: 'OTHER_11.jpg' })]
-  function serveRecipient(role: 'viewer' | 'contributor') {
+  const theirs = { mine: false, ownerName: 'Olive' }
+  const others = [photo(12, { fileName: 'OTHER_12.jpg', ...theirs }), photo(11, { fileName: 'OTHER_11.jpg', ...theirs })]
+  function serveRecipient(role: 'viewer' | 'contributor', extra: AssetRow[] = []) {
     let shared: AlbumRow[] = [album({ id: 'sh1', name: 'Wedding', role, ownerName: 'Olive', sharedWith: null, sharedAt: NOW })]
     return mockServer({
       ...signedInRoutes(member as never),
       'GET /api/library': { body: { assets: 1, favorites: 0, albums: 0, syncToken: '1' } },
-      'GET /api/assets': ({ query }) => ({ body: { items: query.get('album') === 'sh1' ? others : [photo(1, { fileName: 'MINE_1.jpg' })], nextCursor: null, syncToken: '1' } }),
+      'GET /api/assets': ({ query }) => ({ body: { items: query.get('album') === 'sh1' ? [...extra, ...others] : [photo(1, { fileName: 'MINE_1.jpg' })], nextCursor: null, syncToken: '1' } }),
       'GET /api/shared-albums': () => ({ body: shared }),
       'DELETE /api/shared-albums/sh1': () => {
         shared = []
         return { status: 204 }
       },
       'POST /api/albums/sh1/assets': { body: { count: 1 } },
+      'POST /api/albums/sh1/assets/remove': { body: { count: 1 } },
     })
   }
 
@@ -265,6 +267,31 @@ describe('Shared with me (recipient)', { timeout: 20_000 }, () => {
     await user.click(screen.getByRole('button', { name: 'Add 1 photo' }))
     await waitFor(() => expect(where().pathname).toBe('/shared/sh1'))
     expect(server.find('POST', '/api/albums/sh1/assets')[0]!.body).toEqual({ assetIds: ['p1'] })
+  })
+
+  it('says whose photo it is in the viewer, and lets a contributor remove only their own', async () => {
+    const server = serveRecipient('contributor', [photo(13, { fileName: 'MINE_13.jpg' })])
+    const user = userEvent.setup()
+    renderApp('/shared/sh1')
+    await waitFor(() => expect(within(screen.getByRole('grid')).getAllByRole('gridcell')).toHaveLength(3))
+
+    await user.click(screen.getByRole('button', { name: 'Open OTHER_11' }))
+    expect(within(screen.getByRole('dialog', { name: 'OTHER_11' })).getByText(/Added by Olive/)).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Open MINE_13' }))
+    expect(within(screen.getByRole('dialog', { name: 'MINE_13' })).queryByText(/Added by/)).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select MINE_13' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select OTHER_12' }))
+    const bar = screen.getByRole('toolbar', { name: 'Selection actions' })
+    const remove = within(bar).getByRole('button', { name: 'Remove from album' })
+    expect(remove).toHaveAttribute('aria-disabled', 'true')
+    await user.click(remove)
+    expect(server.find('POST', '/api/albums/sh1/assets/remove')).toHaveLength(0)
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select OTHER_12' }))
+    expect(within(bar).getByRole('button', { name: 'Remove from album' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('leaves an album after a confirmation', async () => {

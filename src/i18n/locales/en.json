@@ -106,6 +106,7 @@
     "next": "Next photo",
     "close": "Close photo",
     "meta": "{album} · {date}",
+    "addedBy": "Added by {name}",
     "processing": "This photo is still being processed. It will appear here shortly.",
     "noPreview": "There is no preview of this file. You can download the original.",
     "videoProcessing": "This video is still being prepared for playback.",
@@ -415,6 +416,7 @@
   "invite": {
     "title": "Join OpenPhotos",
     "lead": "You have been invited as {role}. Choose how you will sign in.",
+    "leadBy": "You’ve been invited to OpenPhotos by {name}, as {role}. Choose how you will sign in.",
     "ack": "I understand that the person who runs this server can access my photos.",
     "ackRequired": "Confirm that you understand this to continue.",
     "submit": "Create my account"
@@ -694,6 +696,7 @@
       "archive": "Preparing a ZIP of {count, plural, one {# photo} other {# photos}}. Your browser saves it when it is ready."
     },
     "tooMany": "That is {count, number} files. For now, up to {limit, number} can be downloaded at once; select fewer photos.",
+    "tooManyServer": "That is more files than this server allows in one download (up to {limit, number}). Select fewer photos.",
     "failed": "Couldn’t start the download. Try again.",
     "notFound": "Some of these photos are no longer available. Refresh the page and try again."
   },
@@ -784,6 +787,7 @@
     "leaveBody": "It disappears from Shared with me. {owner} can share it with you again.",
     "leaveBodyAnon": "It disappears from Shared with me. The owner can share it with you again.",
     "left": "You left {name}",
+    "removeOwnOnly": "You can remove only photos you added. Select just your own.",
     "removeNoneOwn": "Only photos you added can be removed from this album.",
     "removeSomeOwn": "Removed {count, plural, one {# photo} other {# photos}} you added from {name}. Photos other people added stay."
   }

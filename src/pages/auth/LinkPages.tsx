@@ -113,7 +113,11 @@ export function InvitePage() {
   }
 
   return (
-    <AuthLayout title={t('invite.title')} lead={t('invite.lead', { role: t(`role.${inspect.info.role}`) })}>
+    <AuthLayout title={t('invite.title')} lead={
+        inspect.info.invitedBy
+          ? t('invite.leadBy', { name: inspect.info.invitedBy, role: t(`role.${inspect.info.role}`) })
+          : t('invite.lead', { role: t(`role.${inspect.info.role}`) })
+      }>
       <form onSubmit={onSubmit} noValidate>
         <ErrorSummary problems={form.problems} attempt={form.attempt} />
         <TextField id="invite-email" name="username" type="email" label={t('field.email')} autoComplete="username" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} error={form.fieldErrors['invite-email']} />

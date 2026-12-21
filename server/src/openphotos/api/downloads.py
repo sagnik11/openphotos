@@ -12,7 +12,8 @@
 
 The answer is ``application/zip`` with ``Content-Disposition: attachment`` and an exact
 ``Content-Length``. Errors before the first byte are JSON: 404 ``not_found`` (an album the user
-cannot see, or an id they cannot read), 413 ``too_many_files``, 503 ``storage_unavailable``. A
+cannot see, or an id they cannot read), 413 ``too_many_files`` (with ``limit``; ``/links`` says it
+too), 503 ``storage_unavailable``. A
 failure while streaming (bucket error, damaged object) resets the connection, so a browser shows
 the download as failed rather than saving a broken archive as complete.
 """
@@ -22,7 +23,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field, model_validator
 
@@ -71,6 +72,17 @@ class DownloadLinkOut(ApiModel):
     expires_at: str
 
 
+def _too_many_files(limit: int) -> HTTPException:
+    return HTTPException(
+        status_code=413,
+        detail={
+            "code": "too_many_files",
+            "message": f"A download can hold at most {limit} files.",
+            "limit": limit,
+        },
+    )
+
+
 def _not_found() -> Exception:
     return api_error(404, "not_found", "No such album or file.")
 
@@ -101,6 +113,8 @@ async def _archive(
             db, request.app.state.keyring, assets, max_files=settings.download_max_files
         )
     except DownloadError as exc:
+        if exc.code == "too_many_files":
+            raise _too_many_files(settings.download_max_files) from None
         raise api_error(exc.status, exc.code, exc.message) from None
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
@@ -154,8 +168,14 @@ async def create_download_link(
     if body.album_id is not None:
         if await album_access(db, lib.user_id, lib.library_id, body.album_id) is None:
             raise _not_found()
-    elif await service.selected_assets(db, lib.user_id, body.asset_ids or []) is None:
-        raise _not_found()
+        assets = await service.album_assets(db, lib.user_id, body.album_id)
+    else:
+        found = await service.selected_assets(db, lib.user_id, body.asset_ids or [])
+        if found is None:
+            raise _not_found()
+        assets = found
+    if len(assets) > settings.download_max_files:
+        raise _too_many_files(settings.download_max_files)
     token, expires = await service.create_link(
         db,
         user_id=lib.user_id,

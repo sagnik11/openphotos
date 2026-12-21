@@ -120,3 +120,8 @@
     padding-inline: var(--space-3);
   }
 }
+
+.selection-bar__actions .btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}

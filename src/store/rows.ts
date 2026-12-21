@@ -87,6 +87,7 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
       downloadUrl: `${mediaUrl(row.id, 'original')}?download=1`,
       videoUrl: v.video ? mediaUrl(row.id, 'video', v.video) : null,
       posterUrl: v.poster ? mediaUrl(row.id, 'poster', v.poster) : null,
+      ownerName: row.mine === false ? (row.ownerName ?? '') : null,
       trash: 'trashedAt' in row ? { trashedAt: row.trashedAt, purgeAt: row.purgeAt, daysRemaining: row.daysRemaining } : null,
     },
   }

@@ -14,6 +14,7 @@ from openphotos.db.models import Asset, AssetVideo, StoredObject
 from openphotos.library.pairs import displayed
 from openphotos.media.access import ORIGINAL_PLAYS
 from openphotos.media.delivery import VARIANTS, etag_of
+from openphotos.sharing.access import owner_names
 
 PreviewStatus = Literal["pending", "ready", "failed", "unsupported"]
 VideoStatus = Literal["pending", "ready", "failed"]
@@ -71,6 +72,11 @@ class AssetRow(ApiModel):
     # Variant name -> version, for ``GET /api/assets/{id}/{variant}?v=<version>``. Only variants
     # that exist are listed.
     variants: dict[str, str]
+    # Whose file it is, for rows listed in a shared album. ``mine`` is false for another
+    # person's file and ``ownerName`` is then that person's display name; own rows say
+    # ``mine: true`` and no name (smaller than a user object on every row).
+    mine: bool = True
+    owner_name: str | None = None
 
 
 def row_select() -> Select[Asset, str]:
@@ -205,15 +211,29 @@ async def build_rows(
     viewer_library: uuid.UUID | None = None,
 ) -> list[AssetRow]:
     """With ``viewer_library``, rows of assets from another library (a shared album) say
-    ``favorite: false``: favorites are per user, and the owner's are not shown to recipients."""
+    ``favorite: false``: favorites are per user, and the owner's are not shown to recipients.
+    They also say ``mine: false`` and the owner's name."""
     versions = await variant_versions(db, [a.id for a, _ in found])
     pairs = await _pairs(db, [a for a, _ in found])
     rows = [
         to_row(asset, status, versions[asset.id], pairs.get(asset.id)) for asset, status in found
     ]
     if viewer_library is not None:
-        foreign = {a.id for a, _ in found if a.library_id != viewer_library}
-        rows = [r.model_copy(update={"favorite": False}) if r.id in foreign else r for r in rows]
+        foreign = {a.id: a.library_id for a, _ in found if a.library_id != viewer_library}
+        if foreign:
+            names = await owner_names(db, set(foreign.values()))
+            rows = [
+                r.model_copy(
+                    update={
+                        "favorite": False,
+                        "mine": False,
+                        "owner_name": names.get(foreign[r.id], ""),
+                    }
+                )
+                if r.id in foreign
+                else r
+                for r in rows
+            ]
     return rows
 
 

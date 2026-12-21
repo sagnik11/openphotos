@@ -12,6 +12,9 @@ export type BarAction = {
   /** Shown as the main action (the album picker's Add). */
   primary?: boolean
   danger?: boolean
+  /** Looks and answers as unavailable (kept in the toolbar so the keys still reach it); `hint` says why. */
+  disabled?: boolean
+  hint?: string
 }
 
 type Props = {
@@ -74,7 +77,9 @@ export function SelectionBar({ count, actions, onClear }: Props) {
               {...button(index)}
               variant="ghost"
               className={cx(action.primary && 'is-primary', action.danger && 'is-danger')}
-              onClick={action.onSelect}
+              aria-disabled={action.disabled || undefined}
+              title={action.disabled ? action.hint : undefined}
+              onClick={action.disabled ? undefined : action.onSelect}
             >
               <Icon name={action.icon} />
               <span className="selection-bar__label">{action.label}</span>

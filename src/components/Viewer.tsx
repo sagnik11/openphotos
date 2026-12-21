@@ -151,6 +151,7 @@ export function Viewer({
             {photo.server ? (
               <p>
                 {formatDate(photo.createdAt)}
+                {photo.server.ownerName && ` · ${t('viewer.addedBy', { name: photo.server.ownerName })}`}
                 {photo.server.trash && ` · ${t('trash.daysLeft', { count: photo.server.trash.daysRemaining })}`}
               </p>
             ) : (

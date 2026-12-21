@@ -28,6 +28,9 @@ export type AssetRow = {
   videoStatus: 'pending' | 'ready' | 'failed' | null
   /** Variant name -> version. */
   variants: Record<string, string>
+  /** False for another person's photo in a shared album; `ownerName` is then who it belongs to. Absent from an older server: mine. */
+  mine?: boolean
+  ownerName?: string | null
 }
 
 /** A row of the Trash: a library row plus when it was trashed, when it is purged and the whole days left. */

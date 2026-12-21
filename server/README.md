@@ -1971,7 +1971,8 @@ Several files as one ZIP (SHR-5), with the same access rules as media delivery.
   any named id is not readable, the answer is 404 `not_found` and nothing is sent.
 - File names are the originals', made unique without regard to case (`IMG_1.JPG`,
   `img_1 (2).jpg`). Path separators become `_`.
-- **File cap:** `OPENPHOTOS_DOWNLOAD_MAX_FILES` (default 10 000), else 413 `too_many_files`.
+- **File cap:** `OPENPHOTOS_DOWNLOAD_MAX_FILES` (default 10 000), else 413 `too_many_files` with the limit in the error body (`detail.limit`). `POST
+  /api/downloads/links` counts the files when it makes the link, so the client hears it at once.
   There is no byte cap: the archive streams.
 
 **CSRF and native downloads.** `POST /api/downloads` needs `X-OpenPhotos-CSRF: 1`, like every
