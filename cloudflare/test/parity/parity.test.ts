@@ -8,7 +8,7 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { handle } from '../../src/edge';
-import { CACHE_REVALIDATE, SECURITY_HEADER_NAMES } from '../../src/policy';
+import { CACHE_REVALIDATE, DEFAULT_HEADERS, ENFORCED_HEADERS, SECURITY_HEADER_NAMES } from '../../src/policy';
 import { fakeUpstreams, testEnv, type Service } from '../helpers';
 
 interface Recorded {
@@ -47,6 +47,7 @@ function stub(request: Request, service: Service): Response {
 }
 
 const isStatic = (path: string) => !path.startsWith('/api/');
+const POLICY: Record<string, string> = { ...DEFAULT_HEADERS, ...ENFORCED_HEADERS };
 
 describe('the Worker sends what Caddy sends', () => {
   it('covers the paths the task names: /, an asset, /api/health, a PMTiles range', () => {
@@ -62,8 +63,17 @@ describe('the Worker sends what Caddy sends', () => {
       await worker.body?.cancel();
 
       expect(worker.status, 'status').toBe(caddy.status);
+      const caddyError = isStatic(caddy.path) && caddy.status === 404;
       for (const name of SECURITY_HEADER_NAMES) {
-        expect(worker.headers.get(name), name).toBe(caddy.headers[name] ?? null);
+        const expected = caddy.headers[name] ?? null;
+        if (expected === null && caddyError) {
+          // Deliberate: Caddy answers a missing file with an error response that skips its
+          // deferred `header` block, so that 404 has no security headers. The Worker sends them on
+          // every response, as the Caddyfile's comment intends.
+          expect(worker.headers.get(name), name).toBe(POLICY[name] ?? null);
+        } else {
+          expect(worker.headers.get(name), name).toBe(expected);
+        }
       }
 
       const workerCache = worker.headers.get('cache-control');
