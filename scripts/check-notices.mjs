@@ -1,10 +1,12 @@
-// Fails when a runtime dependency in package.json is not listed in THIRD_PARTY_NOTICES.md.
-// A package counts as listed when its name appears in backticks, as in the table rows (`react`).
+// Fails when a runtime dependency is not listed in THIRD_PARTY_NOTICES.md. Checks the web
+// client (package.json) and the auth service (auth/package.json). A package counts as listed
+// when its name appears in backticks, as in the table rows (`react`).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const MANIFESTS = ['package.json', 'auth/package.json'];
 
 function readText(file) {
   try {
@@ -15,11 +17,16 @@ function readText(file) {
   }
 }
 
-const pkg = JSON.parse(readText('package.json'));
 const notices = readText('THIRD_PARTY_NOTICES.md');
-const dependencies = Object.keys(pkg.dependencies ?? {});
-
-const missing = dependencies.filter((name) => !notices.includes(`\`${name}\``));
+let total = 0;
+const missing = [];
+for (const manifest of MANIFESTS) {
+  const dependencies = Object.keys(JSON.parse(readText(manifest)).dependencies ?? {});
+  total += dependencies.length;
+  for (const name of dependencies) {
+    if (!notices.includes(`\`${name}\``)) missing.push(`${name} (${manifest})`);
+  }
+}
 
 if (missing.length > 0) {
   console.error('check-notices: these runtime dependencies are missing from THIRD_PARTY_NOTICES.md:');
@@ -30,4 +37,4 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-console.log(`check-notices: all ${dependencies.length} runtime dependencies are listed in THIRD_PARTY_NOTICES.md.`);
+console.log(`check-notices: all ${total} runtime dependencies (${MANIFESTS.join(', ')}) are listed in THIRD_PARTY_NOTICES.md.`);

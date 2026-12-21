@@ -1,8 +1,9 @@
 """``/api/uploads``: resumable, encrypted uploads with de-duplication (OP-023).
 
 The client contract is in server/README.md, "Uploads". Every route needs a signed-in user
-(``current_principal``; only ``user.id`` is used, so the routes do not depend on how sessions
-are implemented) and finished key setup (``require_keys_ready``: 409 ``setup_incomplete``).
+(``current_principal``; only ``user.id`` and ``user.display_name`` are used, so the routes do
+not depend on how sessions are implemented; the user's library is created on first use) and
+finished key setup (``require_keys_ready``: 409 ``setup_incomplete``).
 Sessions belong to the user who created them; anyone else gets 404.
 """
 
@@ -15,12 +16,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import AfterValidator, Field, StringConstraints
 from starlette.requests import ClientDisconnect
 
-from openphotos.api.errors import error_responses
+from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import get_store, require_keys_ready
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db
+from openphotos.auth.library import ensure_library
 from openphotos.crypto.upload import MAX_PARTS
 from openphotos.db.models import Upload
+from openphotos.keys.errors import KeyLifecycleError
 from openphotos.storage.protocol import ObjectStore
 from openphotos.uploads import service
 from openphotos.uploads.media import BadFileName, UnsupportedMedia, classify, clean_file_name
@@ -31,7 +34,7 @@ router = APIRouter(
     prefix="/uploads",
     tags=["uploads"],
     dependencies=[Depends(require_keys_ready)],
-    responses=error_responses(401, 403, 409),
+    responses=error_responses(401, 403, 409, 503),
 )
 
 
@@ -54,9 +57,20 @@ def _http(exc: UploadError) -> HTTPException:
 # --- Dependencies -----------------------------------------------------------------------------
 
 
-async def current_user_id(principal: CurrentPrincipal) -> uuid.UUID:
-    """The signed-in user's id, read once: later commits must not lazy-load the user row."""
-    return principal.user.id
+async def current_user_id(principal: CurrentPrincipal, db: Db, request: Request) -> uuid.UUID:
+    """The signed-in user's id, read once: later commits must not lazy-load the user row.
+
+    Also makes sure the user has a library: the auth service creates users only, and this
+    server creates each library (with its key) on the user's first request that needs it.
+    """
+    user_id, display_name = principal.user.id, principal.user.display_name
+    try:
+        await ensure_library(
+            db, request.app.state.keyring, user_id=user_id, display_name=display_name
+        )
+    except KeyLifecycleError as exc:
+        raise api_error(503, exc.code, exc.message) from None
+    return user_id
 
 
 UserId = Annotated[uuid.UUID, Depends(current_user_id)]

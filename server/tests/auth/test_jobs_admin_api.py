@@ -8,21 +8,38 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from authkit import ClientFactory, error_code, join, setup_owner
 from fastapi import FastAPI
+from sessionkit import Seeder, cookie
 from sqlalchemy import select
 
+from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.db.models import Library
 from openphotos.jobs import queue
 
 pytestmark = pytest.mark.anyio
 
 
+class As:
+    """Requests with one user's session cookie (and the CSRF header on writes)."""
+
+    def __init__(self, api: httpx.AsyncClient, value: str | None) -> None:
+        self.api = api
+        self.headers = cookie(value) if value else {}
+
+    async def get(self, path: str) -> httpx.Response:
+        return await self.api.get(path, headers=self.headers)
+
+    async def post(self, path: str) -> httpx.Response:
+        return await self.api.post(path, headers={CSRF_HEADER: "1", **self.headers})
+
+
+def error_code(response: httpx.Response) -> str:
+    return response.json()["detail"]["code"]
+
+
 @pytest.fixture
-async def owner(clients: ClientFactory) -> httpx.AsyncClient:
-    client = clients()
-    await setup_owner(client)
-    return client
+def owner(api: httpx.AsyncClient, seed: Seeder) -> As:
+    return As(api, seed.session(seed.user("owner", library=True)))
 
 
 async def _seed(app: FastAPI) -> dict[str, uuid.UUID]:
@@ -44,27 +61,21 @@ async def _seed(app: FastAPI) -> dict[str, uuid.UUID]:
     return {"old": old.id, "dead": dead.id}
 
 
-async def test_stats_are_owner_only(
-    app: FastAPI, owner: httpx.AsyncClient, clients: ClientFactory
-) -> None:
-    anonymous = clients()
+async def test_stats_are_owner_only(api: httpx.AsyncClient, owner: As, seed: Seeder) -> None:
+    anonymous = As(api, None)
     assert (await anonymous.get("/api/admin/jobs/stats")).status_code == 401
 
-    member = clients()
-    await join(owner, member)
+    member = As(api, seed.session(seed.user("member")))
     denied = await member.get("/api/admin/jobs/stats")
     assert denied.status_code == 403 and error_code(denied) == "forbidden"
 
-    admin = clients()
-    await join(owner, admin, role="admin", email="ada@example.test")
+    admin = As(api, seed.session(seed.user("admin")))
     assert (await admin.get("/api/admin/jobs/stats")).status_code == 403
 
     assert (await owner.get("/api/admin/jobs/stats")).status_code == 200
 
 
-async def test_stats_report_counts_age_and_dead_letters(
-    app: FastAPI, owner: httpx.AsyncClient
-) -> None:
+async def test_stats_report_counts_age_and_dead_letters(app: FastAPI, owner: As) -> None:
     ids = await _seed(app)
     body = (await owner.get("/api/admin/jobs/stats")).json()
     by_stage = {s["stage"]: s for s in body["stages"]}
@@ -79,7 +90,7 @@ async def test_stats_report_counts_age_and_dead_letters(
     assert body["oldestPendingSeconds"] == by_stage["noop"]["oldestPendingSeconds"]
 
 
-async def test_retry_requeues_a_dead_job(app: FastAPI, owner: httpx.AsyncClient) -> None:
+async def test_retry_requeues_a_dead_job(app: FastAPI, owner: As) -> None:
     ids = await _seed(app)
     response = await owner.post(f"/api/admin/jobs/{ids['dead']}/retry")
     assert response.status_code == 200
@@ -88,7 +99,7 @@ async def test_retry_requeues_a_dead_job(app: FastAPI, owner: httpx.AsyncClient)
     assert stats["deadTotal"] == 0 and stats["totals"]["queued"] == 3
 
 
-async def test_retry_rejects_live_and_unknown_jobs(app: FastAPI, owner: httpx.AsyncClient) -> None:
+async def test_retry_rejects_live_and_unknown_jobs(app: FastAPI, owner: As) -> None:
     ids = await _seed(app)
     live = await owner.post(f"/api/admin/jobs/{ids['old']}/retry")
     assert live.status_code == 409 and error_code(live) == "job_not_retryable"
@@ -97,11 +108,11 @@ async def test_retry_rejects_live_and_unknown_jobs(app: FastAPI, owner: httpx.As
 
 
 async def test_retry_is_owner_only(
-    app: FastAPI, owner: httpx.AsyncClient, clients: ClientFactory
+    app: FastAPI, api: httpx.AsyncClient, owner: As, seed: Seeder
 ) -> None:
     ids = await _seed(app)
-    member = clients()
-    await join(owner, member)
+    member = As(api, seed.session(seed.user("member")))
     denied = await member.post(f"/api/admin/jobs/{ids['dead']}/retry")
     assert denied.status_code == 403
-    assert (await clients().post(f"/api/admin/jobs/{ids['dead']}/retry")).status_code in (401, 403)
+    anonymous = As(api, None)
+    assert (await anonymous.post(f"/api/admin/jobs/{ids['dead']}/retry")).status_code == 401

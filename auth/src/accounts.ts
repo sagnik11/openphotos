@@ -1,0 +1,158 @@
+// Account rows the OpenPhotos endpoints write directly (setup and invite acceptance), and
+// invite and reset links.
+//
+// Creating a user here rather than through Better Auth's adapter keeps the user, their
+// credential account and the audit entry in one Postgres transaction. Libraries are not created
+// here: the server (FastAPI) creates each user's library on their first request, together with
+// its library key, because only the server holds the master key (OP-019).
+//
+// The rows match what Better Auth itself writes for an email-and-password user: a `users` row
+// plus an `accounts` row with provider_id 'credential', account_id equal to the user id, and the
+// password hash.
+import type pg from 'pg';
+import { uuidv7 } from './ids.ts';
+import { hashToken, newToken, plausibleToken } from './tokens.ts';
+import { errors } from './errors.ts';
+
+export const ROLES = ['owner', 'admin', 'member'] as const;
+export type Role = (typeof ROLES)[number];
+export const isRole = (value: unknown): value is Role => typeof value === 'string' && (ROLES as readonly string[]).includes(value);
+export const RANK: Record<Role, number> = { member: 0, admin: 1, owner: 2 };
+
+export type Purpose = 'invite' | 'reset';
+
+const UNIQUE_VIOLATION = '23505';
+
+export function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === UNIQUE_VIOLATION;
+}
+
+export interface CreatedUser {
+  userId: string;
+}
+
+export async function usersExist(db: Pick<pg.PoolClient, 'query'>): Promise<boolean> {
+  const result = await db.query('SELECT 1 FROM users LIMIT 1');
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function createUser(
+  client: pg.PoolClient,
+  { email, name, role, passwordHash }: { email: string; name: string; role: Role; passwordHash: string },
+): Promise<CreatedUser> {
+  const userId = uuidv7();
+  await client.query(
+    `INSERT INTO users (id, email, display_name, role, email_verified, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, false, now(), now())`,
+    [userId, email.toLowerCase(), name, role],
+  );
+  // account_id (text) and user_id (uuid) get separate parameters: Postgres cannot give one
+  // parameter two types.
+  await client.query(
+    `INSERT INTO accounts (id, account_id, provider_id, user_id, password, created_at, updated_at)
+     VALUES ($1, $2, 'credential', $3, $4, now(), now())`,
+    [uuidv7(), userId, userId, passwordHash],
+  );
+  return { userId };
+}
+
+export async function setCredentialPassword(client: pg.PoolClient, userId: string, passwordHash: string): Promise<void> {
+  const updated = await client.query(
+    `UPDATE accounts SET password = $2, updated_at = now() WHERE user_id = $1 AND provider_id = 'credential'`,
+    [userId, passwordHash],
+  );
+  if ((updated.rowCount ?? 0) === 0) {
+    await client.query(
+      `INSERT INTO accounts (id, account_id, provider_id, user_id, password, created_at, updated_at)
+       VALUES ($1, $2, 'credential', $3, $4, now(), now())`,
+      [uuidv7(), userId, userId, passwordHash],
+    );
+  }
+}
+
+export interface LinkRow {
+  id: string;
+  purpose: Purpose;
+  role: Role;
+  created_by: string;
+  user_id: string | null;
+  created_at: Date;
+  expires_at: Date;
+  used_at: Date | null;
+}
+
+export interface LinkTarget {
+  id: string;
+  email: string;
+  display_name: string;
+  banned: boolean;
+}
+
+/**
+ * The token goes in the fragment, so it never reaches server or proxy logs or `Referer`.
+ */
+export function linkUrl(publicUrl: string, purpose: Purpose, token: string): string {
+  return `${publicUrl}/${purpose === 'invite' ? 'invite' : 'reset'}#${token}`;
+}
+
+export async function insertLink(
+  db: Pick<pg.PoolClient, 'query'>,
+  { purpose, role, createdBy, ttlSeconds, userId = null }: { purpose: Purpose; role: Role; createdBy: string; ttlSeconds: number; userId?: string | null },
+): Promise<{ token: string; row: LinkRow }> {
+  const token = newToken();
+  const result = await db.query<LinkRow>(
+    `INSERT INTO invites (id, token_hash, created_by, role, purpose, user_id, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7))
+     RETURNING id, purpose, role, created_by, user_id, created_at, expires_at, used_at`,
+    [uuidv7(), hashToken(token), createdBy, role, purpose, userId, ttlSeconds],
+  );
+  return { token, row: result.rows[0]! };
+}
+
+/**
+ * Finds a usable link or throws. With `forUpdate` the row stays locked until the transaction
+ * ends, so a link cannot be used twice concurrently.
+ */
+export async function resolveLink(
+  db: Pick<pg.PoolClient, 'query'>,
+  token: string,
+  purpose: Purpose | null,
+  { forUpdate = false }: { forUpdate?: boolean } = {},
+): Promise<{ link: LinkRow; target: LinkTarget | null }> {
+  if (!plausibleToken(token)) throw errors.linkInvalid();
+  const found = await db.query<LinkRow>(
+    `SELECT id, purpose, role, created_by, user_id, created_at, expires_at, used_at
+     FROM invites WHERE token_hash = $1 ${forUpdate ? 'FOR UPDATE' : ''}`,
+    [hashToken(token)],
+  );
+  const link = found.rows[0];
+  let target: LinkTarget | null = null;
+  if (link?.user_id) {
+    const users = await db.query<LinkTarget>('SELECT id, email, display_name, banned FROM users WHERE id = $1', [link.user_id]);
+    target = users.rows[0] ?? null;
+  }
+  if (!link || (purpose !== null && link.purpose !== purpose) || (link.purpose === 'reset' && (!target || target.banned))) {
+    throw errors.linkInvalid();
+  }
+  if (link.used_at !== null) throw errors.linkUsed();
+  if (link.expires_at.getTime() <= Date.now()) throw errors.linkExpired();
+  return { link, target };
+}
+
+/** Unused links a user created stop working when they lose the right to create them. */
+export async function voidLinksBeyondRole(db: Pick<pg.PoolClient, 'query'>, userId: string, role: Role | 'disabled'): Promise<number> {
+  if (role === 'owner') return 0;
+  const result =
+    role === 'admin'
+      ? await db.query(
+          `DELETE FROM invites WHERE created_by = $1 AND used_at IS NULL AND (purpose = 'reset' OR role <> 'member')`,
+          [userId],
+        )
+      : await db.query('DELETE FROM invites WHERE created_by = $1 AND used_at IS NULL', [userId]);
+  return result.rowCount ?? 0;
+}
+
+export async function deletePendingResets(db: Pick<pg.PoolClient, 'query'>, userId: string): Promise<void> {
+  await db.query(`DELETE FROM invites WHERE user_id = $1 AND purpose = 'reset' AND used_at IS NULL`, [userId]);
+}
+

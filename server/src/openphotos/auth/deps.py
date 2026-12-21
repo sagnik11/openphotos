@@ -1,7 +1,11 @@
-"""FastAPI dependencies: database session, current user, and role checks."""
+"""FastAPI dependencies: database session, current user, and role checks.
 
+Users sign in through the auth service (``auth/``, Better Auth). These dependencies only read
+the session it created; see ``openphotos.auth.session`` for the cookie contract.
+"""
+
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated
 
@@ -10,11 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error
 from openphotos.api.schemas import Role
-from openphotos.auth.cookies import read_session_cookie
-from openphotos.auth.sessions import load_session, touch, utcnow
+from openphotos.auth.session import Principal, cookie_name, load_principal, unsign, utcnow
 from openphotos.config import Settings
-from openphotos.db.models import Session as AuthSession
-from openphotos.db.models import User
+
+log = logging.getLogger("openphotos.auth")
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -36,28 +39,31 @@ def client_address(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def user_agent(request: Request) -> str | None:
-    return request.headers.get("user-agent")
-
-
-@dataclass
-class Principal:
-    user: User
-    session: AuthSession
+def _unauthenticated(message: str = "Sign in to continue.") -> Exception:
+    return api_error(401, "unauthenticated", message)
 
 
 async def current_principal(request: Request, db: Db, settings: AppSettings) -> Principal:
-    token = read_session_cookie(request, settings)
-    if not token:
-        raise api_error(401, "unauthenticated", "Sign in to continue.")
-    now = utcnow()
-    found = await load_session(db, token, settings, now)
-    if found is None:
-        raise api_error(401, "unauthenticated", "Your session has ended. Sign in again.")
-    session, user = found
-    if touch(session, settings, now):
-        await db.commit()
-    return Principal(user=user, session=session)
+    """The signed-in user and their Better Auth session, or 401.
+
+    401 for: no cookie, a cookie whose signature does not verify, an unknown, expired or too old
+    session, and a disabled (banned) user.
+    """
+    raw = request.cookies.get(cookie_name(settings.cookie_secure))
+    if not raw:
+        raise _unauthenticated()
+    if settings.auth_secret is None:
+        log.error("BETTER_AUTH_SECRET is not set; every session cookie is refused")
+        raise _unauthenticated()
+    token = unsign(raw, settings.auth_secret.get_secret_value())
+    if token is None:
+        raise _unauthenticated("Your session has ended. Sign in again.")
+    principal = await load_principal(
+        db, token, max_age=timedelta(days=settings.session_max_days), now=utcnow()
+    )
+    if principal is None:
+        raise _unauthenticated("Your session has ended. Sign in again.")
+    return principal
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
@@ -70,8 +76,8 @@ def require_role(
 
     With ``elevated`` (the default), the session must also be younger than
     ``elevated_session_hours`` (12 hours: 03-architecture.md section 7, "12 hours for owner-only
-    pages"); an older session gets 403 ``reauth_required`` and the client asks for the password
-    again, which issues a fresh session.
+    pages"); an older session gets 403 ``reauth_required`` and the client signs in again, which
+    issues a fresh session. The auth service applies the same rule (Better Auth ``freshAge``).
     """
     allowed = frozenset(roles)
 

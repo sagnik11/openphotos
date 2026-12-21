@@ -3,6 +3,10 @@
 #
 #   docker compose -f compose.dev.yml up --build
 #   curl http://localhost:8080/api/health
+#   curl http://localhost:8081/api/auth/health
+#   npm run dev   # web client on http://localhost:5173, proxies /api/auth and /api (vite.config.ts)
+#
+# The auth service logs the first-run setup token: docker compose -f compose.dev.yml logs auth
 
 name: openphotos-dev
 
@@ -49,20 +53,52 @@ services:
     volumes:
       - fake-gcs-data:/storage
 
+  migrate:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    # Alembic owns the whole schema, the auth service's tables included. (Production runs
+    # migrations behind an advisory lock.)
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@db:5432/openphotos
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
     build:
       context: ./server
       dockerfile: Dockerfile
-    # Dev convenience: apply migrations on start. (Production runs them behind an advisory lock.)
-    command: ["sh", "-c", "alembic upgrade head && exec api"]
-    environment:
+    environment: &shared-env
       OPENPHOTOS_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@db:5432/openphotos
       OPENPHOTOS_LOG_FORMAT: console
+      # Throwaway development secret, shared by both services: the auth service signs the session
+      # cookie with it and FastAPI verifies it. Generate a real one with: openssl rand -base64 32
+      BETTER_AUTH_SECRET: dev-only-better-auth-secret-change-me-0123456789
+      # Plain http on localhost: no Secure attribute, so no __Host- prefix (see auth/README.md).
+      OPENPHOTOS_COOKIE_SECURE: "false"
+      OPENPHOTOS_PUBLIC_URL: http://localhost:5173
     ports:
       - "8080:8080"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  auth:
+    build:
+      context: ./auth
+      dockerfile: Dockerfile
+    environment:
+      <<: *shared-env
+      OPENPHOTOS_ENVIRONMENT: development
+      # Requests from the Vite dev proxy arrive through Docker's port mapping, so they all share
+      # one client address (rate limits, audit). Development only.
+    ports:
+      - "8081:8081"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     build:

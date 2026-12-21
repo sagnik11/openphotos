@@ -20,6 +20,7 @@ Back to [index](./README.md). These answers come from the repo owner (sagnik11) 
 | Q15 | Contribution terms | **DCO sign-off**, no CLA. | No |
 | Q17 | Layouts | **Several views:** justified-row timeline, list view, bento grid, viewer opening in a modal, plus a new **graph view** showing photos connected by date, location and people. Masonry is not required. | Yes: list, bento and graph are new scope |
 | Q18 | Design system | Keep the existing palette, Manrope and soft utility tone; new screens follow it. | No |
+| Q19b | Authentication implementation (decided 2026-12-21) | **Better Auth in a small Node auth service** (`auth/`) that shares the server's Postgres, replacing the Python auth from OP-011. It owns sign-in, sessions, setup, invites, roles and passkeys under `/api/auth/*`; FastAPI validates its signed session cookie against the shared database. Alembic stays the only schema owner. The deployment becomes four services, web client (static), auth, api + worker and db, plus the user's bucket, behind one origin. | Yes: 03 section 7 planned auth inside FastAPI (`argon2-cffi`, `py_webauthn`) |
 
 Not asked, so the defaults in [09](./09-risks-and-open-questions.md) stand: Q10 (model hosting is now a server concern), Q12 (budget for counsel and crypto review), Q13 (linked folders, now largely moot), Q16 (jurisdictions).
 
