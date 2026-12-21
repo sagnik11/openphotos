@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     }
     throw error;
   }
-  const pool = createPool(config.databaseUrl);
+  const pool = createPool(config.databaseUrl, config.dbPoolMax);
   // One token per process. Several auth processes need OPENPHOTOS_SETUP_TOKEN set explicitly.
   const setupToken = config.setupToken ?? newToken();
   const auth = createAuth({ config, pool, setupToken });

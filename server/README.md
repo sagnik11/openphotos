@@ -197,6 +197,29 @@ service applies the same rule to its routes.
 | `OPENPHOTOS_ELEVATED_SESSION_HOURS` | `12` | Maximum session age for owner and admin routes |
 | `OPENPHOTOS_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies trusted for `X-Forwarded-For` (passed to uvicorn) |
 
+### Database connection
+
+`OPENPHOTOS_DATABASE_URL` (`postgresql+psycopg://user:password@host:5432/db`) reaches every client
+the same way: the SQLAlchemy engines, the LISTEN connections, Alembic, and `pg_dump`/`pg_restore`
+(as `PGSSL*` variables). TLS follows libpq: `sslmode=require` encrypts without checking the
+certificate; `sslmode=verify-full` checks the chain and the host name. Without `sslrootcert`, a
+verifying mode uses the system CA bundle (`SSL_CERT_FILE`, set in the image to
+`/etc/ssl/certs/ca-certificates.crt`), not libpq's `~/.postgresql/root.crt`; `sslrootcert=<file>`
+names another CA. Managed Postgres (PlanetScale): use `sslmode=verify-full` and the direct port
+5432. Nothing needs a superuser: migrations run as the database's owner role and create no
+extension.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENPHOTOS_DB_POOL_SIZE` | `5` (worker: job slots + 2) | Pooled connections per process |
+| `OPENPHOTOS_DB_MAX_OVERFLOW` | `5` | Extra connections above the pool under load |
+| `OPENPHOTOS_DB_POOL_TIMEOUT_SECONDS` | `30` | Wait for a free connection before failing |
+| `OPENPHOTOS_DB_POOL_RECYCLE_SECONDS` | `1800` | Retire connections older than this (idle timeouts in between) |
+
+Connections are checked before use (`pool_pre_ping`). Each API and worker process also holds one
+LISTEN connection of its own. The auth service has its own pool (`OPENPHOTOS_AUTH_DB_POOL_MAX`,
+default 5, auth/README.md).
+
 ## Object storage
 
 All bucket access goes through the async `ObjectStore` protocol in
@@ -435,8 +458,32 @@ Design: `docs/design/encryption.md` sections 4.3 and 5 (OP-019). Code: `src/open
 The master key lives in one file, `OPENPHOTOS_MASTER_KEY_FILE`, which holds the recovery kit
 (`OPK1-` and 12 groups of 5 Base32 characters, with a checksum) and comment lines. The key never
 goes into Postgres or the bucket; Postgres holds only library and system keys wrapped under it.
-`OPENPHOTOS_MASTER_KEY` (the kit inline) is accepted at runtime for containers that cannot mount a
-file, but the commands that write key files refuse while it is set.
+
+**External key mode** (`OPENPHOTOS_MASTER_KEY`, CF-2; design `docs/design/cloudflare-native.md`
+section 4). On a platform with no persistent disk (Cloudflare Containers) the key is a secret made
+before deploy:
+
+```bash
+docker run --rm --network none openphotos-server:local openphotos keys init
+```
+
+`keys init` needs no database, bucket or network. It prints the key id, the recovery kit (which is
+the key) with its groups numbered, a warning, and last the line
+`OPENPHOTOS_MASTER_KEY=OPK1-...`: that value goes into the secret store (for example
+`wrangler secret put OPENPHOTOS_MASTER_KEY`) for both the api and the worker. The value is the kit
+string, so its checksum refuses a wrong, truncated or garbled secret at start (`master_key_damaged`)
+instead of using it. `openphotos keys check` validates `OPENPHOTOS_MASTER_KEY` (or the key file)
+and prints only the key id; `keys init | openphotos keys check --stdin` checks a value without
+putting it in the environment. Both exit 2 on a bad value and never print it.
+
+In this mode setup registers the configured key instead of making one: `POST /api/admin/keys/setup`
+answers 201 with `kit: null`, `keyFile: null`, `external: true`; nothing is written. The owner then
+confirms two groups of the kit `keys init` printed, as usual. `GET /api/admin/keys` reports
+`keySource: "environment"` and `diskEncryptionAckRequired: false` (there is no key file, and the
+key directory checks do not apply). Master-key rotation, abandoning or cleaning one up, and
+`keys restore-file` answer 409 `master_key_external`: rotating needs a new secret plus a re-key,
+which comes with OP-067. Library-key rotation works. Setting both variables is a startup error:
+the API and the worker exit with code 3 before serving (`master_key_conflict`).
 
 First run (after the owner account exists):
 
@@ -465,13 +512,13 @@ The API and the worker check the key state at start (`GET /api/admin/keys` shows
 
 | Status | Meaning | API |
 |---|---|---|
-| `setup_required` | No instance and no key configured | Runs; key setup is open to the owner |
+| `setup_required` | No instance, and no key or an external key (`OPENPHOTOS_MASTER_KEY`) configured | Runs; key setup is open to the owner |
 | `kit_unconfirmed` | Key set up, kit not confirmed yet | Runs; key-dependent routes answer 409 |
 | `ready` | Key file matches the database (MKID and the system-key canary) | Runs |
 | `master_key_missing` | The database has an instance but the key file is absent | Key-error mode |
 | `master_key_damaged` | The file is unreadable or not one valid kit line (checksum) | Key-error mode |
 | `master_key_mismatch` | The file holds another master key (MKID differs). A new key is never created silently | Key-error mode |
-| `master_key_unregistered` | A key is configured but the database has no instance (for example a fresh database next to an old key file) | Key-error mode |
+| `master_key_unregistered` | A key file is configured but the database has no instance (for example a fresh database next to an old key file) | Key-error mode |
 | `master_key_conflict` | Both `OPENPHOTOS_MASTER_KEY_FILE` and `OPENPHOTOS_MASTER_KEY` are set | Key-error mode |
 | `master_key_permissions` | The file is readable by group or others (POSIX) | Key-error mode |
 | `keystore_auth_failed` | The MKID matches but the system key does not unwrap (tampered rows or key) | Key-error mode |
@@ -499,7 +546,7 @@ need the CSRF header on writes.
 | Route | Purpose |
 |---|---|
 | `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning |
-| `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201) |
+| `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201). External key mode: registers the configured key, `kit` is null |
 | `POST /api/admin/keys/challenge` | The current kit challenge (two group numbers) |
 | `POST /api/admin/keys/confirm` | `{"groups": ["ABCDE", "FGHIJ"]}`: confirm the kit |
 | `POST /api/admin/keys/rotation` | Prepare a master-key rotation; returns the new kit once (201) |
@@ -515,6 +562,8 @@ need the CSRF header on writes.
 Kits are read without echo; the kit is printed only by `setup` and `rotate`.
 
 ```
+openphotos keys init               # new key for OPENPHOTOS_MASTER_KEY; no database or network
+openphotos keys check [--stdin]    # validate a key value; prints only the key id
 openphotos keys status | setup | confirm | rotate [--abandon] | cleanup
 openphotos keys rotate-library <library-id>
 openphotos keys restore-file       # rewrite a lost key file from the typed kit (MKID is checked)
@@ -618,7 +667,8 @@ and the MKID or key version. Key material never is.
 3. **Keep the recovery kit offline**: on paper or in a password manager, never in the bucket,
    and never only on the server. Without the kit and the key file nobody can recover the photos.
 4. Mount the key file read-only into the container where possible, owned by the account that runs
-   OpenPhotos, mode 0600. Prefer `OPENPHOTOS_MASTER_KEY_FILE` over `OPENPHOTOS_MASTER_KEY`.
+   OpenPhotos, mode 0600. On a host with a disk prefer `OPENPHOTOS_MASTER_KEY_FILE`; use
+   `OPENPHOTOS_MASTER_KEY` where the platform has a secret store and no disk (external key mode).
 5. **Do not publish the database port**; prefer a VPN-only deployment.
 6. Plaintext `pg_dump` files made by hand are not encrypted. The built-in backup is.
 7. Run a restore drill now and then: `backup restore` into a scratch database.
@@ -628,7 +678,7 @@ and the MKID or key version. Key material never is.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPENPHOTOS_MASTER_KEY_FILE` | unset | Path of the key file (required for key setup) |
-| `OPENPHOTOS_MASTER_KEY` | unset | The kit inline (runtime only; not with the file) |
+| `OPENPHOTOS_MASTER_KEY` | unset | External key mode: the kit string from `openphotos keys init` (not with the file; both is a startup error) |
 | `OPENPHOTOS_KEY_CACHE_TTL_SECONDS` | `600` | Lifetime of unwrapped keys in memory |
 | `OPENPHOTOS_KIT_REMINDER_DAYS` | `182` | Interval of kit check reminders |
 | `OPENPHOTOS_BACKUP_KEEP_DAILY` | `14` | Daily backups kept |
@@ -709,7 +759,18 @@ uv run worker                 # or: uv run openphotos worker (same code)
 * Setup failures do not burn attempts (see "Setup failures" above). The `orphan-sweep` succeeds
   without doing anything while no bucket is connected; `trash-sweep` needs no bucket.
 * Wake-ups: a `LISTEN openphotos_jobs` connection wakes the loop when work is enqueued; polling every
-  `OPENPHOTOS_WORKER_POLL_SECONDS` (5) is the fallback if the connection drops.
+  `OPENPHOTOS_WORKER_POLL_SECONDS` (5) is the fallback if the connection drops. The connection is
+  its own (not from the pool), with TCP keepalives and a `SELECT 1` probe after 30 s of quiet; it
+  reconnects with exponential backoff (1 s doubling to 60 s, with jitter) and re-checks the keys
+  and the queue on every reconnect. It needs the database's direct port: a transaction-mode
+  PgBouncer (PlanetScale's 6432) cannot carry LISTEN, and the worker and API log a warning for it.
+* Health (optional): with `OPENPHOTOS_WORKER_HEALTH_PORT` set the worker serves `GET /healthz` on
+  `OPENPHOTOS_WORKER_HEALTH_HOST` (`0.0.0.0`) from the moment it starts: 200 with
+  `{"status": "ok", "phase": "running", "loop": "alive", "database": "ok", "keys": ..., "listening": ...}`
+  while the job loop went round within `max(60, 6 * poll)` seconds and `SELECT 1` answers (cached
+  for 5 s, 3 s timeout); otherwise 503 with the same fields (`phase` `starting`, `waiting`,
+  `stopping`; `loop` `stalled`; `database` `unreachable`). Setup mode is healthy. Other paths are
+  404, other methods 405. Off by default (Compose needs no listener).
 * Concurrency: each stage's `concurrency` bounds its running jobs; `OPENPHOTOS_WORKER_MAX_CONCURRENCY`
   (default CPU cores - 1) bounds the total. Run several worker processes if you need more; they share
   the queue safely.

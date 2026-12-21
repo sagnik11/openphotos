@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { checkDetail } from '../../src/audit.ts';
 import { resolveClientIp } from '../../src/client-ip.ts';
 import { ConfigError, loadConfig } from '../../src/config.ts';
-import { toLibpqUrl } from '../../src/db.ts';
+import { DEFAULT_POOL_MAX, DatabaseUrlError, connectionOptions, toLibpqUrl } from '../../src/db.ts';
 import { isUuid, uuidv7 } from '../../src/ids.ts';
 import { linkUrl } from '../../src/accounts.ts';
 import { hashToken, newToken, plausibleToken, tokensEqual } from '../../src/tokens.ts';
@@ -104,9 +104,32 @@ describe('configuration', () => {
     [{ ...base, OPENPHOTOS_SETUP_TOKEN: 'short' }, /SETUP_TOKEN/],
     [{ ...base, OPENPHOTOS_COOKIE_SECURE: 'maybe' }, /true or false/],
     [{ ...base, OPENPHOTOS_SESSION_MAX_DAYS: '0' }, /SESSION_MAX_DAYS/],
+    [{ ...base, OPENPHOTOS_AUTH_DB_POOL_MAX: '0' }, /OPENPHOTOS_AUTH_DB_POOL_MAX/],
+    [{ ...base, OPENPHOTOS_DATABASE_URL: 'postgresql://u:secret@h/d?sslmode=prefer' }, /sslmode=prefer is not supported/],
+    [{ ...base, OPENPHOTOS_DATABASE_URL: 'postgresql://u:secret@h/d?sslmode=verify-ca' }, /verify-ca needs sslrootcert/],
+    [{ ...base, OPENPHOTOS_DATABASE_URL: 'postgresql://u:secret@h/d?sslmode=verify-full&sslrootcert=/nonexistent/ca.pem' }, /OPENPHOTOS_DATABASE_URL/],
   ])('refuses %o', (env, message) => {
     expect(() => loadConfig(env as Record<string, string>)).toThrow(ConfigError);
     expect(() => loadConfig(env as Record<string, string>)).toThrow(message);
+  });
+
+  it('sizes the database pool conservatively, and lets it be changed', () => {
+    expect(loadConfig(base).dbPoolMax).toBe(DEFAULT_POOL_MAX);
+    expect(DEFAULT_POOL_MAX).toBeLessThanOrEqual(5);
+    expect(loadConfig({ ...base, OPENPHOTOS_AUTH_DB_POOL_MAX: '3' }).dbPoolMax).toBe(3);
+  });
+
+  it('never repeats the database password in a configuration error', () => {
+    const thrown = (() => {
+      try {
+        loadConfig({ ...base, OPENPHOTOS_DATABASE_URL: 'postgresql://u:hunter2-secret@h/d?sslmode=allow' });
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect(String(thrown)).not.toContain('hunter2-secret');
   });
 
   it('normalizes origins', () => {
@@ -130,5 +153,55 @@ describe('database URL', () => {
   it('accepts the SQLAlchemy form the server uses', () => {
     expect(toLibpqUrl('postgresql+psycopg://u:p@h:5432/d')).toBe('postgresql://u:p@h:5432/d');
     expect(toLibpqUrl('postgresql://u:p@h/d')).toBe('postgresql://u:p@h/d');
+  });
+
+  const files: Record<string, string> = { '/ca.pem': 'CA', '/c.pem': 'CERT', '/k.pem': 'KEY' };
+  const read = (path: string) => {
+    if (!(path in files)) throw new Error(`ENOENT: ${path}`);
+    return files[path]!;
+  };
+  const options = (url: string) => connectionOptions(url, read);
+
+  it('has no TLS without sslmode, or with sslmode=disable', () => {
+    expect(options('postgresql+psycopg://u:p@h:5432/d')).toEqual({ connectionString: 'postgresql://u:p@h:5432/d', ssl: false });
+    expect(options('postgresql://u:p@h:5432/d?sslmode=disable').ssl).toBe(false);
+  });
+
+  it('verify-full checks the chain and the host name against the trusted roots (PlanetScale)', () => {
+    const result = options('postgresql+psycopg://u:p@db.example.test:5432/postgres?sslmode=verify-full');
+    // The TLS parameters are taken out, so node-postgres does not apply its own reading of them.
+    expect(result.connectionString).toBe('postgresql://u:p@db.example.test:5432/postgres');
+    expect(result.ssl).toEqual({ rejectUnauthorized: true });
+    expect(options('postgresql://u:p@h/d?sslmode=verify-full&sslrootcert=system').ssl).toEqual({ rejectUnauthorized: true });
+  });
+
+  it('verify-full with sslrootcert uses that CA file only', () => {
+    expect(options('postgresql://u:p@h/d?sslmode=verify-full&sslrootcert=/ca.pem').ssl).toEqual({ ca: 'CA', rejectUnauthorized: true });
+  });
+
+  it('require encrypts without checking the certificate, as libpq does', () => {
+    expect(options('postgresql://u:p@h/d?sslmode=require').ssl).toEqual({ rejectUnauthorized: false });
+    const withCa = options('postgresql://u:p@h/d?sslmode=require&sslrootcert=/ca.pem').ssl;
+    expect(withCa).toMatchObject({ ca: 'CA', rejectUnauthorized: true });
+    expect(withCa && withCa.checkServerIdentity?.('h', {} as never)).toBeUndefined();
+  });
+
+  it('verify-ca checks the chain against sslrootcert but not the host name', () => {
+    const ssl = options('postgresql://u:p@h/d?sslmode=verify-ca&sslrootcert=/ca.pem').ssl;
+    expect(ssl).toMatchObject({ ca: 'CA', rejectUnauthorized: true });
+    expect(ssl && typeof ssl.checkServerIdentity).toBe('function');
+    expect(() => options('postgresql://u:p@h/d?sslmode=verify-ca')).toThrow(DatabaseUrlError);
+  });
+
+  it('passes a client certificate on and keeps other parameters', () => {
+    const result = options('postgresql://u:p@h/d?application_name=auth&sslmode=verify-full&sslcert=/c.pem&sslkey=/k.pem');
+    expect(result.connectionString).toBe('postgresql://u:p@h/d?application_name=auth');
+    expect(result.ssl).toEqual({ cert: 'CERT', key: 'KEY', rejectUnauthorized: true });
+  });
+
+  it('refuses modes that would fall back to plain text', () => {
+    for (const mode of ['prefer', 'allow', 'bogus']) {
+      expect(() => options(`postgresql://u:p@h/d?sslmode=${mode}`)).toThrow(DatabaseUrlError);
+    }
   });
 });

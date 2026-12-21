@@ -7,7 +7,8 @@ bucket or any key-dependent table:
 Condition                                   ``KeyStatus.code``               Behaviour
 ==========================================  ==============================  ===================
 No instance in the DB, no key                ``setup_required``              setup mode
-No instance in the DB, a key configured      ``master_key_unregistered``     refuse
+No instance in the DB, a key file            ``master_key_unregistered``     refuse
+No instance in the DB, external key (env)    ``setup_required``              setup mode
 Instance in the DB, no key / file missing    ``master_key_missing``          refuse
 Both key variables set                       ``master_key_conflict``         refuse
 Key file damaged or checksum fails           ``master_key_damaged``          refuse
@@ -21,6 +22,11 @@ Database unreachable                         ``keystore_unavailable``        ref
 
 A key is never generated here: an existing instance without its key stays refused until the
 operator restores the key file. Unwrapping the system key is the canary (design 5.3).
+
+External key mode (``OPENPHOTOS_MASTER_KEY`` set, no key file; Cloudflare, design
+cloudflare-native.md section 4): the key was created before deploy with ``openphotos keys init``
+and cannot be written by OpenPhotos. On an empty database that is first-run setup, and setup
+registers the configured key instead of generating one.
 
 Before the checks, an interrupted master-key rotation is finished or voided (design 5.4, "crash
 recovery at startup").
@@ -43,7 +49,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
 from openphotos.crypto.keks import Kek, KekKind, unwrap_kek
-from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, MasterKey, load_master_key
+from openphotos.crypto.master import (
+    ENV_KEY,
+    ENV_KEY_FILE,
+    MasterKey,
+    is_external,
+    load_master_key,
+)
 from openphotos.keys import keyfile
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.publish import publish_envelopes
@@ -363,7 +375,7 @@ class Keyring:
 
     def _first_run_status(self) -> KeyStatus:
         try:
-            load_master_key(self.environ)
+            master = load_master_key(self.environ)
         except MasterKeyError as exc:
             if exc.code != "master_key_missing":
                 return KeyStatus(exc.code, str(exc))
@@ -380,9 +392,21 @@ class Keyring:
                 "(POST /api/admin/keys/setup or `openphotos keys setup`), which writes the key "
                 f"file and shows the recovery kit once.{hint}",
             )
+        if is_external(self.environ):
+            # External key mode: the key was made before deploy (`openphotos keys init`) and is
+            # passed in as a secret. Setup registers it; the owner confirms the kit they saved.
+            return KeyStatus(
+                SETUP_REQUIRED,
+                f"The master key is set externally ({ENV_KEY}, key id {master.key_id_hex}) and "
+                f"not registered with this instance yet. An owner must run key setup, which "
+                f"registers it and asks for two groups of the recovery kit printed by "
+                f"`openphotos keys init`. If you are restoring an existing instance, run "
+                f"`openphotos backup restore` first instead.",
+                master.key_id_hex,
+            )
         return KeyStatus(
             MASTER_KEY_UNREGISTERED,
-            f"A master key is configured ({ENV_KEY_FILE} or {ENV_KEY}) but this database has no "
+            f"A master key file is configured ({ENV_KEY_FILE}) but this database has no "
             f"instance. If you are restoring, run `openphotos backup restore`. For a new "
             f"instance, remove the key configuration and run key setup. OpenPhotos does not "
             f"adopt a key it did not create.",

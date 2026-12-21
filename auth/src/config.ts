@@ -2,6 +2,8 @@
 // (OPENPHOTOS_DATABASE_URL, OPENPHOTOS_COOKIE_SECURE, OPENPHOTOS_SESSION_MAX_DAYS, ...) mean the
 // same thing in both, so one env file configures both services. See README "Configuration".
 
+import { DEFAULT_POOL_MAX, connectionOptions } from './db.ts';
+
 export type Environment = 'development' | 'test' | 'production';
 
 export interface Config {
@@ -9,6 +11,8 @@ export interface Config {
   host: string;
   port: number;
   databaseUrl: string;
+  /** Most connections the auth service opens (hosted Postgres plans limit connections). */
+  dbPoolMax: number;
   /** Shared with FastAPI, which verifies the session cookie signature with it. */
   secret: string;
   /** Public origin of the instance, e.g. https://photos.example.com (no path). */
@@ -106,6 +110,13 @@ export function loadConfig(env: Env = process.env): Config {
     }
     if (environment === 'production' && !allowed.startsWith('https://')) throw new ConfigError('OPENPHOTOS_PASSKEY_ORIGINS must be https:// in production');
   }
+  const databaseUrl = str(env, 'OPENPHOTOS_DATABASE_URL', 'postgresql://openphotos:openphotos@localhost:5432/openphotos');
+  try {
+    // Checks the TLS parameters (and that sslrootcert can be read) before the service starts.
+    connectionOptions(databaseUrl);
+  } catch (error) {
+    throw new ConfigError(`OPENPHOTOS_DATABASE_URL: ${error instanceof Error ? error.message.replace(databaseUrl, '<url>') : String(error)}`);
+  }
   const setupToken = env.OPENPHOTOS_SETUP_TOKEN || null;
   // At most 256: the setup route refuses longer tokens (src/plugin.ts).
   if (setupToken !== null && (setupToken.length < 16 || setupToken.length > 256)) {
@@ -115,7 +126,8 @@ export function loadConfig(env: Env = process.env): Config {
     environment,
     host: str(env, 'OPENPHOTOS_AUTH_HOST', '127.0.0.1'),
     port: int(env, 'OPENPHOTOS_AUTH_PORT', 8081),
-    databaseUrl: str(env, 'OPENPHOTOS_DATABASE_URL', 'postgresql://openphotos:openphotos@localhost:5432/openphotos'),
+    databaseUrl,
+    dbPoolMax: int(env, 'OPENPHOTOS_AUTH_DB_POOL_MAX', DEFAULT_POOL_MAX),
     secret,
     publicUrl,
     trustedOrigins: list(env, 'OPENPHOTOS_TRUSTED_ORIGINS').map((value) => origin('OPENPHOTOS_TRUSTED_ORIGINS', value)),

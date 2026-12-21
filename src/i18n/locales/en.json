@@ -164,6 +164,7 @@
       "invalid_setup_token": "The setup token is not correct.",
       "setup_complete": "This server is already set up. Sign in instead.",
       "acknowledgement_required": "Confirm that you understand the server operator can access your photos.",
+      "master_key_external": "The master key is managed outside OpenPhotos (OPENPHOTOS_MASTER_KEY), so it cannot be written or rotated here. Rotating it needs a new secret and a re-key, which is not available yet.",
       "kit_mismatch": "Those groups do not match the recovery kit. Check the kit and the group numbers, then try again.",
       "kit_invalid": "That is not a valid recovery kit group.",
       "keys_already_set_up": "The recovery kit was already created. Use the kit you saved.",
@@ -500,7 +501,16 @@
       "required": "Enter group {n} from your kit.",
       "submit": "Confirm kit",
       "noKit": "This page was reloaded, so the kit cannot be shown again. If you kept it, enter the groups below. The kit is also in the key file on the server: {path}",
-      "noKitPath": "the file set by OPENPHOTOS_MASTER_KEY_FILE"
+      "noKitPath": "the file set by OPENPHOTOS_MASTER_KEY_FILE",
+      "external": "Use the recovery kit printed by openphotos keys init, the one saved as the OPENPHOTOS_MASTER_KEY secret. OpenPhotos never saw it, so it cannot show it here."
+    },
+    "external": {
+      "title": "Your master key is managed outside OpenPhotos",
+      "lead": "This server reads its master key from a secret (OPENPHOTOS_MASTER_KEY), made before deploy with openphotos keys init. OpenPhotos cannot create, show or change it.",
+      "point1": "The recovery kit is what openphotos keys init printed. That kit is the key: keep it offline, not on the server or in the bucket.",
+      "point2": "Have it at hand: the next step asks for two of its groups, to make sure the kit you kept matches the key this server uses.",
+      "point3": "Compare the key ID below with the one keys init printed. If it differs, the secret holds another key: stop and fix the secret first.",
+      "continue": "Use this key"
     },
     "storage": {
       "title": "Connect your bucket",

@@ -5,6 +5,12 @@ principal but ``user.id``, so it does not depend on how sessions are implemented
 
 The kit string appears in exactly two responses, ``POST /setup`` and ``POST /rotation``, each
 sent with ``Cache-Control: no-store``. No route returns it again (design 5.2).
+
+External key mode (``OPENPHOTOS_MASTER_KEY``, e.g. a Cloudflare Worker secret; design
+cloudflare-native.md section 4): ``POST /setup`` registers the configured key and returns no kit
+(``kit`` is null, ``external`` true), since the owner already holds it from ``openphotos keys
+init``; ``POST /confirm`` then checks two groups of that kit as usual. Rotation answers 409
+``master_key_external``.
 """
 
 import logging
@@ -107,12 +113,16 @@ class ChallengeOut(ApiModel):
 
 
 class KitOut(ApiModel):
-    """A new recovery kit. Shown once; the client renders the printable page from it."""
+    """A new recovery kit. Shown once; the client renders the printable page from it.
 
-    kit: str
+    In external key mode ``kit`` and ``key_file`` are null and ``external`` is true: the key was
+    made outside OpenPhotos and the owner confirms the kit they saved then."""
+
+    kit: str | None
     master_key_id: str
     instance_id: uuid.UUID
-    key_file: str
+    key_file: str | None
+    external: bool = False
     challenge: ChallengeOut
     warning: str
 
@@ -123,12 +133,16 @@ class KeyStatusOut(ApiModel):
     master_key_id: str | None
     instance_id: uuid.UUID | None
     key_file: str | None
+    key_source: Literal["file", "environment"] | None = Field(
+        description='"environment": external key mode (OPENPHOTOS_MASTER_KEY); no key file'
+    )
     kit_confirmed_at: datetime | None
     kit_reminder_due: bool
     challenge: ChallengeOut | None
     rotation: str | None
     previous_key_file_present: bool
     disk_encryption_ack: bool
+    disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
 
@@ -154,10 +168,11 @@ def _kit_out(issued: lifecycle.KitIssued) -> KitOut:
     from openphotos.keys.keyfile import KIT_WARNING
 
     return KitOut(
-        kit=issued.kit,
+        kit=issued.shown_kit,
         master_key_id=issued.master_key_id,
         instance_id=issued.instance_id,
-        key_file=str(issued.key_file),
+        key_file=str(issued.key_file) if issued.key_file is not None else None,
+        external=issued.external,
         challenge=ChallengeOut.of(issued.challenge),
         warning=KIT_WARNING,
     )
@@ -176,12 +191,14 @@ async def _status(keyring: Keyring, repo: KeyRepository, settings: AppSettings) 
         master_key_id=report.master_key_id,
         instance_id=report.instance_id,
         key_file=report.key_file,
+        key_source=report.key_source,
         kit_confirmed_at=report.kit_confirmed_at,
         kit_reminder_due=report.kit_reminder_due,
         challenge=ChallengeOut.of(report.challenge) if report.challenge else None,
         rotation=report.rotation,
         previous_key_file_present=report.previous_key_file_present,
         disk_encryption_ack=report.disk_encryption_ack,
+        disk_encryption_ack_required=report.disk_encryption_ack_required,
         backup_last_success_at=report.backup_last_success_at,
         backup_overdue=report.backup_overdue,
     )
@@ -203,7 +220,8 @@ async def setup_keys(
     """First run: generate the master key, write the key file and return the recovery kit.
 
     The kit is in this response and nowhere else. Setup stays incomplete until
-    ``POST /confirm`` receives the two groups named in ``challenge``.
+    ``POST /confirm`` receives the two groups named in ``challenge``. In external key mode the
+    configured key is registered instead and ``kit`` is null (``external`` true).
     """
     response.headers.update(NO_STORE)
     await keyring.check(repo)

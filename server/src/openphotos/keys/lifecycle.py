@@ -17,9 +17,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from openphotos.crypto.errors import AuthError, FormatError
+from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
 from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
-from openphotos.crypto.master import ENV_KEY, MasterKey, kit_decode, kit_encode
+from openphotos.crypto.master import (
+    ENV_KEY,
+    KeySource,
+    MasterKey,
+    is_external,
+    key_source,
+    kit_decode,
+    kit_encode,
+    load_master_key,
+)
 from openphotos.crypto.sealed import open_secret, seal_secret, storage_credentials_name
 from openphotos.ids import uuid7
 from openphotos.keys import keyfile
@@ -52,18 +61,38 @@ log = logging.getLogger("openphotos.keys")
 
 @dataclass(frozen=True, slots=True)
 class KitIssued:
-    """A new recovery kit, returned exactly once. ``repr`` never shows the kit."""
+    """A new recovery kit, returned exactly once. ``repr`` never shows the kit.
 
-    kit: str
+    In external key mode setup registers a key OpenPhotos did not make: ``shown_kit`` and
+    ``key_file`` are ``None`` (the owner already holds the kit from ``openphotos keys init``) and
+    ``external`` is true. The challenge is the same: two groups of that kit.
+    """
+
+    shown_kit: str | None
     master_key_id: str
     instance_id: uuid.UUID
-    key_file: Path
+    key_file: Path | None
     challenge: Challenge
+    external: bool = False
+
+    @property
+    def kit(self) -> str:
+        """The kit OpenPhotos just made. Raises ``ValueError`` for an external key, which has no
+        kit to show; use ``shown_kit`` where both cases are possible."""
+        if self.shown_kit is None:
+            raise ValueError("the master key is external: OpenPhotos has no kit to show")
+        return self.shown_kit
 
     def __repr__(self) -> str:
         return f"KitIssued(id={self.master_key_id}, instance={self.instance_id})"
 
     __str__ = __repr__
+
+
+def _refuse_external(keyring: Keyring) -> None:
+    """Operations that write or replace the key file are not possible in external key mode."""
+    if is_external(keyring.environ):
+        raise KeyLifecycleError("master_key_external", keyfile.EXTERNAL_KEY_MESSAGE, status=409)
 
 
 async def _guard(repo: KeyRepository) -> None:
@@ -101,8 +130,21 @@ async def setup_keys(
     Only for a database with no instance. The key file is created with ``O_EXCL`` (never
     overwritten). The kit is returned here and nowhere else; the instance stays in setup
     (``kit_unconfirmed``) until ``confirm_kit`` succeeds.
+
+    External key mode (``OPENPHOTOS_MASTER_KEY``): nothing is generated or written. The
+    configured key (checked by its checksum) becomes the instance's master key, and the
+    returned ``KitIssued`` has no kit: the owner confirms two groups of the kit they saved.
     """
-    path = keyfile.require_key_file(keyring.environ)
+    external = is_external(keyring.environ)
+    if external:
+        path = None
+        try:
+            configured: MasterKey | None = load_master_key(keyring.environ)
+        except MasterKeyError as exc:
+            raise KeyLifecycleError(exc.code, str(exc), status=503) from None
+    else:
+        path = keyfile.require_key_file(keyring.environ)
+        configured = None
     await _guard(repo)
     committing = False
     created = False
@@ -117,11 +159,17 @@ async def setup_keys(
                 "the key, rotate it.",
             )
         instance_id = uuid7()
-        master, kit = MasterKey.generate()
-        keyfile.write_kit_file(
-            path, kit, instance_id=str(instance_id), master_key_id=master.key_id_hex
-        )
-        created = True
+        kit: str | None
+        if configured is not None:
+            master, kit = configured, None
+        elif path is not None:
+            master, kit = MasterKey.generate()
+            keyfile.write_kit_file(
+                path, kit, instance_id=str(instance_id), master_key_id=master.key_id_hex
+            )
+            created = True
+        else:  # pragma: no cover - external mode always loads a key or raises above
+            raise AssertionError("no key to set up")
         now = utcnow()
         await repo.set_setting(S_INSTANCE_ID, str(instance_id), actor_id=actor_id)
         await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex, actor_id=actor_id)
@@ -152,7 +200,7 @@ async def setup_keys(
         await repo.commit()
     except BaseException:
         await _rollback(repo)
-        if created and not committing:
+        if created and path is not None and not committing:
             # Created by this call a moment ago; nothing was ever encrypted under it.
             keyfile.remove_key_file(path)
         elif created:
@@ -166,9 +214,13 @@ async def setup_keys(
     keyring.remember(system_key)
     log.info(
         "key setup done; waiting for kit confirmation",
-        extra={"master_key_id": master.key_id_hex, "instance_id": str(instance_id)},
+        extra={
+            "master_key_id": master.key_id_hex,
+            "instance_id": str(instance_id),
+            "external_key": external,
+        },
     )
-    return KitIssued(kit, master.key_id_hex, instance_id, path, challenge)
+    return KitIssued(kit, master.key_id_hex, instance_id, path, challenge, external)
 
 
 # --- kit confirmation (5.2) ---------------------------------------------------------------
@@ -475,8 +527,10 @@ async def prepare_master_rotation(
     """Step 1: generate MK', write ``<keyfile>.next`` and return the new kit (once).
 
     Nothing else changes until ``commit_master_rotation`` succeeds with the new kit's groups.
-    Preparing again abandons the previous preparation.
+    Preparing again abandons the previous preparation. Refused in external key mode (409
+    ``master_key_external``): a new external key means a new secret and a re-key (OP-067).
     """
+    _refuse_external(keyring)
     old, instance_id = keyring.require_master()
     path = keyfile.require_key_file(keyring.environ)
     nxt, prev = keyfile.next_path(path), keyfile.prev_path(path)
@@ -557,6 +611,7 @@ async def commit_master_rotation(
     ``crypto.master_key_id`` is set to MKID'. No object in the bucket is touched. Step 3 swaps
     the key files; step 4 publishes the envelopes and deletes the old wraps.
     """
+    _refuse_external(keyring)
     old, instance_id = keyring.require_master()
     path = keyfile.require_key_file(keyring.environ)
     nxt = keyfile.next_path(path)
@@ -708,6 +763,7 @@ async def abandon_master_rotation(
     keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
 ) -> None:
     """Step 1 undone: delete ``<keyfile>.next``. The kit it showed is void."""
+    _refuse_external(keyring)
     keyring.require_master()
     path = keyfile.require_key_file(keyring.environ)
     nxt = keyfile.next_path(path)
@@ -737,6 +793,7 @@ async def cleanup_previous_key(
     keyring: Keyring, repo: KeyRepository, *, actor_id: uuid.UUID | None
 ) -> bool:
     """Step 5: delete ``<keyfile>.prev`` once the owner has stored the new kit."""
+    _refuse_external(keyring)
     master, _ = keyring.require_master()
     path = keyfile.require_key_file(keyring.environ)
     prev = keyfile.prev_path(path)
@@ -790,12 +847,17 @@ class KeyReport:
     master_key_id: str | None
     instance_id: uuid.UUID | None
     key_file: str | None
+    #: ``"file"``, ``"environment"`` (external key mode) or ``None`` (not configured, or both).
+    key_source: KeySource | None
     kit_confirmed_at: datetime | None
     kit_reminder_due: bool
     challenge: Challenge | None
     rotation: str | None
     previous_key_file_present: bool
     disk_encryption_ack: bool
+    #: Operator duty 1 (the key file on an encrypted disk) applies only to a key file. With an
+    #: external key there is no key file and the platform holds the secret.
+    disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
 
@@ -817,12 +879,14 @@ async def report(
     await repo.rollback()
     now = utcnow()
     path = keyfile.configured_key_file(keyring.environ)
+    source = key_source(keyring.environ)
     return KeyReport(
         status=status.code,
         message=status.message,
         master_key_id=status.master_key_id,
         instance_id=status.instance_id,
         key_file=str(path) if path else None,
+        key_source=source,
         kit_confirmed_at=confirmed,
         kit_reminder_due=bool(
             status.code == READY
@@ -832,6 +896,7 @@ async def report(
         rotation=rotation.get("state") if isinstance(rotation, dict) else None,
         previous_key_file_present=bool(path and keyfile.prev_path(path).exists()),
         disk_encryption_ack=bool(isinstance(ack, dict) and ack.get("value")),
+        disk_encryption_ack_required=source != "environment",
         backup_last_success_at=last_backup,
         backup_overdue=bool(
             status.code == READY

@@ -1,5 +1,6 @@
 import logging
 import socket
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -32,7 +33,9 @@ from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
 from openphotos.auth.session import SECURE_COOKIE_NAME
 from openphotos.config import Settings, get_settings
-from openphotos.db.session import create_engine, create_sessionmaker
+from openphotos.crypto.errors import MasterKeyError
+from openphotos.crypto.master import check_key_config
+from openphotos.db.session import create_sessionmaker, engine_from_settings, pooler_warning
 from openphotos.jobs.runner import listen_dsn
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
@@ -95,7 +98,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
         lifespan=lifespan,
     )
-    engine = create_engine(settings.database_url)
+    if warning := pooler_warning(settings.database_url):
+        log.warning(warning)
+    engine = engine_from_settings(settings)
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = create_sessionmaker(engine)
@@ -164,8 +169,18 @@ class GracefulServer(uvicorn.Server):
         await super().shutdown(sockets)
 
 
+EXIT_KEY_ERROR = 3
+
+
 def run() -> None:
     settings = get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    try:
+        # Both key variables set is a configuration error: stop here rather than serve.
+        check_key_config()
+    except MasterKeyError as exc:
+        log.error("refusing to start (%s): %s", exc.code, exc)
+        sys.exit(EXIT_KEY_ERROR)
     app = create_app(settings)
     config = uvicorn.Config(
         app,

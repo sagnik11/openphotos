@@ -1,5 +1,26 @@
+"""Database engines, and the connection URL rules shared by every Postgres client of the server.
+
+TLS (design cloudflare-native.md section 4): ``OPENPHOTOS_DATABASE_URL`` takes libpq's TLS
+parameters in its query string, for example a PlanetScale Postgres URL ending in
+``?sslmode=verify-full``. ``verify-ca`` and ``verify-full`` need trusted roots: libpq's default
+is ``~/.postgresql/root.crt``, which no container has, so ``with_system_roots`` points
+``sslrootcert`` at the system CA bundle when the URL does not name one. ``sslrootcert=system``
+(libpq 16 and later) is left as it is. ``sslmode=require`` encrypts without checking the
+certificate, as libpq does. The same URL reaches every client: the SQLAlchemy engines, the LISTEN
+connections (``jobs.runner.listen_dsn``), Alembic and ``pg_dump``/``pg_restore`` (as ``PGSSL*``
+variables, ``backups.pg``).
+
+Pools: one ``QueuePool`` per process of ``OPENPHOTOS_DB_POOL_SIZE`` connections plus up to
+``OPENPHOTOS_DB_MAX_OVERFLOW`` more under load; the LISTEN connections are separate, one each in
+the API and the worker. Hosted Postgres plans limit connections, so the defaults are small.
+"""
+
+import os
+import ssl
 from collections.abc import AsyncIterator
 
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -7,9 +28,110 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from openphotos.config import Settings
 
-def create_engine(database_url: str) -> AsyncEngine:
-    return create_async_engine(database_url, pool_pre_ping=True)
+DEFAULT_POOL_SIZE = 5
+DEFAULT_MAX_OVERFLOW = 5
+DEFAULT_POOL_TIMEOUT = 30.0
+DEFAULT_POOL_RECYCLE = 1800
+
+#: libpq ``sslmode`` values that check the server certificate against trusted roots.
+VERIFYING_MODES = frozenset({"verify-ca", "verify-full"})
+#: Where Linux distributions keep the system CA bundle (Debian first: the server image).
+SYSTEM_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+#: The PgBouncer port of PlanetScale Postgres (and the PgBouncer default): transaction pooling,
+#: which breaks ``LISTEN``. The server needs the direct port (5432).
+POOLER_PORTS = frozenset({6432})
+
+
+def system_ca_bundle() -> str | None:
+    """The CA bundle OpenSSL would use by default (``SSL_CERT_FILE`` wins), or ``None``."""
+    paths = ssl.get_default_verify_paths()
+    for candidate in (paths.cafile, paths.openssl_cafile, *SYSTEM_CA_BUNDLES):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def with_system_roots(database_url: str) -> str:
+    """``database_url`` with ``sslrootcert`` set to the system CA bundle when it asks for a
+    verified TLS connection (``sslmode=verify-ca`` or ``verify-full``) without naming the roots.
+
+    Any other URL is returned unchanged, as is one without a bundle to point at (libpq then
+    reports the missing root certificate itself).
+    """
+    try:
+        url = make_url(database_url)
+    except ArgumentError:  # not a URL we can rewrite; the driver reports it
+        return database_url
+    query = url.query
+    if query.get("sslmode") not in VERIFYING_MODES or query.get("sslrootcert"):
+        return database_url
+    bundle = system_ca_bundle()
+    if bundle is None:
+        return database_url
+    return url.update_query_dict({"sslrootcert": bundle}).render_as_string(hide_password=False)
+
+
+def pooler_warning(database_url: str) -> str | None:
+    """A warning when the URL points at a transaction-pooling PgBouncer port, else ``None``."""
+    try:
+        url = make_url(database_url)
+    except ArgumentError:
+        return None
+    if url.port in POOLER_PORTS or str(url.query.get("pgbouncer", "")).lower() == "true":
+        return (
+            f"OPENPHOTOS_DATABASE_URL uses port {url.port}, a PgBouncer (transaction pooling) "
+            "port. LISTEN/NOTIFY does not work through it: live updates and job wake-ups fall back "
+            "to polling. Use the direct Postgres port (5432)."
+        )
+    return None
+
+
+def create_engine(
+    database_url: str,
+    *,
+    pool_size: int = DEFAULT_POOL_SIZE,
+    max_overflow: int = DEFAULT_MAX_OVERFLOW,
+    pool_timeout: float = DEFAULT_POOL_TIMEOUT,
+    pool_recycle: int = DEFAULT_POOL_RECYCLE,
+) -> AsyncEngine:
+    """An engine for ``database_url``. ``pool_pre_ping`` replaces a connection the server or a
+    proxy closed while it sat in the pool; ``pool_recycle`` retires connections before idle
+    timeouts in between can cut them."""
+    return create_async_engine(
+        with_system_roots(database_url),
+        pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=pool_recycle,
+    )
+
+
+def pool_size_for(settings: Settings, *, min_pool_size: int = 0) -> int:
+    """``OPENPHOTOS_DB_POOL_SIZE`` if set, else the default raised to ``min_pool_size`` (the
+    worker asks for one connection per job slot plus its own loop)."""
+    if settings.db_pool_size is not None:
+        return settings.db_pool_size
+    return max(DEFAULT_POOL_SIZE, min_pool_size)
+
+
+def engine_from_settings(settings: Settings, *, min_pool_size: int = 0) -> AsyncEngine:
+    """The engine of a long-running process (API, worker, CLI), sized by the ``OPENPHOTOS_DB_*``
+    settings."""
+    return create_engine(
+        settings.database_url,
+        pool_size=pool_size_for(settings, min_pool_size=min_pool_size),
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
+        pool_recycle=settings.db_pool_recycle_seconds,
+    )
 
 
 def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

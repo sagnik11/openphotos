@@ -208,3 +208,58 @@ def test_routes_that_need_keys_refuse_until_setup_is_complete(ctx: Ctx) -> None:
     groups = tuple(body["challenge"]["groups"])
     ctx.post("/api/admin/keys/confirm", {"groups": answers_for(body["kit"], groups)})
     assert ctx.client.get("/api/test-needs-keys").json() == {"ok": "yes"}
+
+
+def test_external_key_mode_over_http(ctx: Ctx) -> None:
+    """CF-2: with OPENPHOTOS_MASTER_KEY set (no key file), setup registers that key, returns no
+    kit, and the owner confirms two groups of the kit `openphotos keys init` printed."""
+    master, kit = MasterKey.generate()
+    ctx.env.inline(kit)
+    library_id = uuid7()
+    ctx.repo.add_library(library_id)
+
+    status = ctx.client.get("/api/admin/keys").json()
+    assert status["status"] == "setup_required"
+    assert status["keySource"] == "environment"
+    assert status["keyFile"] is None
+    assert status["masterKeyId"] == master.key_id_hex
+    assert status["diskEncryptionAckRequired"] is False
+
+    response = ctx.post("/api/admin/keys/setup")
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["kit"] is None and body["keyFile"] is None and body["external"] is True
+    assert body["masterKeyId"] == master.key_id_hex
+    assert kit not in response.text
+    assert not ctx.env.key_file.exists()
+    groups = tuple(body["challenge"]["groups"])
+
+    assert ctx.client.get("/api/admin/keys").json()["status"] == "kit_unconfirmed"
+    wrong = ctx.post("/api/admin/keys/confirm", {"groups": wrong_answers(kit, groups)})
+    assert wrong.status_code == 400
+    ok = ctx.post("/api/admin/keys/confirm", {"groups": answers_for(kit, groups)})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "ready"
+    assert kit not in ok.text
+
+    # Rotation needs a new secret: a clear 409, and nothing changes.
+    rotation = ctx.post("/api/admin/keys/rotation")
+    assert rotation.status_code == 409
+    detail = rotation.json()["detail"]
+    assert detail["code"] == "master_key_external"
+    assert "new secret" in detail["message"] and "OP-067" in detail["message"]
+    assert ctx.post("/api/admin/keys/rotation/cleanup").status_code == 409
+    abandon = ctx.client.delete("/api/admin/keys/rotation", headers={CSRF_HEADER: "1"})
+    assert abandon.status_code == 409
+    assert ctx.client.get("/api/admin/keys").json()["status"] == "ready"
+    # Library keys still rotate: they are wrapped under the master key, which stays.
+    assert ctx.post(f"/api/admin/keys/libraries/{library_id}/rotate").status_code == 200
+
+
+def test_file_mode_reports_its_key_file(ctx: Ctx) -> None:
+    status = ctx.client.get("/api/admin/keys").json()
+    assert status["keySource"] == "file"
+    assert status["keyFile"] == str(ctx.env.key_file)
+    assert status["diskEncryptionAckRequired"] is True
+    body = ctx.post("/api/admin/keys/setup").json()
+    assert body["external"] is False and body["kit"]

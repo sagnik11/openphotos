@@ -1,0 +1,88 @@
+# Deploy smoke variant (CF-2): compose.yml run the way Cloudflare Containers runs the server image.
+# Used by `python3 scripts/deploy_smoke.py --external-key`, not meant for a real deployment.
+#
+# * External key mode: OPENPHOTOS_MASTER_KEY holds the key (made with `openphotos keys init`),
+#   OPENPHOTOS_MASTER_KEY_FILE is empty and there is no keys volume at all.
+# * Ephemeral disk: the worker's scratch is a plain directory on the container's disk (an anonymous
+#   volume here), not a tmpfs; the API's ciphertext cache is an anonymous volume too. Nothing but
+#   Postgres and the bucket survives a `down`.
+# * Postgres over verified TLS (sslmode=verify-full), as with PlanetScale: the database serves a
+#   certificate for "db" signed by a throwaway CA. The Python services trust that CA through
+#   SSL_CERT_FILE (standing in for the system bundle the image points at), the auth service
+#   through NODE_EXTRA_CA_CERTS.
+# * The worker serves GET /healthz on OPENPHOTOS_WORKER_HEALTH_PORT and Compose probes it.
+#
+# Needs Compose 2.24.4 or later (!override, !reset). Set in the env file:
+#   OPENPHOTOS_MASTER_KEY   the value line printed by `openphotos keys init`
+#   OPENPHOTOS_SMOKE_DB_TLS a directory with ca.crt, server.crt and server.key (0600, uid 999)
+
+x-tls-database-url: &tls-database-url postgresql+psycopg://openphotos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/openphotos?sslmode=verify-full
+x-db-ca: &db-ca
+  type: bind
+  source: ${OPENPHOTOS_SMOKE_DB_TLS:?set OPENPHOTOS_SMOKE_DB_TLS}/ca.crt
+  target: /run/openphotos/db-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/openphotos/db-tls/server.crt
+      - -c
+      - ssl_key_file=/run/openphotos/db-tls/server.key
+    volumes:
+      - type: bind
+        source: ${OPENPHOTOS_SMOKE_DB_TLS:?set OPENPHOTOS_SMOKE_DB_TLS}
+        target: /run/openphotos/db-tls
+        read_only: true
+        bind:
+          create_host_path: false
+
+  migrate:
+    environment:
+      OPENPHOTOS_DATABASE_URL: *tls-database-url
+      SSL_CERT_FILE: /run/openphotos/db-ca.crt
+    volumes:
+      - *db-ca
+
+  auth:
+    environment:
+      OPENPHOTOS_DATABASE_URL: *tls-database-url
+      NODE_EXTRA_CA_CERTS: /run/openphotos/db-ca.crt
+    volumes:
+      - *db-ca
+
+  api:
+    environment:
+      OPENPHOTOS_DATABASE_URL: *tls-database-url
+      SSL_CERT_FILE: /run/openphotos/db-ca.crt
+      OPENPHOTOS_MASTER_KEY_FILE: ""
+      OPENPHOTOS_MASTER_KEY: ${OPENPHOTOS_MASTER_KEY:?set OPENPHOTOS_MASTER_KEY (openphotos keys init)}
+    volumes: !override
+      - /var/cache/openphotos
+      - *db-ca
+
+  worker:
+    environment:
+      OPENPHOTOS_DATABASE_URL: *tls-database-url
+      SSL_CERT_FILE: /run/openphotos/db-ca.crt
+      OPENPHOTOS_MASTER_KEY_FILE: ""
+      OPENPHOTOS_MASTER_KEY: ${OPENPHOTOS_MASTER_KEY:?set OPENPHOTOS_MASTER_KEY (openphotos keys init)}
+      OPENPHOTOS_SCRATCH_DIR: /var/lib/openphotos/scratch
+      OPENPHOTOS_WORKER_HEALTH_PORT: "8082"
+    volumes: !override
+      - /var/lib/openphotos/scratch
+      - *db-ca
+    tmpfs: !override
+      - /tmp:size=512m,mode=1777
+    healthcheck: !override
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

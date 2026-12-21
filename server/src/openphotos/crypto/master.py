@@ -13,6 +13,7 @@ import os
 import stat
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from openphotos.crypto import _primitives as p
 from openphotos.crypto.errors import FormatError, MasterKeyError
@@ -199,11 +200,64 @@ def _load_file(path: Path) -> MasterKey:
         ) from None
 
 
+KeySource = Literal["file", "environment"]
+KEY_SOURCE_FILE: KeySource = "file"
+KEY_SOURCE_ENVIRONMENT: KeySource = "environment"
+
+
+def key_source(environ: Mapping[str, str] | None = None) -> KeySource | None:
+    """Where the master key is configured: ``"file"``, ``"environment"`` or ``None`` (neither,
+    or both, which ``load_master_key`` refuses). Empty values count as unset."""
+    env = os.environ if environ is None else environ
+    file_value = env.get(ENV_KEY_FILE) or None
+    inline_value = env.get(ENV_KEY) or None
+    if file_value and not inline_value:
+        return KEY_SOURCE_FILE
+    if inline_value and not file_value:
+        return KEY_SOURCE_ENVIRONMENT
+    return None
+
+
+def is_external(environ: Mapping[str, str] | None = None) -> bool:
+    """External key mode: the key comes from ``OPENPHOTOS_MASTER_KEY`` (for example a Cloudflare
+    Worker secret passed to the container) and OpenPhotos can neither write nor replace it. Key
+    setup registers that key instead of generating one; rotation is refused (OP-067)."""
+    return key_source(environ) == KEY_SOURCE_ENVIRONMENT
+
+
+def check_key_config(environ: Mapping[str, str] | None = None) -> None:
+    """Process start: refuse a configuration that sets both key variables.
+
+    The API and the worker call this before anything else and exit when it raises, so a
+    misconfigured deployment fails at once instead of serving in key-error mode. Everything
+    else (missing, damaged or wrong key) is decided by the key checks, which need the database.
+    """
+    env = os.environ if environ is None else environ
+    if (env.get(ENV_KEY_FILE) or None) and (env.get(ENV_KEY) or None):
+        raise MasterKeyError(
+            "master_key_conflict", f"Set only one of {ENV_KEY_FILE} and {ENV_KEY}, not both."
+        )
+
+
+def parse_key_value(text: str) -> MasterKey:
+    """The master key from an ``OPENPHOTOS_MASTER_KEY`` value: the recovery kit string, exactly
+    as ``openphotos keys init`` prints it. Surrounding whitespace, blank lines and ``#`` comment
+    lines are ignored; case and hyphens inside the kit are not significant.
+
+    The value must be a whole kit: a wrong length, a non-canonical Base32 string, an unknown
+    version or a failed 32-bit checksum all raise ``FormatError``, so a truncated, garbled or
+    mistyped secret is refused instead of being loaded as some other key.
+    """
+    return MasterKey.from_kit(_parse_key_text(text))
+
+
 def load_master_key(environ: Mapping[str, str] | None = None) -> MasterKey:
     """Load the master key from ``OPENPHOTOS_MASTER_KEY_FILE`` or ``OPENPHOTOS_MASTER_KEY``.
 
-    The file is preferred; the environment variable is supported but discouraged (design 2.1).
-    Empty values count as unset. Raises ``MasterKeyError`` with ``code``:
+    On a host with a disk the file is preferred (design 2.1). ``OPENPHOTOS_MASTER_KEY`` is
+    external key mode (``is_external``): platforms without a persistent disk, such as
+    Cloudflare Containers, pass the kit as a secret. Empty values count as unset. Raises
+    ``MasterKeyError`` with ``code``:
 
     * ``master_key_missing``: neither is set, or the file does not exist;
     * ``master_key_conflict``: both are set;
@@ -225,7 +279,7 @@ def load_master_key(environ: Mapping[str, str] | None = None) -> MasterKey:
         return _load_file(Path(file_value))
     if inline_value:
         try:
-            return MasterKey.from_kit(_parse_key_text(inline_value))
+            return parse_key_value(inline_value)
         except FormatError as exc:
             raise MasterKeyError(
                 "master_key_damaged",
@@ -233,5 +287,6 @@ def load_master_key(environ: Mapping[str, str] | None = None) -> MasterKey:
             ) from None
     raise MasterKeyError(
         "master_key_missing",
-        f"No master key is configured. Set {ENV_KEY_FILE} to the key file.",
+        f"No master key is configured. Set {ENV_KEY_FILE} to the key file, or {ENV_KEY} to the "
+        f"value `openphotos keys init` printed.",
     )
