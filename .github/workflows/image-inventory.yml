@@ -1,0 +1,69 @@
+name: Image inventory
+# OP-032: builds the server, auth and web images and dumps their real package lists, licences and
+# the ffmpeg build configuration as artifacts, and fails if a licensing invariant is broken (a
+# nonfree ffmpeg, an encoder plugin or ImageMagick in the server image, LibRaw with GPL packs).
+# The artifacts are the evidence behind docs/design/codecs.md section 9 and THIRD_PARTY_NOTICES.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/Dockerfile"
+      - "server/docker/**"
+      - "server/uv.lock"
+      - "auth/Dockerfile"
+      - "deploy/web/Dockerfile"
+      - "scripts/image-inventory.sh"
+      - "scripts/image_inventory.py"
+      - ".github/workflows/image-inventory.yml"
+  pull_request:
+    paths:
+      - "server/Dockerfile"
+      - "server/docker/**"
+      - "server/uv.lock"
+      - "auth/Dockerfile"
+      - "deploy/web/Dockerfile"
+      - "scripts/image-inventory.sh"
+      - "scripts/image_inventory.py"
+      - ".github/workflows/image-inventory.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: server
+            context: server
+            dockerfile: server/Dockerfile
+          - kind: auth
+            context: auth
+            dockerfile: auth/Dockerfile
+          - kind: web
+            context: .
+            dockerfile: deploy/web/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.kind }} image
+        run: docker build -f ${{ matrix.dockerfile }} -t openphotos-${{ matrix.kind }}:inventory ${{ matrix.context }}
+      - name: Dump the inventory
+        run: scripts/image-inventory.sh ${{ matrix.kind }} openphotos-${{ matrix.kind }}:inventory inventory-${{ matrix.kind }}
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f inventory-${{ matrix.kind }}/ffmpeg-version.txt ]; then
+            {
+              echo "### ${{ matrix.kind }} image: ffmpeg"
+              echo '```'
+              grep -E '^(ffmpeg version|configuration:)' inventory-${{ matrix.kind }}/ffmpeg-version.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: image-inventory-${{ matrix.kind }}
+          path: inventory-${{ matrix.kind }}
+          retention-days: 90

@@ -1,0 +1,62 @@
+OpenPhotos server image: written offer of source code
+=====================================================
+
+This image contains free software that is licensed under the GNU General Public License
+(GPL), the GNU Lesser General Public License (LGPL) and similar licences. Among others:
+
+  * ffmpeg and ffprobe (as built by Debian: GPL-3.0-or-later), with libx264 and libx265
+    (GPL-2.0-or-later) and other codec libraries linked into it;
+  * libheif, libde265 (LGPL-3.0-or-later), libvips, glib and other LGPL libraries;
+  * LibRaw (LGPL-2.1 or CDDL-1.0), bundled as a shared library in the "rawpy" Python wheel;
+  * psycopg (LGPL-3.0), and the other Debian packages of the base image.
+
+Nothing in this image has been modified by the OpenPhotos project. The Debian packages are
+installed unchanged from Debian 13 ("trixie"); the Python packages are installed unchanged
+from PyPI at the versions in server/uv.lock.
+
+1. Where the licence texts are
+   Each Debian package's licence terms are in /usr/share/doc/<package>/copyright in this
+   image. The full texts of the GPL, LGPL, Apache and other common licences are in
+   /usr/share/common-licenses/. Python packages keep their licence files in the
+   *.dist-info directories under /app/.venv/lib/python3.12/site-packages/ (the rawpy wheel
+   ships LibRaw's licence text next to the library, in rawpy.libs/ or the dist-info directory).
+
+2. Which versions are in this image
+   /usr/share/openphotos-native-components.txt lists the installed versions of the media
+   packages and the "ffmpeg -version" configuration line (the configure flags). The complete
+   package list is `dpkg-query -W`.
+
+3. How to get the corresponding source (GPL-3.0 section 6, LGPL-3.0 section 4)
+   The complete corresponding source code of every Debian package in this image, for the
+   exact versions installed, is published by the Debian project:
+
+     * On a Debian 13 system with a deb-src line:   apt-get source <source-package>=<version>
+     * By version, permanently:   https://snapshot.debian.org/   (search for the source package)
+     * Browse:   https://sources.debian.org/   and   https://tracker.debian.org/pkg/<source>
+
+   Source packages relevant here: ffmpeg, x264, x265, libheif, libde265, libvips, libaom,
+   dav1d, libvpx, opus, lame, zimg, glib2.0.
+
+   The source of LibRaw is https://www.libraw.org/ (the version rawpy reports, see
+   `python -c "import rawpy; print(rawpy.libraw_version)"`), and of the rawpy wheel the sdist
+   on https://pypi.org/project/rawpy/ and https://github.com/letmaik/rawpy at the version in
+   server/uv.lock.
+
+   The source of OpenPhotos itself is https://github.com/sagnik11/openphotos (AGPL-3.0).
+
+4. Written offer
+   If you received this image from the OpenPhotos project and cannot get the source in the way
+   described in section 3, the OpenPhotos project will, for at least three (3) years after it
+   last distributes this image version, send you the complete corresponding source code of the
+   GPL- and LGPL-licensed components in it on a physical medium or by download, for a charge no
+   more than the cost of performing the distribution. Open an issue at
+   https://github.com/sagnik11/openphotos/issues and name the image tag and digest.
+
+5. Replacing the libraries (LGPL)
+   The LGPL libraries are used as shared libraries (system packages, and the LibRaw shared
+   object in rawpy.libs/), so you can replace them with your own build: derive your own image
+   from this one, or build the server image yourself from server/Dockerfile.
+
+6. Patents
+   This offer is a copyright-licence matter only. It grants no patent licence for H.264, HEVC,
+   AAC or any other codec; see "Licences of bundled codecs" in docs/self-hosting.md.
