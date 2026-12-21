@@ -11,6 +11,8 @@ import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
 import { useSearchShortcut } from './hooks/useSearchShortcut'
 import { useToast } from './hooks/useToast'
 import { AlbumAddPage } from './pages/AlbumAddPage'
+import { TrashPage } from './pages/TrashPage'
+import { UsageProvider } from './storage/UsageProvider'
 import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
 import { AuthGate } from './auth/AuthGate'
 import { isPublicAuthPath, isSetupPath } from './auth/guard'
@@ -141,6 +143,7 @@ function Shell() {
   )
 
   return (
+    <UsageProvider store={store}>
     <div className="app-shell">
       <Sidebar counts={store.counts()} mode={store.mode} />
       <main id="top">
@@ -163,6 +166,14 @@ function Shell() {
             element={
               <RouteBoundary>
                 <AlbumAddPage {...ctx} />
+              </RouteBoundary>
+            }
+          />
+          <Route
+            path="/trash"
+            element={
+              <RouteBoundary>
+                <TrashPage {...ctx} />
               </RouteBoundary>
             }
           />
@@ -195,5 +206,6 @@ function Shell() {
         </>
       )}
     </div>
+    </UsageProvider>
   )
 }

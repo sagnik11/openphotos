@@ -27,6 +27,8 @@ type Props = {
   onAddToAlbum?: (photo: Photo) => void
   /** Inside an album: makes this photo its cover. */
   onSetCover?: (photo: Photo) => void
+  /** The Trash: the viewer is read-only and offers Restore and Delete forever instead of the usual actions. */
+  inTrash?: { onRestore: (photo: Photo) => void; onDelete: (photo: Photo) => void }
 }
 
 /**
@@ -101,6 +103,7 @@ export function Viewer({
   trash = false,
   onAddToAlbum,
   onSetCover,
+  inTrash,
 }: Props) {
   const { t } = useTranslation()
   function onKeyDown(e: React.KeyboardEvent) {
@@ -144,7 +147,10 @@ export function Viewer({
           <div>
             <h2>{photo.name}</h2>
             {photo.server ? (
-              <p>{formatDate(photo.createdAt)}</p>
+              <p>
+                {formatDate(photo.createdAt)}
+                {photo.server.trash && ` · ${t('trash.daysLeft', { count: photo.server.trash.daysRemaining })}`}
+              </p>
             ) : (
               <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
             )}
@@ -166,37 +172,52 @@ export function Viewer({
             >
               <Icon name="next" />
             </Button>
-            <Button aria-pressed={photo.favorite} onClick={() => onFavorite(photo.id)}>
-              <Icon name="heart" />
-              {t('action.favorite')}
-            </Button>
-            {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
-            {photo.server &&
-              downloadsOf(photo.server).map((d) => (
-                <a key={d.url} className="btn btn--secondary" href={d.url} download>
-                  <DownloadLabel kind={d.kind} />
-                </a>
-              ))}
-            {onAddToAlbum && (
-              <Button onClick={() => onAddToAlbum(photo)}>
-                <Icon name="album" />
-                {t('selection.addToAlbum')}
-              </Button>
+            {inTrash ? (
+              <>
+                <Button onClick={() => inTrash.onRestore(photo)}>
+                  <Icon name="retry" />
+                  {t('trash.restore')}
+                </Button>
+                <Button onClick={() => inTrash.onDelete(photo)}>
+                  <Icon name="trash" />
+                  {t('trash.deleteForever')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button aria-pressed={photo.favorite} onClick={() => onFavorite(photo.id)}>
+                  <Icon name="heart" />
+                  {t('action.favorite')}
+                </Button>
+                {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
+                {photo.server &&
+                  downloadsOf(photo.server).map((d) => (
+                    <a key={d.url} className="btn btn--secondary" href={d.url} download>
+                      <DownloadLabel kind={d.kind} />
+                    </a>
+                  ))}
+                {onAddToAlbum && (
+                  <Button onClick={() => onAddToAlbum(photo)}>
+                    <Icon name="album" />
+                    {t('selection.addToAlbum')}
+                  </Button>
+                )}
+                {onSetCover && (
+                  <Button onClick={() => onSetCover(photo)}>
+                    <Icon name="star" />
+                    {t('albums.setCover')}
+                  </Button>
+                )}
+                <Button onClick={() => onShare(photo)}>
+                  <Icon name="share" />
+                  {t('action.share')}
+                </Button>
+                <Button onClick={() => onRemove([photo.id])}>
+                  <Icon name="trash" />
+                  {trash ? t('trash.move') : t('action.remove')}
+                </Button>
+              </>
             )}
-            {onSetCover && (
-              <Button onClick={() => onSetCover(photo)}>
-                <Icon name="star" />
-                {t('albums.setCover')}
-              </Button>
-            )}
-            <Button onClick={() => onShare(photo)}>
-              <Icon name="share" />
-              {t('action.share')}
-            </Button>
-            <Button onClick={() => onRemove([photo.id])}>
-              <Icon name="trash" />
-              {trash ? t('trash.move') : t('action.remove')}
-            </Button>
             <Button iconOnly aria-label={t('viewer.close')} onClick={onClose}>
               <Icon name="close" />
             </Button>

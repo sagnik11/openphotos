@@ -1,4 +1,5 @@
-export type View = 'photos' | 'favorites' | 'albums'
+/** `trash` lists the Trash (server only); the other three are the library's views. */
+export type View = 'photos' | 'favorites' | 'albums' | 'trash'
 
 export type Photo = {
   id: string
@@ -45,6 +46,8 @@ export type ServerMedia = {
   downloadUrl: string
   videoUrl: string | null
   posterUrl: string | null
+  /** Set on a photo listed by the Trash: when it was trashed, when it is purged and the whole days left. */
+  trash: { trashedAt: string; purgeAt: string; daysRemaining: number } | null
 }
 
 /** An album card. In the browser-only library the id is the album name. */

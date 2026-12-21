@@ -3,6 +3,8 @@ import { Link, NavLink } from 'react-router'
 import { useAuth } from '../auth/session'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
+import { useUsage } from '../storage/useUsage'
+import { formatBytes } from '../upload/format'
 import { Icon } from './Icon'
 
 type Props = { counts: { photos: number; favorites: number }; mode: 'local' | 'server' }
@@ -11,6 +13,7 @@ export function Sidebar({ counts, mode }: Props) {
   const search = useQuerySearch()
   const { t } = useTranslation()
   const { state } = useAuth()
+  const usage = useUsage()
   const role = state.status === 'signed-in' ? state.user.role : null
   return (
     <aside className="sidebar">
@@ -35,6 +38,12 @@ export function Sidebar({ counts, mode }: Props) {
             {to === '/favorites' && <b>{counts.favorites}</b>}
           </NavLink>
         ))}
+        {mode === 'server' && (
+          <NavLink to={{ pathname: '/trash', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="trash" />
+            <span>{t('nav.trash')}</span>
+          </NavLink>
+        )}
       </nav>
       {role && (
         // Only with a server and a signed-in user; local mode renders exactly as before.
@@ -61,6 +70,7 @@ export function Sidebar({ counts, mode }: Props) {
         <div className="storage-note">
           <span>{t('sidebar.storedOnServer')}</span>
           <small>{t('sidebar.serverCount', { count: counts.photos })}</small>
+          {usage.usage && <small>{t('sidebar.used', { bytes: formatBytes(usage.usage.library.totalBytes) })}</small>}
         </div>
       ) : (
         <div className="storage-note">

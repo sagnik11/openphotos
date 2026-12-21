@@ -89,6 +89,10 @@ export class LocalLibraryStore implements LibraryStore {
     return state
   }
 
+  trashInfo() {
+    return { total: null, retentionDays: null }
+  }
+
   open() {}
   loadMore() {}
   requestPhoto() {}
@@ -136,9 +140,14 @@ export class LocalLibraryStore implements LibraryStore {
   setAlbumCover = unsupported
   albumPhotos = unsupported
   restorePhotos = unsupported
+  purgePhotos = unsupported
+  emptyTrash = unsupported
   retry = unsupported
   sync = () => Promise.resolve()
   onNotice(_listener: (notice: StoreNotice) => void) {
+    return () => {}
+  }
+  onStorageChange(_listener: () => void) {
     return () => {}
   }
   start() {}

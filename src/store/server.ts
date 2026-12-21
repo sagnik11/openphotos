@@ -9,6 +9,9 @@
  *  - Live: `/api/events` (Server-Sent Events) only says that something changed; each event schedules a sync. When the
  *    stream cannot be opened (or EventSource does not exist) the store polls instead. It also syncs when an upload
  *    finishes, when the tab becomes visible and when the network comes back.
+ *  - The Trash (view `trash`) is one more list, paged from `GET /api/trash`; its rows carry `trash` (days left). Sync
+ *    reloads it when something was removed from the library or came back out of the trash. Restore and purge take
+ *    photos out of it at once.
  *  - Writes are optimistic: a favorite shows at once and is sent with `If-Match` on the row's revision. A conflict
  *    takes the server's row and says so; any other failure puts the old state back and says so.
  */
@@ -18,7 +21,7 @@ import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi,
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
 import type { LibraryQuery, LibraryStore, ListState, StoreNotice } from './types'
 
-type Filter = { favorite: boolean; albumId: string | null; q: string }
+type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
 type Entry = {
   filter: Filter
@@ -63,11 +66,13 @@ export type ServerStoreOptions = {
 
 const filterOf = (query: LibraryQuery): Filter | null => {
   const q = query.query.trim()
-  if (query.view === 'albums') return query.album === null ? null : { favorite: false, albumId: query.album, q }
-  return { favorite: query.view === 'favorites', albumId: null, q }
+  // The Trash is a list of its own (`GET /api/trash`); a search text does not apply to it.
+  if (query.view === 'trash') return { favorite: false, albumId: null, q: '', trash: true }
+  if (query.view === 'albums') return query.album === null ? null : { favorite: false, albumId: query.album, q, trash: false }
+  return { favorite: query.view === 'favorites', albumId: null, q, trash: false }
 }
 
-const keyOf = (f: Filter) => `${f.favorite ? 'f' : '-'}\u0000${f.albumId ?? ''}\u0000${f.q.toLowerCase()}`
+const keyOf = (f: Filter) => `${f.trash ? 't' : f.favorite ? 'f' : '-'}\u0000${f.albumId ?? ''}\u0000${f.q.toLowerCase()}`
 
 const EMPTY: ListState = { photos: [], hasMore: false, loading: false, error: false, total: 0 }
 
@@ -79,10 +84,12 @@ export class ServerLibraryStore implements LibraryStore {
   private entries = new Map<string, Entry>()
   private albumRows: AlbumSummary[] = []
   private totals = { photos: 0, favorites: 0 }
+  private trashMeta: { total: number | null; retentionDays: number | null } = { total: null, retentionDays: null }
   private token: string | null = null
   private version = 0
   private listeners = new Set<() => void>()
   private noticeListeners = new Set<(n: StoreNotice) => void>()
+  private storageListeners = new Set<() => void>()
   private memo = new Map<string, { version: number; state: ListState }>()
   private requested = new Set<string>()
   private favoriteWrites = new Map<string, Promise<void>>()
@@ -151,6 +158,15 @@ export class ServerLibraryStore implements LibraryStore {
     for (const listener of [...this.listeners]) listener()
   }
 
+  onStorageChange(listener: () => void) {
+    this.storageListeners.add(listener)
+    return () => void this.storageListeners.delete(listener)
+  }
+
+  private storageChanged() {
+    for (const listener of [...this.storageListeners]) listener()
+  }
+
   private notify(notice: StoreNotice) {
     for (const listener of [...this.noticeListeners]) listener(notice)
   }
@@ -193,6 +209,7 @@ export class ServerLibraryStore implements LibraryStore {
   }
 
   private totalFor(filter: Filter, entry: Entry): number | null {
+    if (filter.trash) return this.trashMeta.total ?? (entry.hasMore ? null : entry.ids.length)
     if (filter.q) return entry.hasMore ? null : entry.ids.length
     if (filter.albumId) return this.albumRows.find((a) => a.id === filter.albumId)?.count ?? (entry.hasMore ? null : entry.ids.length)
     return filter.favorite ? this.totals.favorites : this.totals.photos
@@ -212,6 +229,10 @@ export class ServerLibraryStore implements LibraryStore {
 
   counts() {
     return this.totals
+  }
+
+  trashInfo() {
+    return this.trashMeta
   }
 
   saveError() {
@@ -251,15 +272,27 @@ export class ServerLibraryStore implements LibraryStore {
     entry.loading = true
     entry.error = false
     this.emit()
-    const query: PageQuery = {
-      favorite: entry.filter.favorite,
-      albumId: entry.filter.albumId,
-      q: entry.filter.q,
-      cursor: first ? null : entry.cursor,
-      limit: PAGE_SIZE,
-    }
+    const cursor = first ? null : entry.cursor
     try {
-      const page = await this.api.page(query)
+      let page: { items: AssetRow[]; nextCursor: string | null }
+      if (entry.filter.trash) {
+        const trashed = await this.api.trashPage({ cursor, limit: PAGE_SIZE })
+        if (generation === entry.generation && !this.disposed) {
+          this.trashMeta = { total: trashed.total, retentionDays: trashed.retentionDays }
+        }
+        page = trashed
+      } else {
+        const query: PageQuery = {
+          favorite: entry.filter.favorite,
+          albumId: entry.filter.albumId,
+          q: entry.filter.q,
+          cursor,
+          limit: PAGE_SIZE,
+        }
+        const answer = await this.api.page(query)
+        if (generation === entry.generation && !this.disposed) this.token ??= answer.syncToken
+        page = answer
+      }
       if (generation !== entry.generation) return
       if (this.disposed) {
         // Stopped meanwhile (StrictMode remounts): load again when opened next.
@@ -267,7 +300,6 @@ export class ServerLibraryStore implements LibraryStore {
         entry.loading = false
         return
       }
-      this.token ??= page.syncToken
       const ids = page.items.map((row) => this.put(row).id)
       entry.ids = first ? ids : [...entry.ids, ...ids.filter((id) => !entry.ids.includes(id))]
       entry.cursor = page.nextCursor
@@ -401,6 +433,8 @@ export class ServerLibraryStore implements LibraryStore {
   }
 
   private matches(filter: Filter, photo: Photo): boolean {
+    // A row in a change set is never in the trash (trashed assets arrive as tombstones): it only leaves that list.
+    if (filter.trash) return false
     if (filter.favorite && !photo.favorite) return false
     if (filter.q && !(photo.server?.fileName ?? photo.name).toLowerCase().includes(filter.q.toLowerCase())) return false
     return true
@@ -437,8 +471,15 @@ export class ServerLibraryStore implements LibraryStore {
 
   /** Applies a change set; true when anything visible changed. */
   private apply(changes: Changes): boolean {
+    const trash = this.trashEntry()
+    const inTrash = new Set(trash?.ids)
+    // The Trash list is reloaded when something left the library (it may have been trashed) or came back out of it.
+    const trashStale = !!trash && (changes.removedAssets.length > 0 || changes.assets.some((row) => inTrash.has(row.id)))
+    const fresh = changes.removedAssets.length > 0 || changes.assets.some((row) => !this.rows.has(row.id))
     for (const row of changes.assets) this.place(this.put(row))
     for (const id of changes.removedAssets) this.drop(id)
+    if (fresh) this.storageChanged()
+    if (trash && trashStale) void this.loadPage(trash, true)
     if (changes.albums.length || changes.removedAlbums.length) {
       const byId = new Map(this.albumRows.map((a) => [a.id, a]))
       for (const album of changes.albums) byId.set(album.id, albumToSummary(album))
@@ -454,6 +495,30 @@ export class ServerLibraryStore implements LibraryStore {
       }
     }
     return changes.assets.length + changes.removedAssets.length + changes.albums.length + changes.removedAlbums.length > 0
+  }
+
+  private trashEntry(): Entry | undefined {
+    const entry = this.entries.get(keyOf({ favorite: false, albumId: null, q: '', trash: true }))
+    return entry?.started ? entry : undefined
+  }
+
+  /** Takes items out of the loaded Trash list at once (restore and purge are optimistic); the count of items removed. */
+  private dropFromTrash(ids: string[]): number {
+    const entry = this.trashEntry()
+    if (!entry) return 0
+    const before = entry.ids.length
+    const gone = new Set(ids)
+    entry.ids = entry.ids.filter((id) => !gone.has(id))
+    for (const id of gone) this.rows.delete(id)
+    const removed = before - entry.ids.length
+    if (this.trashMeta.total !== null) this.trashMeta = { ...this.trashMeta, total: Math.max(0, this.trashMeta.total - removed) }
+    this.emit()
+    return removed
+  }
+
+  private reloadTrash() {
+    const entry = this.trashEntry()
+    if (entry) void this.loadPage(entry, true)
   }
 
   // --- writes -------------------------------------------------------------------------------------------------
@@ -513,7 +578,11 @@ export class ServerLibraryStore implements LibraryStore {
     }
     this.emit()
     this.api.trash(ids).then(
-      () => void this.refreshMeta(),
+      () => {
+        void this.refreshMeta()
+        this.reloadTrash()
+        this.storageChanged()
+      },
       () => {
         for (const photo of removed) {
           this.rows.set(photo.id, photo)
@@ -590,7 +659,7 @@ export class ServerLibraryStore implements LibraryStore {
 
   /** Every photo of an album: the loaded list when it is complete, else every page fetched now (not kept as a list). */
   async albumPhotos(albumId: string): Promise<Photo[]> {
-    const entry = this.entries.get(keyOf({ favorite: false, albumId, q: '' }))
+    const entry = this.entries.get(keyOf({ favorite: false, albumId, q: '', trash: false }))
     if (entry?.started && !entry.loading && !entry.error && !entry.hasMore) {
       return entry.ids.map((id) => this.rows.get(id)).filter((p): p is Photo => !!p)
     }
@@ -608,15 +677,52 @@ export class ServerLibraryStore implements LibraryStore {
 
   /** Undo of a trash: takes the photos back out and pulls the change log so they return to every list. */
   async restorePhotos(ids: string[]) {
+    // From the Trash page the photos leave its list at once; from an Undo they are not in it.
+    this.dropFromTrash(ids)
     try {
       await this.api.restore(ids)
     } catch (error) {
       this.notify('restoreFailed')
+      this.reloadTrash()
       throw error
     }
     for (const id of ids) this.requested.delete(id)
     await this.sync()
     void this.refreshMeta()
+    this.storageChanged()
+  }
+
+  async purgePhotos(ids: string[]) {
+    this.dropFromTrash(ids)
+    try {
+      await this.api.purge(ids)
+    } catch (error) {
+      this.notify('purgeFailed')
+      this.reloadTrash()
+      throw error
+    }
+    this.storageChanged()
+  }
+
+  async emptyTrash() {
+    const entry = this.trashEntry()
+    if (entry) {
+      for (const id of entry.ids) this.rows.delete(id)
+      entry.ids = []
+      entry.hasMore = false
+      entry.loading = false
+      entry.generation++
+    }
+    this.trashMeta = { ...this.trashMeta, total: 0 }
+    this.emit()
+    try {
+      await this.api.emptyTrash()
+    } catch (error) {
+      this.notify('purgeFailed')
+      this.reloadTrash()
+      throw error
+    }
+    this.storageChanged()
   }
 
   async deleteAlbum(albumId: string) {

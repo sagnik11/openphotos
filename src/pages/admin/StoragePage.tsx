@@ -4,6 +4,8 @@ import { Link } from 'react-router'
 import { fetchStorage, recheckStorage, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
+import { StorageMeter } from '../../components/StorageMeter'
+import { useUsage } from '../../storage/useUsage'
 import { Button } from '../../ui/Button'
 import { Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
@@ -17,6 +19,7 @@ export function StoragePage() {
   const [reauth, setReauth] = useState(false)
   const [status, setStatus] = useState('')
   const check = useAction()
+  const { usage } = useUsage()
 
   const load = useCallback(async () => {
     try {
@@ -73,6 +76,11 @@ export function StoragePage() {
       {reauth || check.reauth ? <ReauthPrompt /> : null}
       {loadError && <p className="field-error" role="alert">{loadError}</p>}
       {check.error && <p className="field-error" role="alert">{check.error}</p>}
+      {usage?.server && (
+        <Panel id="storage-usage" title={t('storage.serverTitle')}>
+          <StorageMeter part={usage.server} libraries={usage.server.libraries} />
+        </Panel>
+      )}
       {config && !config.configured && (
         <Panel id="storage-none" title={t('admin.storage.noneTitle')}>
           <p>{t('admin.storage.noneBody')}</p>

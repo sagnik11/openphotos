@@ -320,6 +320,135 @@ describe('ServerLibraryStore: writes', () => {
   })
 })
 
+const trashView: LibraryQuery = { view: 'trash', album: null, query: '' }
+
+describe('ServerLibraryStore: the Trash', () => {
+  /** A library of `n` photos with the first `trashedCount` of them (oldest ids) in the trash. */
+  function withTrash(n: number, trashedCount: number) {
+    const lib = fakeLibrary(rows(n))
+    for (let i = 0; i < trashedCount; i++) {
+      const id = `a${String(i).padStart(4, '0')}`
+      lib.trashed.set(id, lib.rows.get(id)!)
+      lib.rows.delete(id)
+    }
+    return lib
+  }
+
+  it('lists the trash with days left, the total and the retention', async () => {
+    const lib = withTrash(5, 3)
+    lib.daysLeft.set('a0002', 4)
+    const store = makeStore(lib)
+    expect(store.trashInfo()).toEqual({ total: null, retentionDays: null })
+    store.open(trashView)
+    await flush()
+    const list = store.list(trashView)
+    expect(list.photos.map((p) => p.id)).toEqual(['a0002', 'a0001', 'a0000'])
+    expect(list.photos[0]!.server!.trash).toMatchObject({ daysRemaining: 4 })
+    expect(list.total).toBe(3)
+    expect(store.trashInfo()).toEqual({ total: 3, retentionDays: 30 })
+    // The library lists do not see them, and the trash is not a library list.
+    store.open(timeline)
+    await flush()
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['a0004', 'a0003'])
+  })
+
+  it('pages through the trash', async () => {
+    const lib = withTrash(130, 120)
+    const store = makeStore(lib)
+    store.open(trashView)
+    await flush()
+    expect(store.list(trashView).photos).toHaveLength(100)
+    expect(store.list(trashView).hasMore).toBe(true)
+    store.loadMore(trashView)
+    await flush()
+    expect(store.list(trashView).photos).toHaveLength(120)
+    expect(store.list(trashView).hasMore).toBe(false)
+  })
+
+  it('restores at once, keeps the count right, and the photos return to the library through the change feed', async () => {
+    const lib = withTrash(4, 3)
+    const store = makeStore(lib)
+    const storage = vi.fn()
+    store.onStorageChange(storage)
+    store.open(trashView)
+    store.open(timeline)
+    await flush()
+    const done = store.restorePhotos(['a0001'])
+    // Optimistic: gone from the trash before the server answered.
+    expect(store.list(trashView).photos.map((p) => p.id)).toEqual(['a0002', 'a0000'])
+    expect(store.list(trashView).total).toBe(2)
+    await done
+    expect(lib.api.restore).toHaveBeenCalledWith(['a0001'])
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['a0003', 'a0001'])
+    expect(store.list(trashView).photos.map((p) => p.id)).toEqual(['a0002', 'a0000'])
+    expect(storage).toHaveBeenCalled()
+  })
+
+  it('purges at once and says so when the server refuses, putting the photos back', async () => {
+    const lib = withTrash(3, 2)
+    const store = makeStore(lib)
+    const notices: StoreNotice[] = []
+    store.onNotice((n) => notices.push(n))
+    store.open(trashView)
+    await flush()
+    await store.purgePhotos(['a0001'])
+    expect(lib.api.purge).toHaveBeenCalledWith(['a0001'])
+    expect(store.list(trashView).photos.map((p) => p.id)).toEqual(['a0000'])
+    expect(store.list(trashView).total).toBe(1)
+
+    lib.api.purge.mockRejectedValueOnce(new Error('offline'))
+    const failed = store.purgePhotos(['a0000'])
+    expect(store.list(trashView).photos).toEqual([])
+    await expect(failed).rejects.toThrow()
+    await flush()
+    expect(notices).toEqual(['purgeFailed'])
+    expect(store.list(trashView).photos.map((p) => p.id)).toEqual(['a0000'])
+  })
+
+  it('empties the trash at once', async () => {
+    const lib = withTrash(4, 3)
+    const store = makeStore(lib)
+    store.open(trashView)
+    await flush()
+    const done = store.emptyTrash()
+    expect(store.list(trashView).photos).toEqual([])
+    expect(store.list(trashView).total).toBe(0)
+    await done
+    expect(lib.api.emptyTrash).toHaveBeenCalledTimes(1)
+    await store.sync()
+    await flush()
+    expect(store.list(trashView).photos).toEqual([])
+  })
+
+  it('reloads the trash when a photo is trashed (here or on another device) and when one is purged elsewhere', async () => {
+    const lib = fakeLibrary(rows(3))
+    const store = makeStore(lib)
+    store.open(trashView)
+    store.open(timeline)
+    await flush()
+    expect(store.list(trashView).photos).toEqual([])
+    store.removePhotos(['a0001'])
+    await flush()
+    await store.sync()
+    await flush()
+    expect(store.list(trashView).photos.map((p) => p.id)).toEqual(['a0001'])
+    expect(store.list(trashView).total).toBe(1)
+    // Another device deletes it for good: a tombstone arrives.
+    lib.trashed.delete('a0001')
+    lib.remove('a0001')
+    await store.sync()
+    await flush()
+    expect(store.list(trashView).photos).toEqual([])
+  })
+
+  it('has no trash in the browser-only library', async () => {
+    const { LocalLibraryStore } = await import('./library')
+    const local = new LocalLibraryStore({ load: () => [], save: () => {} })
+    expect(local.list(trashView).photos).toEqual([])
+    expect(local.trashInfo().total).toBeNull()
+  })
+})
+
 describe('rows', () => {
   it('decodes the ThumbHash into a data URL placeholder, and null for garbage', () => {
     const url = placeholderFor(row().thumbhash)
