@@ -62,10 +62,14 @@ export interface LibraryApi {
   /** Rejects with an `ApiError` (status 412, `detail.asset` the current row) when `rev` is stale. */
   setFavorite(id: string, favorite: boolean, rev?: number): Promise<AssetRow>
   trash(ids: string[]): Promise<number>
+  /** Takes photos back out of the trash (OP-031), with the other file of each RAW+JPEG pair; files restored. */
+  restore(ids: string[]): Promise<number>
   retry(id: string): Promise<AssetRow>
   albums(): Promise<AlbumRow[]>
   createAlbum(name: string, assetIds: string[]): Promise<AlbumRow>
   renameAlbum(id: string, name: string): Promise<AlbumRow>
+  /** A chosen cover, or null for the default (the newest photo). */
+  setAlbumCover(id: string, assetId: string | null): Promise<AlbumRow>
   deleteAlbum(id: string): Promise<void>
   addToAlbum(id: string, assetIds: string[]): Promise<number>
   removeFromAlbum(id: string, assetIds: string[]): Promise<number>
@@ -97,10 +101,13 @@ export function createLibraryApi(): LibraryApi {
         headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
       }).then((r) => r.data),
     trash: (ids) => postJson<{ count: number }>('/api/assets/trash', { assetIds: ids }).then((d) => d.count),
+    restore: (ids) => postJson<{ count: number }>('/api/assets/restore', { assetIds: ids }).then((d) => d.count),
     retry: (id) => postJson<AssetRow>(`/api/assets/${enc(id)}/retry`),
     albums: () => getJson<AlbumRow[]>('/api/albums'),
     createAlbum: (name, assetIds) => postJson<AlbumRow>('/api/albums', { name, assetIds }),
     renameAlbum: (id, name) => apiRequest<AlbumRow>(`/api/albums/${enc(id)}`, { method: 'PATCH', json: { name } }).then((r) => r.data),
+    setAlbumCover: (id, assetId) =>
+      apiRequest<AlbumRow>(`/api/albums/${enc(id)}`, { method: 'PATCH', json: { coverAssetId: assetId } }).then((r) => r.data),
     deleteAlbum: (id) => apiRequest(`/api/albums/${enc(id)}`, { method: 'DELETE' }).then(() => undefined),
     addToAlbum: (id, assetIds) => postJson<{ count: number }>(`/api/albums/${enc(id)}/assets`, { assetIds }).then((d) => d.count),
     removeFromAlbum: (id, assetIds) =>

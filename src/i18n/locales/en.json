@@ -42,7 +42,8 @@
     "save": "Save",
     "cancel": "Cancel",
     "retry": "Retry",
-    "download": "Download"
+    "download": "Download",
+    "undo": "Undo"
   },
   "chip": {
     "remove": "Remove {label}"
@@ -70,14 +71,17 @@
       "conflict": "This photo was changed somewhere else, so it now shows the latest version.",
       "removeFailed": "Couldn’t remove those photos. They are back in your library.",
       "albumFailed": "Couldn’t change the album. Try again.",
-      "retryFailed": "Couldn’t start processing again. Try later."
+      "retryFailed": "Couldn’t start processing again. Try later.",
+      "restoreFailed": "Couldn’t restore those photos. Try again."
     }
   },
   "selection": {
     "count": "{count, number} selected",
     "clear": "Clear selection",
     "addToAlbum": "Add to album",
-    "removeFromAlbum": "Remove from album"
+    "removeFromAlbum": "Remove from album",
+    "toolbar": "Selection actions",
+    "unfavorite": "Unfavorite"
   },
   "photo": {
     "open": "Open {name}",
@@ -591,7 +595,25 @@
     "renameTitle": "Rename album",
     "delete": "Delete album",
     "deleteTitle": "Delete “{name}”?",
-    "deleteBody": "The album goes away; its photos stay in your library."
+    "deleteBody": "The album goes away; its photos stay in your library.",
+    "choices": "Albums",
+    "new": "New album",
+    "newTitle": "New album",
+    "newAlbumEllipsis": "New album…",
+    "addPhotos": "Add photos",
+    "addTo": "Add photos to {name}",
+    "addSelected": "Add {count, plural, one {# photo} other {# photos}}",
+    "pickHint": "Choose photos from your library.",
+    "pickLabel": "Your library",
+    "backToAlbum": "← Back to the album",
+    "download": "Download album",
+    "setCover": "Use as album cover",
+    "coverSet": "{name} has a new cover",
+    "removed": "Removed {count, plural, one {# photo} other {# photos}} from {name}",
+    "empty": {
+      "title": "This album is empty",
+      "body": "Choose Add photos to pick photos from your library."
+    }
   },
   "migration": {
     "title": "Photos saved in this browser",
@@ -607,5 +629,25 @@
     "accountTitle": "Photos on this device",
     "accountBody": "This browser still holds {count, plural, one {# photo} other {# photos}} from before you used a server.",
     "accountAgain": "Upload again"
+  },
+  "favorites": {
+    "added": "Added {count, plural, one {# photo} other {# photos}} to favorites",
+    "removed": "Removed {count, plural, one {# photo} other {# photos}} from favorites"
+  },
+  "trash": {
+    "move": "Move to Trash",
+    "confirm": "Move to Trash",
+    "confirmTitle": "Move {count, plural, one {# photo} other {# photos}} to Trash?",
+    "confirmBody": "{count, plural, one {It disappears} other {They disappear}} from your library, favorites and albums.",
+    "moved": "Moved {count, plural, one {# photo} other {# photos}} to Trash",
+    "restored": "Restored {count, plural, one {# photo} other {# photos}}"
+  },
+  "download": {
+    "started": {
+      "one-at-a-time": "Downloading {count, number} files one at a time. Your browser may ask you to allow multiple downloads.",
+      "archive": "Preparing a ZIP of {count, number} files…"
+    },
+    "tooMany": "That is {count, number} files. For now, up to {limit, number} can be downloaded at once; select fewer photos.",
+    "failed": "Couldn’t start the download. Try again."
   }
 }

@@ -33,3 +33,15 @@
     inset-block-end: calc(4.5rem + env(safe-area-inset-bottom));
   }
 }
+
+/* Undo and the like: a text button on the dark toast, with the full 44px target. */
+.toast__action {
+  min-height: var(--target-min);
+  margin-inline-start: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid color-mix(in oklch, var(--color-paper) 40%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--color-paper);
+  background: transparent;
+  font-weight: var(--font-weight-bold);
+}

@@ -80,6 +80,20 @@ const paths: Record<string, ReactNode> = {
       <path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
     </>
   ),
+  plus: <path d="M12 5v14M5 12h14" />,
+  download: (
+    <>
+      <path d="M12 4v12m-5-5 5 5 5-5" />
+      <path d="M5 20h14" />
+    </>
+  ),
+  star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />,
+  'album-remove': (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 5V3h10v2M9 14h6" />
+    </>
+  ),
   trash: (
     <>
       <path d="M4 7h16M10 11v6m4-6v6M9 7V4h6v3m3 0-1 14H7L6 7" />

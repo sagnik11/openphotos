@@ -226,3 +226,38 @@
 .photo-open {
   position: relative;
 }
+
+/* Selection (OP-040). The tile is the grid's focus target; it takes the one focus ring (base.css). */
+.photo-card {
+  scroll-margin-block: calc(var(--topbar-height) + 4rem) 5rem;
+  -webkit-touch-callout: none;
+}
+
+.photo-card img {
+  -webkit-user-drag: none;
+}
+
+/* The round buttons draw at 36px; their hit area reaches the 44px target. */
+.select-btn::after,
+.favorite-btn::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+
+.photo-card.selected .photo-open {
+  opacity: 0.88;
+}
+
+.photo-card.selected .select-btn {
+  border-color: var(--color-focus);
+  color: var(--color-white);
+  background: var(--color-focus);
+}
+
+/* While selecting, every checkbox shows, so it is clear that a tap selects. */
+@media (min-width: 60rem) {
+  .photo-grid.is-selecting .select-btn {
+    opacity: 1;
+  }
+}

@@ -4,10 +4,67 @@ import type { AlbumSummary } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { TextField } from '../ui/Form'
+import { Icon } from './Icon'
 
 const MAX_NAME = 200
 
-/** Adds the selection to an existing album or a new one. */
+type Target = { albumId: string } | { name: string }
+
+/** The name field and buttons of a new album, shared by the picker and the New album dialog. */
+function NewAlbumForm({
+  busy,
+  onCreate,
+  onCancel,
+  autoFocus,
+}: {
+  busy: boolean
+  onCreate: (name: string) => void
+  onCancel: () => void
+  autoFocus?: boolean
+}) {
+  const { t } = useTranslation()
+  const [name, setName] = useState('')
+  const [error, setError] = useState<string | undefined>()
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (busy) return
+    const trimmed = name.trim()
+    if (!trimmed) return setError(t('albums.nameRequired'))
+    onCreate(trimmed)
+  }
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <TextField
+        label={t('albums.newName')}
+        value={name}
+        maxLength={MAX_NAME}
+        error={error}
+        autoCapitalize="sentences"
+        autoFocus={autoFocus}
+        readOnly={busy}
+        onChange={(e) => {
+          setName(e.target.value)
+          setError(undefined)
+        }}
+      />
+      <div className="dialog-actions">
+        <Button variant="ghost" onClick={onCancel}>
+          {t('action.cancel')}
+        </Button>
+        <Button type="submit" variant="primary" disabled={busy}>
+          {t('albums.create')}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+/**
+ * Adds photos to an album: a list of the albums, each with its count, and "New album…", which asks for a name.
+ * With no albums yet the name field shows at once.
+ */
 export function AlbumPicker({
   albums,
   count,
@@ -16,67 +73,105 @@ export function AlbumPicker({
 }: {
   albums: AlbumSummary[]
   count: number
-  onPick: (target: { albumId: string } | { name: string }) => Promise<void>
+  onPick: (target: Target) => Promise<void>
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const [name, setName] = useState('')
-  const [error, setError] = useState<string | undefined>()
+  const [creating, setCreating] = useState(albums.length === 0)
   const [busy, setBusy] = useState(false)
 
-  async function pick(target: { albumId: string } | { name: string }) {
+  async function pick(target: Target) {
     setBusy(true)
     try {
       await onPick(target)
       onClose()
     } catch {
+      // The store showed a notice; the dialog stays open to try again.
       setBusy(false)
     }
-  }
-
-  function create(e: FormEvent) {
-    e.preventDefault()
-    const trimmed = name.trim()
-    if (!trimmed) return setError(t('albums.nameRequired'))
-    void pick({ name: trimmed })
   }
 
   return (
     <Dialog open onClose={onClose} labelledBy="album-picker-title" className="album-dialog">
       <h2 id="album-picker-title">{t('albums.addTitle', { count })}</h2>
-      {albums.length > 0 && (
-        <ul className="album-choices">
-          {albums.map((album) => (
-            <li key={album.id}>
-              <Button variant="ghost" disabled={busy} onClick={() => void pick({ albumId: album.id })}>
-                <b>{album.name}</b>
-                <span>{t('library.photoCount', { count: album.count })}</span>
+      {creating ? (
+        <NewAlbumForm
+          busy={busy}
+          autoFocus={albums.length > 0}
+          onCreate={(name) => void pick({ name })}
+          onCancel={albums.length > 0 ? () => setCreating(false) : onClose}
+        />
+      ) : (
+        <>
+          <ul className="album-choices" aria-label={t('albums.choices')}>
+            <li>
+              <Button variant="ghost" className="album-choice--new" disabled={busy} onClick={() => setCreating(true)}>
+                <Icon name="plus" />
+                <b>{t('albums.newAlbumEllipsis')}</b>
               </Button>
             </li>
-          ))}
-        </ul>
+            {albums.map((album) => (
+              <li key={album.id}>
+                <Button variant="ghost" disabled={busy} onClick={() => void pick({ albumId: album.id })}>
+                  <b>{album.name}</b>
+                  <span>{t('library.photoCount', { count: album.count })}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <div className="dialog-actions">
+            <Button variant="ghost" onClick={onClose}>
+              {t('action.cancel')}
+            </Button>
+          </div>
+        </>
       )}
-      <form onSubmit={create} noValidate>
-        <TextField
-          label={t('albums.newName')}
-          value={name}
-          maxLength={MAX_NAME}
-          error={error}
-          autoCapitalize="sentences"
-          onChange={(e) => {
-            setName(e.target.value)
-            setError(undefined)
+    </Dialog>
+  )
+}
+
+/** "New album" from the albums list: a name, then the (empty) album opens. */
+export function NewAlbum({ onCreate, onClose }: { onCreate: (name: string) => Promise<void>; onClose: () => void }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  async function create(name: string) {
+    setBusy(true)
+    try {
+      await onCreate(name)
+      onClose()
+    } catch {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onClose={onClose} labelledBy="album-new-title" className="album-dialog">
+      <h2 id="album-new-title">{t('albums.newTitle')}</h2>
+      <NewAlbumForm busy={busy} onCreate={(name) => void create(name)} onCancel={onClose} />
+    </Dialog>
+  )
+}
+
+/** Move to Trash asks first; the photos leave every view and album. */
+export function TrashConfirm({ count, onConfirm, onClose }: { count: number; onConfirm: () => void; onClose: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <Dialog open onClose={onClose} labelledBy="trash-title" className="album-dialog">
+      <h2 id="trash-title">{t('trash.confirmTitle', { count })}</h2>
+      <p>{t('trash.confirmBody', { count })}</p>
+      <div className="dialog-actions">
+        <Button variant="ghost" onClick={onClose}>
+          {t('action.cancel')}
+        </Button>
+        <Button
+          variant="danger"
+          onClick={() => {
+            onClose()
+            onConfirm()
           }}
-        />
-        <div className="dialog-actions">
-          <Button variant="ghost" onClick={onClose}>
-            {t('action.cancel')}
-          </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
-            {t('albums.create')}
-          </Button>
-        </div>
-      </form>
+        >
+          {t('trash.confirm')}
+        </Button>
+      </div>
     </Dialog>
   )
 }

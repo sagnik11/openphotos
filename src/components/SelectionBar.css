@@ -17,32 +17,106 @@
   box-shadow: var(--shadow-soft);
 }
 
-.selection-bar span,
-.selection-bar button {
+/* Nothing selected: only the (empty) live region remains, out of the layout. */
+.selection-bar.is-empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.selection-bar__count {
   min-height: 38px;
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  margin: 0;
   padding-inline: var(--space-3);
   white-space: nowrap;
 }
 
+.selection-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
 /* Ghost Buttons on the dark pill: no border, light text, no light hover fill. */
-.selection-bar button {
+.selection-bar__actions .btn {
+  min-height: var(--target-min);
+  gap: 0.4rem;
+  padding-inline: var(--space-3);
   border: 0;
   border-radius: var(--radius-pill);
   color: var(--color-paper);
   background: transparent;
 }
 
-.selection-bar button:last-child {
-  padding-inline: 0.55rem;
+.selection-bar__actions .btn--icon {
   min-width: var(--target-min);
-  min-height: var(--target-min);
+  padding-inline: 0.55rem;
+}
+
+.selection-bar__actions .btn.is-primary {
+  color: var(--color-accent-ink);
+  background: var(--color-accent);
+  font-weight: var(--font-weight-bold);
+}
+
+.selection-bar__actions .btn:focus-visible {
+  outline-color: var(--color-paper);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .selection-bar .btn:hover {
-    background: transparent;
+    background: color-mix(in oklch, var(--color-paper) 12%, transparent);
+  }
+
+  .selection-bar .btn.is-primary:hover {
+    background: var(--color-accent);
+  }
+}
+
+/* Small screens: the bar spans the column and its buttons show icons only, each a 44px target. */
+@media (max-width: 39.99rem) {
+  .selection-bar:not(.is-empty) {
+    width: 100%;
+    border-radius: var(--radius-md);
+  }
+
+  .selection-bar__count {
+    padding-inline: var(--space-2);
+  }
+
+  .selection-bar__actions {
+    margin-inline-start: auto;
+  }
+
+  .selection-bar__actions .btn {
+    min-width: var(--target-min);
+    padding-inline: 0;
+  }
+
+  .selection-bar__actions .btn:not(.is-primary) .selection-bar__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .selection-bar__actions .btn.is-primary {
+    padding-inline: var(--space-3);
   }
 }

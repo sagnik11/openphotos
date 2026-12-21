@@ -10,6 +10,7 @@ import { UploadDropZone } from './components/UploadDropZone'
 import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
 import { useSearchShortcut } from './hooks/useSearchShortcut'
 import { useToast } from './hooks/useToast'
+import { AlbumAddPage } from './pages/AlbumAddPage'
 import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
 import { AuthGate } from './auth/AuthGate'
 import { isPublicAuthPath, isSetupPath } from './auth/guard'
@@ -81,7 +82,7 @@ function AuthedApp() {
 
 function Shell() {
   const [params, setParams] = useSearchParams()
-  const [toast, setToast] = useToast()
+  const [toast, setToast, dismissToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   useSearchShortcut(searchRef)
@@ -157,6 +158,14 @@ function Shell() {
           <Route path="/favorites" element={page('favorites')} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/:albumId" element={page('albums')} />
+          <Route
+            path="/albums/:albumId/add"
+            element={
+              <RouteBoundary>
+                <AlbumAddPage {...ctx} />
+              </RouteBoundary>
+            }
+          />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
           <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage /></Guarded>} />
@@ -171,7 +180,7 @@ function Shell() {
         </Routes>
       </main>
       <TabBar />
-      {toast && <Toast message={toast} />}
+      {toast && <Toast message={toast.message} action={toast.action} onDismiss={dismissToast} />}
       {uploads.engine && uploads.actions && (
         <>
           <UploadDropZone onInputs={uploads.addFiles} />

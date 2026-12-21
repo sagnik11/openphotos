@@ -59,7 +59,9 @@ describe('pseudo-locale (en-XA)', () => {
   })
 
   it('transforms the selection bar, top bar and tab bar', () => {
-    const { container: selection } = render(<SelectionBar count={2} onRemove={() => {}} onClear={() => {}} />)
+    const { container: selection } = render(
+      <SelectionBar count={2} actions={[{ id: 'trash', label: i18n.t('trash.move'), icon: 'trash', onSelect: () => {} }]} onClear={() => {}} />,
+    )
     expect(untranslated(selection)).toEqual([])
     const { container: top } = render(
       <TopBar query="" inputRef={{ current: null }} searchRef={{ current: null }} onQueryChange={() => {}} onFiles={() => {}} />,

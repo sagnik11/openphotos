@@ -1,0 +1,258 @@
+import { readFileSync } from 'node:fs'
+import type { Page, Route } from '@playwright/test'
+
+// A mocked OpenPhotos server library for the browser tests (OP-030, OP-040, OP-041): pages, the change feed and
+// live updates, media, favorites, trash and albums. The contract is server/README.md, "Library API" and "Live
+// updates"; the real stack is covered by the server's tests and the CI integration job.
+
+export const PNG = readFileSync(new URL('./fixtures/sunset.png', import.meta.url))
+const THUMBHASH = 'IosCBYBoZluJiIiEd5iIgFiMoLUH'
+
+export type Row = Record<string, unknown> & { id: string; sortKey: string; favorite: boolean; rev: number; fileName: string }
+
+/** Row `n` of the library; higher n is newer. Ids sort with n. */
+export function makeRow(n: number, over: Partial<Row> = {}): Row {
+  const id = `a${String(n).padStart(5, '0')}`
+  const minute = String(n % 60).padStart(2, '0')
+  return {
+    id,
+    kind: 'photo',
+    mime: 'image/jpeg',
+    fileName: `IMG_${String(n).padStart(4, '0')}.jpg`,
+    isRaw: false,
+    pair: null,
+    takenAt: { local: `2024-03-01T10:${minute}:00`, tzOffsetMin: 60, source: 'exif' },
+    sortKey: `2024-03-01T10:00:00.${String(n).padStart(6, '0')}`,
+    uploadedAt: '2024-04-01T00:00:00Z',
+    width: 400,
+    height: 300,
+    durationMs: null,
+    thumbhash: THUMBHASH,
+    color: '#c08850',
+    favorite: false,
+    rev: 1,
+    previewStatus: 'ready',
+    previewError: null,
+    videoStatus: null,
+    // Even rows have the sized thumbnails; odd ones are not backfilled yet and list only `thumb`.
+    variants: n % 2 ? { original: `o${n}`, thumb: `t${n}`, preview: `p${n}` } : { original: `o${n}`, thumb: `t${n}`, thumb_s: `s${n}`, thumb_m: `m${n}`, preview: `p${n}` },
+    ...over,
+  }
+}
+
+export type Album = { id: string; name: string; members: Set<string>; coverAssetId?: string | null }
+
+export type Mock = {
+  rows: Row[]
+  albums: Album[]
+  seq: number
+  changed: Map<string, number>
+  thumbs: string[]
+  thumbVariants: string[]
+  /** Rows in the trash (restore puts them back). */
+  trashed: Row[]
+  /** Originals the browser downloaded (`?download=1`), in order, with the time each download started. */
+  downloads: Array<{ id: string; at: number }>
+  requests: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>
+}
+
+const json = (route: Route, status: number, body: unknown) =>
+  route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {})
+
+const order = (a: Row, b: Row) => (a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : a.id < b.id ? 1 : -1)
+
+function albumOut(m: Mock, a: Album) {
+  const chosen = a.coverAssetId ? m.rows.find((r) => r.id === a.coverAssetId) : undefined
+  const cover = chosen ?? [...m.rows].sort(order).find((r) => a.members.has(r.id))
+  const now = '2024-05-01T00:00:00Z'
+  return {
+    id: a.id,
+    name: a.name,
+    count: m.rows.filter((r) => a.members.has(r.id)).length,
+    cover: cover ? { assetId: cover.id, thumb: (cover.variants as Record<string, string>).thumb } : null,
+    coverAssetId: a.coverAssetId ?? null,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
+  const m: Mock = { rows: [...rows], albums: [], seq: 1, changed: new Map(), thumbs: [], thumbVariants: [], trashed: [], downloads: [], requests: [] }
+  const touch = (id: string) => m.changed.set(id, ++m.seq)
+  // Downloads are seen as the browser's download events (a download request does not always pass the route).
+  page.on('download', (download) => {
+    const original = /^\/api\/assets\/([^/]+)\/original$/.exec(new URL(download.url()).pathname)
+    if (original) m.downloads.push({ id: original[1]!, at: Date.now() })
+  })
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+    let body: unknown = null
+    try {
+      body = request.postDataJSON()
+    } catch {
+      body = null
+    }
+    m.requests.push({ method, path, body, headers: request.headers() })
+
+    if (path === '/api/health') return json(route, 200, { status: 'ok', version: 'test' })
+    if (path === '/api/auth/setup/status') return json(route, 200, { needsSetup: false, setupTokenRequired: true })
+    if (path === '/api/auth/get-session') {
+      return json(route, 200, {
+        session: { id: 's1', token: 't', userId: 'u1', createdAt: new Date().toISOString() },
+        user: { id: 'u1', email: 'm@example.com', name: 'Max', role: 'member' },
+      })
+    }
+    if (path === '/api/me') {
+      return json(route, 200, { id: 'u1', email: 'm@example.com', displayName: 'Max', role: 'member', libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' })
+    }
+    if (path === '/api/uploads' && method === 'GET') return json(route, 200, [])
+    if (path === '/api/uploads/check') return json(route, 200, { known: {} })
+    if (path === '/api/uploads' && method === 'POST') {
+      // Every file is already on the server (the SHA-256 dedupe): the upload finishes at once with its asset.
+      const b = body as { fileName: string }
+      const n = 90_000 + m.rows.length
+      const r = makeRow(n, { fileName: b.fileName })
+      m.rows.push(r)
+      touch(r.id)
+      return json(route, 200, { duplicate: true, assetId: r.id, upload: null })
+    }
+
+    // Live updates: each connection gets the latest change and closes; EventSource reconnects after `retry`.
+    if (path === '/api/events') {
+      return route
+        .fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+          body: `retry: 300\n\nid: ${m.seq}\nevent: change\ndata: {"seq":${m.seq}}\n\n`,
+        })
+        .catch(() => {})
+    }
+    if (path === '/api/library') {
+      return json(route, 200, { assets: m.rows.length, favorites: m.rows.filter((r) => r.favorite).length, albums: m.albums.length, syncToken: String(m.seq) })
+    }
+    if (path === '/api/assets' || path === '/api/assets/query') {
+      const q = path === '/api/assets/query' ? (body as Record<string, unknown>) : Object.fromEntries(url.searchParams)
+      const album = (q.album ?? q.albumId) as string | undefined
+      const members = album ? m.albums.find((a) => a.id === album)?.members : undefined
+      const all = m.rows
+        .filter((r) => !(q.favorite === true || q.favorite === 'true') || r.favorite)
+        .filter((r) => !members || members.has(r.id))
+        .sort(order)
+      const limit = Number(q.limit ?? 100)
+      const start = q.cursor ? all.findIndex((r) => r.id === q.cursor) + 1 : 0
+      const items = all.slice(start, start + limit)
+      return json(route, 200, { items, nextCursor: start + limit < all.length ? items.at(-1)!.id : null, syncToken: String(m.seq) })
+    }
+    if (path === '/api/changes') {
+      const since = Number(url.searchParams.get('since'))
+      const ids = [...m.changed].filter(([, s]) => s > since).map(([id]) => id)
+      return json(route, 200, {
+        assets: m.rows.filter((r) => ids.includes(r.id)),
+        removedAssets: ids.filter((id) => !m.rows.some((r) => r.id === id)),
+        albums: [],
+        removedAlbums: [],
+        next: String(m.seq),
+        more: false,
+      })
+    }
+    const media = /^\/api\/assets\/([^/]+)\/(thumb|thumb_s|thumb_m|preview|original)$/.exec(path)
+    if (media) {
+      if (media[2]!.startsWith('thumb')) {
+        m.thumbs.push(media[1]!)
+        m.thumbVariants.push(media[2]!)
+      }
+      if (media[2] === 'original' && url.searchParams.get('download') === '1') {
+        // An attachment, as the server sends it: the browser saves it and the page stays.
+        const row = m.rows.find((r) => r.id === media[1])
+        return route
+          .fulfill({
+            status: 200,
+            contentType: 'image/png',
+            headers: { 'content-disposition': `attachment; filename="${row?.fileName ?? 'photo.png'}"` },
+            body: PNG,
+          })
+          .catch(() => {})
+      }
+      return route
+        .fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'private, max-age=31536000, immutable' }, body: PNG })
+        .catch(() => {})
+    }
+    const fav = /^\/api\/assets\/([^/]+)\/favorite$/.exec(path)
+    if (fav) {
+      const r = m.rows.find((x) => x.id === fav[1])
+      if (!r) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
+      r.favorite = method === 'PUT'
+      r.rev += 1
+      touch(r.id)
+      return json(route, 200, r)
+    }
+    if (path === '/api/albums' && method === 'GET') return json(route, 200, m.albums.map((a) => albumOut(m, a)))
+    if (path === '/api/albums' && method === 'POST') {
+      const b = body as { name: string; assetIds?: string[] }
+      const existing = m.albums.find((a) => a.name === b.name)
+      const a = existing ?? { id: `al${m.albums.length + 1}`, name: b.name, members: new Set<string>() }
+      for (const id of b.assetIds ?? []) a.members.add(id)
+      if (!existing) m.albums.push(a)
+      return json(route, 201, albumOut(m, a))
+    }
+    if (path === '/api/assets/trash' && method === 'POST') {
+      const ids = (body as { assetIds: string[] }).assetIds
+      for (const r of m.rows) if (ids.includes(r.id)) m.trashed.push(r)
+      m.rows = m.rows.filter((r) => !ids.includes(r.id))
+      for (const id of ids) touch(id)
+      return json(route, 200, { count: ids.length })
+    }
+    if (path === '/api/assets/restore' && method === 'POST') {
+      const ids = (body as { assetIds: string[] }).assetIds
+      const back = m.trashed.filter((r) => ids.includes(r.id))
+      m.trashed = m.trashed.filter((r) => !ids.includes(r.id))
+      for (const r of back) {
+        r.rev += 1
+        m.rows.push(r)
+        touch(r.id)
+      }
+      return json(route, 200, { count: back.length })
+    }
+    const remove = /^\/api\/albums\/([^/]+)\/assets\/remove$/.exec(path)
+    if (remove) {
+      const a = m.albums.find((x) => x.id === remove[1])!
+      const ids = (body as { assetIds: string[] }).assetIds
+      for (const id of ids) a.members.delete(id)
+      return json(route, 200, { count: ids.length })
+    }
+    const one = /^\/api\/albums\/([^/]+)$/.exec(path)
+    if (one) {
+      const a = m.albums.find((x) => x.id === one[1])
+      if (!a) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
+      if (method === 'PATCH') {
+        const b = body as { name?: string; coverAssetId?: string | null }
+        if (b.name !== undefined) a.name = b.name
+        if (b.coverAssetId !== undefined) a.coverAssetId = b.coverAssetId
+        return json(route, 200, albumOut(m, a))
+      }
+      if (method === 'DELETE') {
+        m.albums = m.albums.filter((x) => x !== a)
+        return route.fulfill({ status: 204 }).catch(() => {})
+      }
+      return json(route, 200, albumOut(m, a))
+    }
+    const add = /^\/api\/albums\/([^/]+)\/assets$/.exec(path)
+    if (add) {
+      const a = m.albums.find((x) => x.id === add[1])!
+      for (const id of (body as { assetIds: string[] }).assetIds) a.members.add(id)
+      return json(route, 200, { count: 1 })
+    }
+    return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
+  })
+  return m
+}
+
+export const library = (n: number) => Array.from({ length: n }, (_, i) => makeRow(i + 1))
+export const tiles = (page: Page) => page.locator('.photo-card')
+/** How many photos the grid holds (only the rows near the viewport are in the DOM). */
+export const loaded = (page: Page) => page.locator('.photo-grid').getAttribute('data-count').then(Number)
+/** Index (0 = newest) of a row id in a library of n. */
+export const indexOf = (id: string, n: number) => n - Number(id.slice(1))

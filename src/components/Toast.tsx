@@ -1,10 +1,23 @@
+import type { ToastAction } from '../hooks/useToast'
 import { Icon } from './Icon'
 
-export function Toast({ message }: { message: string }) {
+export function Toast({ message, action, onDismiss }: { message: string; action?: ToastAction; onDismiss?: () => void }) {
   return (
     <div className="toast" role="status">
       <Icon name="check" />
       {message}
+      {action && (
+        <button
+          type="button"
+          className="toast__action"
+          onClick={() => {
+            onDismiss?.()
+            action.onAction()
+          }}
+        >
+          {action.label}
+        </button>
+      )}
     </div>
   )
 }

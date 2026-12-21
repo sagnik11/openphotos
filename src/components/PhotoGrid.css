@@ -52,3 +52,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ARIA rows (OP-040) group tiles for assistive technology only; the tiles stay items of the grid or columns. */
+.photo-row {
+  display: contents;
+}

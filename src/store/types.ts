@@ -16,7 +16,7 @@ export type ListState = {
   total: number | null
 }
 
-export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed'
+export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed'
 
 /**
  * The library behind the screens (OP-030). Two implementations: the browser-only library in localStorage
@@ -53,7 +53,17 @@ export interface LibraryStore {
   addToAlbum(target: { albumId: string } | { name: string }, ids: string[]): Promise<AlbumSummary>
   removeFromAlbum(albumId: string, ids: string[]): Promise<void>
   renameAlbum(albumId: string, name: string): Promise<void>
+  /** Sets the album's cover to a photo, or back to the default (the newest photo) with null. */
+  setAlbumCover(albumId: string, assetId: string | null): Promise<void>
   deleteAlbum(albumId: string): Promise<void>
+  /** Every photo of an album, paging through what is not loaded yet (downloading an album). */
+  albumPhotos(albumId: string): Promise<Photo[]>
+  /**
+   * Whether trashed photos can be taken back (Undo after Move to Trash): on a server (`POST /api/assets/restore`,
+   * OP-031), not in the browser-only library, which removes photos for good.
+   */
+  readonly canRestore: boolean
+  restorePhotos(ids: string[]): Promise<void>
   retry(id: string): Promise<void>
   /** Pulls changes now (an upload finished, the tab came back). */
   sync(): Promise<void>

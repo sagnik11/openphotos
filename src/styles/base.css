@@ -63,7 +63,8 @@ img {
 /* The one focus ring. Primitives and components inherit it; they do not restyle it. */
 button:focus-visible,
 a:focus-visible,
-input:focus-visible {
+input:focus-visible,
+[role='gridcell']:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
 }

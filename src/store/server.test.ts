@@ -265,6 +265,59 @@ describe('ServerLibraryStore: writes', () => {
     await store.deleteAlbum(created.id)
     expect(store.albums()).toEqual([])
   })
+
+  it('sets an album cover and goes back to the default with null', async () => {
+    const lib = fakeLibrary(rows(3))
+    const store = makeStore(lib)
+    await flush()
+    const created = await store.addToAlbum({ name: 'Trip' }, ['a0000', 'a0001'])
+    await store.setAlbumCover(created.id, 'a0000')
+    expect(lib.api.setAlbumCover).toHaveBeenCalledWith(created.id, 'a0000')
+    expect(store.albums()[0]!.coverUrl).toBe('/api/assets/a0000/thumb?v=t1')
+    await store.setAlbumCover(created.id, null)
+    expect(store.albums()[0]!.coverUrl).toBeNull()
+  })
+
+  it('lists every photo of an album for a download, paging through what is not loaded', async () => {
+    const lib = fakeLibrary(rows(5))
+    const store = makeStore(lib)
+    await flush()
+    const created = await store.addToAlbum({ name: 'Trip' }, ['a0000', 'a0003', 'a0004'])
+    lib.api.page.mockClear()
+    expect((await store.albumPhotos(created.id)).map((p) => p.id)).toEqual(['a0004', 'a0003', 'a0000'])
+    expect(lib.api.page).toHaveBeenCalledWith({ albumId: created.id, cursor: null, limit: 500 })
+    // A complete loaded list is used as it is.
+    const album: LibraryQuery = { view: 'albums', album: created.id, query: '' }
+    store.open(album)
+    await flush()
+    lib.api.page.mockClear()
+    expect(await store.albumPhotos(created.id)).toHaveLength(3)
+    expect(lib.api.page).not.toHaveBeenCalled()
+  })
+
+  it('restores trashed photos (Undo) and they come back in place through the change feed', async () => {
+    const lib = fakeLibrary(rows(3))
+    const store = makeStore(lib)
+    expect(store.canRestore).toBe(true)
+    store.open(timeline)
+    await flush()
+    store.removePhotos(['a0001'])
+    await flush()
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['a0002', 'a0000'])
+    await store.restorePhotos(['a0001'])
+    expect(lib.api.restore).toHaveBeenCalledWith(['a0001'])
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['a0002', 'a0001', 'a0000'])
+  })
+
+  it('says so when a restore fails', async () => {
+    const lib = fakeLibrary(rows(2))
+    const store = makeStore(lib)
+    const notices: StoreNotice[] = []
+    store.onNotice((n) => notices.push(n))
+    lib.api.restore.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.restorePhotos(['a0001'])).rejects.toThrow()
+    expect(notices).toEqual(['restoreFailed'])
+  })
 })
 
 describe('rows', () => {

@@ -51,8 +51,8 @@ describe('select and remove', () => {
     renderApp()
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Select Alpha' }))
-    await user.click(screen.getByRole('button', { name: 'Select Gamma' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Gamma' }))
     expect(screen.getByText('2 selected')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Remove' }))
@@ -64,15 +64,15 @@ describe('select and remove', () => {
   it('selecting a selected photo again deselects it', async () => {
     const user = setup()
     renderApp()
-    await user.click(screen.getByRole('button', { name: 'Select Alpha' }))
-    await user.click(screen.getByRole('button', { name: 'Select Alpha' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha' }))
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
   })
 
   it('Clear selection keeps the photos', async () => {
     const user = setup()
     renderApp()
-    await user.click(screen.getByRole('button', { name: 'Select Beta' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beta' }))
     await user.click(screen.getByRole('button', { name: 'Clear selection' }))
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
     expect(cards()).toHaveLength(3)
@@ -81,7 +81,7 @@ describe('select and remove', () => {
   it('switching views clears the selection', async () => {
     const user = setup()
     renderApp()
-    await user.click(screen.getByRole('button', { name: 'Select Beta' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beta' }))
     await user.click(navLink(/^Albums/))
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
   })
