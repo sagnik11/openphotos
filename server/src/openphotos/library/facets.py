@@ -29,7 +29,6 @@ from sqlalchemy import (
     and_,
     case,
     cast,
-    extract,
     func,
     literal,
     null,
@@ -133,8 +132,8 @@ def _statement(viewer: uuid.UUID, flt: Filter):
     r = (
         select(
             miss.label("miss"),
-            cast(extract("year", taken), Integer).label("yr"),
-            cast(extract("month", taken), Integer).label("mo"),
+            cast(func.date_part("year", taken), Integer).label("yr"),
+            cast(func.date_part("month", taken), Integer).label("mo"),
             Asset.kind.label("kind"),
             filters.has_raw().label("raw"),
             filters.is_screenshot().label("shot"),

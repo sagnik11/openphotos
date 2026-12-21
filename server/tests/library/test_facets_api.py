@@ -883,13 +883,17 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
             if run >= 2:
                 samples.append(elapsed)
 
-    explain = await explain_facets(app, who.library("alice"), who.users["alice"][0])
+    explain = await explain_facets(app, who.library("alice"))
+    plans = await explain_indexes(app, who.library("alice"))
     figures = ", ".join(f"{k} {p95(v):.0f}" for k, v in index_ms.items())
     warnings.warn(
         TimingReport(
             f"100k facets ({mode}, insert {insert_s:.1f} s): p95 {p95(facet_ms):.0f} ms, "
             f"max {max(facet_ms):.0f} ms over {len(facet_ms)} calls; filtered timeline index p95 "
-            f"by filter (ms): {figures}. Facets plan: " + " | ".join(explain[:6])
+            f"by filter (ms): {figures}. Facets plan (jit off): "
+            + " | ".join(explain)
+            + " ## Index plans: "
+            + " ## ".join(plans)
         ),
         stacklevel=1,
     )
@@ -901,14 +905,34 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     assert p95(index_ms["all"]) < 4000
 
 
-async def explain_facets(app: FastAPI, library: uuid.UUID, user: uuid.UUID) -> list[str]:
-    from openphotos.library import facets as facets_module
-
-    stmt = facets_module._statement(library, Filter())  # pyright: ignore[reportPrivateUsage]
+async def explain(app: FastAPI, stmt: Any) -> list[str]:
+    """The plan with timings, JIT off as the queries run, trimmed to the lines that matter."""
     async with app.state.engine.connect() as conn:
+        await conn.exec_driver_sql("SET jit = off")
         compiled = stmt.compile(dialect=conn.dialect, compile_kwargs={"render_postcompile": True})
         result = await conn.exec_driver_sql(
             "EXPLAIN (ANALYZE, BUFFERS) " + str(compiled), compiled.params
         )
-        lines = [str(line).strip() for line in result.scalars()]
-    return [line for line in lines if "Scan" in line or "Execution" in line or "Planning" in line]
+        lines = [str(line).strip()[:170] for line in result.scalars()]
+    keep = ("Scan", "Sort", "Aggregate", "Execution", "Planning", "Filter", "Index Cond")
+    return [line for line in lines if any(k in line for k in keep)][:14]
+
+
+async def explain_facets(app: FastAPI, library: uuid.UUID) -> list[str]:
+    from openphotos.library import facets as facets_module
+
+    stmt = facets_module._statement(library, Filter())  # pyright: ignore[reportPrivateUsage]
+    return await explain(app, stmt)
+
+
+async def explain_indexes(app: FastAPI, library: uuid.UUID) -> list[str]:
+    from openphotos.library import timeline
+
+    out = []
+    for name, flt in (
+        ("year", Filter(years=(2025,))),
+        ("location", Filter(has_location=True)),
+    ):
+        lines = await explain(app, timeline.index_select(library, flt))
+        out.append(f"{name}: " + " | ".join(lines))
+    return out

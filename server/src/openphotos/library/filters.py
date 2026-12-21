@@ -77,6 +77,7 @@ PANORAMA_RATIO_X10 = 25  # the long side is at least 2.5 times the short one
 # Names start with these (case-insensitive) for ``screenshot``: what phones and desktops call the
 # files they write. The metadata has no screenshot flag to read.
 SCREENSHOT_PREFIXES = ("screenshot", "screen_shot", "bildschirmfoto", "capture d%cran")
+SCREENSHOT_INITIALS = tuple(c for p in SCREENSHOT_PREFIXES for c in (p[0], p[0].upper()))
 
 
 @dataclass(frozen=True)
@@ -198,8 +199,11 @@ def has_raw() -> ColumnElement[bool]:
 
 
 def is_screenshot() -> ColumnElement[bool]:
+    # ILIKE is slow (about a microsecond a row in a UTF-8 locale), so the first letter, which
+    # almost every name fails, goes first: the test is evaluated in this order.
     return and_(
         Asset.kind == "photo",
+        func.left(Asset.file_name, 1).in_(SCREENSHOT_INITIALS),
         or_(*(Asset.file_name.ilike(f"{p}%", escape="\\") for p in SCREENSHOT_PREFIXES)),
     )
 
