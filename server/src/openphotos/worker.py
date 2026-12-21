@@ -7,6 +7,11 @@ re-checks instead of exiting, so the stack can be started in any order. Then it 
 ``jobs.runner.Worker`` until SIGTERM or SIGINT. The worker claims jobs only while the key status
 is ``ready`` (the recovery kit confirmed): in setup mode it runs but waits, and it follows key
 changes the API makes (``NOTIFY openphotos_keys``) without a restart.
+
+Both ``OPENPHOTOS_MASTER_KEY_FILE`` and ``OPENPHOTOS_MASTER_KEY`` set is refused before anything
+else (exit code 3). With ``OPENPHOTOS_WORKER_HEALTH_PORT`` set, ``GET /healthz`` answers on that
+port from the start (``jobs.health``): 503 while waiting for the database, 200 once the job loop
+runs and the database answers.
 """
 
 import asyncio
@@ -15,12 +20,22 @@ import logging
 import signal
 import sys
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from openphotos.config import Settings, get_settings
-from openphotos.db.session import create_engine, create_sessionmaker
+from openphotos.crypto.errors import MasterKeyError
+from openphotos.crypto.master import check_key_config
+from openphotos.db.session import (
+    create_engine,
+    create_sessionmaker,
+    engine_from_settings,
+    pool_size_for,
+    pooler_warning,
+)
+from openphotos.jobs.health import DbPing, WorkerHealth, start_health_server
 from openphotos.jobs.registry import load_handlers
-from openphotos.jobs.runner import Worker, listen_dsn
+from openphotos.jobs.runner import Worker, default_max_concurrency, listen_dsn
 from openphotos.keys.keyring import Keyring, KeyStatus
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.logging import configure_logging
@@ -103,10 +118,40 @@ async def wait_for_keys(
     return None
 
 
-async def run_worker(settings: Settings, stop: asyncio.Event, hurry: asyncio.Event) -> int:
-    engine = create_engine(settings.database_url)
+def _ping(engine: AsyncEngine) -> DbPing:
+    async def ping() -> None:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    return ping
+
+
+async def run_worker(
+    settings: Settings,
+    stop: asyncio.Event,
+    hurry: asyncio.Event,
+    health: WorkerHealth | None = None,
+) -> int:
+    slots = settings.worker_max_concurrency or default_max_concurrency()
+    # One connection per running job, one for its heartbeat, one for the loop itself.
+    wanted = slots + 2
+    if pool_size_for(settings) + settings.db_max_overflow < wanted and settings.db_pool_size:
+        log.warning(
+            "OPENPHOTOS_DB_POOL_SIZE + OPENPHOTOS_DB_MAX_OVERFLOW is below the %d connections "
+            "%d job slots can use; jobs may wait for a connection",
+            wanted,
+            slots,
+        )
+    if warning := pooler_warning(settings.database_url):
+        log.warning(warning)
+    engine = engine_from_settings(settings, min_pool_size=wanted)
+    if health is not None:
+        health.db_ping = _ping(engine)
+        health.phase = "waiting"
     try:
         keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
+        if health is not None:
+            health.key_status = lambda: keyring.status.code
         status = await wait_for_keys(engine, keyring, stop)
         if status is not None and status.refused:
             log.error("refusing to start (%s): %s", status.code, status.message)
@@ -131,9 +176,16 @@ async def run_worker(settings: Settings, stop: asyncio.Event, hurry: asyncio.Eve
             max_concurrency=settings.worker_max_concurrency,
             key_checks=True,  # claim only while the keys are ``ready``; follow key changes
         )
+        if health is not None:
+            health.last_cycle = lambda: worker.last_cycle
+            health.listening = lambda: worker.listening
+            health.stale_after = max(60.0, 6 * settings.worker_poll_seconds)
+            health.phase = "running"
         try:
             await worker.run(stop, hurry)
         finally:
+            if health is not None:
+                health.phase = "stopping"
             await storage.aclose()
         return 0
     finally:
@@ -143,12 +195,28 @@ async def run_worker(settings: Settings, stop: asyncio.Event, hurry: asyncio.Eve
 async def _main(settings: Settings) -> int:
     stop, hurry = asyncio.Event(), asyncio.Event()
     install_signal_handlers(asyncio.get_running_loop(), stop, hurry)
-    return await run_worker(settings, stop, hurry)
+    if settings.worker_health_port is None:
+        return await run_worker(settings, stop, hurry)
+    health = WorkerHealth()
+    server = await start_health_server(
+        health, settings.worker_health_host, settings.worker_health_port
+    )
+    try:
+        return await run_worker(settings, stop, hurry, health)
+    finally:
+        health.phase = "stopping"
+        server.close()
+        await server.wait_closed()
 
 
 def main() -> int:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    try:
+        check_key_config()
+    except MasterKeyError as exc:
+        log.error("refusing to start (%s): %s", exc.code, exc)
+        return EXIT_KEY_ERROR
     if sys.platform == "win32":
         # psycopg's async mode cannot use the default Proactor loop.
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())

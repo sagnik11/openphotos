@@ -24,6 +24,7 @@ on:
       - "vite.config.ts"
       - "tsconfig*.json"
       - "scripts/deploy_smoke.py"
+      - "scripts/compose.external-key.yml"
       - "scripts/check-csp.mjs"
       - ".github/workflows/deploy-smoke.yml"
   schedule:
@@ -56,6 +57,21 @@ jobs:
           printf 'OPENPHOTOS_CLOUDFLARE_TUNNEL_TOKEN=placeholder\n' >> "$RUNNER_TEMP/lint.env"
           docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml \
             -f deploy/cloudflare/compose.tunnel.yml config --quiet
+      - name: The external-key overlay is valid (CF-2, scripts/compose.external-key.yml)
+        run: |
+          cp "$RUNNER_TEMP/lint.env" "$RUNNER_TEMP/external.env"
+          printf 'OPENPHOTOS_MASTER_KEY=placeholder\nOPENPHOTOS_SMOKE_DB_TLS=/nonexistent\n' >> "$RUNNER_TEMP/external.env"
+          overlay() { docker compose --env-file "$1" -f compose.yml -f scripts/compose.external-key.yml --profile seaweedfs "${@:2}"; }
+          overlay "$RUNNER_TEMP/external.env" config --quiet
+          # Without the key the overlay refuses to start rather than run without one.
+          if overlay "$RUNNER_TEMP/lint.env" config --quiet 2>/dev/null; then
+            echo "::error::the external-key overlay accepted a missing OPENPHOTOS_MASTER_KEY"; exit 1
+          fi
+          # No keys volume is left on api or worker, and no key file is configured.
+          overlay "$RUNNER_TEMP/external.env" config --format json > "$RUNNER_TEMP/external.json"
+          jq -e '[(.services.api.volumes[], .services.worker.volumes[]) | .target] | all(startswith("/run/openphotos/keys") | not)' "$RUNNER_TEMP/external.json"
+          jq -e '[(.services.api, .services.worker) | .environment.OPENPHOTOS_MASTER_KEY_FILE] == ["", ""]' "$RUNNER_TEMP/external.json"
+          jq -e '.services.worker.tmpfs | map(startswith("/run/openphotos/scratch")) | any | not' "$RUNNER_TEMP/external.json"
       - name: The Caddyfile is valid in every edge mode (caddy validate, in the pinned image)
         run: |
           caddy() {
@@ -165,13 +181,20 @@ jobs:
 
   smoke:
     # The whole production stack on one runner, through the proxy only. See the script's docstring
-    # for what it checks.
+    # for what it checks. external-key: the stack as Cloudflare Containers runs the server image
+    # (CF-2): OPENPHOTOS_MASTER_KEY from `openphotos keys init` and no keys volume, scratch on
+    # disk, Postgres over verify-full TLS, the worker's /healthz probed.
     needs: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [key-file, external-key]
+    name: smoke (${{ matrix.variant }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Docker versions
         run: docker version && docker compose version
-      - name: Smoke test of compose.yml
-        run: python3 scripts/deploy_smoke.py
+      - name: Smoke test of compose.yml (${{ matrix.variant }})
+        run: python3 scripts/deploy_smoke.py ${{ matrix.variant == 'external-key' && '--external-key' || '' }}

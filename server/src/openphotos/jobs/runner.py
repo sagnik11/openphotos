@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import random
 import socket
 import time
 import uuid
@@ -41,6 +42,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.config import Settings
+from openphotos.db.session import with_system_roots
 from openphotos.jobs import periodic, queue
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
@@ -89,8 +91,9 @@ def setup_reason(exc: BaseException, keyring: Keyring) -> str | None:
 
 
 def listen_dsn(database_url: str) -> str:
-    """A libpq URL for the LISTEN connection from the SQLAlchemy URL (drops ``+psycopg``)."""
-    url = make_url(database_url).set(drivername="postgresql")
+    """A libpq URL for the LISTEN connection from the SQLAlchemy URL (drops ``+psycopg``). TLS
+    parameters stay; verified TLS gets the system roots (``db.session.with_system_roots``)."""
+    url = make_url(with_system_roots(database_url)).set(drivername="postgresql")
     return url.render_as_string(hide_password=False)
 
 
@@ -116,6 +119,9 @@ class Worker:
         key_wait_interval: float = 5.0,
         defer_delay: timedelta = queue.DEFER_DELAY,
         clock: Callable[[], datetime] = queue.utcnow,
+        listen_reconnect_delay: float = 1.0,
+        listen_max_reconnect_delay: float = 60.0,
+        listen_probe_interval: float = 30.0,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._settings = settings
@@ -145,12 +151,22 @@ class Worker:
         self._keys_dirty = True
         self._last_key_check = float("-inf")
         self._keys_ready: bool | None = None  # None until the first check
+        self._listen_reconnect = listen_reconnect_delay
+        self._listen_max_reconnect = listen_max_reconnect_delay
+        self._listen_probe = listen_probe_interval
+        self._last_cycle: float | None = None  # monotonic time the loop last went round
 
     # --- public ---------------------------------------------------------------------------
 
     @property
     def listening(self) -> bool:
         return self._listening
+
+    @property
+    def last_cycle(self) -> float | None:
+        """``time.monotonic()`` when the job loop last started a cycle; ``None`` before the
+        first. The worker's health endpoint calls the loop dead when this gets old."""
+        return self._last_cycle
 
     @property
     def keys_ready(self) -> bool:
@@ -180,6 +196,7 @@ class Worker:
         try:
             while not stop.is_set():
                 self._wake.clear()
+                self._last_cycle = time.monotonic()
                 try:
                     ready = await self._check_keys()
                     if time.monotonic() - last_reclaim >= self._reclaim_interval:
@@ -515,25 +532,59 @@ class Worker:
         import psycopg
 
         listen_url = self._listen_url or ""
+        failures = 0
         while not stop.is_set():
             try:
+                # Keepalives and the probe below notice a connection that died without a word (a
+                # NAT or firewall on the way to a hosted database dropped it).
                 async with await psycopg.AsyncConnection.connect(
-                    listen_url, autocommit=True
+                    listen_url,
+                    autocommit=True,
+                    connect_timeout=10,
+                    keepalives=1,
+                    keepalives_idle=30,
+                    keepalives_interval=10,
+                    keepalives_count=3,
                 ) as conn:
                     await conn.execute(f"LISTEN {queue.NOTIFY_CHANNEL}")
                     await conn.execute(f"LISTEN {KEYS_NOTIFY_CHANNEL}")
                     self._listening = True
-                    log.info("listening for job and key notifications")
+                    if failures:
+                        log.info("job listener reconnected after %d failed attempts", failures)
+                    else:
+                        log.info("listening for job and key notifications")
+                    failures = 0
                     self.keys_changed()  # a key change may have been missed while disconnected
-                    async for note in conn.notifies():
-                        if note.channel == KEYS_NOTIFY_CHANNEL:
-                            self.keys_changed()
-                        self._wake.set()
+                    self._wake.set()  # so may a job: claim now instead of at the next poll
+                    while not stop.is_set():
+                        async for note in conn.notifies(timeout=self._listen_probe):
+                            if note.channel == KEYS_NOTIFY_CHANNEL:
+                                self.keys_changed()
+                            self._wake.set()
+                        await conn.execute("SELECT 1")  # quiet for a while: is it still alive?
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("job listener lost (%s); polling until it reconnects", exc)
+                failures += 1
+                log.warning(
+                    "job listener lost (%s); polling every %.0f s, reconnecting in %.1f s",
+                    exc,
+                    self._poll,
+                    self._listen_delay(failures),
+                )
             finally:
                 self._listening = False
+            if stop.is_set():
+                return
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=5.0)
+                await asyncio.wait_for(stop.wait(), timeout=self._listen_delay(max(failures, 1)))
+
+    def _listen_delay(self, failures: int) -> float:
+        """Wait before reconnect number ``failures`` (1 for the first): doubling from
+        ``listen_reconnect_delay`` up to ``listen_max_reconnect_delay``, with jitter. Jobs keep
+        flowing meanwhile: the loop polls every ``poll_interval`` seconds."""
+        base = min(
+            self._listen_max_reconnect,
+            self._listen_reconnect * 2 ** max(0, failures - 1),
+        )
+        return base * random.uniform(0.75, 1.25)  # noqa: S311 - jitter, not security

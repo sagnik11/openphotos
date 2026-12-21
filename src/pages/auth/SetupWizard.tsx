@@ -2,6 +2,10 @@
  * First-run setup for the owner (`/setup/*`): setup token, owner account, recovery kit (shown once, then two
  * random groups are typed back), connect the bucket, done. The step is part of the URL, so Back works and a
  * reload resumes where the server says setup stands (`stepFor`). The kit exists only in this component's memory.
+ *
+ * External key mode (the server reports `keySource: 'environment'`, e.g. on Cloudflare): the key was made before
+ * deploy with `openphotos keys init` and is a secret the server cannot write. The kit step then registers that key
+ * instead of creating one, shows nothing secret, and the owner types two groups of the kit they saved.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -14,7 +18,7 @@ import {
   setupKeys,
   setupOwner,
   type KeyChallenge,
-  type Kit,
+  type ShownKit,
   type StorageConfig,
 } from '../../auth/api'
 import { errorText, fieldProblems } from '../../auth/errors'
@@ -33,8 +37,8 @@ type Wizard = {
   setToken: (token: string) => void
   tokenRejected: boolean
   setTokenRejected: (value: boolean) => void
-  kit: Kit | null
-  setKit: (kit: Kit | null) => void
+  kit: ShownKit | null
+  setKit: (kit: ShownKit | null) => void
 }
 const WizardContext = createContext<Wizard | null>(null)
 const useWizard = () => useContext(WizardContext)!
@@ -43,7 +47,7 @@ export function SetupWizard() {
   const { state } = useAuth()
   const [token, setToken] = useState('')
   const [tokenRejected, setTokenRejected] = useState(false)
-  const [kit, setKit] = useState<Kit | null>(null)
+  const [kit, setKit] = useState<ShownKit | null>(null)
   const value = useMemo(() => ({ token, setToken, tokenRejected, setTokenRejected, kit, setKit }), [token, tokenRejected, kit])
   const plan = stepFor(state, kit !== null, token !== '')
   if (!plan) return <Navigate to="/" replace />
@@ -194,7 +198,7 @@ function AccountStep() {
   )
 }
 
-function kitDocument(kit: Kit): string {
+function kitDocument(kit: ShownKit): string {
   const { prefix, groups } = kitParts(kit.kit)
   return [
     'OpenPhotos recovery kit',
@@ -216,22 +220,63 @@ function kitDocument(kit: Kit): string {
 function KitStep() {
   const { t } = useTranslation()
   const wizard = useWizard()
-  const { refresh } = useAuth()
+  const { state, refresh } = useAuth()
   const navigate = useNavigate()
   const form = useForm()
   const [saved, setSaved] = useState(false)
   const [missing, setMissing] = useState(false)
   const { kit } = wizard
+  const external = state.status === 'signed-in' && state.keySource === 'environment'
 
   const download = useMemo(() => (kit ? URL.createObjectURL(new Blob([kitDocument(kit)], { type: 'text/plain' })) : null), [kit])
   useEffect(() => () => void (download && URL.revokeObjectURL(download)), [download])
+
+  if (!kit && external) {
+    const keyId = state.status === 'signed-in' ? state.masterKeyId : null
+    // Registers the configured key; the answer carries no kit. The refreshed state moves on to the confirm step.
+    const register = () =>
+      void form.submit(
+        () => [],
+        async () => {
+          await setupKeys()
+          await refresh()
+          navigate('/setup/confirm')
+        },
+      )
+    return (
+      <AuthLayout title={t('setup.external.title')} lead={t('setup.external.lead')} focusKey="kit-external" wide>
+        <Progress step="kit" />
+        <ErrorSummary problems={form.problems} attempt={form.attempt} />
+        <ul className="auth-points">
+          <li>{t('setup.external.point1')}</li>
+          <li>{t('setup.external.point2')}</li>
+          <li>{t('setup.external.point3')}</li>
+        </ul>
+        {keyId && (
+          <p className="kit-meta">
+            {t('setup.kit.keyId')}: <code>{keyId}</code>
+          </p>
+        )}
+        <Button variant="primary" size="lg" onClick={register} disabled={form.pending}>
+          {t('setup.external.continue')}
+        </Button>
+      </AuthLayout>
+    )
+  }
 
   if (!kit) {
     const create = () =>
       void form.submit(
         () => [],
         async () => {
-          wizard.setKit(await setupKeys())
+          const issued = await setupKeys()
+          // A server in external key mode answers without a kit: go straight to the confirmation.
+          if (issued.kit === null) {
+            await refresh()
+            navigate('/setup/confirm')
+            return
+          }
+          wizard.setKit({ ...issued, kit: issued.kit })
           await refresh()
         },
       )
@@ -324,6 +369,7 @@ function ConfirmStep() {
   }, [challenge, t])
 
   const keyFile = state.status === 'signed-in' ? state.keyFile : null
+  const external = state.status === 'signed-in' && state.keySource === 'environment'
   const [a, b] = challenge?.groups ?? []
 
   const onSubmit = (event: FormEvent) => {
@@ -356,7 +402,12 @@ function ConfirmStep() {
   return (
     <AuthLayout title={t('setup.confirm.title')} lead={t('setup.confirm.lead')} focusKey="confirm" wide>
       <Progress step="confirm" />
-      {!wizard.kit && <p className="auth-notice">{t('setup.confirm.noKit', { path: keyFile ?? t('setup.confirm.noKitPath') })}</p>}
+      {!wizard.kit &&
+        (external ? (
+          <p className="auth-notice">{t('setup.confirm.external')}</p>
+        ) : (
+          <p className="auth-notice">{t('setup.confirm.noKit', { path: keyFile ?? t('setup.confirm.noKitPath') })}</p>
+        ))}
       {loadError && <p className="field-error">{loadError}</p>}
       {challenge && a !== undefined && b !== undefined ? (
         <form onSubmit={onSubmit} noValidate>

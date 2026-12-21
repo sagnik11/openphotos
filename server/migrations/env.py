@@ -13,13 +13,17 @@ from sqlalchemy import create_engine, pool, text
 from openphotos.config import get_settings
 from openphotos.db import MIGRATION_LOCK_ID
 from openphotos.db.models import Base
+from openphotos.db.session import with_system_roots
 
 config = context.config
 target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    # Verified TLS (sslmode=verify-full, e.g. PlanetScale) gets the system CA bundle as roots.
+    return with_system_roots(
+        config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    )
 
 
 def run_migrations_offline() -> None:

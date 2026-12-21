@@ -13,7 +13,7 @@
 import { createContext, useContext } from 'react'
 import { ApiError } from '../api/http'
 import { probeServer } from '../upload/api'
-import { fetchKeyStatus, fetchMe, fetchSetupStatus, probeKeysReady, type Me } from './api'
+import { fetchKeyStatus, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type Me } from './api'
 
 /** Where the library stands for the signed-in user. */
 export type KeysState = 'ready' | 'setup_required' | 'kit_unconfirmed' | 'owner_pending'
@@ -27,7 +27,15 @@ export type AuthState =
   | { status: 'key_error'; message?: string }
   | { status: 'setup'; tokenRequired: boolean }
   | { status: 'signed-out'; notice?: 'expired' | 'reauth' }
-  | { status: 'signed-in'; user: Me; keys: KeysState; keyFile?: string | null }
+  | {
+      status: 'signed-in'
+      user: Me
+      keys: KeysState
+      keyFile?: string | null
+      /** `environment`: the master key is managed outside OpenPhotos (external key mode). */
+      keySource?: KeySource | null
+      masterKeyId?: string | null
+    }
 
 export type AuthValue = {
   state: AuthState
@@ -106,7 +114,14 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap): Promise<Aut
     try {
       const keys = await deps.keyStatus()
       if (keys.status === 'setup_required' || keys.status === 'kit_unconfirmed') {
-        return { status: 'signed-in', user, keys: keys.status, keyFile: keys.keyFile }
+        return {
+          status: 'signed-in',
+          user,
+          keys: keys.status,
+          keyFile: keys.keyFile,
+          keySource: keys.keySource ?? null,
+          masterKeyId: keys.masterKeyId ?? null,
+        }
       }
     } catch (error) {
       // An owner session older than the elevated window cannot read key status: sign in again.

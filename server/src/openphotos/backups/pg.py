@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from sqlalchemy.engine import make_url
 
 from openphotos.config import Settings
+from openphotos.db.session import with_system_roots
 
 #: URL query parameters passed on to libpq, and the variable each becomes.
 _LIBPQ_QUERY = {
@@ -60,7 +61,7 @@ class Connection:
 
 
 def connection_for(database_url: str) -> Connection:
-    url = make_url(database_url)
+    url = make_url(with_system_roots(database_url))
     if not url.drivername.startswith("postgresql"):
         raise ValueError("backups need a PostgreSQL database URL")
     if not url.database:

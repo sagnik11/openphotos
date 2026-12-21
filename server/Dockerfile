@@ -55,6 +55,7 @@ RUN set -eux; \
         > /etc/apt/sources.list.d/pgdg.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
+        ca-certificates \
         libvips42t64 \
         libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
         'ffmpeg=7:7.1.*' \
@@ -65,9 +66,11 @@ RUN set -eux; \
     groupadd --system --gid 10001 openphotos; \
     useradd --system --uid 10001 --gid openphotos --no-create-home --home-dir /nonexistent \
         --shell /usr/sbin/nologin openphotos; \
-    # The API's ciphertext cache (OPENPHOTOS_CIPHERTEXT_CACHE_DIR in compose.yml). It exists here,
-    # owned by the service user, so a named volume mounted on it starts out writable by that user.
-    install -d -o 10001 -g 10001 -m 0700 /var/cache/openphotos
+    # The API's ciphertext cache (OPENPHOTOS_CIPHERTEXT_CACHE_DIR in compose.yml) and a scratch
+    # directory for platforms without a tmpfs (OPENPHOTOS_SCRATCH_DIR on Cloudflare Containers,
+    # whose disk is ephemeral). They exist here, owned by the service user, so a volume mounted
+    # on them, or the container's own fresh disk, starts out writable by that user.
+    install -d -o 10001 -g 10001 -m 0700 /var/cache/openphotos /var/lib/openphotos/scratch
 WORKDIR /app
 # Code and migrations stay owned by root: the service user can read them, not change them.
 COPY --from=builder /app/.venv /app/.venv
@@ -85,7 +88,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     OPENPHOTOS_PORT=8080 \
     OPENPHOTOS_MAPS_DIR=/usr/share/openphotos/maps \
     OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
-    OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore
+    OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 # Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or is a nonfree build, a
 # HEIF encoder plugin or ImageMagick came along, a licence file is missing, or the client tools
 # are not 16; record what was installed (OP-032). dpkg-query exits 1 when a pattern matches
@@ -108,6 +112,11 @@ RUN set -eux; \
         test -s "$1" || { echo "no copyright file for $d" >&2; exit 1; }; \
     done; \
     "$OPENPHOTOS_PG_DUMP_PATH" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'; \
+    # The system CA bundle: Postgres over verified TLS (sslmode=verify-full, PlanetScale) and the
+    # bucket's HTTPS trust it. SSL_CERT_FILE points OpenSSL there, including the copy bundled
+    # with psycopg's libpq (for sslrootcert=system).
+    test -s "$SSL_CERT_FILE"; \
+    python -c "from openphotos.db.session import system_ca_bundle as b; assert b() == '$SSL_CERT_FILE', b()"; \
     "$OPENPHOTOS_PG_RESTORE_PATH" --version | grep -E '^pg_restore \(PostgreSQL\) 16\.'; \
     { dpkg-query -W -f='${binary:Package} ${Version}\n' \
         'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' 'libraw*' 'libpoppler*' \
@@ -117,6 +126,8 @@ RUN set -eux; \
         | awk 'NF > 1' > /usr/share/openphotos-native-components.txt; \
     ffmpeg -version | grep -E '^(ffmpeg version|configuration:)' >> /usr/share/openphotos-native-components.txt
 USER 10001:10001
+# 8080: the API (OPENPHOTOS_PORT). The worker listens only when OPENPHOTOS_WORKER_HEALTH_PORT is set
+# (GET /healthz, for Cloudflare Containers); the CLI and the migrations listen on nothing.
 EXPOSE 8080
 # The API's liveness (503 in key-error mode, see server/README.md). compose.yml turns it off for
 # the worker and the one-shot services, which run the same image without a listener.

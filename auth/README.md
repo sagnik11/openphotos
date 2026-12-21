@@ -85,7 +85,8 @@ configure both services.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BETTER_AUTH_SECRET` | required | Signs the session cookie (HMAC-SHA256); FastAPI verifies with the same value. 32+ random characters: `openssl rand -base64 32`. Changing it signs everyone out |
-| `OPENPHOTOS_DATABASE_URL` | `postgresql://openphotos:openphotos@localhost:5432/openphotos` | The server's database; the SQLAlchemy form `postgresql+psycopg://...` is accepted too |
+| `OPENPHOTOS_DATABASE_URL` | `postgresql://openphotos:openphotos@localhost:5432/openphotos` | The server's database; the SQLAlchemy form `postgresql+psycopg://...` is accepted too. TLS as in libpq: `sslmode=require` encrypts without checking the certificate, `verify-ca` checks the chain against `sslrootcert`, `verify-full` checks the chain and the host name against Node's trusted roots (plus `NODE_EXTRA_CA_CERTS`) or `sslrootcert=<file>` (`sslrootcert=system` means Node's roots). `prefer` and `allow` are refused (they could fall back to plain text). Managed Postgres (PlanetScale): `sslmode=verify-full`, direct port 5432 |
+| `OPENPHOTOS_AUTH_DB_POOL_MAX` | `5` | Most connections the auth service opens (node-postgres pool) |
 | `OPENPHOTOS_PUBLIC_URL` | `http://localhost:5173` (required in production, must be https) | The public origin. Base URL for Better Auth, always a trusted origin, prefix of invite and reset links |
 | `OPENPHOTOS_TRUSTED_ORIGINS` | none | Extra origins allowed to send cookie-bearing requests, comma-separated |
 | `OPENPHOTOS_COOKIE_SECURE` | `true` | `false` drops `Secure` and the `__Host-` prefix, for plain-http development only; refused in production |

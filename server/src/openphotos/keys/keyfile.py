@@ -31,6 +31,13 @@ KIT_WARNING = (
 )
 _MAX_BYTES = 64 * 1024
 
+EXTERNAL_KEY_MESSAGE = (
+    f"The master key is managed outside OpenPhotos ({ENV_KEY}, for example a Cloudflare Worker "
+    f"secret), so OpenPhotos cannot write, replace or rotate it. Rotating an external key needs a "
+    f"new secret: a new key from `openphotos keys init`, saved as {ENV_KEY}, plus a re-key of the "
+    f"stored keys, which comes with OP-067. Until then, keep the current key and its recovery kit."
+)
+
 
 def configured_key_file(environ: Mapping[str, str]) -> Path | None:
     value = environ.get(ENV_KEY_FILE) or None
@@ -38,14 +45,13 @@ def configured_key_file(environ: Mapping[str, str]) -> Path | None:
 
 
 def require_key_file(environ: Mapping[str, str]) -> Path:
-    """The key file path for operations that write a key (setup, rotation, restore-file)."""
+    """The key file path for operations that write a key (setup, rotation, restore-file).
+
+    In external key mode (``OPENPHOTOS_MASTER_KEY``) there is no file to write: those operations
+    answer 409 ``master_key_external`` (key setup registers the external key instead).
+    """
     if environ.get(ENV_KEY):
-        raise KeyLifecycleError(
-            "master_key_in_environment",
-            f"This operation writes the master key to a file, but the key is configured with "
-            f"{ENV_KEY}. Use {ENV_KEY_FILE} instead (environment variables leak into process "
-            f"listings and crash reports).",
-        )
+        raise KeyLifecycleError("master_key_external", EXTERNAL_KEY_MESSAGE, status=409)
     path = configured_key_file(environ)
     if path is None:
         raise KeyLifecycleError(

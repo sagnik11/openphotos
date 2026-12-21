@@ -75,7 +75,7 @@ class Api:
         assert self.keyring.status.code == KIT_UNCONFIRMED
 
     async def confirm(self) -> None:
-        assert self.kit is not None
+        assert self.kit is not None and self.kit.kit is not None
         groups = kit_groups(self.kit.kit)
         answers = [groups[n - 1] for n in self.kit.challenge.groups]
         async with self.sessionmaker() as db:

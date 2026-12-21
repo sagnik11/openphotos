@@ -15,12 +15,22 @@ Brings the stack up with the SeaweedFS profile and freshly generated secrets, th
   of its processed video, runs an encrypted backup with the image's pg_dump 16, and checks that
   the audit log recorded the real client address.
 
-Linux with Docker and the compose plugin; uses sudo for the key directory (owned by uid 10001)
-unless run as root. Standard library only. Usage, from the repository root:
+With ``--external-key`` (CF-2) the stack runs as Cloudflare Containers runs the server image,
+through the overlay scripts/compose.external-key.yml: the master key is OPENPHOTOS_MASTER_KEY,
+made by ``openphotos keys init`` in a container with no network and checked with ``openphotos
+keys check``, and no keys volume exists; setup registers that key and confirms two groups of the
+printed kit; master-key rotation answers 409; the worker's scratch is a plain directory on the
+container's disk; Postgres is reached over verified TLS (sslmode=verify-full); and the worker's
+GET /healthz is probed.
 
-    python3 scripts/deploy_smoke.py            # build, test, tear down (volumes included)
-    python3 scripts/deploy_smoke.py --keep     # leave the stack running afterwards
-    python3 scripts/deploy_smoke.py --no-build # use images built before
+Linux with Docker and the compose plugin (2.24.4 or later for --external-key); uses sudo for the
+key directory (owned by uid 10001) unless run as root. Standard library only, plus openssl for
+--external-key. Usage, from the repository root:
+
+    python3 scripts/deploy_smoke.py                 # build, test, tear down (volumes included)
+    python3 scripts/deploy_smoke.py --keep          # leave the stack running afterwards
+    python3 scripts/deploy_smoke.py --no-build      # use images built before
+    python3 scripts/deploy_smoke.py --external-key  # the Cloudflare-style variant above
 
 Exit status 0 means every check passed.
 """
@@ -58,6 +68,9 @@ SPOOFED_IP = "203.0.113.7"
 BUCKET = "openphotos-smoke"
 SERVICES_HEALTHY = ["db", "seaweedfs", "auth", "api", "proxy"]
 SERVICES_ALL = [*SERVICES_HEALTHY, "worker", "migrate"]
+EXTERNAL_OVERLAY = ROOT / "scripts" / "compose.external-key.yml"
+SERVER_IMAGE = "openphotos-server:local"
+WORKER_HEALTH_PORT = 8082
 CSRF = {"X-OpenPhotos-CSRF": "1"}
 
 # A 96 x 64 gradient JPEG (made with libvips). The upload pads it with random bytes after the EOI
@@ -119,8 +132,10 @@ def sudo(cmd: list[str]) -> list[str]:
 @dataclass
 class Stack:
     env_file: Path
+    overlays: list[Path] = field(default_factory=list)
 
     def compose(self, *args: str) -> list[str]:
+        files = [arg for f in (ROOT / "compose.yml", *self.overlays) for arg in ("-f", str(f))]
         return [
             "docker",
             "compose",
@@ -128,8 +143,7 @@ class Stack:
             PROJECT,
             "--env-file",
             str(self.env_file),
-            "-f",
-            str(ROOT / "compose.yml"),
+            *files,
             "--profile",
             "seaweedfs",
             *args,
@@ -528,8 +542,9 @@ def wait_for_stage(client: Client, stage: str, timeout: float = 300) -> None:
         time.sleep(3)
 
 
-def check_scratch(stack: Stack) -> None:
-    """The worker's video scratch directory is a private, writable tmpfs of the configured size."""
+def check_scratch(stack: Stack, *, on_disk: bool = False) -> None:
+    """The worker's video scratch directory is a private, writable tmpfs of the configured size;
+    with ``on_disk`` (external-key variant) a private directory on the container's disk."""
     script = (
         "import os, pathlib, shutil\n"
         "from openphotos.jobs.scratch import filesystem_kind\n"
@@ -540,6 +555,10 @@ def check_scratch(stack: Stack) -> None:
         "print(filesystem_kind(p), oct(s.st_mode & 0o777), s.st_uid, shutil.disk_usage(p).total)\n"
     )
     out = run(stack.compose("exec", "-T", "worker", "python", "-c", script)).stdout.decode().split()
+    if on_disk:
+        check(out[:3] == ["disk", "0o700", "10001"], f"worker scratch directory: {out}")
+        log("worker video scratch is a plain directory on disk, mode 0700, owned by uid 10001")
+        return
     check(out[:3] == ["tmpfs", "0o700", "10001"], f"worker scratch directory: {out}")
     check(int(out[3]) == 2 * 1024**3, f"worker scratch size {out[3]}, expected 2 GiB")
     log("worker video scratch is a 2 GiB tmpfs, mode 0700, owned by uid 10001")
@@ -568,8 +587,116 @@ def kit_groups(kit: str) -> list[str]:
     return parts[1:]
 
 
+@dataclass
+class ExternalKey:
+    """A key from ``openphotos keys init``: the env value (which is the kit) and its key id."""
+
+    value: str
+    key_id: str
+
+
+def keys_init() -> ExternalKey:
+    """Runs ``openphotos keys init`` in the server image with no network and no writable disk,
+    then ``openphotos keys check --stdin`` on its output and on a truncated value."""
+    sandbox = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL"]
+    check_cmd = [*sandbox, "-i", SERVER_IMAGE, "openphotos", "keys", "check", "--stdin"]
+    out = run([*sandbox, SERVER_IMAGE, "openphotos", "keys", "init"], input_bytes=b"").stdout
+    text = out.decode()
+    values = [line for line in text.splitlines() if line and not line.startswith("#")]
+    check(len(values) == 1, f"keys init printed {len(values)} lines that are not comments")
+    name, _, value = values[0].partition("=")
+    check(name == "OPENPHOTOS_MASTER_KEY", f"keys init printed {name!r}")
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::add-mask::{value}", flush=True)
+    check("nobody can recover your photos" in text, "keys init printed no warning")
+    key_id = re.search(r"Key id: ([0-9a-f]{16})", text)
+    check(key_id, "keys init printed no key id")
+    assert key_id is not None
+    checked = run(check_cmd, input_bytes=out).stdout.decode()
+    check(key_id.group(1) in checked and value not in checked, "keys check did not accept it")
+    refused = run(check_cmd, input_bytes=value[:-6].encode(), check_rc=False)
+    check(refused.returncode == 2, f"keys check accepted a truncated key ({refused.returncode})")
+    check(value.encode() not in refused.stdout + refused.stderr, "keys check printed the key")
+    log(f"keys init made key {key_id.group(1)}; keys check accepts it, refuses a truncated one")
+    return ExternalKey(value, key_id.group(1))
+
+
+def make_db_tls(work: Path) -> Path:
+    """A throwaway CA and a server certificate for the host name "db" (for verify-full)."""
+    tls = work / "db-tls"
+    tls.mkdir()
+    ca_key, ca, key, csr, cert, ext = (
+        tls / name
+        for name in ("ca.key", "ca.crt", "server.key", "server.csr", "server.crt", "server.ext")
+    )
+    new_key = ["openssl", "req", "-newkey", "rsa:2048", "-nodes"]
+    run([*new_key, "-x509", "-days", "2", "-subj", "/CN=openphotos smoke db CA"]
+        + ["-keyout", str(ca_key), "-out", str(ca)])  # fmt: skip
+    run([*new_key, "-subj", "/CN=db", "-keyout", str(key), "-out", str(csr)])
+    ext.write_text("subjectAltName=DNS:db\nextendedKeyUsage=serverAuth\n", encoding="utf-8")
+    run(["openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key)]
+        + ["-CAcreateserial", "-days", "2", "-extfile", str(ext), "-out", str(cert)])  # fmt: skip
+    ca_key.unlink()
+    ca.chmod(0o644)
+    cert.chmod(0o644)
+    # Postgres refuses a key that others can read; it runs as uid 999.
+    run(sudo(["chown", "999:999", str(key)]))
+    run(sudo(["chmod", "600", str(key)]))
+    return tls
+
+
+def check_external_mounts(stack: Stack) -> None:
+    """No keys volume anywhere; the master key arrives only in the environment."""
+    for service in ("api", "worker"):
+        mounts = [m.get("Destination", "") for m in stack.inspect(service).get("Mounts") or []]
+        check(
+            not any(m.startswith("/run/openphotos/keys") for m in mounts),
+            f"{service} has a keys mount: {mounts}",
+        )
+        env = run(
+            stack.compose("exec", "-T", service, "printenv", "OPENPHOTOS_MASTER_KEY_FILE"),
+            check_rc=False,
+        )
+        check(not env.stdout.strip(), f"{service}: OPENPHOTOS_MASTER_KEY_FILE is set")
+    log("api and worker have no keys volume and no key file")
+
+
+def check_db_tls(stack: Stack) -> None:
+    """Every TCP connection to Postgres is TLS (the services use sslmode=verify-full)."""
+    rows = psql(
+        stack,
+        "SELECT a.application_name || ':' || s.ssl FROM pg_stat_ssl s"
+        " JOIN pg_stat_activity a USING (pid)"
+        " WHERE a.backend_type = 'client backend' AND a.client_addr IS NOT NULL",
+    ).split()
+    check(rows, "no TCP connections to Postgres")
+    plain = [row for row in rows if not row.endswith(":t")]
+    check(not plain, f"connections without TLS: {plain}")
+    log(f"all {len(rows)} TCP connections to Postgres use TLS (verify-full)")
+
+
+def check_worker_health(stack: Stack) -> None:
+    script = (
+        "import json, urllib.request\n"
+        f"r = urllib.request.urlopen('http://127.0.0.1:{WORKER_HEALTH_PORT}/healthz', timeout=5)\n"
+        "print(r.status, json.dumps(json.load(r)))\n"
+    )
+    out = run(stack.compose("exec", "-T", "worker", "python", "-c", script)).stdout.decode()
+    status, _, body = out.strip().partition(" ")
+    health = json.loads(body)
+    check(status == "200" and health["status"] == "ok", f"worker /healthz: {out!r}")
+    check(health["database"] == "ok" and health["loop"] == "alive", f"worker /healthz: {health}")
+    log(f"worker GET /healthz: {health}")
+
+
 def flow(
-    stack: Stack, client: Client, setup_token: str, s3_key: str, s3_secret: str, key_dir: Path
+    stack: Stack,
+    client: Client,
+    setup_token: str,
+    s3_key: str,
+    s3_secret: str,
+    key_dir: Path,
+    external: ExternalKey | None = None,
 ) -> None:
     email, password = "owner@example.com", "smoke-" + secrets.token_urlsafe(24)
     setup = client.request(
@@ -605,10 +732,20 @@ def flow(
 
     keys = expect(client.request("GET", "/api/admin/keys"), 200, "key status").json()
     check(keys["status"] == "setup_required", f"key status: {keys['status']}")
+    if external is not None:
+        check(keys.get("keySource") == "environment", f"key source: {keys.get('keySource')}")
+        check(keys.get("masterKeyId") == external.key_id, f"key id: {keys.get('masterKeyId')}")
+        check(keys.get("diskEncryptionAckRequired") is False, "disk ack asked in external mode")
     kit = expect(client.request("POST", "/api/admin/keys/setup", json_body={}), 201, "key setup")
     check("no-store" in (kit.header("Cache-Control") or ""), "kit response is cacheable")
     kit_body = kit.json()
-    groups = kit_groups(kit_body["kit"])
+    if external is not None:
+        # Nothing to show: the owner already holds the kit keys init printed.
+        check(kit_body["kit"] is None and kit_body["external"] is True, f"setup: {kit_body!r}")
+        check(external.value.encode() not in kit.body, "setup echoed the external key")
+        groups = kit_groups(external.value)
+    else:
+        groups = kit_groups(kit_body["kit"])
     answer = [groups[n - 1] for n in kit_body["challenge"]["groups"]]
     confirmed = expect(
         client.request("POST", "/api/admin/keys/confirm", json_body={"groups": answer}),
@@ -616,16 +753,26 @@ def flow(
         "kit confirm",
     ).json()
     check(confirmed["status"] == "ready", f"after confirm: {confirmed['status']}")
-    expect(
-        client.request(
-            "PUT", "/api/admin/keys/acknowledgements", json_body={"diskEncryption": True}
-        ),
-        200,
-        "disk encryption ack",
-    )
-    mode_owner = run(sudo(["stat", "-c", "%a %u", str(key_dir / "master.key")])).stdout.decode()
-    check(mode_owner.split() == ["600", "10001"], f"master.key mode/owner: {mode_owner.strip()}")
-    log("keys set up and kit confirmed; master.key is 0600, uid 10001")
+    if external is not None:
+        rotation = expect(
+            client.request("POST", "/api/admin/keys/rotation", json_body={}), 409, "rotation"
+        ).json()
+        check(rotation["detail"]["code"] == "master_key_external", f"rotation: {rotation!r}")
+        log("external key registered and kit confirmed; master-key rotation answers 409")
+    else:
+        expect(
+            client.request(
+                "PUT", "/api/admin/keys/acknowledgements", json_body={"diskEncryption": True}
+            ),
+            200,
+            "disk encryption ack",
+        )
+        mode_owner = run(sudo(["stat", "-c", "%a %u", str(key_dir / "master.key")])).stdout
+        check(
+            mode_owner.decode().split() == ["600", "10001"],
+            f"master.key mode/owner: {mode_owner.decode().strip()}",
+        )
+        log("keys set up and kit confirmed; master.key is 0600, uid 10001")
 
     storage = client.request(
         "PUT",
@@ -813,11 +960,12 @@ def write_env(work: Path) -> tuple[Path, dict[str, str]]:
     return env_file, values
 
 
-def wait_healthy(stack: Stack, timeout: float = 420) -> None:
+def wait_healthy(stack: Stack, timeout: float = 420, *, worker_probe: bool = False) -> None:
     deadline = time.monotonic() + timeout
+    services = [*SERVICES_HEALTHY, "worker"] if worker_probe else SERVICES_HEALTHY
     while True:
         states = {}
-        for service in SERVICES_HEALTHY:
+        for service in services:
             state = stack.inspect(service)["State"]
             states[service] = (state.get("Health") or {}).get("Status", state["Status"])
         migrate = stack.inspect("migrate")["State"]
@@ -885,11 +1033,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--keep", action="store_true", help="leave the stack running")
     parser.add_argument("--no-build", action="store_true", help="do not build the images")
+    parser.add_argument(
+        "--external-key",
+        action="store_true",
+        help="external master key, disk scratch, Postgres TLS (scripts/compose.external-key.yml)",
+    )
     args = parser.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="openphotos-smoke-"))
     env_file, values = write_env(work)
     stack = Stack(env_file)
+    external: ExternalKey | None = None
     ok = False
     try:
         run(stack.compose("config", "--quiet"))
@@ -897,12 +1051,25 @@ def main() -> int:
         if not args.no_build:
             log("building images")
             run(stack.compose("build"), timeout=3600)
+        if args.external_key:
+            external = keys_init()
+            tls = make_db_tls(work)
+            with env_file.open("a", encoding="utf-8") as f:
+                f.write(f"OPENPHOTOS_MASTER_KEY={external.value}\n")
+                f.write(f"OPENPHOTOS_SMOKE_DB_TLS={tls}\n")
+            stack.overlays.append(EXTERNAL_OVERLAY)
+            run(stack.compose("config", "--quiet"))
+            log("compose.yml with scripts/compose.external-key.yml is valid")
         run(stack.compose("up", "-d"), timeout=900)
-        wait_healthy(stack)
+        wait_healthy(stack, worker_probe=external is not None)
         check_hardening(stack)
         check_ports_closed()
         check_isolation(stack)
-        check_scratch(stack)
+        check_scratch(stack, on_disk=external is not None)
+        if external is not None:
+            check_external_mounts(stack)
+            check_db_tls(stack)
+            check_worker_health(stack)
         create_bucket(stack)
         client = Client(fetch_ca(stack, work))
         check_web(client)
@@ -913,7 +1080,11 @@ def main() -> int:
             values["S3_KEY"],
             values["S3_SECRET"],
             work / "keys",
+            external,
         )
+        if external is not None:
+            check_db_tls(stack)
+            check_worker_health(stack)
         ok = True
         log("ALL CHECKS PASSED")
         return 0

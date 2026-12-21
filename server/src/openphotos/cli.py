@@ -2,6 +2,8 @@
 
 ::
 
+    openphotos keys init               new master key for OPENPHOTOS_MASTER_KEY (no database needed)
+    openphotos keys check [--stdin]    validate OPENPHOTOS_MASTER_KEY(_FILE), or a value on stdin
     openphotos keys status
     openphotos keys setup              first run: write the key file, show the kit once, confirm
     openphotos keys confirm            type two groups of the kit (setup or 6-monthly check)
@@ -23,8 +25,15 @@
     openphotos worker                  run the job worker (same as the ``worker`` script)
 
 Settings come from the usual ``OPENPHOTOS_*`` environment (``OPENPHOTOS_DATABASE_URL``, the
-storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``setup`` and
-``rotate``, and read back only through a prompt that does not echo.
+storage settings, ``OPENPHOTOS_MASTER_KEY_FILE``). The kit is printed only by ``init``, ``setup``
+and ``rotate``, and read back only through a prompt that does not echo.
+
+``keys init`` and ``keys check`` need no database, bucket or network, so they run anywhere the
+image runs (``docker run --rm --network none openphotos-server:local openphotos keys init``).
+``init`` creates a key for external key mode (design cloudflare-native.md section 4): it prints
+the recovery kit once, which is also the value of ``OPENPHOTOS_MASTER_KEY``; store it offline and
+save it as the platform's secret. ``check`` validates a value (the kit's checksum catches a
+truncated, garbled or mistyped value) and prints only its public key id, never the key.
 
 ``backup create``, ``list --bucket``, ``prune`` and ``keys publish`` use the bucket connection the
 owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings (as the API and the
@@ -42,11 +51,13 @@ import asyncio
 import getpass
 import os
 import sys
+import textwrap
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from typing import TextIO
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,12 +65,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.backups import service as backups
 from openphotos.backups.pg import PgToolError, PgTools
 from openphotos.config import Settings, get_settings
-from openphotos.crypto.errors import MasterKeyError
-from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, load_master_key
+from openphotos.crypto.errors import FormatError, MasterKeyError
+from openphotos.crypto.master import (
+    ENV_KEY,
+    ENV_KEY_FILE,
+    MasterKey,
+    key_source,
+    load_master_key,
+    parse_key_value,
+)
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys import keyfile, lifecycle
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, SETUP_REQUIRED, Keyring
+from openphotos.keys.kit import kit_groups
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import orphans
@@ -72,6 +91,7 @@ from openphotos.storage.runtime import StoreProvider
 
 EXIT_OK = 0
 EXIT_ERROR = 2
+_MAX_STDIN_BYTES = 64 * 1024
 
 Prompt = Callable[[str], str]
 
@@ -144,6 +164,15 @@ def _optional_store(settings: Settings) -> ObjectStore | None:
 
 
 def _print_kit(issued: lifecycle.KitIssued) -> None:
+    if issued.shown_kit is None:
+        print()
+        print(
+            f"External master key {issued.master_key_id} ({ENV_KEY}) registered for instance "
+            f"{issued.instance_id}."
+        )
+        print("Have the recovery kit printed by `openphotos keys init` at hand.")
+        print()
+        return
     print()
     print("OpenPhotos recovery kit")
     print(f"  instance  {issued.instance_id}")
@@ -161,6 +190,81 @@ def _ask_groups(challenge_groups: tuple[int, int], prompt: Prompt) -> list[str]:
     return [prompt(f"Type group {n} of the kit: ") for n in challenge_groups]
 
 
+def keys_init(out: TextIO | None = None) -> int:
+    """A new master key for external key mode, printed once. No database, bucket or network.
+
+    The output is meant for a person: comment lines with the recovery kit in numbered groups and
+    the warning, then one ``OPENPHOTOS_MASTER_KEY=<kit>`` line, the only line that is not a
+    comment, so the output also works as an env file. The value is the kit itself.
+    """
+    master, kit = MasterKey.generate()
+    groups = kit_groups(kit)
+    lines = [
+        f"# OpenPhotos master key (new). Key id: {master.key_id_hex}",
+        "#",
+        "# Recovery kit. It IS the key: store it offline now (printed, or in a password manager),",
+        "# never in the bucket or next to a database backup. It is shown only this once.",
+        "#",
+        f"#   {kit}",
+        "#",
+        *(
+            "#   " + "  ".join(f"{n:>2} {groups[n - 1]}" for n in range(first, first + 6))
+            for first in (1, 7)
+        ),
+        "#",
+        *(f"# {line}" for line in textwrap.wrap(keyfile.KIT_WARNING, 92)),
+        "#",
+        f"# Save the value below as the secret {ENV_KEY} of the api and worker containers, for",
+        f"# example: wrangler secret put {ENV_KEY}   (paste everything after the '=').",
+        "# The setup wizard then asks for two groups of this kit. Check a value later with",
+        f"# `openphotos keys check` (reads {ENV_KEY}) or `openphotos keys check --stdin`.",
+        f"{ENV_KEY}={kit}",
+    ]
+    print("\n".join(lines), file=out, flush=True)  # ``out`` None: standard output
+    if os.environ.get(ENV_KEY):
+        print(
+            f"note: {ENV_KEY} is already set in this environment; the new key replaces nothing "
+            f"until you change the secret.",
+            file=sys.stderr,
+        )
+    return EXIT_OK
+
+
+def _value_from_stdin(stream: TextIO) -> str:
+    text = stream.read(_MAX_STDIN_BYTES + 1)
+    if len(text) > _MAX_STDIN_BYTES:
+        raise MasterKeyError("master_key_damaged", "The value on stdin is too long.")
+    # The whole `keys init` output, or a bare kit: the OPENPHOTOS_MASTER_KEY= line if there is
+    # one, else the text as it is (one kit line, with optional comment lines).
+    prefix = f"{ENV_KEY}="
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(prefix):
+            return stripped[len(prefix) :]
+    return text
+
+
+def keys_check(*, stdin: bool, stream: TextIO | None = None) -> int:
+    """Validate a master key value without printing it: from stdin, else from the environment
+    (``OPENPHOTOS_MASTER_KEY`` or ``OPENPHOTOS_MASTER_KEY_FILE``, as the server reads it)."""
+    if stdin:
+        try:
+            master = parse_key_value(_value_from_stdin(stream or sys.stdin))
+        except FormatError as exc:
+            raise MasterKeyError(
+                "master_key_damaged", f"The value is not a valid master key ({exc})."
+            ) from None
+        print(f"ok: a valid OpenPhotos master key, key id {master.key_id_hex} (from stdin)")
+        return EXIT_OK
+    master = load_master_key(os.environ)
+    if key_source(os.environ) == "environment":
+        where = ENV_KEY
+    else:
+        where = f"{ENV_KEY_FILE} ({os.environ.get(ENV_KEY_FILE)})"
+    print(f"ok: a valid OpenPhotos master key, key id {master.key_id_hex} (from {where})")
+    return EXIT_OK
+
+
 async def keys_status(settings: Settings) -> int:
     async with _repo(settings.database_url) as repo:
         keyring = Keyring()
@@ -175,12 +279,19 @@ async def keys_status(settings: Settings) -> int:
     print(f"message:          {report.message}")
     print(f"key id:           {report.master_key_id or '-'}")
     print(f"instance:         {report.instance_id or '-'}")
-    print(f"key file:         {report.key_file or '-'}")
+    if report.key_source == "environment":
+        print(f"key file:         - (external key: {ENV_KEY})")
+    else:
+        print(f"key file:         {report.key_file or '-'}")
     print(f"kit confirmed:    {report.kit_confirmed_at or 'no'}")
     print(f"kit check due:    {'yes' if report.kit_reminder_due else 'no'}")
     print(f"rotation:         {report.rotation or '-'}")
     print(f"old key file:     {'present' if report.previous_key_file_present else 'no'}")
-    print(f"disk encryption:  {'acknowledged' if report.disk_encryption_ack else 'not confirmed'}")
+    if not report.disk_encryption_ack_required:
+        print("disk encryption:  not applicable (no key file)")
+    else:
+        ack = "acknowledged" if report.disk_encryption_ack else "not confirmed"
+        print(f"disk encryption:  {ack}")
     print(f"last backup:      {report.backup_last_success_at or 'never'}")
     print(f"backup overdue:   {'yes' if report.backup_overdue else 'no'}")
     return (
@@ -494,6 +605,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     keys = groups.add_parser("keys", help="master key, recovery kit and rotation")
     k = keys.add_subparsers(dest="command", required=True)
+    k.add_parser(
+        "init",
+        help=f"print a new master key for {ENV_KEY} and its recovery kit, once (no database)",
+    )
+    check = k.add_parser(
+        "check", help="validate the configured master key (or one on stdin) without printing it"
+    )
+    check.add_argument(
+        "--stdin",
+        action="store_true",
+        help=f"read the value (the kit, or the output of `keys init`) from stdin, not {ENV_KEY}",
+    )
     k.add_parser("status", help="show the key state")
     k.add_parser("setup", help="first run: create the master key and show the kit once")
     k.add_parser("confirm", help="type two groups of the recovery kit")
@@ -618,6 +741,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         from openphotos import worker
 
         return worker.main()
+    if args.group == "keys" and args.command in ("init", "check"):
+        # No settings, database, bucket or network: these work in a bare `docker run`.
+        try:
+            if args.command == "init":
+                return keys_init()
+            return keys_check(stdin=args.stdin)
+        except MasterKeyError as exc:
+            print(f"error ({exc.code}): {exc}", file=sys.stderr)
+            return EXIT_ERROR
     try:
         return asyncio.run(dispatch(args, get_settings()))
     except (KeyLifecycleError, backups.BackupError, MasterKeyError) as exc:

@@ -127,7 +127,9 @@ def test_require_key_file(tmp_path: Path) -> None:
         keyfile.require_key_file(
             {"OPENPHOTOS_MASTER_KEY": KIT, "OPENPHOTOS_MASTER_KEY_FILE": str(tmp_path / "k")}
         )
-    assert caught.value.code == "master_key_in_environment"
+    assert caught.value.code == "master_key_external"
+    assert caught.value.status == 409
+    assert "OP-067" in caught.value.message
     assert KIT not in caught.value.message
 
 

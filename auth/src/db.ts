@@ -1,5 +1,7 @@
 // Postgres access. The auth service shares the server's database; Alembic (server/migrations)
 // owns the schema and Better Auth never migrates it (see README "Database").
+import { readFileSync } from 'node:fs';
+import type { ConnectionOptions } from 'node:tls';
 import { Pool, types, type PoolClient } from 'pg';
 import { log } from './log.ts';
 
@@ -26,9 +28,74 @@ export function toLibpqUrl(url: string): string {
 /** How long a request waits for a connection before it fails (and answers 503). */
 const CONNECTION_TIMEOUT_MS = 5_000;
 
-export function createPool(databaseUrl: string, max = 10): Pool {
+/** Connections in the auth service's pool when OPENPHOTOS_AUTH_DB_POOL_MAX is not set. */
+export const DEFAULT_POOL_MAX = 5;
+
+const SSL_PARAMS = ['sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'uselibpqcompat'] as const;
+
+export class DatabaseUrlError extends Error {}
+
+/**
+ * The connection string without its TLS parameters, and the TLS options they mean, with libpq's
+ * semantics (the Python server reads the same OPENPHOTOS_DATABASE_URL through libpq):
+ *
+ *   sslmode absent or disable   no TLS
+ *   require                     TLS, certificate not checked (checked against sslrootcert if given,
+ *                               as libpq does)
+ *   verify-ca                   TLS, chain checked against sslrootcert, host name not checked
+ *   verify-full                 TLS, chain and host name checked; against sslrootcert if it names
+ *                               a file, else Node's trusted roots (sslrootcert=system means the
+ *                               same). PlanetScale Postgres: use this.
+ *
+ * node-postgres would treat require and verify-ca as verify-full and read sslrootcert=system as a
+ * file name; this keeps both services in step. prefer and allow (TLS only if the server offers it)
+ * are refused: node-postgres cannot fall back to plain text.
+ */
+export function connectionOptions(databaseUrl: string, readFile: (path: string) => string = (p) => readFileSync(p, 'utf8')): {
+  connectionString: string;
+  ssl: false | ConnectionOptions;
+} {
+  const libpq = toLibpqUrl(databaseUrl);
+  let url: URL;
+  try {
+    url = new URL(libpq);
+  } catch {
+    // Not a URL (a key=value string, say): leave it to node-postgres.
+    return { connectionString: libpq, ssl: false };
+  }
+  const params = url.searchParams;
+  const mode = params.get('sslmode') ?? 'disable';
+  const rootcert = params.get('sslrootcert');
+  const cert = params.get('sslcert');
+  const key = params.get('sslkey');
+  for (const name of SSL_PARAMS) params.delete(name);
+  const connectionString = url.toString();
+  if (mode === 'disable') return { connectionString, ssl: false };
+  const ca = rootcert && rootcert !== 'system' ? readFile(rootcert) : undefined;
+  const client: ConnectionOptions = {
+    ...(cert ? { cert: readFile(cert) } : {}),
+    ...(key ? { key: readFile(key) } : {}),
+  };
+  switch (mode) {
+    case 'require':
+      return ca
+        ? { connectionString, ssl: { ...client, ca, rejectUnauthorized: true, checkServerIdentity: () => undefined } }
+        : { connectionString, ssl: { ...client, rejectUnauthorized: false } };
+    case 'verify-ca':
+      if (!ca) throw new DatabaseUrlError('sslmode=verify-ca needs sslrootcert=<CA file>; use verify-full for a public CA');
+      return { connectionString, ssl: { ...client, ca, rejectUnauthorized: true, checkServerIdentity: () => undefined } };
+    case 'verify-full':
+      return { connectionString, ssl: { ...client, ...(ca ? { ca } : {}), rejectUnauthorized: true } };
+    default:
+      throw new DatabaseUrlError(`sslmode=${mode} is not supported by the auth service; use disable, require or verify-full`);
+  }
+}
+
+export function createPool(databaseUrl: string, max = DEFAULT_POOL_MAX): Pool {
+  const { connectionString, ssl } = connectionOptions(databaseUrl);
   const pool = new Pool({
-    connectionString: toLibpqUrl(databaseUrl),
+    connectionString,
+    ssl,
     max,
     types: typeParsers,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,

@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos"
+    # Connection pool per process (server/README.md "Database"). Hosted Postgres plans limit
+    # connections: each API and worker process holds up to pool size + overflow, plus one LISTEN
+    # connection. Unset pool size: 5, and in the worker at least its job slots + 2.
+    db_pool_size: int | None = Field(default=None, ge=1, le=100)
+    db_max_overflow: int = Field(default=5, ge=0, le=100)
+    db_pool_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    # Connections older than this are replaced, before an idle timeout on the way can cut them.
+    db_pool_recycle_seconds: int = Field(default=1800, ge=60)
     host: str = "127.0.0.1"
     port: int = 8080
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -101,6 +109,11 @@ class Settings(BaseSettings):
     worker_reclaim_seconds: float = Field(default=30.0, gt=0)  # how often expired leases are swept
     worker_grace_seconds: float = Field(default=30.0, ge=0)  # running jobs get this long on SIGTERM
     worker_max_concurrency: int | None = Field(default=None, ge=1)  # default: CPU cores - 1
+    # Health endpoint of the worker (GET /healthz), off unless a port is set. For platforms that
+    # need a listening port to start and watch a container (Cloudflare Containers); 200 while the
+    # job loop runs and the database answers, else 503. Compose leaves it off.
+    worker_health_port: int | None = Field(default=None, ge=1, le=65535)
+    worker_health_host: str = "0.0.0.0"  # noqa: S104 - a container port, reached from outside
     # Resumable uploads (OP-023); see server/README.md "Uploads".
     upload_max_file_bytes: int = Field(default=64 * 1024**3, ge=1, le=1 << 40)
     # Plaintext bytes per part. Raised automatically for files that would need over 10,000 parts.
@@ -164,7 +177,9 @@ class Settings(BaseSettings):
     ffprobe_path: str = "ffprobe"
     # Where decrypted video is written while ffmpeg works (encryption design 7.3). Default: the
     # system temp dir, which is only a tmpfs or an encrypted volume if the operator made it one
-    # (README "Video"). One 0700 directory per job, removed when the job ends.
+    # (README "Video"). One 0700 directory per job, removed when the job ends. Created on first
+    # use, so an empty ephemeral disk works (Cloudflare: /var/lib/openphotos/scratch, made in
+    # the image). Nothing in it has to survive a restart.
     scratch_dir: Path | None = None
     # Ciphertext cache of the API server (server/README.md "Thumbnail delivery"): small derivatives
     # (thumbnails, small previews) kept on local disk exactly as the bucket stores them, still

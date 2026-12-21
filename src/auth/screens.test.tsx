@@ -114,6 +114,60 @@ describe('guards', () => {
     expect(where().pathname).toBe('/setup/kit')
   })
 
+  it('external key mode: registers the configured key, shows no kit, and confirms two groups of the saved kit', async () => {
+    let keys: 'setup_required' | 'kit_unconfirmed' | 'ready' = 'setup_required'
+    const status = () => ({
+      body: {
+        status: keys,
+        message: '',
+        masterKeyId: '0123456789abcdef',
+        keyFile: null,
+        keySource: 'environment',
+        kitConfirmedAt: keys === 'ready' ? '2026-12-22T00:00:00Z' : null,
+        challenge: keys === 'kit_unconfirmed' ? { purpose: 'setup', groups: [2, 7] } : null,
+      },
+    })
+    const server = mockServer({
+      ...signedInRoutes(),
+      'GET /api/admin/keys': status,
+      'POST /api/admin/keys/setup': () => {
+        keys = 'kit_unconfirmed'
+        return {
+          status: 201,
+          body: { kit: null, masterKeyId: '0123456789abcdef', instanceId: 'i1', keyFile: null, external: true, challenge: { purpose: 'setup', groups: [2, 7] }, warning: 'w' },
+        }
+      },
+      'POST /api/admin/keys/challenge': { body: { purpose: 'setup', groups: [2, 7] } },
+      'POST /api/admin/keys/confirm': () => {
+        keys = 'ready'
+        return status()
+      },
+      'GET /api/admin/storage': { body: { configured: false, source: 'none' } },
+    })
+    renderApp('/')
+    expect(await screen.findByRole('heading', { name: 'Your master key is managed outside OpenPhotos' })).toBeInTheDocument()
+    expect(where().pathname).toBe('/setup/kit')
+    // Nothing to create, print or download: the key ID to compare with what keys init printed.
+    expect(screen.getByText('0123456789abcdef')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create my recovery kit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Download kit' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Use this key' }))
+    expect(await screen.findByRole('heading', { name: 'Confirm your recovery kit' })).toBeInTheDocument()
+    expect(where().pathname).toBe('/setup/confirm')
+    expect(server.find('POST', '/api/admin/keys/setup')).toHaveLength(1)
+    expect(screen.getByText(/printed by openphotos keys init/)).toBeInTheDocument()
+    expect(screen.queryByText(/key file on the server/)).not.toBeInTheDocument()
+
+    await userEvent.type(await screen.findByLabelText('Group 2'), 'bbbbb')
+    await userEvent.type(screen.getByLabelText('Group 7'), 'GGGGG')
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm kit' }))
+    expect(await screen.findByRole('heading', { name: 'Connect your bucket' })).toBeInTheDocument()
+    const [confirm] = server.find('POST', '/api/admin/keys/confirm')
+    expect(confirm?.body).toEqual({ groups: ['BBBBB', 'GGGGG'] })
+    expect(confirm?.headers['x-openphotos-csrf']).toBe('1')
+  })
+
   it('tells a member the owner is finishing setup', async () => {
     mockServer({
       ...signedInRoutes(member),

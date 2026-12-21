@@ -47,14 +47,29 @@ export const revokeInvite = (id: string) => postJson<{ status: boolean }>('/api/
 // --- FastAPI: keys (owner only) ------------------------------------------------------------------------------
 
 export type KeyChallenge = { purpose: 'setup' | 'rotation' | 'reminder'; groups: number[] }
+/** `environment`: external key mode (OPENPHOTOS_MASTER_KEY, e.g. a Cloudflare secret made with `openphotos keys init`). */
+export type KeySource = 'file' | 'environment'
 export type KeyStatus = {
   status: string
   message: string
+  masterKeyId?: string | null
   keyFile: string | null
+  keySource?: KeySource | null
   kitConfirmedAt: string | null
   challenge: KeyChallenge | null
 }
-export type Kit = { kit: string; masterKeyId: string; instanceId: string; keyFile: string; challenge: KeyChallenge; warning: string }
+/** The setup answer. In external key mode `kit` and `keyFile` are null: the owner already holds the kit. */
+export type Kit = {
+  kit: string | null
+  masterKeyId: string
+  instanceId: string
+  keyFile: string | null
+  external?: boolean
+  challenge: KeyChallenge
+  warning: string
+}
+/** A kit the server just made and showed once (not an external key). */
+export type ShownKit = Kit & { kit: string }
 
 export const fetchKeyStatus = () => getJson<KeyStatus>('/api/admin/keys')
 export const setupKeys = () => postJson<Kit>('/api/admin/keys/setup')
