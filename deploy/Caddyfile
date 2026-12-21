@@ -110,13 +110,32 @@
 		}
 	}
 
+	# Server-sent events (OP-030): a long-lived text/event-stream response. Every event is flushed
+	# at once (flush_interval -1), nothing is buffered or compressed (encode is only used for the
+	# web client below), and there is no total response or upstream read timeout. Caddy's
+	# write_idle (1 minute) restarts before every write, so quiet periods between events do not
+	# end the stream; only a write that stalls for a minute does.
+	@events path /api/events /api/events/*
+	handle @events {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy api:8080 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
 	handle /api/* {
 		request_body {
 			max_size 1MiB
 		}
-		# Media responses (thumbnails, previews, originals with Range, video) stream straight
-		# through: no buffering, flushed as they arrive, no timeout on long downloads. They are
-		# never compressed (only the web client's text assets are, below).
+		# Media responses (thumbnails, previews, originals and video with Range) stream straight
+		# through: no buffering, flushed as they arrive, no timeout on long downloads. Range and
+		# conditional headers and 206 responses pass unchanged. They are never compressed (only
+		# the web client's text assets are, below).
 		reverse_proxy api:8080 {
 			flush_interval -1
 			transport http {

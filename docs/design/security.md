@@ -43,6 +43,7 @@ table ([encryption.md section 3](./encryption.md)); deployment details are in
 | Master key | `master.key` on the host (0600, uid 10001) and the offline recovery kit | Shown once at setup or rotation, over TLS, `Cache-Control: no-store` |
 | Bucket credentials | Postgres, sealed under a key derived from the master key | Sent once over TLS by the owner |
 | Metadata: file names, dates, GPS, tags, people names, embeddings | **Plaintext** in Postgres (needed for search and filters) | Proxy to services on internal networks, unencrypted |
+| Decrypted video during transcoding | The worker's scratch tmpfs (RAM; swap must be encrypted or off), one 0700 directory per job, removed when the job ends | n/a |
 | Passwords | argon2id hashes in Postgres | TLS |
 | Session tokens | Postgres (useless as a cookie without `BETTER_AUTH_SECRET`) | Cookie over TLS |
 | `.env` secrets | Host file (keep it 0600) and container environment | n/a |

@@ -4,14 +4,16 @@
 Brings the stack up with the SeaweedFS profile and freshly generated secrets, then:
 
 * checks the container hardening (non-root, read-only root, cap_drop ALL, no-new-privileges, log
-  rotation), that only the proxy publishes ports, and the network isolation;
+  rotation), that only the proxy publishes ports, the network isolation, and that the worker's
+  video scratch directory is a private tmpfs;
 * checks the HTTP to HTTPS redirect, the security headers on /, /api/health and /api/auth/*, the
-  SPA fallback, compression (text assets yes, API and media no) and the request body limit;
+  SPA fallback, compression (text assets yes, API and media no) and the request body limits;
 * runs first-run setup, signs in (with a spoofed X-Forwarded-For), sets up the keys (kit and
   confirmation), connects the SeaweedFS bucket, uploads a JPEG in two parts through the real
   upload API, waits for the thumbnail job, checks the stored objects, fetches the thumbnail
-  and a Range of the original through the proxy, runs an encrypted backup with the image's
-  pg_dump 16, and checks that the audit log recorded the real client address.
+  and a Range of the original through the proxy, uploads a short H.264 clip and fetches a Range
+  of its processed video, runs an encrypted backup with the image's pg_dump 16, and checks that
+  the audit log recorded the real client address.
 
 Linux with Docker and the compose plugin; uses sudo for the key directory (owned by uid 10001)
 unless run as root. Standard library only. Usage, from the repository root:
@@ -420,6 +422,96 @@ def check_web(client: Client) -> None:
     log("web client, redirect, headers, compression and body limits ok")
 
 
+def psql(stack: Stack, sql: str) -> str:
+    return (
+        run(
+            stack.compose(
+                "exec", "-T", "db", "psql", "-U", "openphotos", "-d", "openphotos", "-tA", "-c", sql
+            )
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+
+def upload_file(client: Client, name: str, data: bytes, mime: str) -> tuple[str, int]:
+    """Uploads through the real resumable upload API. Returns (asset id, number of parts)."""
+    created = expect(
+        client.request(
+            "POST",
+            "/api/uploads",
+            json_body={
+                "fileName": name,
+                "size": len(data),
+                "mime": mime,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lastModified": int(time.time() * 1000),
+            },
+        ),
+        201,
+        f"create upload {name}",
+    ).json()
+    upload = created["upload"]
+    check(upload, f"{name}: no upload created: {created!r}")
+    part_size, part_count = upload["partSize"], upload["partCount"]
+    for n in range(1, part_count + 1):
+        chunk = data[(n - 1) * part_size : n * part_size]
+        part = client.request(
+            "PUT",
+            f"/api/uploads/{upload['id']}/parts/{n}",
+            body=chunk,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        expect(part, 200, f"{name}: part {n}")
+        check(part.json()["size"] == len(chunk), f"{name}: part {n} size")
+    done = client.request(
+        "POST", f"/api/uploads/{upload['id']}/complete", json_body={}, timeout=300
+    )
+    expect(done, (200, 202), f"complete upload {name}")
+    result = done.json()
+    deadline = time.monotonic() + 180
+    while result.get("state") != "complete":
+        check(time.monotonic() < deadline, f"{name}: upload never completed: {result!r}")
+        check(result.get("state") in ("verifying", None), f"{name}: upload failed: {result!r}")
+        time.sleep(2)
+        result = expect(
+            client.request("GET", f"/api/uploads/{upload['id']}"), 200, "upload status"
+        ).json()
+    check(result.get("assetId"), f"{name}: no asset id: {result!r}")
+    return result["assetId"], part_count
+
+
+def wait_for_stage(client: Client, stage: str, timeout: float = 300) -> None:
+    """Waits until a job of `stage` succeeded; fails at once on any dead job."""
+    deadline = time.monotonic() + timeout
+    while True:
+        stats = expect(client.request("GET", "/api/admin/jobs/stats"), 200, "job stats").json()
+        stages = {s["stage"]: s for s in stats["stages"]}
+        if stats["deadTotal"]:
+            raise SmokeFailure(f"dead jobs: {json.dumps(stats['deadJobs'])}")
+        if stages.get(stage, {}).get("succeeded", 0) >= 1:
+            return
+        check(time.monotonic() < deadline, f"no {stage} job finished: {json.dumps(stats)}")
+        time.sleep(3)
+
+
+def check_scratch(stack: Stack) -> None:
+    """The worker's video scratch directory is a private, writable tmpfs of the configured size."""
+    script = (
+        "import os, pathlib, shutil\n"
+        "from openphotos.jobs.scratch import filesystem_kind\n"
+        "p = pathlib.Path(os.environ['OPENPHOTOS_SCRATCH_DIR'])\n"
+        "f = p / 'smoke-probe'\n"
+        "f.write_bytes(b'x'); f.unlink()\n"
+        "s = p.stat()\n"
+        "print(filesystem_kind(p), oct(s.st_mode & 0o777), s.st_uid, shutil.disk_usage(p).total)\n"
+    )
+    out = run(stack.compose("exec", "-T", "worker", "python", "-c", script)).stdout.decode().split()
+    check(out[:3] == ["tmpfs", "0o700", "10001"], f"worker scratch directory: {out}")
+    check(int(out[3]) == 2 * 1024**3, f"worker scratch size {out[3]}, expected 2 GiB")
+    log("worker video scratch is a 2 GiB tmpfs, mode 0700, owned by uid 10001")
+
+
 def kit_groups(kit: str) -> list[str]:
     parts = kit.strip().split("-")
     check(parts[0] == "OPK1" and len(parts) == 13, f"unexpected kit format ({len(parts)} parts)")
@@ -503,100 +595,17 @@ def flow(
     log("bucket connected")
 
     original = JPEG + secrets.token_bytes(PART_BYTES + 64 * 1024 - len(JPEG))
-    digest = hashlib.sha256(original).hexdigest()
-    created = expect(
-        client.request(
-            "POST",
-            "/api/uploads",
-            json_body={
-                "fileName": "smoke.jpg",
-                "size": len(original),
-                "mime": "image/jpeg",
-                "sha256": digest,
-                "lastModified": int(time.time() * 1000),
-            },
-        ),
-        201,
-        "create upload",
-    ).json()
-    upload = created["upload"]
-    part_size, part_count = upload["partSize"], upload["partCount"]
+    asset_id, part_count = upload_file(client, "smoke.jpg", original, "image/jpeg")
     check(part_count >= 2, f"expected at least 2 parts, got {part_count}")
-    for n in range(1, part_count + 1):
-        chunk = original[(n - 1) * part_size : n * part_size]
-        part = client.request(
-            "PUT",
-            f"/api/uploads/{upload['id']}/parts/{n}",
-            body=chunk,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        expect(part, 200, f"upload part {n}")
-        check(part.json()["size"] == len(chunk), f"part {n} size")
-    done = client.request(
-        "POST", f"/api/uploads/{upload['id']}/complete", json_body={}, timeout=300
-    )
-    expect(done, (200, 202), "complete upload")
-    result = done.json()
-    deadline = time.monotonic() + 180
-    while result.get("state") != "complete":
-        check(time.monotonic() < deadline, f"upload never completed: {result!r}")
-        check(result.get("state") in ("verifying", None), f"upload failed: {result!r}")
-        time.sleep(2)
-        result = expect(
-            client.request("GET", f"/api/uploads/{upload['id']}"), 200, "upload status"
-        ).json()
-    asset_id = result["assetId"]
-    check(asset_id, f"no asset id: {result!r}")
     log(f"uploaded {len(original)} bytes in {part_count} parts; asset {asset_id}")
 
-    deadline = time.monotonic() + 240
-    while True:
-        stats = expect(client.request("GET", "/api/admin/jobs/stats"), 200, "job stats").json()
-        stages = {s["stage"]: s for s in stats["stages"]}
-        if stats["deadTotal"]:
-            raise SmokeFailure(f"dead jobs: {json.dumps(stats['deadJobs'])}")
-        if stages.get("thumb", {}).get("succeeded", 0) >= 1:
-            break
-        check(time.monotonic() < deadline, f"thumbnail job did not finish: {json.dumps(stats)}")
-        time.sleep(3)
-    rows = (
-        run(
-            stack.compose(
-                "exec",
-                "-T",
-                "db",
-                "psql",
-                "-U",
-                "openphotos",
-                "-d",
-                "openphotos",
-                "-tA",
-                "-c",
-                f"SELECT role FROM stored_objects WHERE asset_id = '{asset_id}' ORDER BY role",
-            )
-        )
-        .stdout.decode()
-        .split()
-    )
+    wait_for_stage(client, "thumb")
+    rows = psql(
+        stack, f"SELECT role FROM stored_objects WHERE asset_id = '{asset_id}' ORDER BY role"
+    ).split()
     check({"original", "thumb256", "preview2048"} <= set(rows), f"stored objects: {rows}")
-    status = (
-        run(
-            stack.compose(
-                "exec",
-                "-T",
-                "db",
-                "psql",
-                "-U",
-                "openphotos",
-                "-d",
-                "openphotos",
-                "-tA",
-                "-c",
-                f"SELECT preview_status, width, height FROM assets WHERE id = '{asset_id}'",
-            )
-        )
-        .stdout.decode()
-        .strip()
+    status = psql(
+        stack, f"SELECT preview_status, width, height FROM assets WHERE id = '{asset_id}'"
     )
     check(status == "ready|96|64", f"asset preview status: {status!r}")
     log(f"thumbnail job done; stored objects {rows}")
@@ -631,6 +640,47 @@ def flow(
     check(ranged.header("Content-Encoding") is None, "original compressed")
     check_security_headers(ranged, "original (Range)", MEDIA_HEADERS)
     log(f"thumbnail ({len(thumb.body)} bytes) and a Range of the original served via the proxy")
+
+    # Video (OP-028): a short H.264 clip with its index at the end (so it cannot be served as is),
+    # made by the image's own ffmpeg. The worker probes and transcodes it in the scratch tmpfs;
+    # the video variant then streams through the proxy with Range, uncompressed.
+    clip = run(
+        stack.compose(
+            "exec",
+            "-T",
+            "worker",
+            "sh",
+            "-c",
+            "ffmpeg -nostdin -v error -f lavfi -i testsrc=duration=3:size=320x240:rate=15"
+            " -c:v libx264 -pix_fmt yuv420p -y /tmp/smoke.mp4 >&2"
+            " && cat /tmp/smoke.mp4; rm -f /tmp/smoke.mp4",
+        ),
+        timeout=120,
+    ).stdout
+    check(clip[4:8] == b"ftyp", f"ffmpeg did not write an MP4 ({len(clip)} bytes)")
+    video_id, _ = upload_file(client, "smoke.mp4", clip, "video/mp4")
+    wait_for_stage(client, "video")
+    video_facts = psql(
+        stack,
+        "SELECT a.preview_status, a.width, a.height, v.proxy_status FROM assets a"
+        f" JOIN asset_videos v ON v.asset_id = a.id WHERE a.id = '{video_id}'",
+    )
+    check(video_facts.startswith("ready|320|240|"), f"video asset: {video_facts!r}")
+    video = expect(
+        client.request(
+            "GET",
+            f"/api/assets/{video_id}/video",
+            headers={"Accept": "*/*", "Range": "bytes=0-99", "Accept-Encoding": "gzip, zstd"},
+        ),
+        206,
+        "video (Range)",
+    )
+    check(len(video.body) == 100, f"video Range returned {len(video.body)} bytes")
+    check(video.header("Content-Type") == "video/mp4", f"video type {video.header('Content-Type')}")
+    check((video.header("Content-Range") or "").startswith("bytes 0-99/"), "video Content-Range")
+    check(video.header("Content-Encoding") is None, "video compressed")
+    check_security_headers(video, "video (Range)", MEDIA_HEADERS)
+    log(f"video probed and processed ({video_facts}); Range of the video served via the proxy")
 
     backup = run(
         stack.compose("exec", "-T", "worker", "openphotos", "backup", "create"), timeout=300
@@ -790,6 +840,7 @@ def main() -> int:
         check_hardening(stack)
         check_ports_closed()
         check_isolation(stack)
+        check_scratch(stack)
         create_bucket(stack)
         client = Client(fetch_ca(stack, work))
         check_web(client)

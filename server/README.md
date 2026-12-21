@@ -1126,7 +1126,10 @@ writes decrypted user content to a file system. The rules, in `jobs/scratch.py`:
   than two days;
 * the job log says whether the directory is a `tmpfs` or a `disk`.
 
-**Operator duty.** In a container, `OPENPHOTOS_SCRATCH_DIR` is not a tmpfs by default. Either mount
+**Operator duty.** The production `compose.yml` mounts a size-limited tmpfs for the worker at
+`/run/openphotos/scratch` and sets `OPENPHOTOS_SCRATCH_DIR` to it (`OPENPHOTOS_SCRATCH_SIZE`, see
+docs/self-hosting.md, "Video scratch space"). Elsewhere, `OPENPHOTOS_SCRATCH_DIR` is not a tmpfs
+by default. Either mount
 a tmpfs there (`tmpfs: /scratch` in compose with `size:` for the largest video you accept, plus the
 proxy; set `OPENPHOTOS_SCRATCH_DIR=/scratch`) or point it at the encrypted volume that also holds the
 Postgres data (encryption design section 4.3). With disk encryption off, decrypted video can

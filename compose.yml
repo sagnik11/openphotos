@@ -148,6 +148,9 @@ services:
       OPENPHOTOS_LOG_FORMAT: json
       # The CPU limit below is not what os.cpu_count() reports; size the job slots to it.
       OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${OPENPHOTOS_WORKER_MAX_CONCURRENCY:-2}
+      # Decrypted video lives here while ffmpeg works (OP-028, encryption design 7.3): the tmpfs
+      # below, so it never reaches a disk.
+      OPENPHOTOS_SCRATCH_DIR: /run/openphotos/scratch
     volumes:
       - type: bind
         source: ${OPENPHOTOS_KEY_DIR:-./keys}
@@ -158,6 +161,12 @@ services:
     tmpfs:
       # Decoder children start in an empty directory here; libvips may spill large images to it.
       - /tmp:size=512m,mode=1777
+      # Video scratch: a transcode needs about twice the original's size (original + proxy room +
+      # 64 MiB, server/README.md "Video"), so 2 GiB takes originals up to about 1 GiB: some 8
+      # minutes of 1080p or 2 minutes of 4K phone video. A video that does not fit is retried and
+      # ends in the dead-job list. Its pages count against the memory limit below: raise
+      # OPENPHOTOS_WORKER_MEMORY with it (docs/self-hosting.md, "Video scratch space").
+      - /run/openphotos/scratch:size=${OPENPHOTOS_SCRATCH_SIZE:-2g},mode=0700,uid=10001,gid=10001
     networks: [data, egress, bucket]
     # No listener to probe. A key error exits with code 3 and the restart policy retries.
     healthcheck:
@@ -168,7 +177,8 @@ services:
         condition: service_completed_successfully
     deploy:
       resources:
-        limits: { cpus: "2.0", memory: "${OPENPHOTOS_WORKER_MEMORY:-3g}", pids: 512 }
+        # Headroom for image decoding and ffmpeg (about 3 GiB) plus a full video scratch tmpfs.
+        limits: { cpus: "2.0", memory: "${OPENPHOTOS_WORKER_MEMORY:-5g}", pids: 512 }
 
   # Applies the Alembic migrations, then exits. Runs on every `docker compose up`; the migration
   # environment takes a Postgres advisory lock, so concurrent runs are serialized

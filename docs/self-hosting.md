@@ -253,6 +253,34 @@ To configure the bucket through the environment instead of the wizard, add the
 wizard is then read-only. `openphotos backup restore` always needs these variables, because it
 starts from an empty database ([section 8](#8-backups-and-restore)).
 
+### Video scratch space
+
+ffmpeg needs real files, so while a video is probed and transcoded the worker writes the
+**decrypted** original and the proxy to `OPENPHOTOS_SCRATCH_DIR` (one 0700 directory per job,
+removed when the job ends; details in
+[server/README.md, "Where the decrypted video lives"](../server/README.md#where-the-decrypted-video-lives)).
+`compose.yml` mounts a tmpfs there (`/run/openphotos/scratch`), so decrypted video stays in RAM
+and never reaches a disk. Swap can still page it out: keep swap encrypted or off
+([section 11](#11-operator-responsibilities)).
+
+* **Size.** A transcode needs about twice the original's size (the original, room for the proxy
+  up to 4 GiB, and 64 MiB). `OPENPHOTOS_SCRATCH_SIZE=2g` (the default) takes originals up to
+  about 1 GiB: some 8 minutes of 1080p or 2 minutes of 4K phone video. The space is checked
+  before anything is written, so a larger video gets no poster, thumbnail or proxy: its video job
+  is retried and ends in the dead-job list (`GET /api/admin/jobs/stats`) with the free and needed
+  sizes. The original is stored and can be downloaded. Raise the size and rerun the job.
+* **Memory.** tmpfs pages count against the worker's memory limit. Keep `OPENPHOTOS_WORKER_MEMORY`
+  at least 3 GiB above the scratch size (defaults: 2g scratch, 5g worker), and make sure the host
+  has that much memory to spare.
+* **Long videos on a small host.** Instead of a large tmpfs, point the scratch directory at a
+  directory on the **encrypted** disk in a `compose.override.yml`: replace the tmpfs entry with a
+  bind mount (owned by uid 10001, mode 0700) at `/run/openphotos/scratch`. After a crash the
+  decrypted files stay there until the next video job removes them (after two days), so this is
+  only acceptable on an encrypted volume.
+
+`OPENPHOTOS_VIDEO_PROXY=off` (on the worker) skips transcoding; probing and the poster frame still
+use the scratch space.
+
 ## 8. Backups and restore
 
 **What to back up.**
@@ -371,7 +399,7 @@ What `compose.yml` and the images do, and how CI checks it (`.github/workflows/d
 |---|---|
 | Only the proxy publishes ports; db, auth, api, SeaweedFS on internal networks | `compose.yml` networks; the smoke test checks published ports and that the proxy cannot resolve `db` and `auth` cannot reach the internet |
 | Every container non-root (web 10002, server 10001, auth 1000, Postgres 999, SeaweedFS 1000) | Dockerfiles `USER`, `user:` in compose |
-| Read-only root filesystem, `/tmp` on tmpfs; writable state only in named volumes | `read_only`, `tmpfs` |
+| Read-only root filesystem, `/tmp` on tmpfs, decrypted video only on a size-limited tmpfs in the worker; writable state only in named volumes | `read_only`, `tmpfs`; the smoke test checks the worker's scratch directory is a tmpfs |
 | All capabilities dropped, `no-new-privileges` | `cap_drop: [ALL]`, `security_opt`; Caddy binds 80/443 through the namespaced `net.ipv4.ip_unprivileged_port_start` sysctl, with its file capability removed |
 | Memory, CPU and PID limits; restart policies; log rotation | `deploy.resources.limits`, `restart`, `logging` |
 | Base images pinned by digest, multi-stage builds, no compilers or package managers in the runtime images (pip, npm, corepack removed), code owned by root | Dockerfiles |
@@ -404,6 +432,6 @@ covered; both policies apply and they agree. `scripts/check-csp.mjs` fails CI if
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Requests must come from `https://<OPENPHOTOS_DOMAIN>`. A different host name or port in the browser is a different origin |
 | Everyone shares one rate limit; the audit log shows one address | Another proxy is in front of Caddy: see [3.3](#33-another-proxy-in-front) |
 | Uploads fail with 413 | A part larger than 16 MiB: raise `max_size` in the upload-part block of `deploy/Caddyfile` if you raised `OPENPHOTOS_UPLOAD_PART_SIZE_BYTES` |
-| The worker keeps restarting | `docker compose logs worker`: exit code 3 is a key error (as for `/api/health`); an out-of-memory kill means `OPENPHOTOS_WORKER_MEMORY` is too low for your largest images |
+| The worker keeps restarting | `docker compose logs worker`: exit code 3 is a key error (as for `/api/health`); an out-of-memory kill means `OPENPHOTOS_WORKER_MEMORY` is too low for your largest images plus a full video scratch tmpfs ([Video scratch space](#video-scratch-space)) |
 | `backup create` fails with `pg_tool_failed` | `docker compose logs db`; the database must be Postgres 16 (the image's `pg_dump` is 16) |
 | The auth service restarted after the database was briefly unavailable | Known: a request that hits a database outage can crash it (Docker restarts it). Tracked as a follow-up |
