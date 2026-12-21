@@ -1663,16 +1663,16 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | Route | What |
 |---|---|
 | `GET /api/library` | `{assets, favorites, albums, syncToken}` (assets not in the trash) |
-| `GET /api/assets?favorite=&album=&limit=&cursor=&includeRawPairs=` | One page of the timeline: `{items, nextCursor, syncToken}`. `limit` 1 to 500, default 100 |
+| `GET /api/assets?favorite=&album=&limit=&cursor=&includeRawPairs=` | One page of the timeline: `{items, nextCursor, syncToken}`. `limit` 1 to 500, default 100; 400 `bad_cursor` for a cursor this endpoint did not issue (the same in `POST /api/assets/query` and the trash) |
 | `POST /api/assets/query` | The same with a JSON body `{favorite, albumId, q, limit, cursor}`; `q` searches file names (case-insensitive substring). Search text goes in the body so it stays out of proxy logs |
 | `GET /api/changes?since=<syncToken>&limit=` | Changes after a sync token: `{assets, removedAssets, albums, removedAlbums, next, more}`. 410 `sync_reset` when the token is ahead of the library (reload) |
 | `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
 | `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
 | `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. Listing the trash, restore and purge: "Trash, purge and storage" |
-| `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset; 409 `nothing_to_retry` |
+| `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset and puts a failed preview and a failed video proxy back to `pending`; 409 `nothing_to_retry` |
 | `GET /api/albums` | Albums with `count`, `cover` (`{assetId, thumb}`: the chosen cover, else the newest photo) and `coverAssetId` (the chosen one) |
 | `POST /api/albums` | `{name, assetIds?}`, 201 |
-| `GET` / `PATCH` / `DELETE /api/albums/{id}` | Read; rename or set `coverAssetId` (null: back to the newest photo); delete (the photos stay) |
+| `GET` / `PATCH` / `DELETE /api/albums/{id}` | Read; rename or set `coverAssetId` (null: back to the newest photo); delete (the photos stay). The cover must be a photo in the album, a contributor's included: 422 `cover_not_in_album` for one of the owner's photos that is not in it or is in the trash, 404 for a photo the owner cannot see |
 | `POST /api/albums/{id}/assets`, `POST /api/albums/{id}/assets/remove` | `{assetIds}`; `{count}` added or removed. An id that is not a live asset of the library makes the add answer 404 |
 
 A row is what a tile and the viewer need: `id`, `kind`, `mime`, `fileName`, `takenAt`
@@ -2007,8 +2007,18 @@ data: {"seq":42,"entity":"asset","id":"0194...","op":"upsert"}
 ```
 
 - The change triggers `NOTIFY openphotos_library` with `{library, seq, entity, id, op}`. Each API
-  process holds one `LISTEN` connection (opened with its first stream, reconnecting after a short
-  delay) and hands each notification to the streams of that library.
+  process holds one `LISTEN` connection (opened with its first stream) and hands each notification
+  to the streams of that library.
+- **When the LISTEN connection is lost** (a database restart, a dropped network) the hub reconnects
+  with exponential backoff (1 s, doubling to 30 s, with jitter). A connection that dies without a
+  sign is found by testing it (`SELECT 1`) after 30 s of silence, and TCP keepalives are on.
+  Once it is listening again, every open stream replays what it missed from `library_changes`
+  (or gets `reset` if that is more than 500 records) and a `shared-reset`, so nothing is lost
+  silently.
+- **Shutdown.** An open stream never ends by itself and uvicorn waits for open connections before
+  it runs the lifespan shutdown, so the API runs a `GracefulServer`: when shutdown starts,
+  `ChangeHub.close()` ends every stream (its response finishes normally; clients reconnect to the
+  next process), and `timeout_graceful_shutdown` of 5 s is the backstop.
 - `id` is the library's sequence number. A reconnecting `EventSource` sends `Last-Event-ID`; the
   stream then replays the change records after it from `library_changes` (`?since=` does the same
   on a first connection). More than 500 records to replay become one `reset` event: sync with
@@ -2026,6 +2036,14 @@ and `X-Accel-Buffering: no` (nginx honours it). Vite's dev and preview proxies p
 Caddy flushes `text/event-stream` responses immediately; a compression layer in front must skip
 that type. The production proxy (OP-021) should keep `/api/events` out of any response buffering and
 allow long-lived connections (no short read timeout).
+
+**The feed follows what an album shows (migration 0017).** An asset row carries `variants`, the
+version (stored object id) of each derivative, and a thumbnail made again replaces the object
+without touching the asset row; `stored_objects` therefore has the same deferred change triggers as
+`asset_videos`, and recording an asset also records every album that holds it (or the other file
+of its RAW+JPEG pair), in the album's own library, so a contributor's change reaches the owner's
+feed. Only changes an album can show do this: trash or restore, the sort time, the pair, the
+preview status, the video proxy and the objects. A favorite does not touch albums.
 
 When the stream cannot be opened, the web client polls `GET /api/changes` instead (root README,
 "Library on a server").

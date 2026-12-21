@@ -63,8 +63,11 @@ def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         key, ident = json.loads(base64.urlsafe_b64decode(padded.encode()))
-        return datetime.fromisoformat(key), uuid.UUID(ident)
-    except (ValueError, TypeError, binascii.Error, json.JSONDecodeError):
+        when = datetime.fromisoformat(key)
+        if when.tzinfo is not None:  # the sort key is a naive wall clock (see sort_key_of)
+            raise ValueError("timestamp with a zone")
+        return when, uuid.UUID(ident)
+    except (ValueError, TypeError, AttributeError, OverflowError, binascii.Error):
         raise BadCursor(cursor) from None
 
 

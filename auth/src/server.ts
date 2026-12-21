@@ -1,25 +1,61 @@
 // HTTP entry point: plain node:http in front of Better Auth's fetch-style handler.
 //
-// /api/auth/health answers without touching the database (liveness for compose). Every other
-// request goes through the guard (allowlist and CSRF, src/guard.ts) and then to Better Auth.
-// Anything outside /api/auth is 404: the reverse proxy routes /api/auth/* here, /api/* to
-// FastAPI and / to the web client.
+// /api/auth/health reports whether the database answers (200, or 503 `unhealthy` while it does
+// not). Every other request goes through the guard (allowlist and CSRF, src/guard.ts) and then to
+// Better Auth; while the database is down those answer 503 `DATABASE_UNAVAILABLE`. Anything
+// outside /api/auth is 404: the reverse proxy routes /api/auth/* here, /api/* to FastAPI and /
+// to the web client.
 import { createServer, type Server } from 'node:http';
 import { toNodeHandler } from 'better-auth/node';
 import { BASE_PATH, type Auth } from './auth.ts';
 import { setClientIpHeader } from './client-ip.ts';
 import type { Config } from './config.ts';
+import { isDatabaseUnavailable, pingDatabase, type Pingable } from './db.ts';
 import { BASE_ROUTES, guardRequest, routeTable, type RouteTable } from './guard.ts';
+import { log } from './log.ts';
 import { PASSKEY_ROUTES } from './passkeys.ts';
 
 export const HEALTH_PATH = `${BASE_PATH}/health`;
 
-/** Better Auth's handler behind the guard. Tests call this directly with `Request` objects. */
-export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...BASE_ROUTES, ...PASSKEY_ROUTES })) {
+const JSON_HEADERS = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+
+/** 503: the database cannot be reached. The client retries; nothing is wrong with the request. */
+export function databaseUnavailable(): Response {
+  const body = { code: 'DATABASE_UNAVAILABLE', message: 'The service is temporarily unavailable. Try again in a moment.' };
+  return new Response(JSON.stringify(body), { status: 503, headers: { ...JSON_HEADERS, 'retry-after': '5' } });
+}
+
+function internalError(): Response {
+  const body = { code: 'INTERNAL_ERROR', message: 'Something went wrong.' };
+  return new Response(JSON.stringify(body), { status: 500, headers: JSON_HEADERS });
+}
+
+/**
+ * Better Auth's handler behind the guard. Tests call this directly with `Request` objects.
+ *
+ * With `database`, a request that fails while the database is down answers 503 with a JSON body
+ * instead of dropping the connection or taking the process down. Better Auth turns most errors
+ * into its own 500, so a 5xx is checked against the database (`SELECT 1`) before it is passed on.
+ */
+export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...BASE_ROUTES, ...PASSKEY_ROUTES }), database?: Pingable) {
   return async (request: Request): Promise<Response> => {
     const refused = guardRequest(request, BASE_PATH, routes);
     if (refused) return refused;
-    const response = await auth.handler(request);
+    let response: Response;
+    try {
+      response = await auth.handler(request);
+    } catch (error) {
+      if (isDatabaseUnavailable(error) || (database && !(await pingDatabase(database)))) {
+        log.warn('request failed: database unavailable', { error: String(error) });
+        return databaseUnavailable();
+      }
+      log.error('request failed', { error: String(error) });
+      return internalError();
+    }
+    if (response.status >= 500 && database && !(await pingDatabase(database))) {
+      log.warn('request failed: database unavailable', { status: response.status });
+      return databaseUnavailable();
+    }
     // Auth responses carry session state; never let a cache keep them.
     const headers = new Headers(response.headers);
     headers.set('cache-control', 'no-store');
@@ -28,13 +64,44 @@ export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...B
   };
 }
 
-export function createHttpServer(config: Config, handler: (request: Request) => Promise<Response>): Server {
+/** Whether the database answers, asked once at a time and remembered for `ttlMs`. */
+export function cachedDatabaseCheck(check: () => Promise<boolean>, ttlMs = 1_000): () => Promise<boolean> {
+  let pending: Promise<boolean> | null = null;
+  let answeredAt = Number.NEGATIVE_INFINITY;
+  let last = false;
+  return () => {
+    if (pending) return pending;
+    if (Date.now() - answeredAt < ttlMs) return Promise.resolve(last);
+    pending = check()
+      .catch(() => false)
+      .then((ok) => {
+        last = ok;
+        answeredAt = Date.now();
+        return ok;
+      })
+      .finally(() => {
+        pending = null;
+      });
+    return pending;
+  };
+}
+
+export interface HttpServerOptions {
+  /** Health answers 503 while this resolves false. Default: always up. */
+  databaseUp?: () => Promise<boolean>;
+}
+
+export function createHttpServer(config: Config, handler: (request: Request) => Promise<Response>, options: HttpServerOptions = {}): Server {
   const nodeHandler = toNodeHandler(handler);
   return createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === HEALTH_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ status: 'ok' }));
+      void (async () => {
+        const up = options.databaseUp ? await options.databaseUp() : true;
+        res.writeHead(up ? 200 : 503, JSON_HEADERS);
+        const body = up ? { status: 'ok' } : { status: 'unhealthy', database: 'unreachable' };
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body));
+      })();
       return;
     }
     if (path !== BASE_PATH && !path?.startsWith(`${BASE_PATH}/`)) {
@@ -43,6 +110,16 @@ export function createHttpServer(config: Config, handler: (request: Request) => 
       return;
     }
     setClientIpHeader(req, config.forwardedAllowIps);
-    void nodeHandler(req, res);
+    // A rejection here would be an unhandled one, which ends the process.
+    nodeHandler(req, res).catch((error: unknown) => {
+      log.error('request failed', { error: String(error) });
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const reply = isDatabaseUnavailable(error) ? databaseUnavailable() : internalError();
+      res.writeHead(reply.status, Object.fromEntries(reply.headers));
+      void reply.text().then((text) => res.end(text));
+    });
   });
 }

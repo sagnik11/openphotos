@@ -215,6 +215,7 @@ async def test_an_object_another_row_still_uses_is_kept(app: FastAPI, who: Who) 
     finally:
         async with app.state.sessionmaker() as db:
             await db.execute(sa.text("DELETE FROM stored_objects"))
+            await db.commit()  # the change-feed triggers run at commit; ALTER needs them done
             await db.execute(
                 sa.text(f'ALTER TABLE stored_objects ADD CONSTRAINT "{name}" UNIQUE (key)')
             )

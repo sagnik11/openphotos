@@ -23,14 +23,121 @@ export function toLibpqUrl(url: string): string {
   return url.replace(/^postgres(ql)?\+[a-z0-9_]+:\/\//i, 'postgresql://');
 }
 
+/** How long a request waits for a connection before it fails (and answers 503). */
+const CONNECTION_TIMEOUT_MS = 5_000;
+
 export function createPool(databaseUrl: string, max = 10): Pool {
-  const pool = new Pool({ connectionString: toLibpqUrl(databaseUrl), max, types: typeParsers });
-  // An idle connection that fails (database restart, network) is reported here; without a
-  // listener Node would treat it as an unhandled error and exit. The pool replaces the client.
+  const pool = new Pool({
+    connectionString: toLibpqUrl(databaseUrl),
+    max,
+    types: typeParsers,
+    connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+    keepAlive: true,
+  });
+  watchPool(pool);
+  return pool;
+}
+
+/**
+ * Keeps a database restart from killing the process. An idle connection that fails reports on the
+ * pool, and a connection that fails while a request holds it reports on the client; an 'error'
+ * event with no listener is an uncaught exception in Node. Both are only logged here: the pool
+ * drops the broken client and the next request opens a new one (or fails with an error that
+ * `isDatabaseUnavailable` recognises, which becomes a 503).
+ */
+export function watchPool(pool: Pick<Pool, 'on'>): void {
   pool.on('error', (error) => {
     log.error('idle database connection failed', { error: error.message });
   });
-  return pool;
+  pool.on('connect', (client) => {
+    client.on('error', (error) => {
+      log.error('database connection failed', { error: error.message });
+    });
+  });
+}
+
+const UNAVAILABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  '53300', // too_many_connections
+  '57P01', // admin_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now (starting up, recovering)
+]);
+
+const UNAVAILABLE_MESSAGES =
+  /connection terminated|timeout exceeded when trying to connect|connection error|cannot use a pool after calling end|database system is (starting up|shutting down|in recovery)|server closed the connection unexpectedly/i;
+
+/** True when `error` means "the database cannot be reached right now", not a bug or bad input. */
+export function isDatabaseUnavailable(error: unknown, depth = 0): boolean {
+  if (typeof error !== 'object' || error === null || depth > 4) return false;
+  const { code, message, cause, errors } = error as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof code === 'string' && (UNAVAILABLE_CODES.has(code) || code.startsWith('08'))) return true;
+  if (typeof message === 'string' && UNAVAILABLE_MESSAGES.test(message)) return true;
+  if (cause !== undefined && isDatabaseUnavailable(cause, depth + 1)) return true;
+  // Node reports a refused connection to a host with several addresses as an AggregateError.
+  return Array.isArray(errors) && errors.some((inner) => isDatabaseUnavailable(inner, depth + 1));
+}
+
+/** What a ping needs: a `query` (a pool, or a stand-in in tests). */
+export interface Pingable {
+  query: (sql: string) => Promise<unknown>;
+}
+
+/** `SELECT 1` with a deadline. Resolves true when the database answered. */
+export async function pingDatabase(pool: Pingable, timeoutMs = 2_000): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      pool.query('SELECT 1'),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('database ping timed out')), timeoutMs);
+      }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface BackoffOptions {
+  baseMs?: number;
+  maxMs?: number;
+  /** Stop waiting (shutdown): `waitForDatabase` then resolves false. */
+  stopped?: () => boolean;
+  onRetry?: (attempt: number, delayMs: number) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Delay before retry number `attempt` (1 for the first): doubling up to `maxMs`, with jitter. */
+export function backoffDelay(attempt: number, baseMs = 500, maxMs = 15_000): number {
+  const delay = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt - 1));
+  return Math.round(delay * (0.75 + Math.random() * 0.5));
+}
+
+/**
+ * Waits for the database at startup instead of exiting while it is still starting (compose starts
+ * both at once, and a restart of Postgres takes a few seconds). Resolves true once it answers,
+ * false when `stopped()` became true first.
+ */
+export async function waitForDatabase(pool: Pingable, options: BackoffOptions = {}): Promise<boolean> {
+  const { baseMs, maxMs, stopped = () => false, onRetry, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = options;
+  for (let attempt = 1; !stopped(); attempt += 1) {
+    if (await pingDatabase(pool)) return true;
+    const delay = backoffDelay(attempt, baseMs, maxMs);
+    onRetry?.(attempt, delay);
+    await sleep(delay);
+  }
+  return false;
 }
 
 /** Runs `fn` in a transaction on one pooled connection; rolls back on any error. */

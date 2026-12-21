@@ -1,4 +1,5 @@
 import logging
+import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -138,14 +139,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
+# How long open connections get to finish once shutdown starts, before uvicorn cancels them.
+SHUTDOWN_GRACE_SECONDS = 5
+
+
+class GracefulServer(uvicorn.Server):
+    """uvicorn waits for open connections before it runs the lifespan shutdown, so an open
+    Server-Sent Events stream (which never ends by itself) would hold the shutdown until the
+    process manager kills it. The streams are told to finish first."""
+
+    def __init__(self, config: uvicorn.Config, hub: ChangeHub) -> None:
+        super().__init__(config)
+        self._hub = hub
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._hub.close()
+        await super().shutdown(sockets)
+
+
 def run() -> None:
     settings = get_settings()
-    uvicorn.run(
-        "openphotos.api.main:create_app",
-        factory=True,
+    app = create_app(settings)
+    config = uvicorn.Config(
+        app,
         host=settings.host,
         port=settings.port,
         log_config=None,
         proxy_headers=True,
         forwarded_allow_ips=settings.forwarded_allow_ips,
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS,
     )
+    GracefulServer(config, app.state.events).run()

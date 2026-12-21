@@ -96,7 +96,7 @@ def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
         if when.tzinfo is None:
             raise ValueError("naive timestamp")
         return when, uuid.UUID(ident)
-    except (ValueError, TypeError, binascii.Error, json.JSONDecodeError):
+    except (ValueError, TypeError, AttributeError, OverflowError, binascii.Error):
         raise BadCursor(cursor) from None
 
 
