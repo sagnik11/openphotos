@@ -15,6 +15,8 @@ describe('stepFor', () => {
 
   it('follows the server key state once the owner exists', () => {
     expect(stepFor(signedIn('setup_required'), false, false)).toEqual({ next: 'kit', allowed: ['kit'] })
+    // Continue clicked before the state caught up with the kit just made.
+    expect(stepFor(signedIn('setup_required'), true, false)).toEqual({ next: 'kit', allowed: ['kit', 'confirm'] })
     expect(stepFor(signedIn('kit_unconfirmed'), true, false)?.allowed).toEqual(['kit', 'confirm'])
     // The kit is gone after a reload: only confirmation (with the key file hint) is possible.
     expect(stepFor(signedIn('kit_unconfirmed'), false, false)).toEqual({ next: 'confirm', allowed: ['confirm'] })
