@@ -43,6 +43,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -167,12 +168,27 @@ class Client:
     ca_file: Path
     cookie: str | None = None
     opener: urllib.request.OpenerDirector = field(init=False)
+    context: ssl.SSLContext = field(init=False)
 
     def __post_init__(self) -> None:
-        context = ssl.create_default_context(cafile=str(self.ca_file))
+        self.context = ssl.create_default_context(cafile=str(self.ca_file))
         self.opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=context), NoRedirect()
+            urllib.request.HTTPSHandler(context=self.context), NoRedirect()
         )
+
+    def status_for_size(self, method: str, path: str, size: int) -> int:
+        """The status for a request that announces `size` body bytes but sends none."""
+        conn = http.client.HTTPSConnection(DOMAIN, 443, context=self.context, timeout=30)
+        try:
+            conn.putrequest(method, path)
+            for name, value in (CSRF | {"Origin": BASE}).items():
+                conn.putheader(name, value)
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(size))
+            conn.endheaders()
+            return conn.getresponse().status
+        finally:
+            conn.close()
 
     def request(
         self,
@@ -393,14 +409,15 @@ def check_web(client: Client) -> None:
     check_security_headers(status, "/api/auth/setup/status")
     check(status.json().get("needsSetup") is True, f"setup status: {status.body!r}")
 
-    too_big = client.request(
-        "POST",
-        "/api/uploads/check",
-        body=b"x" * (2 * 1024 * 1024),
-        headers={"Content-Type": "application/json"},
-    )
-    check(too_big.status == 413, f"2 MiB JSON body: HTTP {too_big.status}, expected 413")
-    log("web client, redirect, headers, compression and body limit ok")
+    # Caddy refuses an oversized Content-Length before reading the body, then closes the connection;
+    # announce the size and read the answer without sending the body.
+    for method, path, size in (
+        ("POST", "/api/uploads/check", 2 * 1024 * 1024),
+        ("PUT", f"/api/uploads/{uuid.uuid4()}/parts/1", 17 * 1024 * 1024),
+    ):
+        status_code = client.status_for_size(method, path, size)
+        check(status_code == 413, f"{method} {path} with {size} bytes: HTTP {status_code}, not 413")
+    log("web client, redirect, headers, compression and body limits ok")
 
 
 def kit_groups(kit: str) -> list[str]:
