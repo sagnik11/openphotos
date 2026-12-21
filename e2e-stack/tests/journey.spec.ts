@@ -183,6 +183,11 @@ test('first run: owner account, recovery kit, bucket, library', async () => {
   await expect(page.locator('.kit-groups code').first()).toBeVisible()
   const groups = await page.locator('.kit-groups code').allTextContents()
   expect(groups).toHaveLength(12)
+  // A person takes a while to write the kit down. Wait longer than the worker's 5 s key poll, so the worker
+  // always sees the keys while they are set up but not confirmed (kit_unconfirmed). A worker that started
+  // processing then, and never looked again, left every upload "preview pending" (run 50853228459); this
+  // makes that race happen on every run instead of now and then.
+  await page.waitForTimeout(7_000)
   await page.getByLabel('I have saved my recovery kit in a safe place.').check()
   await page.getByRole('button', { name: 'Continue' }).click()
 

@@ -40,6 +40,10 @@ class DeadJobInfo(ApiModel):
     attempts: int
     error: str | None
     updated_at: datetime
+    # ``keys_not_ready`` or ``storage_not_configured`` when the job died because setup was not
+    # finished (before the worker put such jobs back instead); the worker queues those again
+    # by itself once the keys are ready. Null for a failure of the job itself.
+    reason: str | None = None
 
 
 class JobStats(ApiModel):
@@ -63,6 +67,7 @@ def _dead(job: DeadJob) -> DeadJobInfo:
         attempts=job.attempts,
         error=job.error,
         updated_at=job.updated_at,
+        reason=job.reason,
     )
 
 

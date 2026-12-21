@@ -87,7 +87,21 @@ async def test_stats_report_counts_age_and_dead_letters(app: FastAPI, owner: As)
     assert body["deadTotal"] == 1
     assert body["deadJobs"][0]["id"] == str(ids["dead"])
     assert body["deadJobs"][0]["error"] == "bad input"
+    assert body["deadJobs"][0]["reason"] is None  # the job's own failure
     assert body["oldestPendingSeconds"] == by_stage["noop"]["oldestPendingSeconds"]
+
+
+async def test_a_job_killed_by_unfinished_setup_says_so(app: FastAPI, owner: As) -> None:
+    async with app.state.sessionmaker() as db:
+        library_id = (await db.scalars(select(Library.id))).one()
+        job = await queue.enqueue(db, library_id=library_id, stage="selftest", max_attempts=1)
+        await db.commit()
+        await queue.claim(db, worker_id="w", stages=["selftest"])
+        error = "KeyLifecycleError: Confirm the recovery kit to finish setup first."
+        await queue.fail(db, job.id, "w", error)
+        await db.commit()
+    dead = (await owner.get("/api/admin/jobs/stats")).json()["deadJobs"]
+    assert [(d["id"], d["reason"]) for d in dead] == [(str(job.id), "keys_not_ready")]
 
 
 async def test_retry_requeues_a_dead_job(app: FastAPI, owner: As) -> None:

@@ -6,7 +6,8 @@
 * ``trash-sweep``: the auto-purge. Hourly per library (``jobs.periodic``) it marks what has been
   in the trash longer than ``OPENPHOTOS_TRASH_RETENTION_DAYS`` and queues a purge.
 * ``orphan-sweep``: deletes bucket objects no row refers to, older than
-  ``OPENPHOTOS_ORPHAN_GRACE_HOURS`` (``library.orphans``).
+  ``OPENPHOTOS_ORPHAN_GRACE_HOURS`` (``library.orphans``). Before the owner has connected a
+  bucket it succeeds without doing anything.
 
 None of the three carries an asset id (a job row of an asset is deleted with it), and none has a
 payload: the database says what to do.
@@ -19,6 +20,7 @@ from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, register
 from openphotos.jobs.stages import STAGE_ORPHAN_SWEEP, STAGE_TRASH_PURGE, STAGE_TRASH_SWEEP
 from openphotos.library import orphans, purge, trash
+from openphotos.storage.factory import StorageNotConfigured
 
 PURGE_BUDGET_SECONDS = 600.0  # then queue a follow-up job instead of holding the worker
 
@@ -76,7 +78,13 @@ async def trash_sweep(ctx: JobContext) -> None:
     STAGE_ORPHAN_SWEEP, version="1", concurrency=1, timeout=6 * 3600.0, lease=timedelta(minutes=15)
 )
 async def orphan_sweep(ctx: JobContext) -> None:
-    store = await ctx.object_store()
+    try:
+        store = await ctx.object_store()
+    except StorageNotConfigured:
+        # A new instance whose owner has not connected a bucket yet: nothing can be orphaned in
+        # a bucket that is not there. The next run comes after the sweep interval.
+        ctx.log.info("orphan sweep skipped: no bucket is connected yet")
+        return
     report = await orphans.sweep_orphans(
         ctx.session,
         store,

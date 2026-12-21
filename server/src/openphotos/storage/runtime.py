@@ -4,6 +4,10 @@
 the keyring) and falls back to the environment settings (``create_store``) when nothing is saved,
 which is what development and the tests use. The instance is cached and reloaded after a save or
 when the cache is older than ``CACHE_TTL_S`` (so other API processes pick up a change).
+
+While nothing is saved and the environment names no usable bucket (a production instance whose
+owner has not finished the setup wizard yet), ``get`` raises ``StorageNotConfigured``: the worker
+puts a job that needs the bucket back without counting the attempt, and the orphan sweep skips.
 """
 
 import contextlib
@@ -19,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from openphotos.config import Settings
 from openphotos.crypto import MasterKey
 from openphotos.storage.connection import build_store
-from openphotos.storage.factory import create_store
+from openphotos.storage.factory import StorageConfigError, StorageNotConfigured, create_store
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.saved import load_row, open_credentials, row_settings
 
@@ -72,6 +76,13 @@ class StoreProvider:
                         master, instance_id = self._keys()
                         credentials = open_credentials(master, row, instance_id=instance_id)
                     return build_store(row_settings(row), credentials)
+            try:
+                return create_store(self._settings)
+            except StorageConfigError as exc:
+                raise StorageNotConfigured(
+                    f"no bucket is connected yet; the owner connects one in the setup wizard "
+                    f"({exc})"
+                ) from exc
         return create_store(self._settings)
 
     def reload(self) -> None:

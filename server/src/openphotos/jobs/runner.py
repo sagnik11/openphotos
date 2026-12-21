@@ -10,6 +10,20 @@ global cap bounds the total. Each running job has
 Shutdown (``stop`` set): no new claims; running jobs get ``grace`` seconds to finish; whatever
 is still running is cancelled and released back to ``queued`` with its attempt refunded.
 A second signal (``hurry``) skips the remaining grace.
+
+Keys (``key_checks``, on in the real worker): jobs are claimed only while the key status is
+``ready``, which is after the owner confirmed the recovery kit, not merely once the master key is
+loaded (``kit_unconfirmed``). The status is checked again when the API announces a key change
+(``NOTIFY openphotos_keys``: setup, kit confirmation, rotation, a restored key file), when a job
+fails with a key error, and every ``key_recheck_interval`` seconds as a backstop (for a key file
+replaced or removed by hand); every ``key_wait_interval`` seconds while not ready. When the status
+leaves ``ready`` the worker stops claiming until it is back.
+
+Setup failures are not the job's fault: a job that fails because the keys are not ready, or
+because no bucket is connected yet (``StorageNotConfigured``), is put back after ``defer_delay``
+with its attempt refunded (``queue.defer``) instead of burning retries towards ``dead``. When
+the keys become ready (and at start without ``key_checks``) the dead jobs that such failures
+killed before this existed are queued again (``queue.revive_setup_dead``).
 """
 
 import asyncio
@@ -19,8 +33,8 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from sqlalchemy.engine import make_url
@@ -30,7 +44,11 @@ from openphotos.config import Settings
 from openphotos.jobs import periodic, queue
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
-from openphotos.keys.keyring import Keyring
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.keyring import READY, Keyring, is_key_state_error
+from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.storage.factory import StorageNotConfigured
 
 if TYPE_CHECKING:
     from openphotos.storage.protocol import ObjectStore
@@ -45,6 +63,29 @@ def default_worker_id() -> str:
 
 def default_max_concurrency() -> int:
     return max(1, (os.cpu_count() or 2) - 1)
+
+
+def _causes(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and what caused it (``raise ... from``, or raised while handling)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def setup_reason(exc: BaseException, keyring: Keyring) -> str | None:
+    """``queue.REASON_*`` when ``exc`` (or what caused it) is a setup failure: the keys are not
+    ready, or no bucket is connected yet. None for a failure of the job itself."""
+    for cause in _causes(exc):
+        if isinstance(cause, KeyLifecycleError):
+            if is_key_state_error(cause, keyring.status):
+                return queue.REASON_KEYS_NOT_READY
+            return None
+        if isinstance(cause, StorageNotConfigured):
+            return queue.REASON_STORAGE_NOT_CONFIGURED
+    return None
 
 
 def listen_dsn(database_url: str) -> str:
@@ -70,6 +111,10 @@ class Worker:
         schedule_interval: float = 300.0,
         grace: float = 30.0,
         max_concurrency: int | None = None,
+        key_checks: bool = False,
+        key_recheck_interval: float = 30.0,
+        key_wait_interval: float = 5.0,
+        defer_delay: timedelta = queue.DEFER_DELAY,
         clock: Callable[[], datetime] = queue.utcnow,
     ) -> None:
         self._sessionmaker = sessionmaker
@@ -93,12 +138,29 @@ class Worker:
         self._running: dict[str, int] = {}
         self._listening = False
         self._rotation = 0
+        self._key_checks = key_checks
+        self._key_recheck_interval = key_recheck_interval
+        self._key_wait_interval = key_wait_interval
+        self._defer_delay = defer_delay
+        self._keys_dirty = True
+        self._last_key_check = float("-inf")
+        self._keys_ready: bool | None = None  # None until the first check
 
     # --- public ---------------------------------------------------------------------------
 
     @property
     def listening(self) -> bool:
         return self._listening
+
+    @property
+    def keys_ready(self) -> bool:
+        """Whether the worker claims jobs (the key status was ``ready`` at the last check)."""
+        return bool(self._keys_ready)
+
+    def keys_changed(self) -> None:
+        """Check the keys again before the next claim (a key change, a job's key error)."""
+        self._keys_dirty = True
+        self._wake.set()
 
     def wake(self) -> None:
         self._wake.set()
@@ -119,13 +181,15 @@ class Worker:
             while not stop.is_set():
                 self._wake.clear()
                 try:
+                    ready = await self._check_keys()
                     if time.monotonic() - last_reclaim >= self._reclaim_interval:
                         last_reclaim = time.monotonic()
                         await self._reclaim()
                     if time.monotonic() - last_schedule >= self._schedule_interval:
                         last_schedule = time.monotonic()
                         await self._schedule()
-                    await self._claim_cycle()
+                    if ready:
+                        await self._claim_cycle()
                 except Exception:
                     log.exception("queue cycle failed; retrying", extra={"worker": self.worker_id})
                 await self._sleep(stop)
@@ -137,6 +201,53 @@ class Worker:
             log.info("worker stopped", extra={"worker": self.worker_id})
 
     # --- loop pieces ----------------------------------------------------------------------
+
+    async def _check_keys(self) -> bool:
+        """Whether to claim jobs now. Re-checks the key status when it is due (see the module
+        docstring) and, when the keys become ready, revives the jobs that setup failures killed."""
+        if self._key_checks:
+            interval = (
+                self._key_recheck_interval
+                if self._keyring.status.code == READY
+                else self._key_wait_interval
+            )
+            if self._keys_dirty or time.monotonic() - self._last_key_check >= interval:
+                self._keys_dirty = False
+                self._last_key_check = time.monotonic()
+                try:
+                    async with self._sessionmaker() as db:
+                        await self._keyring.refresh(SqlKeyRepository(db))
+                except Exception:
+                    log.warning("key check failed; trying again", exc_info=True)
+            ready = self._keyring.status.code == READY
+        else:
+            ready = True
+        if ready != self._keys_ready:
+            if ready:
+                await self._revive_setup_dead()
+                if self._keys_ready is False:
+                    log.info("keys ready; claiming jobs", extra={"worker": self.worker_id})
+            else:
+                status = self._keyring.status
+                log.log(
+                    logging.ERROR if status.refused else logging.WARNING,
+                    "not claiming jobs until the keys are ready (%s): %s",
+                    status.code,
+                    status.message,
+                    extra={"worker": self.worker_id, "key_status": status.code},
+                )
+            self._keys_ready = ready
+        return ready
+
+    async def _revive_setup_dead(self) -> None:
+        async with self._sessionmaker() as db:
+            revived = await queue.revive_setup_dead(db, now=self._clock())
+            await db.commit()
+        if revived:
+            log.warning(
+                "queued again the jobs that died before setup was finished",
+                extra={"revived": revived, "worker": self.worker_id},
+            )
 
     async def _sleep(self, stop: asyncio.Event) -> None:
         waiters = {asyncio.create_task(self._wake.wait()), asyncio.create_task(stop.wait())}
@@ -254,9 +365,10 @@ class Worker:
     async def _execute(
         self, job: ClaimedJob, spec: StageSpec, jlog: logging.LoggerAdapter[logging.Logger]
     ) -> str:
-        """Run the handler; returns ``succeeded``, ``retry``, ``dead`` or ``lost``."""
+        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``."""
         error: str
         retryable = True
+        waiting: str | None = None
         async with self._sessionmaker() as session:
             ctx = JobContext(
                 job=job,
@@ -281,8 +393,12 @@ class Worker:
                 error = f"timed out after {spec.timeout:g}s"
             except Exception as exc:
                 await session.rollback()
-                jlog.warning("job failed", exc_info=True)
                 error = f"{type(exc).__name__}: {exc}"
+                if any(isinstance(c, KeyLifecycleError) for c in _causes(exc)):
+                    self.keys_changed()  # the keys may have changed under us: check them now
+                waiting = setup_reason(exc, self._keyring)
+                if waiting is None:
+                    jlog.warning("job failed", exc_info=True)
             else:
                 ok = await queue.complete(
                     session, job.id, job.worker_id, version=spec.version, now=self._clock()
@@ -292,6 +408,26 @@ class Worker:
                     return "succeeded"
                 await session.rollback()
                 return "lost"
+        if waiting is not None:
+            async with self._sessionmaker() as db:
+                held = await queue.defer(
+                    db,
+                    job.id,
+                    job.worker_id,
+                    waiting,
+                    error,
+                    delay=self._defer_delay,
+                    now=self._clock(),
+                )
+                await db.commit()
+            if not held:
+                return "lost"
+            jlog.info(
+                "job put back until setup is finished (%s); the attempt does not count",
+                waiting,
+                extra={"reason": waiting, "error": error},
+            )
+            return "waiting"
         async with self._sessionmaker() as db:
             status = await queue.fail(
                 db, job.id, job.worker_id, error, retryable=retryable, now=self._clock()
@@ -385,9 +521,13 @@ class Worker:
                     listen_url, autocommit=True
                 ) as conn:
                     await conn.execute(f"LISTEN {queue.NOTIFY_CHANNEL}")
+                    await conn.execute(f"LISTEN {KEYS_NOTIFY_CHANNEL}")
                     self._listening = True
-                    log.info("listening for job notifications")
-                    async for _ in conn.notifies():
+                    log.info("listening for job and key notifications")
+                    self.keys_changed()  # a key change may have been missed while disconnected
+                    async for note in conn.notifies():
+                        if note.channel == KEYS_NOTIFY_CHANNEL:
+                            self.keys_changed()
                         self._wake.set()
             except asyncio.CancelledError:
                 raise

@@ -16,6 +16,7 @@ from openphotos.storage.errors import (
 from openphotos.storage.factory import (
     ProviderNotImplementedError,
     StorageConfigError,
+    StorageNotConfigured,
     create_store,
 )
 from openphotos.storage.file import FileStore
@@ -51,6 +52,7 @@ __all__ = [
     "SizeMismatch",
     "StorageConfigError",
     "StorageError",
+    "StorageNotConfigured",
     "StorageUnavailable",
     "Throttled",
     "create_store",
