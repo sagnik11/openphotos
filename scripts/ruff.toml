@@ -1,0 +1,5 @@
+extend = "../server/pyproject.toml"
+
+[lint]
+# Benchmark tooling: seeded (not secret) randomness, asserts and fixed command lines are fine.
+extend-ignore = ["S311", "S101", "S112", "S603", "S607", "S608", "E501"]
