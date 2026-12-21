@@ -103,7 +103,7 @@ describe('persistence', () => {
     await user.click(screen.getAllByRole('button', { name: 'Add to favorites' })[0])
     expect(stored().find((p) => p.id === 'a')?.favorite).toBe(true)
 
-    await user.click(screen.getByRole('button', { name: 'Select Beta' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beta' }))
     await user.click(screen.getByRole('button', { name: 'Remove' }))
     expect(stored().map((p) => p.id)).toEqual(['a'])
   })
@@ -112,7 +112,7 @@ describe('persistence', () => {
     const user = setup()
     seedLibrary([photo({ id: 'a', name: 'Alpha' })])
     renderApp()
-    await user.click(screen.getByRole('button', { name: 'Select Alpha' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha' }))
     await user.click(screen.getByRole('button', { name: 'Remove' }))
     expect(stored()).toEqual([])
   })

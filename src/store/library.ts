@@ -51,6 +51,7 @@ const unsupported = () => Promise.reject(new Error('not available in the browser
 export class LocalLibraryStore implements LibraryStore {
   readonly mode = 'local' as const
   readonly canEditAlbums = false
+  readonly canRestore = false
   private photos: Photo[]
   private error: string | null = null
   private version = 0
@@ -132,6 +133,9 @@ export class LocalLibraryStore implements LibraryStore {
   removeFromAlbum = unsupported
   renameAlbum = unsupported
   deleteAlbum = unsupported
+  setAlbumCover = unsupported
+  albumPhotos = unsupported
+  restorePhotos = unsupported
   retry = unsupported
   sync = () => Promise.resolve()
   onNotice(_listener: (notice: StoreNotice) => void) {

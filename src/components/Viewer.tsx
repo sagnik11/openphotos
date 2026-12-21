@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatDate } from '../i18n/format'
+import { downloadsOf, type DownloadKind } from '../download'
 import { browserCanShow } from '../store/rows'
 import type { Photo, ServerMedia } from '../types'
 import { Button } from '../ui/Button'
@@ -20,6 +21,12 @@ type Props = {
   onFavorite: (id: string) => void
   onShare: (photo: Photo) => void
   onRemove: (ids: string[]) => void
+  /** The server library: "Move to Trash" (it asks first) instead of the browser-only library's "Remove". */
+  trash?: boolean
+  /** Server library: opens the album picker for this photo. */
+  onAddToAlbum?: (photo: Photo) => void
+  /** Inside an album: makes this photo its cover. */
+  onSetCover?: (photo: Photo) => void
 }
 
 /**
@@ -70,23 +77,13 @@ function ServerMediaView({ photo, media }: { photo: Photo; media: ServerMedia })
   )
 }
 
-type Download = { url: string; label: string }
-
-/** The originals the viewer offers: the file itself, and for a RAW+JPEG pair both files, each named by type. */
-function downloadsOf(media: ServerMedia, t: (key: 'viewer.downloadOriginal' | 'viewer.downloadRaw' | 'viewer.downloadJpeg' | 'viewer.downloadHeif') => string): Download[] {
-  const label = (file: { isRaw: boolean; mime: string }) =>
-    file.isRaw
-      ? t('viewer.downloadRaw')
-      : file.mime === 'image/jpeg'
-        ? t('viewer.downloadJpeg')
-        : file.mime === 'image/heic' || file.mime === 'image/heif'
-          ? t('viewer.downloadHeif')
-          : t('viewer.downloadOriginal')
-  if (!media.pair) return [{ url: media.downloadUrl, label: t('viewer.downloadOriginal') }]
-  return [
-    { url: media.downloadUrl, label: label(media) },
-    { url: media.pair.downloadUrl, label: label(media.pair) },
-  ]
+/** A download button's name: "Download original", or for a RAW+JPEG pair the type of each file. */
+function DownloadLabel({ kind }: { kind: DownloadKind }) {
+  const { t } = useTranslation()
+  if (kind === 'raw') return t('viewer.downloadRaw')
+  if (kind === 'jpeg') return t('viewer.downloadJpeg')
+  if (kind === 'heif') return t('viewer.downloadHeif')
+  return t('viewer.downloadOriginal')
 }
 
 export function Viewer({
@@ -101,6 +98,9 @@ export function Viewer({
   onFavorite,
   onShare,
   onRemove,
+  trash = false,
+  onAddToAlbum,
+  onSetCover,
 }: Props) {
   const { t } = useTranslation()
   function onKeyDown(e: React.KeyboardEvent) {
@@ -172,18 +172,30 @@ export function Viewer({
             </Button>
             {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
             {photo.server &&
-              downloadsOf(photo.server, t).map((d) => (
+              downloadsOf(photo.server).map((d) => (
                 <a key={d.url} className="btn btn--secondary" href={d.url} download>
-                  {d.label}
+                  <DownloadLabel kind={d.kind} />
                 </a>
               ))}
+            {onAddToAlbum && (
+              <Button onClick={() => onAddToAlbum(photo)}>
+                <Icon name="album" />
+                {t('selection.addToAlbum')}
+              </Button>
+            )}
+            {onSetCover && (
+              <Button onClick={() => onSetCover(photo)}>
+                <Icon name="star" />
+                {t('albums.setCover')}
+              </Button>
+            )}
             <Button onClick={() => onShare(photo)}>
               <Icon name="share" />
               {t('action.share')}
             </Button>
             <Button onClick={() => onRemove([photo.id])}>
               <Icon name="trash" />
-              {t('action.remove')}
+              {trash ? t('trash.move') : t('action.remove')}
             </Button>
             <Button iconOnly aria-label={t('viewer.close')} onClick={onClose}>
               <Icon name="close" />

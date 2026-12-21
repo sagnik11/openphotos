@@ -69,7 +69,7 @@ test('touch targets: viewer close and selection clear are at least 44px', async 
   await page.locator('input[type=file]').setInputFiles([fixture('sunset.png'), fixture('forest.png')])
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(2)
 
-  await page.getByRole('button', { name: 'Select sunset' }).click()
+  await page.getByRole('checkbox', { name: 'Select sunset' }).click()
   const clear = page.getByRole('button', { name: 'Clear selection' })
   const clearBox = (await clear.boundingBox())!
   expect(clearBox.width).toBeGreaterThanOrEqual(44)

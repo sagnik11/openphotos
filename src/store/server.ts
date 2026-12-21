@@ -74,6 +74,7 @@ const EMPTY: ListState = { photos: [], hasMore: false, loading: false, error: fa
 export class ServerLibraryStore implements LibraryStore {
   readonly mode = 'server' as const
   readonly canEditAlbums = true
+  readonly canRestore = true
   private rows = new Map<string, Photo>()
   private entries = new Map<string, Entry>()
   private albumRows: AlbumSummary[] = []
@@ -578,6 +579,44 @@ export class ServerLibraryStore implements LibraryStore {
       this.upsertAlbum(await this.api.renameAlbum(albumId, name))
       this.emit()
     })
+  }
+
+  async setAlbumCover(albumId: string, assetId: string | null) {
+    await this.albumWrite(async () => {
+      this.upsertAlbum(await this.api.setAlbumCover(albumId, assetId))
+      this.emit()
+    })
+  }
+
+  /** Every photo of an album: the loaded list when it is complete, else every page fetched now (not kept as a list). */
+  async albumPhotos(albumId: string): Promise<Photo[]> {
+    const entry = this.entries.get(keyOf({ favorite: false, albumId, q: '' }))
+    if (entry?.started && !entry.loading && !entry.error && !entry.hasMore) {
+      return entry.ids.map((id) => this.rows.get(id)).filter((p): p is Photo => !!p)
+    }
+    const photos: Photo[] = []
+    let cursor: string | null = null
+    // A bound on pages, so a server that keeps answering with a cursor cannot loop forever.
+    for (let page = 0; page < 1000; page++) {
+      const answer = await this.api.page({ albumId, cursor, limit: 500 })
+      for (const row of answer.items) photos.push(this.put(row))
+      cursor = answer.nextCursor
+      if (cursor === null) break
+    }
+    return photos
+  }
+
+  /** Undo of a trash: takes the photos back out and pulls the change log so they return to every list. */
+  async restorePhotos(ids: string[]) {
+    try {
+      await this.api.restore(ids)
+    } catch (error) {
+      this.notify('restoreFailed')
+      throw error
+    }
+    for (const id of ids) this.requested.delete(id)
+    await this.sync()
+    void this.refreshMeta()
   }
 
   async deleteAlbum(albumId: string) {

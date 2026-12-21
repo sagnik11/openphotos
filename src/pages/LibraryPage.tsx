@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router'
-import { AlbumPicker, DeleteAlbum, RenameAlbum } from '../components/AlbumDialogs'
+import { usePhotoActions } from '../actions/usePhotoActions'
+import { DeleteAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
 import { AlbumRow } from '../components/AlbumRow'
+import { AlbumShareSlot } from '../components/AlbumShareSlot'
 import { EmptyState } from '../components/EmptyState'
+import { Icon } from '../components/Icon'
 import { PhotoGrid } from '../components/PhotoGrid'
-import { SelectionBar } from '../components/SelectionBar'
+import { SelectionBar, type BarAction } from '../components/SelectionBar'
 import { SaveError } from '../components/Toast'
 import { Viewer } from '../components/Viewer'
+import type { ToastInput } from '../hooks/useToast'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
+import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import type { Photo, View } from '../types'
@@ -20,7 +25,7 @@ export type LibraryContext = {
   /** The store's version: a new value re-renders the page with fresh reads. */
   version: number
   query: string
-  setToast: (message: string) => void
+  setToast: (toast: ToastInput) => void
   onAddPhotos: () => void
   onClearSearch: () => void
   /** Shown above the grid (the offer to upload a 0.1.0 library). */
@@ -29,7 +34,7 @@ export type LibraryContext = {
 
 type Props = LibraryContext & { view: View }
 
-type AlbumDialog = 'pick' | 'rename' | 'delete' | null
+type AlbumDialog = 'new' | 'rename' | 'delete' | null
 
 export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
   const { setToast } = actions
@@ -39,8 +44,8 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
   const album = view === 'albums' && albumId !== undefined ? albumId : null
   const search = useQuerySearch()
   const viewer = useViewerParam()
-  const [selected, setSelected] = useState<string[]>([])
   const [dialog, setDialog] = useState<AlbumDialog>(null)
+  const photoActions = usePhotoActions(store, setToast)
 
   const listQuery = useMemo<LibraryQuery>(() => ({ view, album, query }), [view, album, query])
   useEffect(() => store.open(listQuery), [store, listQuery])
@@ -57,6 +62,11 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
   const activeIndex = active ? visible.findIndex((p) => p.id === active.id) : -1
   const prev = activeIndex > 0 ? visible[activeIndex - 1] : undefined
   const next = activeIndex >= 0 ? visible[activeIndex + 1] : undefined
+
+  // The selection is by id over what is loaded; another view, album or search starts a new one.
+  const order = useMemo(() => visible.map((p) => p.id), [visible])
+  const selection = useSelection(order, `${view}\u0000${album ?? ''}\u0000${query}`)
+  useSelectionShortcuts(selection, !albumList && visible.length > 0 && !active && dialog === null)
 
   // A deep link to a photo that is not loaded yet; and paging on in the viewer as it nears the end.
   useEffect(() => {
@@ -75,13 +85,6 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
     [store, setToast, t],
   )
 
-  function remove(ids: string[]) {
-    store.removePhotos(ids)
-    setSelected([])
-    if (viewer.openId) viewer.close()
-    setToast(t('toast.removed'))
-  }
-
   async function share(p: Photo) {
     try {
       const outcome = await sharePhoto(p)
@@ -91,12 +94,47 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
     }
   }
 
-  const toggleSelect = (id: string) =>
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
-
   const title = album !== null ? (store.albumName(album) ?? t('nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : (list.total ?? visible.length)
+  const server = store.mode === 'server'
   const editAlbums = store.canEditAlbums
+
+  const selected = selection.ids
+  const clear = selection.clear
+  const barActions: BarAction[] = []
+  if (selected.length > 0) {
+    const allFavorite = photoActions.allFavorite(selected)
+    barActions.push({
+      id: 'favorite',
+      label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
+      icon: 'heart',
+      onSelect: () => photoActions.favorite(selected),
+    })
+    if (editAlbums) {
+      barActions.push({ id: 'album', label: t('selection.addToAlbum'), icon: 'album', onSelect: () => photoActions.addToAlbum(selected, clear) })
+    }
+    if (editAlbums && album !== null) {
+      barActions.push({
+        id: 'remove-from-album',
+        label: t('selection.removeFromAlbum'),
+        icon: 'album-remove',
+        onSelect: () => void photoActions.removeFromAlbum(album, selected, clear),
+      })
+      if (selected.length === 1) {
+        barActions.push({ id: 'cover', label: t('albums.setCover'), icon: 'star', onSelect: () => void photoActions.setCover(album, selected[0]!, clear) })
+      }
+    }
+    if (server) {
+      barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
+    }
+    barActions.push({
+      id: 'trash',
+      label: server ? t('trash.move') : t('action.remove'),
+      icon: 'trash',
+      danger: true,
+      onSelect: () => photoActions.moveToTrash(selected, clear),
+    })
+  }
 
   let body: ReactNode = null
   if (!albumList) {
@@ -104,12 +142,13 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
       body = (
         <PhotoGrid
           photos={visible}
-          selected={selected}
+          label={title}
+          selection={selection}
+          selecting={selected.length > 0}
           onOpen={(p) => viewer.open(p.id)}
-          onToggleSelect={toggleSelect}
           onToggleFavorite={(id) => store.toggleFavorite(id)}
-          onRetry={store.mode === 'server' ? (id) => void store.retry(id) : undefined}
-          paging={store.mode === 'server' ? { hasMore: list.hasMore, onLoadMore: () => store.loadMore(listQuery) } : undefined}
+          onRetry={server ? (id) => void store.retry(id) : undefined}
+          paging={server ? { hasMore: list.hasMore, onLoadMore: () => store.loadMore(listQuery) } : undefined}
         />
       )
     } else if (list.error) {
@@ -124,6 +163,14 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
         <p className="library-status" role="status">
           {t('library.loading')}
         </p>
+      )
+    } else if (album !== null && editAlbums && !query) {
+      body = (
+        <div className="empty">
+          <Icon name="album" />
+          <h2>{t('albums.empty.title')}</h2>
+          <p>{t('albums.empty.body')}</p>
+        </div>
       )
     } else {
       body = <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} />
@@ -150,44 +197,49 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
             : t('library.photoCount', { count })}
         </p>
       </div>
-      {editAlbums && albumInfo && (
+      {editAlbums && albumList && (
         <div className="album-tools">
-          <Button variant="ghost" onClick={() => setDialog('rename')}>
-            {t('albums.rename')}
-          </Button>
-          <Button variant="ghost" onClick={() => setDialog('delete')}>
-            {t('albums.delete')}
+          <Button onClick={() => setDialog('new')}>
+            <Icon name="plus" />
+            {t('albums.new')}
           </Button>
         </div>
       )}
-      {albumList && <AlbumRow albums={albums} />}
-      {selected.length > 0 && (
-        <SelectionBar
-          count={selected.length}
-          onRemove={() => remove(selected)}
-          onClear={() => setSelected([])}
-          onAddToAlbum={editAlbums ? () => setDialog('pick') : undefined}
-          onRemoveFromAlbum={
-            editAlbums && album !== null
-              ? () =>
-                  void store.removeFromAlbum(album, selected).then(
-                    () => setSelected([]),
-                    () => {},
-                  )
-              : undefined
-          }
-        />
+      {editAlbums && albumInfo && (
+        <div className="album-header">
+          <div className="album-tools">
+            <Link className="btn btn--secondary" to={{ pathname: `/albums/${encodeURIComponent(albumInfo.id)}/add`, search }}>
+              <Icon name="plus" />
+              {t('albums.addPhotos')}
+            </Link>
+            {albumInfo.count > 0 && (
+              <Button variant="ghost" onClick={() => void photoActions.download({ albumId: albumInfo.id })}>
+                <Icon name="download" />
+                {t('albums.download')}
+              </Button>
+            )}
+            <Button variant="ghost" onClick={() => setDialog('rename')}>
+              {t('albums.rename')}
+            </Button>
+            <Button variant="ghost" onClick={() => setDialog('delete')}>
+              {t('albums.delete')}
+            </Button>
+          </div>
+          <div className="album-header__share">
+            <AlbumShareSlot album={albumInfo} />
+          </div>
+        </div>
       )}
+      {albumList && <AlbumRow albums={albums} detailed={server} />}
+      {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
-      {dialog === 'pick' && (
-        <AlbumPicker
-          albums={albums}
-          count={selected.length}
+      {photoActions.dialogs}
+      {dialog === 'new' && (
+        <NewAlbum
           onClose={() => setDialog(null)}
-          onPick={async (target) => {
-            const added = await store.addToAlbum(target, selected)
-            setSelected([])
-            setToast(t('albums.added', { count: selected.length, name: added.name }))
+          onCreate={async (name) => {
+            const created = await store.addToAlbum({ name }, [])
+            void navigate({ pathname: `/albums/${encodeURIComponent(created.id)}`, search })
           }}
         />
       )}
@@ -216,7 +268,10 @@ export function LibraryPage({ view, store, query, banner, ...actions }: Props) {
           onClose={viewer.close}
           onFavorite={(id) => store.toggleFavorite(id)}
           onShare={share}
-          onRemove={remove}
+          trash={server}
+          onRemove={(ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close())}
+          onAddToAlbum={editAlbums ? (p) => photoActions.addToAlbum([p.id]) : undefined}
+          onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />
       )}
     </section>

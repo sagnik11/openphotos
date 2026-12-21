@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ThumbLoaderProvider, useThumbLoader } from '../grid/thumbLoader'
+import { GRID_KEYS, moveByBoxes, moveInRows, type ClickKind, type GridKey } from '../selection/selection'
+import type { Selection } from '../selection/useSelection'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
+import { cx } from '../ui/cx'
 import { PhotoCard } from './PhotoCard'
 
 type Props = {
   photos: Photo[]
-  selected: string[]
+  /** The grid's accessible name (the page title). */
+  label: string
+  selection: Selection
+  /** Taps and clicks select instead of opening: something is selected, or the album's photo picker. */
+  selecting: boolean
   onOpen: (photo: Photo) => void
-  onToggleSelect: (id: string) => void
-  onToggleFavorite: (id: string) => void
+  /** Leave out to hide the favorite buttons. */
+  onToggleFavorite?: (id: string) => void
   /** Server library: more pages exist; `onLoadMore` fetches the next when the end is about two screens away. */
   paging?: { hasMore: boolean; onLoadMore: () => void }
   onRetry?: (id: string) => void
@@ -103,15 +110,26 @@ function useRowWindow(grid: React.RefObject<HTMLDivElement | null>, count: numbe
   return win
 }
 
-export function PhotoGrid({ photos, selected, paging, onRetry, ...handlers }: Props) {
+/**
+ * The photo grid (OP-040): an ARIA `grid` with one tab stop (roving tabindex). Arrows move focus by a tile, Home and
+ * End to the ends of the row (with Ctrl or Cmd, of the list), PageUp and PageDown by a screen; Enter opens, Space
+ * selects, Shift with an arrow or a click selects a range. Selection is kept by id (`useSelection`), so it survives
+ * the row windowing, which keeps only the rows near the viewport in the DOM: focus moved to a tile outside it
+ * scrolls there first and lands once the tile is rendered.
+ */
+export function PhotoGrid({ photos, label, selection, selecting, paging, onOpen, onToggleFavorite, onRetry }: Props) {
   const loader = useThumbLoader()
   const grid = useRef<HTMLDivElement>(null)
   const windowed = !!paging
   const win = useRowWindow(grid, photos.length, windowed)
-  const rows = Math.ceil(photos.length / win.columns)
+  // The server grid lays out in rows of `columns`; the browser-only grid flows in masonry columns, so each tile is a
+  // row of its own there and arrows follow the tiles' positions on screen.
+  const columns = windowed ? win.columns : 1
+  const rows = Math.ceil(photos.length / columns)
   const first = windowed && win.rowHeight ? Math.min(win.first, rows) : 0
   const last = windowed && win.rowHeight ? Math.min(win.last, rows) : rows
-  const shown = windowed ? photos.slice(first * win.columns, last * win.columns) : photos
+  const offset = first * columns
+  const shown = windowed ? photos.slice(offset, last * columns) : photos
   const style: CSSProperties | undefined =
     windowed && win.rowHeight
       ? {
@@ -120,30 +138,132 @@ export function PhotoGrid({ photos, selected, paging, onRetry, ...handlers }: Pr
           paddingBlockEnd: (rows - last) * win.rowHeight,
         }
       : undefined
+
+  // Roving focus: the focused tile is the tab stop; when it is not rendered (scrolled away), the first rendered one.
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const pendingFocus = useRef<string | null>(null)
+  const tabStop = focusId !== null && shown.some((p) => p.id === focusId) ? focusId : (shown[0]?.id ?? null)
+
+  const cells = () => [...(grid.current?.querySelectorAll<HTMLElement>('[role="gridcell"]') ?? [])]
+  const cellOf = (id: string) => cells().find((el) => el.dataset.id === id)
+
+  // A move to a tile that was not rendered yet lands here once the window has caught up.
+  useEffect(() => {
+    const id = pendingFocus.current
+    if (!id) return
+    const el = cellOf(id)
+    if (el) {
+      pendingFocus.current = null
+      focusCell(el)
+    }
+  })
+
+  function moveFocus(index: number, extend: boolean) {
+    const target = photos[index]
+    if (!target) return
+    setFocusId(target.id)
+    if (extend) selection.extendTo(target.id)
+    const el = cellOf(target.id)
+    if (el) return focusCell(el)
+    pendingFocus.current = target.id
+    // Not in the DOM: scroll its row into view; the window follows on the scroll event and renders it.
+    const box = grid.current?.getBoundingClientRect()
+    if (!box || !win.rowHeight) return
+    const rowTop = box.top + window.scrollY + Math.floor(index / columns) * win.rowHeight
+    window.scrollTo({ top: Math.max(0, rowTop - window.innerHeight / 2 + win.rowHeight / 2) })
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement
+    const cell = target.closest<HTMLElement>('[role="gridcell"]')
+    if (!cell || e.altKey) return
+    const index = Number(cell.dataset.index)
+    const photo = photos[index]
+    if (!photo) return
+    // Focus can sit on a tile's own button after a click (and after the viewer it opened closes): arrows still
+    // move from there, but Enter and Space stay with the button.
+    const onTile = target === cell
+    if (onTile && e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault()
+      return selecting ? selection.toggle(photo.id) : onOpen(photo)
+    }
+    if (onTile && e.key === ' ' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault()
+      return e.shiftKey ? selection.extendTo(photo.id) : selection.toggle(photo.id)
+    }
+    if (!GRID_KEYS.has(e.key)) return
+    e.preventDefault()
+    const key = e.key as GridKey
+    let to: number
+    if (windowed) {
+      const pageRows = win.rowHeight ? Math.max(1, Math.floor(window.innerHeight / win.rowHeight) - 1) : 1
+      to = moveInRows(key, index, { count: photos.length, columns, pageRows }, e.ctrlKey || e.metaKey)
+    } else {
+      to = moveByBoxes(key, index, cells().map((el) => el.getBoundingClientRect()), window.innerHeight)
+    }
+    if (to !== index) moveFocus(to, e.shiftKey)
+  }
+
+  function activate(photo: Photo, kind: ClickKind) {
+    if (kind === 'range') selection.extendTo(photo.id)
+    else if (kind === 'toggle' || selecting) selection.toggle(photo.id)
+    else onOpen(photo)
+  }
+
+  function check(photo: Photo, kind: ClickKind) {
+    if (kind === 'range') selection.extendTo(photo.id)
+    else selection.toggle(photo.id)
+  }
+
+  const rowGroups: Photo[][] = []
+  for (let i = 0; i < shown.length; i += columns) rowGroups.push(shown.slice(i, i + columns))
+
   return (
     <ThumbLoaderProvider value={loader}>
       {/* The server library loads in pages, so it lays out in rows: a new page adds rows at the end instead
           of re-flowing the columns above (the browser-only library keeps its masonry columns), and only the
-          rows near the viewport are in the DOM. */}
+          rows near the viewport are in the DOM. Row elements are `display: contents`, so they do not change
+          the layout. */}
       <div
         ref={grid}
-        className={windowed ? 'photo-grid photo-grid--rows' : 'photo-grid'}
+        role="grid"
+        aria-label={label}
+        aria-multiselectable="true"
+        aria-rowcount={rows}
+        className={cx('photo-grid', windowed && 'photo-grid--rows', selecting && 'is-selecting')}
         style={style}
         data-count={photos.length}
+        onKeyDown={onKeyDown}
       >
-        {shown.map((photo, i) => (
-          <PhotoCard
-            key={photo.id}
-            photo={photo}
-            index={windowed ? first * win.columns + i : i}
-            selected={selected.includes(photo.id)}
-            onRetry={onRetry}
-            {...handlers}
-          />
+        {rowGroups.map((group, r) => (
+          // Rows of the server grid are keyed by position, so a photo arriving at the top moves one tile per row
+          // instead of re-mounting them all; a masonry "row" is one tile, keyed by it.
+          <div key={windowed ? `r${first + r}` : group[0]!.id} role="row" className="photo-row" aria-rowindex={first + r + 1}>
+            {group.map((photo, i) => (
+              <PhotoCard
+                key={photo.id}
+                photo={photo}
+                index={offset + r * columns + i}
+                selected={selection.has(photo.id)}
+                tabbable={photo.id === tabStop}
+                onActivate={activate}
+                onCheck={check}
+                onLongPress={(p) => selection.add(p.id)}
+                onFocusTile={(p) => setFocusId(p.id)}
+                onToggleFavorite={onToggleFavorite}
+                onRetry={onRetry}
+              />
+            ))}
+          </div>
         ))}
       </div>
       {/* Keyed by length so a page that did not fill the margin asks for the next one. */}
       {paging?.hasMore && <Sentinel key={photos.length} onLoadMore={paging.onLoadMore} />}
     </ThumbLoaderProvider>
   )
+}
+
+function focusCell(el: HTMLElement) {
+  el.focus({ preventScroll: true })
+  el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 }

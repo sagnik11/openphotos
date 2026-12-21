@@ -46,6 +46,7 @@ const order = (a: AssetRow, b: AssetRow) =>
  */
 export function fakeLibrary(initial: AssetRow[] = []) {
   const rows = new Map(initial.map((r) => [r.id, r]))
+  const trashed = new Map<string, AssetRow>()
   const albums = new Map<string, { row: AlbumRow; members: Set<string> }>()
   let seq = 0
   const log: Array<{ seq: number; kind: 'asset' | 'album'; id: string }> = []
@@ -106,10 +107,24 @@ export function fakeLibrary(initial: AssetRow[] = []) {
     }),
     trash: vi.fn(async (ids: string[]) => {
       for (const id of ids) {
+        const r = rows.get(id)
+        if (r) trashed.set(id, r)
         rows.delete(id)
         touch('asset', id)
       }
       return ids.length
+    }),
+    restore: vi.fn(async (ids: string[]) => {
+      let count = 0
+      for (const id of ids) {
+        const r = trashed.get(id)
+        if (!r) continue
+        trashed.delete(id)
+        rows.set(id, { ...r, rev: r.rev + 1 })
+        touch('asset', id)
+        count++
+      }
+      return count
     }),
     retry: vi.fn(async (id: string) => {
       const next = { ...rows.get(id)!, previewStatus: 'pending' as const, previewError: null }
@@ -129,6 +144,13 @@ export function fakeLibrary(initial: AssetRow[] = []) {
     }),
     renameAlbum: vi.fn(async (id: string, name: string) => {
       albums.get(id)!.row.name = name
+      touch('album', id)
+      return albumRow(id)
+    }),
+    setAlbumCover: vi.fn(async (id: string, assetId: string | null) => {
+      const a = albums.get(id)!
+      a.row.coverAssetId = assetId
+      a.row.cover = assetId ? { assetId, thumb: rows.get(assetId)?.variants.thumb ?? null } : null
       touch('album', id)
       return albumRow(id)
     }),
