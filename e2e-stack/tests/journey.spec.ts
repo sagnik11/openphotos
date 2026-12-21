@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { loadState } from '../lib/stack'
 import { makeMedia, sha256, type Media } from '../lib/media'
+import { readZip } from '../lib/zip'
 
 // One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
 // photos, invites a member, and signs out and in again. Every step needs the one before it (serial mode).
@@ -383,6 +384,51 @@ test('invite: the owner invites a member, who joins, sees an empty library and c
 
   // The owner's own view is unchanged.
   expect((await listAssets(page)).length).toBe(5)
+})
+
+// --- 5b. album sharing through the API (the share UI is built in another pull request) ---------------------
+
+test('share an album with the member by email (API): it is listed under shared albums and downloads as a ZIP', async () => {
+  const writes = { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }
+  const op = ownerSession.page
+  const mp = memberSession.page
+  const shared = [media.exifJpeg, media.rawPair.jpeg]
+  const ids = [assetIds.get('sunset-exif')!, assetIds.get(media.rawPair.stem)!]
+
+  const created = await op.request.post('/api/albums', { headers: writes, data: { name: 'Holiday', assetIds: ids } })
+  expect(created.status(), await created.text()).toBe(201)
+  const album = (await created.json()) as { id: string }
+
+  // Before the share the member cannot see it.
+  expect((await mp.request.get('/api/shared-albums')).status()).toBe(200)
+  expect(((await (await mp.request.get('/api/shared-albums')).json()) as unknown[]).length).toBe(0)
+  const link = await mp.request.post('/api/downloads/links', { headers: writes, data: { albumId: album.id } })
+  expect(link.status(), 'not shared yet').toBe(404)
+
+  const share = await op.request.post(`/api/albums/${album.id}/shares`, { headers: writes, data: { email: member.email, role: 'viewer' } })
+  expect(share.status(), await share.text()).toBe(201)
+  const result = (await share.json()) as { status: string; share: { email: string; status: string } }
+  expect(result.status).toBe('shared')
+  expect(result.share).toMatchObject({ email: member.email, status: 'active' })
+
+  const listed = (await (await mp.request.get('/api/shared-albums')).json()) as Array<{ id: string; name: string }>
+  expect(listed.map((a) => a.id)).toEqual([album.id])
+
+  const made = await mp.request.post('/api/downloads/links', { headers: writes, data: { albumId: album.id } })
+  expect(made.status(), await made.text()).toBe(201)
+  const { url } = (await made.json()) as { url: string }
+  const zip = await mp.request.get(url)
+  expect(zip.status()).toBe(200)
+  const files = readZip(await zip.body())
+  for (const file of shared) {
+    const entry = [...files].find(([name]) => name.endsWith(file.name))
+    expect(entry, `${file.name} is in the archive: ${[...files.keys()].join(', ')}`).toBeTruthy()
+    expect(sha256(entry![1]), `${file.name} in the archive`).toBe(file.sha256)
+  }
+
+  // Only what the album holds: the rest of the owner's library stays closed to the member.
+  expect((await mp.request.get(`/api/assets/${assetIds.get('big-scan')}/original`)).status()).toBe(404)
+  expect(await listAssets(mp)).toEqual([])
 })
 
 // --- 6. sign out and in again -----------------------------------------------------------------------

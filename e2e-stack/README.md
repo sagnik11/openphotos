@@ -11,6 +11,7 @@ One serial story in `tests/journey.spec.ts`:
 3. view: preview image loads, the video plays a frame
 4. download: "Download original" is byte for byte the uploaded file (SHA-256), also for the RAW of the pair
 5. invite: a member joins through the invite link, sees an empty library and gets 404 on the owner's assets
+   (then, through the API, an album is shared to the member by email and downloaded as a ZIP whose files match)
 6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
 7. no request goes to any origin other than the stack (checked after every step)
 
