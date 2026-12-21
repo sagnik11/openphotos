@@ -42,7 +42,7 @@ The first five are the owner's (`README.md:45-51`), with the first reworded as [
 5. **Accessible.** Core flows work with a keyboard, a screen reader, and a small screen.
 6. **Originals are never modified.** Edits to dates, locations and tags are stored as metadata next to the original.
 7. **Automatic means suggested.** Tags, people and places from models are suggestions with a visible source. The user's correction always wins and is never overwritten by a re-index.
-8. **Honest limits.** When something cannot be guaranteed (a lost master key, an operator who can read members' photos, a share link once the file has been downloaded), the UI says so.
+8. **Honest limits.** When something cannot be guaranteed (a lost master key, an operator who can read members' photos, a shared photo once someone has downloaded it), the UI says so.
 
 ## 4. Jobs to be done
 
@@ -161,10 +161,10 @@ Full spec: [07](./07-map-and-places.md).
 | ID | Story | Acceptance criteria | Pri |
 |---|---|---|---|
 | SHR-1 | I can send a photo to another app. | Uses the system share sheet with the image file where supported; otherwise downloads the file. Never puts base64 on the clipboard. | P0 |
-| SHR-2 | I can create a link with expiry, optional password, and revocation. | The link opens a view-only page served by my server with no account needed. An expired or revoked link returns 410/404 and its content is not retrievable. "Allow download of originals" is a per-link choice. No visitor analytics are collected. | P0 |
+| SHR-2 | ~~I can create a public link with expiry, optional password, and revocation.~~ | **Dropped** ([11 Q20](./11-decisions.md)): everyone needs an account to see anything. | – |
 | SHR-3 | I choose what metadata leaves. | Share and export dialogs have "Remove location" (default on for sharing) and never include face data unless I opt in. | P0 |
-| SHR-4 | I can see and manage what I have shared. | A Shared page lists links with scope, expiry, last opened time and a revoke button. | P0 |
-| SHR-5 | Members of the same server can share albums with each other. | An album can be shared read-only with another account. | P1 |
+| SHR-4 | I can see and manage what I have shared. | Each album lists who it is shared with (email, role, pending or active) with change-role and remove; removal takes effect immediately. | P0 |
+| SHR-5 | I can share an entire album with a person by email address. | An existing account gets it at once under "Shared with me"; an unknown email gets an invite link that only creates an account with that email, and the album appears after sign-in. Roles: viewer (view and download) or contributor (also adds their own photos). Nothing is visible without a signed-in account. | P0 |
 
 ### 5.8 Export
 
@@ -223,7 +223,7 @@ Full spec: [12](./12-graph-view.md).
 - No analytics, telemetry or crash reporting. If crash reporting is ever added it is opt-in and self-hosted.
 - Objects are encrypted before upload to the bucket; keys are held by the server; the limits of that are stated in [03 section 5.1](./03-architecture.md#51-what-it-does-and-does-not-protect).
 - Face processing is experimental, off by default, and removable per instance ([06](./06-faces-and-people.md)).
-- Share links strip location by default and never include face data.
+- Shared albums and downloads never include face data.
 - argon2id password hashing, passkeys, 128-bit or longer random share tokens stored hashed, rate limits on auth and share endpoints, audit log, non-root containers. A security review is an exit criterion for v1.0 ([08](./08-roadmap.md)).
 
 ### 6.2 Performance budgets
@@ -327,7 +327,7 @@ No telemetry exists, so metrics are measured in CI, on public evaluation sets, a
 - Social features: comments, likes, feeds, public profiles.
 - Native mobile apps and background camera-roll backup. The installable web app is the mobile story for v1.0.
 - Naming people automatically or matching faces against any external source or across libraries.
-- A shared household library and per-album permissions between members (SHR-5 is P1).
+- A shared household library (album sharing by email, SHR-5, is in scope).
 - Multi-tenant hosting features: quotas, billing, organization management.
 - Importing directly from other services' APIs.
 - OCR (P2) and "memories"-style automatic slideshows.

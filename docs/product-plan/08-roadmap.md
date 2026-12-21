@@ -18,7 +18,7 @@ All effort figures are estimates for one experienced full-stack developer workin
 | 5 | Tagging and search | Model registry, embeddings in pgvector, auto-tags, query parser, semantic search, public-data evaluation | 4 weeks | 2 (UI parts need 3) | v0.7 |
 | 6 | Faces (experimental) | Opt-in switch and warning, detection, clustering, People UI, one-action deletion, operator note | 4 weeks | 5 | v0.8 |
 | 7 | Graph view | Events, graph aggregates and endpoints, canvas, interaction, connections table | 4 weeks | 3, 4, 6 | v0.9 |
-| 8 | Sharing, export and polish | Share links, metadata stripping, export and re-import, bucket recovery tool, re-key, smart albums, near-duplicates, security review, release hardening | 6 weeks | 3 | **v1.0** |
+| 8 | Sharing, export and polish | Metadata stripping, export and re-import, bucket recovery tool, re-key, smart albums, near-duplicates, security review, release hardening | 6 weeks | 3 | **v1.0** |
 
 **v1.0 is 51 person-weeks.** Plan on 61 with a 20% allowance for review, releases and the unknowns listed below.
 
@@ -205,7 +205,7 @@ There is no legal-review gate. Faces ship as an experimental opt-in ([06](./06-f
 
 **Goal.** Complete v1.0: links other people can open, a way out with all data, and the operational pieces that make it safe to rely on.
 
-**Scope.** Share links with expiry, password, revocation and a Shared page; location and metadata removal on share and export; streamed export with sidecars and import of an export; bucket recovery tool; smart albums and near-duplicate review; re-key job and rotation UI; security review, upgrade tests, installable app shell, documentation and a static demo. OP-062 to OP-068.
+**Scope.** (Public share links were dropped, [11 Q20](./11-decisions.md); album sharing by email moved to the first milestone.) Location and metadata removal on share and export; streamed export with sidecars and import of an export; bucket recovery tool; smart albums and near-duplicate review; re-key job and rotation UI; security review, upgrade tests, installable app shell, documentation and a static demo. OP-062 to OP-068.
 
 **Exit criteria.**
 

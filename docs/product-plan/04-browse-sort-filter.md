@@ -294,13 +294,13 @@ Route plus query string. Parameter names are short and stable; unknown parameter
 | `at` | Scroll anchor: asset id at top of viewport | `at=018f…` |
 | `open` | Asset shown in the modal viewer | `open=018f…` |
 
-Routes: `/photos`, `/favorites`, `/albums`, `/albums/:id`, `/people`, `/people/:id`, `/places`, `/places/:id`, `/map`, `/graph`, `/tags`, `/shared`, `/duplicates`, `/trash`, `/settings`, plus `/setup`, `/sign-in` and the public `/s/:token`.
+Routes: `/photos`, `/favorites`, `/albums`, `/albums/:id`, `/people`, `/people/:id`, `/places`, `/places/:id`, `/map`, `/graph`, `/tags`, `/shared`, `/duplicates`, `/trash`, `/settings`, plus `/setup` and `/sign-in`. There are no public routes.
 
 Rules:
 
 - Filter and view changes use `history.pushState`; scroll anchor updates use `replaceState`, throttled to once per second.
 - URLs contain ids, never person names or captions.
-- These URLs work on any device signed in to the same library. They are not share links: someone without an account gets the sign-in page. The Share action is the only way to produce something another person can open.
+- These URLs work on any device signed in to the same library. They are not share links: someone without an account gets the sign-in page. Sharing an album with a person's email is the only way another person can open it, and they need an account.
 - The address bar holds the filter, but requests to the server send it in a POST body, so search text does not end up in proxy access logs.
 
 ## 7. Natural-language query parsing

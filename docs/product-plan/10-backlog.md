@@ -845,24 +845,13 @@ Per [12 section 9](./12-graph-view.md#9-accessibility-fallback).
 
 ### Epic: Sharing
 
-#### OP-062 · Share links with expiry, password and revocation
+#### OP-062 · ~~Share links with expiry, password and revocation~~ (dropped)
 
-**Labels:** `phase:8` `type:feature` `area:share` `security` `privacy` · **Size:** L · **Depends on:** OP-029, OP-041
-
-Per [02 section 5.7](./02-product-requirements.md#57-sharing).
-
-**Acceptance criteria**
-- [ ] A link for a selection or an album with expiry (required, default 7 days), optional password, "allow download of originals", and "include location" (off).
-- [ ] Tokens are at least 128 bits, random, stored hashed; the public page at `/s/:token` is view-only and needs no account.
-- [ ] Expired or revoked links return 410/404 and their media endpoints refuse.
-- [ ] Share pages never include people names, face data, tags marked private, or a map unless location was included.
-- [ ] `/shared` lists links with scope, expiry, last opened time and Revoke.
-- [ ] Password attempts are rate limited; no visitor analytics are stored beyond last-opened time.
-- [ ] The share dialog says the server must be reachable by the recipient.
+**Dropped** by owner decision [11 Q20](./11-decisions.md) (2026-12-21): everyone needs an account to see anything, so there are no public links. Its replacement, sharing an entire album with a person by email (existing account or an invite that creates one), is built in the first usable milestone as SHR-5.
 
 #### OP-063 · Remove location and metadata on share and export
 
-**Labels:** `phase:8` `type:feature` `area:share` `area:export` `privacy` · **Size:** M · **Depends on:** OP-062
+**Labels:** `phase:8` `type:feature` `area:share` `area:export` `privacy` · **Size:** M · **Depends on:** OP-064
 
 Per [07 section 8](./07-map-and-places.md#8-privacy).
 
@@ -924,7 +913,7 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 **Labels:** `phase:8` `type:chore` `area:deploy` `security` `area:web` · **Size:** L · **Depends on:** all Phase 8 issues
 
 **Acceptance criteria**
-- [ ] An external security review covers authentication, sessions, share links, media endpoints, the decoder sandbox and the key lifecycle; high and critical findings are fixed.
+- [ ] An external security review covers authentication, sessions, album sharing and invites, media endpoints, the decoder sandbox and the key lifecycle; high and critical findings are fixed.
 - [ ] Upgrade tests pass from every earlier release to v1.0 with data intact.
 - [ ] The web app is installable on every supported platform and shows a clear offline state.
 - [ ] The self-hosting guide, the operator pages, the storage-provider list and the encryption document are current.
@@ -985,7 +974,7 @@ Where the audit items in [01](./01-current-state.md) are fixed:
 | B2 albums | OP-007 (interim), OP-041 |
 | B3 dates, timeline, sorting | OP-025, OP-035, OP-037 |
 | B4 EXIF | OP-025 |
-| B5 share | OP-007 (file share), OP-062 (links) |
+| B5 share | OP-007 (file share), album sharing by email (SHR-5; OP-062 dropped) |
 | B6 trash | OP-031 |
 | B7 upload count | OP-007 |
 | B8 search shortcut | OP-007 |
