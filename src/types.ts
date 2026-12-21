@@ -29,6 +29,10 @@ export type ServerMedia = {
   pair: { fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
   /** For If-Match on edits. */
   rev: number
+  /** The capture date as the server holds it: the wall clock as written, its zone offset when known, and where it came from (`user`: edited). */
+  takenAt: { local: string | null; tzOffsetMin: number | null; source: string | null }
+  /** For an edited date (`takenAt.source === 'user'`): the date the file said, which "Revert to original date" restores; null when unknown. */
+  takenAtOriginal: { local: string | null; tzOffsetMin: number | null; source: string | null } | null
   /** The timeline key; lists are ordered by (sortKey desc, id desc). */
   sortKey: string
   width: number | null

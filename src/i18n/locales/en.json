@@ -87,7 +87,8 @@
     "addToAlbum": "Add to album",
     "removeFromAlbum": "Remove from album",
     "toolbar": "Selection actions",
-    "unfavorite": "Unfavorite"
+    "unfavorite": "Unfavorite",
+    "editDate": "Edit date"
   },
   "photo": {
     "open": "Open {name}",
@@ -126,7 +127,9 @@
     "downloadOriginal": "Download original",
     "downloadJpeg": "Download JPEG",
     "downloadHeif": "Download HEIF",
-    "downloadRaw": "Download RAW"
+    "downloadRaw": "Download RAW",
+    "editDate": "Edit date",
+    "dateEdited": "edited"
   },
   "error": {
     "title": "Something went wrong",
@@ -823,5 +826,56 @@
     "removeOwnOnly": "You can remove only photos you added. Select just your own.",
     "removeNoneOwn": "Only photos you added can be removed from this album.",
     "removeSomeOwn": "Removed {count, plural, one {# photo} other {# photos}} you added from {name}. Photos other people added stay."
+  },
+  "dates": {
+    "title": "{count, plural, one {Edit date and time} other {Edit date and time of # photos}}",
+    "apply": "Change date",
+    "revert": "Revert to original date",
+    "original": "Original: {date}",
+    "mode": {
+      "legend": "What to change",
+      "set": "Set a date and time",
+      "shift": "Shift by an amount, for example a camera clock that was wrong",
+      "zone": "Change the time zone only"
+    },
+    "field": {
+      "dateTime": "Date and time",
+      "zone": "Time zone",
+      "zoneHint": "Photos keep the zone they have unless you pick one.",
+      "shift": "Move the time by",
+      "shiftHint": "Use a minus sign to go back: -1 hour fixes a clock that was an hour ahead.",
+      "days": "Days",
+      "hours": "Hours",
+      "minutes": "Minutes"
+    },
+    "zone": {
+      "keep": "Keep each photo's own zone",
+      "choose": "Choose a time zone"
+    },
+    "keep": {
+      "legend": "When the zone changes",
+      "wall": "Keep the clock time (the zone was wrong, the clock was right)",
+      "instant": "Keep the moment (the clock time moves to the new zone)"
+    },
+    "preview": "{count, plural, one {# photo} other {# photos}}: {from} → {to}",
+    "previewTo": "{count, plural, one {# photo} other {# photos}}: new date {to}",
+    "previewFail": {
+      "noDate": "This photo has no date to shift yet.",
+      "unknownInstant": "This photo's time zone is unknown, so its moment cannot be kept.",
+      "outOfRange": "That would put the photo outside the years 1900 to 2099.",
+      "noOriginal": "The original date is not known."
+    },
+    "error": {
+      "dateInvalid": "Enter a valid date and time.",
+      "range": "Use a year from {min} to {max}.",
+      "shift": "Enter whole numbers of days, hours or minutes, not all zero.",
+      "zone": "Choose a time zone.",
+      "conflict": "This photo was changed somewhere else. It now shows the latest date; check it and try again.",
+      "invalid": "The server did not accept that date."
+    },
+    "done": "{count, plural, one {Changed the date of # photo} other {Changed the date of # photos}}",
+    "doneSkipped": "{count, plural, one {Changed the date of # photo} other {Changed the date of # photos}}; {skipped, plural, one {# could not be changed} other {# could not be changed}}",
+    "none": "{skipped, plural, one {That photo could not be changed} other {# photos could not be changed}}",
+    "reverted": "{count, plural, one {Restored the original date of # photo} other {Restored the original date of # photos}}"
   }
 }

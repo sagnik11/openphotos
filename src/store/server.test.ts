@@ -659,3 +659,51 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
     expect(lib.api.trash).toHaveBeenCalledWith([uuidFrom(20), uuidFrom(3)])
   })
 })
+
+describe('ServerLibraryStore: correcting dates (OP-042)', () => {
+  const dated = (id: string, local: string) => row({ id, sortKey: `${local}.000000`, takenAt: { local, tzOffsetMin: 0, source: 'exif' } })
+
+  it('one photo goes by PATCH with its revision, and moves in the list when the date changes', async () => {
+    const lib = fakeLibrary([dated('a', '2024-01-03T10:00:00'), dated('b', '2024-01-02T10:00:00'), dated('c', '2024-01-01T10:00:00')])
+    const store = makeStore(lib)
+    store.open(timeline)
+    await flush()
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['a', 'b', 'c'])
+    const outcome = await store.editDates(['c'], { mode: 'set', local: '2024-02-01T00:00:00', timeZone: null })
+    expect(outcome).toEqual({ changed: 1, skipped: 0 })
+    expect(lib.api.setDate).toHaveBeenCalledWith('c', { mode: 'set', local: '2024-02-01T00:00:00', timeZone: null }, 1)
+    expect(store.list(timeline).photos.map((p) => p.id)).toEqual(['c', 'a', 'b'])
+    const photo = store.photo('c')!
+    expect(photo.server!.takenAt.source).toBe('user')
+    expect(photo.server!.takenAtOriginal).toMatchObject({ local: '2024-01-01T10:00:00', source: 'exif' })
+    expect(photo.server!.rev).toBe(2)
+  })
+
+  it('on a conflict takes the current row and rejects, so the dialog can say so', async () => {
+    const lib = fakeLibrary([dated('a', '2024-01-03T10:00:00')])
+    const store = makeStore(lib)
+    store.open(timeline)
+    await flush()
+    lib.rows.set('a', { ...lib.rows.get('a')!, rev: 4, takenAt: { local: '2024-01-09T00:00:00', tzOffsetMin: 0, source: 'user' } })
+    await expect(store.editDates(['a'], { mode: 'set', local: '2024-02-01T00:00:00', timeZone: null })).rejects.toMatchObject({ status: 412 })
+    expect(store.photo('a')!.server!.rev).toBe(4)
+    expect(store.photo('a')!.server!.takenAt.local).toBe('2024-01-09T00:00:00')
+  })
+
+  it('several photos, and any shift or zone edit, go by the bulk route and sync afterwards', async () => {
+    const lib = fakeLibrary([dated('a', '2024-01-03T10:00:00'), dated('b', '2024-01-02T10:00:00')])
+    const store = makeStore(lib)
+    store.open(timeline)
+    await flush()
+    const outcome = await store.editDates(['a', 'b'], { mode: 'shift', days: 0, hours: 1, minutes: 0 })
+    expect(outcome).toEqual({ changed: 2, skipped: 0 })
+    expect(lib.api.editDates).toHaveBeenCalledWith(['a', 'b'], { mode: 'shift', days: 0, hours: 1, minutes: 0 })
+    await flush(10)
+    expect(store.photo('a')!.server!.takenAt.local).toBe('2024-01-03T11:00:00')
+    const one = await store.editDates(['a'], { mode: 'shift', days: 1, hours: 0, minutes: 0 })
+    expect(one.changed).toBe(1)
+    expect(lib.api.setDate).not.toHaveBeenCalled()
+    const none = await store.editDates(['gone'], { mode: 'shift', days: 1, hours: 0, minutes: 0 })
+    expect(none).toEqual({ changed: 0, skipped: 1 })
+  })
+})

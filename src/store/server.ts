@@ -26,11 +26,12 @@
  *    map, with a bound on how many such rows stay in memory.
  */
 import { isApiError } from '../api/http'
+import type { DateEdit } from '../dates/edit'
 import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
-import type { LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
+import type { DateOutcome, LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
 
 type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
@@ -133,6 +134,7 @@ export class ServerLibraryStore implements LibraryStore {
   readonly canEditAlbums = true
   readonly canShare = true
   readonly canRestore = true
+  readonly canEditDates = true
   private rows = new Map<string, Photo>()
   private entries = new Map<string, Entry>()
   private albumRows: AlbumSummary[] = []
@@ -850,6 +852,30 @@ export class ServerLibraryStore implements LibraryStore {
         for (const loader of this.timelines.values()) if (loader.filter.favorite) loader.schedule('refetch')
       }
       void this.refreshTotals()
+    }
+  }
+
+  async editDates(ids: string[], edit: DateEdit): Promise<DateOutcome> {
+    try {
+      const single = ids.length === 1 ? ids[0]! : null
+      if (single !== null && (edit.mode === 'set' || edit.mode === 'revert')) {
+        // One photo: If-Match on the revision this client saw, so another device's edit is not overwritten.
+        const row = await this.api.setDate(single, edit, this.rows.get(single)?.server?.rev)
+        this.place(this.put(row))
+        this.emit()
+        void this.sync()
+        return { changed: 1, skipped: 0 }
+      }
+      const result = await this.api.editDates(ids, edit)
+      void this.sync()
+      return { changed: result.count, skipped: result.skipped.length }
+    } catch (error) {
+      const latest = isApiError(error) && error.status === 412 ? (error.detail.asset as AssetRow | undefined) : undefined
+      if (latest) {
+        this.place(this.put(latest))
+        this.emit()
+      }
+      throw error
     }
   }
 

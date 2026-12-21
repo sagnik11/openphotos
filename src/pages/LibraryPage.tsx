@@ -201,6 +201,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
         barActions.push({ id: 'cover', label: t('albums.setCover'), icon: 'star', onSelect: () => void photoActions.setCover(album, selected[0]!, clear) })
       }
     }
+    if (mine && store.canEditDates) {
+      barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', onSelect: () => photoActions.editDate(selected, clear) })
+    }
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
     }
@@ -457,6 +460,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           onShare={share}
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
+          onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}
           onAddToAlbum={editAlbums ? (p) => photoActions.addToAlbum([p.id]) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />

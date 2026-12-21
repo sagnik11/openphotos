@@ -88,6 +88,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
     </>
   ),
+  calendar: (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M8 3v4m8-4v4M3 10h18" />
+    </>
+  ),
   plus: <path d="M12 5v14M5 12h14" />,
   download: (
     <>

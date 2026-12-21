@@ -1,6 +1,6 @@
 import { i18n } from '../i18n'
 import type { AlbumSummary, Photo } from '../types'
-import type { LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
+import type { DateOutcome, LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
 import { visiblePhotos } from './visible'
 
 /**
@@ -55,6 +55,10 @@ export class LocalLibraryStore implements LibraryStore {
   readonly canEditAlbums = false
   readonly canShare = false
   readonly canRestore = false
+  readonly canEditDates = false
+  editDates(): Promise<DateOutcome> {
+    return Promise.reject(new Error('dates cannot be edited in the browser-only library'))
+  }
   private photos: Photo[]
   private error: string | null = null
   private version = 0

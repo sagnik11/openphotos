@@ -188,6 +188,7 @@ describe('the selection bar on a server', () => {
     expect(within(bar()).getAllByRole('button').map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual([
       'Favorite',
       'Add to album',
+      'Edit date',
       'Download',
       'Move to Trash',
       'Clear selection',
