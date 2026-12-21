@@ -1,6 +1,6 @@
 # OpenPhotos features
 
-> **Built at Autter.**
+> **Built at Autter**, the code security and vulnerability management platform.
 
 OpenPhotos is a self-hosted, open-source photo library for people and small teams who want to keep their photos, including very large DSLR and RAW files, in storage they own, and share albums with the people they choose. It is licensed under AGPL-3.0.
 
@@ -14,11 +14,11 @@ Status labels used below:
 
 ## Why we built it
 
-<!-- TODO(owner): two or three sentences in your own words about the personal problem behind OpenPhotos. For example: what you were trying to do with your photos, what kept going wrong with existing services, and why you decided to build this. -->
+OpenPhotos started with a problem of our own: at Autter we kept running out of storage space for our content, including very large DSLR photos. We wanted that content in storage we choose and control, with an easy way for the team to upload into shared albums and download originals, so we built OpenPhotos.
 
 ## Built at Autter
 
-<!-- TODO(owner): one or two sentences on what Autter does. -->
+Autter is a code security and vulnerability management platform. We built OpenPhotos for our own team and released it as open source so others can use it too.
 
 ---
 

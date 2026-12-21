@@ -1,6 +1,6 @@
 # OpenPhotos user guide
 
-> **Built at Autter.**
+> **Built at Autter**, the code security and vulnerability management platform.
 
 This guide shows you how to use OpenPhotos day to day: uploading, browsing, albums, sharing with people, downloading and the trash. For the full list of what OpenPhotos can do, see [FEATURES.md](./FEATURES.md). To install your own server, see [self-hosting.md](./self-hosting.md).
 
