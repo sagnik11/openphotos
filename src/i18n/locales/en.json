@@ -8,7 +8,8 @@
     "albums": "Albums",
     "account": "Account",
     "users": "Users",
-    "storage": "Storage"
+    "storage": "Storage",
+    "trash": "Trash"
   },
   "landmark": {
     "library": "Library",
@@ -20,7 +21,8 @@
     "localCount": "{count, plural, one {# photo} other {# photos}} in your local library",
     "openSource": "Open source ↗",
     "storedOnServer": "Stored on your server",
-    "serverCount": "{count, plural, one {# photo} other {# photos}} in your library"
+    "serverCount": "{count, plural, one {# photo} other {# photos}} in your library",
+    "used": "{bytes} used"
   },
   "search": {
     "label": "Search photos",
@@ -72,7 +74,8 @@
       "removeFailed": "Couldn’t remove those photos. They are back in your library.",
       "albumFailed": "Couldn’t change the album. Try again.",
       "retryFailed": "Couldn’t start processing again. Try later.",
-      "restoreFailed": "Couldn’t restore those photos. Try again."
+      "restoreFailed": "Couldn’t restore those photos. Try again.",
+      "purgeFailed": "Couldn’t delete those photos. They are back in the Trash."
     }
   },
   "selection": {
@@ -214,7 +217,21 @@
       "fail": "Failed",
       "unknown": "Unknown",
       "skipped": "Skipped"
-    }
+    },
+    "title": "Storage",
+    "serverTitle": "Whole server",
+    "used": "{bytes} used",
+    "originals": "Originals",
+    "derivatives": "Previews and thumbnails",
+    "trash": "In the Trash",
+    "trashValue": "{count, plural, one {# item} other {# items}}, {bytes}",
+    "photos": "Photos",
+    "videos": "Videos",
+    "libraries": "Libraries",
+    "note": "Sizes are what the encrypted files take in your bucket. The Trash is part of the total until its photos are deleted for good.",
+    "loading": "Loading storage use…",
+    "loadFailed": "Storage use could not be loaded.",
+    "openTrash": "Open the Trash"
   },
   "skip": {
     "reason": {
@@ -640,7 +657,27 @@
     "confirmTitle": "Move {count, plural, one {# photo} other {# photos}} to Trash?",
     "confirmBody": "{count, plural, one {It disappears} other {They disappear}} from your library, favorites and albums.",
     "moved": "Moved {count, plural, one {# photo} other {# photos}} to Trash",
-    "restored": "Restored {count, plural, one {# photo} other {# photos}}"
+    "restored": "Restored {count, plural, one {# photo} other {# photos}}",
+    "restore": "Restore",
+    "deleteForever": "Delete forever",
+    "emptyAction": "Empty Trash",
+    "emptyTitle": "Empty Trash?",
+    "emptyBody": "This deletes {count, plural, one {# photo} other {# photos}} forever. This can’t be undone.",
+    "purgeTitle": "Delete {count, plural, one {# photo} other {# photos}} forever?",
+    "purgeBody": "This can’t be undone. {count, plural, one {The photo is} other {The photos are}} removed from your server for good, with the RAW or JPEG file shot with {count, plural, one {it} other {them}}.",
+    "purged": "Deleted {count, plural, one {# photo} other {# photos}} forever",
+    "emptied": "Trash emptied. The photos are being deleted.",
+    "daysLeft": "{count, plural, =0 {Deleted soon} one {# day left} other {# days left}}",
+    "count": "{count, plural, one {# item} other {# items}}",
+    "size": "{bytes} stored",
+    "note": "Photos are deleted for good after {retentionDays, plural, one {# day} other {# days}}.",
+    "loading": "Loading the Trash…",
+    "loadFailed": "The Trash could not be loaded.",
+    "empty": {
+      "title": "The Trash is empty",
+      "body": "Photos you move to the Trash wait here, and can be restored until they are deleted for good.",
+      "bodyDays": "Photos you move to the Trash wait here for {retentionDays, plural, one {# day} other {# days}}, and can be restored until then."
+    }
   },
   "download": {
     "started": {

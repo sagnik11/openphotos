@@ -9,6 +9,7 @@ import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
 import { LocalLibrarySection } from './LocalLibrarySection'
+import { StorageSection } from './StorageSection'
 import { PasskeysSection } from './PasskeysSection'
 import { describeAgent, formatDate } from './format'
 import { Panel, ReauthPrompt } from './shared'
@@ -208,6 +209,7 @@ export function AccountPage() {
       <PasswordSection />
       <PasskeysSection />
       <SessionsSection />
+      <StorageSection />
       <LocalLibrarySection />
       {admin && (
         <Panel id="account-admin" title={t('account.admin.title')}>

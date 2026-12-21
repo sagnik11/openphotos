@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import type { Page, Route } from '@playwright/test'
 
-// A mocked OpenPhotos server library for the browser tests (OP-030, OP-040, OP-041): pages, the change feed and
-// live updates, media, favorites, trash and albums. The contract is server/README.md, "Library API" and "Live
+// A mocked OpenPhotos server library for the browser tests (OP-030, OP-031, OP-040, OP-041): pages, the change feed
+// and live updates, media, favorites, trash (list, restore, purge, empty), the storage meter and albums. The contract is server/README.md, "Library API" and "Live
 // updates"; the real stack is covered by the server's tests and the CI integration job.
 
 export const PNG = readFileSync(new URL('./fixtures/sunset.png', import.meta.url))
@@ -49,8 +49,13 @@ export type Mock = {
   changed: Map<string, number>
   thumbs: string[]
   thumbVariants: string[]
-  /** Rows in the trash (restore puts them back). */
+  /** Rows in the trash, oldest trashed first (restore puts them back, purge and empty delete them). */
   trashed: Row[]
+  /** Days left shown for a trashed row (default 30). */
+  daysLeft: Map<string, number>
+  retentionDays: number
+  /** Bytes the mock says each photo takes: its original and its previews and thumbnails. */
+  bytesPerPhoto: { original: number; derivative: number }
   /** Originals the browser downloaded (`?download=1`), in order, with the time each download started. */
   downloads: Array<{ id: string; at: number }>
   requests: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>
@@ -76,8 +81,27 @@ function albumOut(m: Mock, a: Album) {
   }
 }
 
-export async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
-  const m: Mock = { rows: [...rows], albums: [], seq: 1, changed: new Map(), thumbs: [], thumbVariants: [], trashed: [], downloads: [], requests: [] }
+export type MockOptions = {
+  /** The signed-in user's role; owners and admins get the server total from the storage meter. */
+  role?: 'member' | 'admin' | 'owner'
+}
+
+export async function mockLibrary(page: Page, rows: Row[], options: MockOptions = {}): Promise<Mock> {
+  const role = options.role ?? 'member'
+  const m: Mock = {
+    rows: [...rows],
+    albums: [],
+    seq: 1,
+    changed: new Map(),
+    thumbs: [],
+    thumbVariants: [],
+    trashed: [],
+    daysLeft: new Map(),
+    retentionDays: 30,
+    bytesPerPhoto: { original: 1_000_000, derivative: 200_000 },
+    downloads: [],
+    requests: [],
+  }
   const touch = (id: string) => m.changed.set(id, ++m.seq)
   // Downloads are seen as the browser's download events (a download request does not always pass the route).
   page.on('download', (download) => {
@@ -102,11 +126,11 @@ export async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
     if (path === '/api/auth/get-session') {
       return json(route, 200, {
         session: { id: 's1', token: 't', userId: 'u1', createdAt: new Date().toISOString() },
-        user: { id: 'u1', email: 'm@example.com', name: 'Max', role: 'member' },
+        user: { id: 'u1', email: 'm@example.com', name: 'Max', role },
       })
     }
     if (path === '/api/me') {
-      return json(route, 200, { id: 'u1', email: 'm@example.com', displayName: 'Max', role: 'member', libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' })
+      return json(route, 200, { id: 'u1', email: 'm@example.com', displayName: 'Max', role, libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' })
     }
     if (path === '/api/uploads' && method === 'GET') return json(route, 200, [])
     if (path === '/api/uploads/check') return json(route, 200, { known: {} })
@@ -216,6 +240,54 @@ export async function mockLibrary(page: Page, rows: Row[]): Promise<Mock> {
       }
       return json(route, 200, { count: back.length })
     }
+    if (path === '/api/trash' && method === 'GET') {
+      const newest = [...m.trashed].reverse()
+      const limit = Number(url.searchParams.get('limit') ?? 100)
+      const cursor = url.searchParams.get('cursor')
+      const start = cursor ? newest.findIndex((r) => r.id === cursor) + 1 : 0
+      const items = newest.slice(start, start + limit).map((r) => ({
+        ...r,
+        trashedAt: '2024-05-01T00:00:00Z',
+        purgeAt: '2024-05-31T00:00:00Z',
+        daysRemaining: m.daysLeft.get(r.id) ?? m.retentionDays,
+      }))
+      return json(route, 200, {
+        items,
+        nextCursor: start + limit < newest.length ? items.at(-1)!.id : null,
+        total: newest.length,
+        retentionDays: m.retentionDays,
+      })
+    }
+    if (path === '/api/trash/purge' && method === 'POST') {
+      const ids = (body as { assetIds: string[] }).assetIds
+      const gone = m.trashed.filter((r) => ids.includes(r.id))
+      m.trashed = m.trashed.filter((r) => !ids.includes(r.id))
+      for (const r of gone) touch(r.id)
+      return json(route, 202, { count: gone.length })
+    }
+    if (path === '/api/trash/empty' && method === 'POST') {
+      const gone = m.trashed
+      m.trashed = []
+      for (const r of gone) touch(r.id)
+      return json(route, 202, { count: gone.length })
+    }
+    if (path === '/api/storage/usage') {
+      const { original, derivative } = m.bytesPerPhoto
+      const files = m.rows.length + m.trashed.length
+      const mine = {
+        originalBytes: files * original,
+        derivativeBytes: files * derivative,
+        totalBytes: files * (original + derivative),
+        photos: m.rows.length,
+        videos: 0,
+        trashItems: m.trashed.length,
+        trashBytes: m.trashed.length * (original + derivative),
+        objects: files * 3,
+      }
+      const everyone = role === 'member' ? null : { ...mine, originalBytes: mine.originalBytes * 3, derivativeBytes: mine.derivativeBytes * 3, totalBytes: mine.totalBytes * 3, libraries: 3 }
+      return json(route, 200, { library: mine, server: everyone })
+    }
+    if (path === '/api/admin/storage') return json(route, 200, { configured: false })
     const remove = /^\/api\/albums\/([^/]+)\/assets\/remove$/.exec(path)
     if (remove) {
       const a = m.albums.find((x) => x.id === remove[1])!

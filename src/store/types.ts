@@ -16,7 +16,7 @@ export type ListState = {
   total: number | null
 }
 
-export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed'
+export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed'
 
 /**
  * The library behind the screens (OP-030). Two implementations: the browser-only library in localStorage
@@ -64,9 +64,20 @@ export interface LibraryStore {
    */
   readonly canRestore: boolean
   restorePhotos(ids: string[]): Promise<void>
+  /** The Trash (view `trash`): how many items it holds and how long they stay; null until its first page arrived. */
+  trashInfo(): { total: number | null; retentionDays: number | null }
+  /** Deletes trashed photos for good. They leave the list at once; a failure puts them back and says so. */
+  purgePhotos(ids: string[]): Promise<void>
+  /** Deletes the whole Trash for good (the list empties at once). */
+  emptyTrash(): Promise<void>
   retry(id: string): Promise<void>
   /** Pulls changes now (an upload finished, the tab came back). */
   sync(): Promise<void>
+  /**
+   * Called when something that changes the bytes stored may have happened (photos trashed, restored or purged, a sync
+   * brought changes), so the storage meter can refresh. Not called for every favorite.
+   */
+  onStorageChange(listener: () => void): () => void
   /** Called with a notice key for the toast (a write failed or met a conflict). */
   onNotice(listener: (notice: StoreNotice) => void): () => void
   /** Starts loading and live updates; `dispose` stops them (both may run more than once). */

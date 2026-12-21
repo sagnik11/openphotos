@@ -1,6 +1,6 @@
 import { thumbHashToDataURL } from 'thumbhash'
 import type { AlbumSummary, Photo } from '../types'
-import type { AlbumRow, AssetRow } from './api'
+import type { AlbumRow, AssetRow, TrashRow } from './api'
 
 const cache = new Map<string, string | null>()
 const CACHE_LIMIT = 5000
@@ -42,7 +42,7 @@ function capturedAt(row: AssetRow): number {
   return Number.isNaN(uploaded) ? 0 : uploaded
 }
 
-export function rowToPhoto(row: AssetRow): Photo {
+export function rowToPhoto(row: AssetRow | TrashRow): Photo {
   const v = row.variants
   // Sized thumbnails (short edge 200 and 400) for 1x and 2x screens; `thumb` for photos the server has not
   // regenerated yet, which list no thumb_s.
@@ -87,6 +87,7 @@ export function rowToPhoto(row: AssetRow): Photo {
       downloadUrl: `${mediaUrl(row.id, 'original')}?download=1`,
       videoUrl: v.video ? mediaUrl(row.id, 'video', v.video) : null,
       posterUrl: v.poster ? mediaUrl(row.id, 'poster', v.poster) : null,
+      trash: 'trashedAt' in row ? { trashedAt: row.trashedAt, purgeAt: row.purgeAt, daysRemaining: row.daysRemaining } : null,
     },
   }
 }

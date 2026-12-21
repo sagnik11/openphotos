@@ -144,7 +144,14 @@ export function PhotoCard({
           : t('photo.video')
       : null
   const failed = media?.status === 'failed'
-  const caption = failed ? null : media ? formatDate(photo.createdAt) : photo.album
+  // A tile in the Trash says how long it stays; the others say when the photo was taken.
+  const caption = failed
+    ? null
+    : media?.trash
+      ? t('trash.daysLeft', { count: media.trash.daysRemaining })
+      : media
+        ? formatDate(photo.createdAt)
+        : photo.album
   const label = [state, raw, video, photo.name, caption, failed && onRetry ? t('action.retry') : null, failed ? t('action.download') : null]
     .filter(Boolean)
     .join(' ')

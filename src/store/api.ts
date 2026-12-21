@@ -29,6 +29,11 @@ export type AssetRow = {
   variants: Record<string, string>
 }
 
+/** A row of the Trash: a library row plus when it was trashed, when it is purged and the whole days left. */
+export type TrashRow = AssetRow & { trashedAt: string; purgeAt: string; daysRemaining: number }
+
+export type TrashPage = { items: TrashRow[]; nextCursor: string | null; total: number; retentionDays: number }
+
 export type AssetPage = { items: AssetRow[]; nextCursor: string | null; syncToken: string }
 
 export type AlbumRow = {
@@ -64,6 +69,12 @@ export interface LibraryApi {
   trash(ids: string[]): Promise<number>
   /** Takes photos back out of the trash (OP-031), with the other file of each RAW+JPEG pair; files restored. */
   restore(ids: string[]): Promise<number>
+  /** The Trash, newest trashed first (OP-031). */
+  trashPage(query: { cursor?: string | null; limit?: number }): Promise<TrashPage>
+  /** Deletes trashed photos for good (the server answers 202 and does the work in the background); files marked. */
+  purge(ids: string[]): Promise<number>
+  /** Deletes the whole trash for good (202); files marked. */
+  emptyTrash(): Promise<number>
   retry(id: string): Promise<AssetRow>
   albums(): Promise<AlbumRow[]>
   createAlbum(name: string, assetIds: string[]): Promise<AlbumRow>
@@ -102,6 +113,13 @@ export function createLibraryApi(): LibraryApi {
       }).then((r) => r.data),
     trash: (ids) => postJson<{ count: number }>('/api/assets/trash', { assetIds: ids }).then((d) => d.count),
     restore: (ids) => postJson<{ count: number }>('/api/assets/restore', { assetIds: ids }).then((d) => d.count),
+    trashPage({ cursor = null, limit = PAGE_SIZE }) {
+      const params = new URLSearchParams({ limit: String(limit) })
+      if (cursor) params.set('cursor', cursor)
+      return getJson<TrashPage>(`/api/trash?${params}`)
+    },
+    purge: (ids) => postJson<{ count: number }>('/api/trash/purge', { assetIds: ids }).then((d) => d.count),
+    emptyTrash: () => postJson<{ count: number }>('/api/trash/empty').then((d) => d.count),
     retry: (id) => postJson<AssetRow>(`/api/assets/${enc(id)}/retry`),
     albums: () => getJson<AlbumRow[]>('/api/albums'),
     createAlbum: (name, assetIds) => postJson<AlbumRow>('/api/albums', { name, assetIds }),

@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import { ApiError } from '../api/http'
-import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery } from '../store/api'
+import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery, TrashRow } from '../store/api'
 
 /** A valid ThumbHash (a flat orange 4x3 image), base64. */
 export const THUMBHASH = 'IosCBYBoZluJiIiEd5iIgFiMoLUH'
@@ -47,6 +47,9 @@ const order = (a: AssetRow, b: AssetRow) =>
 export function fakeLibrary(initial: AssetRow[] = []) {
   const rows = new Map(initial.map((r) => [r.id, r]))
   const trashed = new Map<string, AssetRow>()
+  /** Days left shown for a trashed row (default 30). */
+  const daysLeft = new Map<string, number>()
+  const retentionDays = 30
   const albums = new Map<string, { row: AlbumRow; members: Set<string> }>()
   let seq = 0
   const log: Array<{ seq: number; kind: 'asset' | 'album'; id: string }> = []
@@ -126,6 +129,34 @@ export function fakeLibrary(initial: AssetRow[] = []) {
       }
       return count
     }),
+    trashPage: vi.fn(async ({ cursor = null, limit = 100 }: { cursor?: string | null; limit?: number }) => {
+      // Newest trashed first: the map keeps the order rows were trashed in.
+      const all = [...trashed.values()].reverse()
+      const start = cursor ? all.findIndex((r) => r.id === cursor) + 1 : 0
+      const slice = all.slice(start, start + limit)
+      const items: TrashRow[] = slice.map((r) => ({
+        ...r,
+        trashedAt: '2024-05-01T00:00:00Z',
+        purgeAt: '2024-05-31T00:00:00Z',
+        daysRemaining: daysLeft.get(r.id) ?? retentionDays,
+      }))
+      return { items, nextCursor: start + limit < all.length ? slice[slice.length - 1]!.id : null, total: all.length, retentionDays }
+    }),
+    purge: vi.fn(async (ids: string[]) => {
+      let count = 0
+      for (const id of ids) {
+        if (!trashed.delete(id)) continue
+        touch('asset', id)
+        count++
+      }
+      return count
+    }),
+    emptyTrash: vi.fn(async () => {
+      const ids = [...trashed.keys()]
+      trashed.clear()
+      for (const id of ids) touch('asset', id)
+      return ids.length
+    }),
     retry: vi.fn(async (id: string) => {
       const next = { ...rows.get(id)!, previewStatus: 'pending' as const, previewError: null }
       rows.set(id, next)
@@ -176,6 +207,8 @@ export function fakeLibrary(initial: AssetRow[] = []) {
   return {
     api,
     rows,
+    trashed,
+    daysLeft,
     albums,
     /** Server-side changes (another device, an upload finishing). */
     upsert(r: AssetRow) {
