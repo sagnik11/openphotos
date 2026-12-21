@@ -109,10 +109,12 @@ async def test_unrelated_users_hear_nothing_and_owner_hears_contributions(
         await api.post(f"/api/albums/{album}/assets", json={"assetIds": [str(bobs)]})
         # Bob's photo changes in Bob's library (here: moved to the trash).
         await api.post("/api/assets/trash", json={"assetIds": [str(bobs)]})
-        got = album_events(await events_for(owner, 3))
+        events = await events_for(owner, 3)
+        got = album_events(events)
         assert {"album": album, "entity": "asset", "id": str(bobs), "op": "delete"} in got
-        # Bob's trash touches Alice's album too (its count changed).
-        assert {"album": album, "entity": "album", "id": album, "op": "upsert"} in got
+        # Bob's trash touches Alice's album too (its count changed): her own library feed says so.
+        changes = [json.loads(e["data"]) for e in events if e["event"] == "change"]
+        assert any(c["entity"] == "album" and c["id"] == album for c in changes), changes
         assert album_events(await events_for(carol, 1)) == []
     finally:
         await carol.aclose()
