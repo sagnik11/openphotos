@@ -64,7 +64,7 @@ Items B1 to B15 are the 15 gaps from the audit. B16 to B21 are extra findings fr
 
 - **Evidence.** `navigator.share({title, text, url:p.url})` where `p.url` is a `data:` URL; the fallback writes the same string to the clipboard and says "Photo link copied" (`src/App.tsx:26`). A cancelled share sheet rejects with `AbortError`, which is not caught.
 - **User impact.** On most platforms the share target receives nothing usable. On desktop the user gets several megabytes of base64 on the clipboard and a toast that calls it a link.
-- **Fix (Phase 0).** `navigator.share({ files: [file] })` when `navigator.canShare` allows it, otherwise download the file (OP-007). Real links with expiry, password and revocation come from the server in Phase 8 (OP-062).
+- **Fix (Phase 0).** `navigator.share({ files: [file] })` when `navigator.canShare` allows it, otherwise download the file (OP-007). Sharing with other people is by album, to their email address and account (SHR-5); public links were dropped.
 
 ### B6. "Remove" is a permanent delete with a soft-sounding toast
 
@@ -154,7 +154,7 @@ Items B1 to B15 are the 15 gaps from the audit. B16 to B21 are extra findings fr
 | Classification | Auto-tags, semantic search | [05](./05-classification-and-search.md) | 5 |
 | Faces and people | Detection, clustering, People UI, experimental opt-in | [06](./06-faces-and-people.md) | 6 |
 | Graph view | People, place and event graph with a table equivalent | [12](./12-graph-view.md) | 7 |
-| Sharing | Share links with expiry, password and revocation | [02](./02-product-requirements.md) | 8 |
+| Sharing | Share whole albums by email; account required | [02](./02-product-requirements.md) | 8 |
 | Export | ZIP of originals with JSON and XMP sidecars; recovery from bucket and key | [03](./03-architecture.md) | 8 |
 | Installable app | Manifest, service worker for the app shell | [03](./03-architecture.md) | 8 |
 | Quality | Unit, component and end-to-end tests; performance budgets; axe checks; i18n | [02](./02-product-requirements.md) | 0 onward |

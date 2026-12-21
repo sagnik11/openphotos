@@ -329,7 +329,7 @@ Accounts live in a separate **auth service** ([11 Q19b](./11-decisions.md)): [Be
 | CSRF | Same-origin deployment, `SameSite=Lax`, and a required custom header (`X-OpenPhotos-CSRF: 1`) on state-changing requests in both services; the auth service also applies Better Auth's trusted-origin check. |
 | Rate limits | Better Auth's limiter, per client address and route, stored in Postgres: sign-in 5 a minute, invite acceptance and link routes 10 a minute. Share-link passwords will be limited the same way. There is no per-account lockout. |
 | Recovery | An owner can issue a reset link for a member. A lost owner password with no second owner is reset from the host with `openphotos admin reset-owner`. Neither path touches the master key. |
-| Share links | Public, unauthenticated routes under `/s/<token>`; specified in [02 SHR-2](./02-product-requirements.md#57-sharing). |
+| Shared albums | Album shares by email (`album_shares`); every media route requires a signed-in recipient. No public, unauthenticated routes ([11 Q20](./11-decisions.md)). |
 | API tokens | Scoped tokens for scripts and a future uploader app. After v1.0. |
 | OIDC | After v1.0. |
 | Audit log | Sign-ins, failed sign-ins, user changes, storage and key changes, feature switches, face-data deletion, share-link creation. No photo content. Kept 180 days. |
@@ -562,7 +562,7 @@ Filters travel in POST bodies, not query strings, so that search text and ids do
 - Four services (web client as static files, `auth`, `api` + `worker`, `db`) plus the user's bucket, behind one origin: the reverse proxy sends `/api/auth/*` to `auth`, the rest of `/api/*` to `api`, and serves the web client for everything else. `auth` and `api` share `BETTER_AUTH_SECRET`, the session-cookie signing secret. `db`, `auth` and `api` sit on internal networks; only `api` and `worker` have outbound access (for the bucket).
 - Images are built for `linux/amd64` and `linux/arm64` (CI builds both natively; nothing is published yet). The CUDA image is amd64 only.
 - Configuration is by environment file (`.env`, from `.env.example`): public host name, database password, session secret, optional setup token, key directory. The bucket is connected in the setup wizard, or through `OPENPHOTOS_STORAGE_*` variables. Feature flags (`OPENPHOTOS_FACES=off`, `OPENPHOTOS_VIDEO_PROXY`) arrive with their features.
-- HTTPS is required outside `localhost`: cookies are `Secure` and passkeys need a secure context. Caddy is always on and gets certificates itself; operators with their own proxy in front list it as a trusted proxy. A deployment reachable only over a VPN or tailnet is the recommended default; share links need the instance to be reachable by recipients.
+- HTTPS is required outside `localhost`: cookies are `Secure` and passkeys need a secure context. Caddy is always on and gets certificates itself; operators with their own proxy in front list it as a trusted proxy. A deployment reachable only over a VPN or tailnet is the recommended default; people an album is shared with need an account and must be able to reach the instance.
 - Upgrades: pull, `docker compose up -d`; the one-shot `migrate` service applies migrations under a Postgres advisory lock (concurrent runs are serialized) and `auth`, `api` and `worker` start only after it succeeded. Every release is tested upgrading from the previous one.
 
 ### 12.2 Hardware
@@ -594,7 +594,7 @@ The self-hosting guide has a page called "Operator responsibilities" covering: b
 | Facet bitsets and brute-force vector search in a worker | SQL facets and pgvector HNSW on the server | Follows from the above |
 | In-repo browser clustering | HDBSCAN only | One runtime |
 | Server-indexed versus E2EE sync modes; change log with hybrid clocks | One mode: the server is the source of truth, clients are online. E2EE is a possible later mode. | Q3 |
-| Encrypted share bundle with a static viewer | Server share links with expiry, password and revocation | A server always exists |
+| Encrypted share bundle with a static viewer | Album sharing by email between accounts (public links dropped, [11 Q20](./11-decisions.md)) | A server always exists |
 | RAW and video deferred | Both in the upload pipeline | Q7 |
 | World map file as a static asset | Tile archives served by the server | Q14 |
 | PWA that works fully offline | Installable app shell; browsing needs the server | Server-first |

@@ -201,7 +201,7 @@ Where coordinates are, stated once: in the original file (encrypted in the bucke
 
 | Control | Default | Behavior |
 |---|---|---|
-| **Remove location when sharing** (system share, share link) | On | The shared copy is produced by the server without GPS EXIF/XMP tags. For JPEG this is a lossless metadata rewrite (no re-encode); for other formats, strip where ExifTool can write safely, otherwise warn "Location cannot be removed from this file type" and require an explicit choice. For video, location atoms are removed from the proxy and the original is not offered for download unless the sharer allows it. The original in the bucket is never changed. |
+| **Remove location when sharing** (system share, shared album download) | On | The shared copy is produced by the server without GPS EXIF/XMP tags. For JPEG this is a lossless metadata rewrite (no re-encode); for other formats, strip where ExifTool can write safely, otherwise warn "Location cannot be removed from this file type" and require an explicit choice. For video, location atoms are removed from the proxy and the original is not offered for download unless the sharer allows it. The original in the bucket is never changed. |
 | **Remove location when exporting** | Off (an export is the user's own backup) | When on: originals are written without GPS tags, and sidecars omit coordinates and place. |
 | **Remove all metadata when sharing** | Off | Strips EXIF, XMP and IPTC except orientation and color profile. |
 | **Share dialog disclosure** | Always | Shows what the recipient will get: "Includes: date, camera. Removed: location." with a toggle per item. |
