@@ -112,6 +112,34 @@ class Settings(BaseSettings):
     decode_max_pixels: int = Field(default=200_000_000, ge=1_000_000)  # decompression-bomb guard
     # The original is held in memory (decrypted) while it is decoded; larger files get no preview.
     decode_max_original_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
+    # Video (OP-028); see server/README.md "Video". ffmpeg and ffprobe run as sandboxed children.
+    # "off" stores and serves originals only (no transcode; the poster frame is still made).
+    video_proxy: Literal["on", "off"] = "on"
+    # The "p" of 720p: the short edge in pixels (1280x720, or 720x1280 upright); never enlarged.
+    video_proxy_height: int = Field(default=720, ge=240, le=2160)
+    video_proxy_crf: int = Field(default=23, ge=14, le=35)
+    # Peak bitrate cap, kbit/s; default 4000 up to 720 px, 8000 above.
+    video_proxy_max_kbps: int | None = Field(default=None, ge=300)
+    video_proxy_preset: Literal[
+        "ultrafast", "superfast", "veryfast", "faster", "fast", "medium"
+    ] = "veryfast"
+    video_threads: int = Field(default=2, ge=1, le=64)  # x264 and filter threads per transcode
+    # Hard limits: a longer or larger video keeps its poster but gets no proxy (status "skipped").
+    video_max_duration_seconds: int = Field(default=4 * 3600, ge=60)
+    video_max_original_bytes: int = Field(default=16 * 1024**3, ge=1024 * 1024)
+    # An H.264/AAC MP4 with the index first, at most this big and this fast, is served as is.
+    video_direct_max_bytes: int = Field(default=1024**3, ge=0)
+    video_direct_max_kbps: int = Field(default=8000, ge=0)
+    video_probe_timeout_seconds: float = Field(default=60.0, ge=1)
+    # Transcode deadline: 120 s plus this many seconds per second of video.
+    video_transcode_timeout_factor: float = Field(default=3.0, ge=0.5)
+    video_memory_mb: int = Field(default=4096, ge=512)  # address space of one ffmpeg (Linux)
+    ffmpeg_path: str = "ffmpeg"
+    ffprobe_path: str = "ffprobe"
+    # Where decrypted video is written while ffmpeg works (encryption design 7.3). Default: the
+    # system temp dir, which is only a tmpfs or an encrypted volume if the operator made it one
+    # (README "Video"). One 0700 directory per job, removed when the job ends.
+    scratch_dir: Path | None = None
 
 
 @lru_cache

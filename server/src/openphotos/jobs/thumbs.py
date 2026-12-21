@@ -21,8 +21,9 @@ re-queues everything made under an older one.
 Failures never leave an asset without a reason. ``preview_status`` is ``failed`` with
 ``preview_error`` one of ``corrupt``, ``pixel_limit``, ``too_large``, ``timeout``, ``memory``,
 ``crashed`` or ``unsupported`` (the job then fails permanently so it is visible in the dead-letter
-list; ``retry_dead`` re-runs it after limits are raised). Videos and RAW files get
-``preview_status = 'unsupported'`` and succeed; they are for OP-028 and OP-027.
+list; ``retry_dead`` re-runs it after limits are raised). RAW files get
+``preview_status = 'unsupported'`` and succeed (OP-027). Videos are left alone: the ``video`` stage
+(``jobs/video.py``, OP-028) makes their poster, thumbnails and proxy.
 """
 
 import uuid
@@ -109,9 +110,11 @@ async def thumb(ctx: JobContext) -> None:
     if asset is None:
         raise PermanentError("asset no longer exists")
     payload = ctx.job.payload
-    # TODO(OP-028): video poster frames and proxies. TODO(OP-027): RAW (embedded JPEG, LibRaw).
+    # Videos are the ``video`` stage's (OP-028): poster, thumbnails and proxy come from there.
+    # TODO(OP-027): RAW (embedded JPEG, LibRaw).
     if asset.kind == "video" or payload.get("kind") == "video":
-        return await _mark_unsupported(ctx, asset, "video")
+        ctx.log.info("video: thumbnails come from the video stage")
+        return
     if asset.is_raw or payload.get("raw"):
         return await _mark_unsupported(ctx, asset, "raw")
 

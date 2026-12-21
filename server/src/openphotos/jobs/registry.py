@@ -108,7 +108,7 @@ def register(
 
 def load_handlers() -> dict[str, StageSpec]:
     """Import every module that registers handlers and return the registry."""
-    from openphotos.jobs import builtin, metadata, thumbs  # noqa: F401
+    from openphotos.jobs import builtin, metadata, thumbs, video  # noqa: F401
     from openphotos.uploads import jobs  # noqa: F401
 
     return REGISTRY

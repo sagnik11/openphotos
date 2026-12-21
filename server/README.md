@@ -943,9 +943,9 @@ role in the header), so a thumbnail is as protected as the photo. `thumbhash`, `
 design section 4.2).
 
 Formats: JPEG, PNG, WebP, GIF (first frame), TIFF (first page), HEIC/HEIF (primary image) and AVIF.
-EXIF orientation 1 to 8 is applied. Videos and RAW files get `preview_status = unsupported`
-(`preview_error` is `video` or `raw`) and the job succeeds; OP-028 and OP-027 add them (TODO in
-`jobs/thumbs.py`).
+EXIF orientation 1 to 8 is applied. RAW files get `preview_status = unsupported`
+(`preview_error` is `raw`) and the job succeeds; OP-027 adds them (TODO in `jobs/thumbs.py`).
+Videos are the `video` stage's: see [Video](#video).
 
 ### Failures
 
@@ -1011,8 +1011,150 @@ HEIC tests skip locally and are required in CI with `OPENPHOTOS_REQUIRE_HEIC=1`)
 
 ### Not here yet
 
-Video posters (OP-028), RAW previews (OP-027), serving derivatives (OP-029), the 8 photos/s
+RAW previews (OP-027), serving derivatives (OP-029), the 8 photos/s
 measurement (OP-033), and a seccomp filter for the child.
+
+## Video
+
+The `video` stage (OP-028, `jobs/video.py`) turns an uploaded video into what the grid and the
+viewer need: facts, a poster frame, thumbnails and, when the original would not play everywhere,
+an H.264 proxy. It runs after upload at `PRIORITY_VIDEO` (behind everything else) and one at a time
+per worker (`concurrency=1`, lease 2 hours).
+
+| Output | Where | What |
+|---|---|---|
+| `assets.width`, `height` | row | size **after rotation** (a phone video shot upright is 1080 x 1920) |
+| `assets.duration_ms`, `video_codec`, `has_audio` | row | from `ffprobe` |
+| `asset_videos` (migration 0011) | row | container, H.264 profile, pixel format, audio codec, frame rate and whether it varies, bitrate, rotation, HDR flag, `proxy_status`, `proxy_reason` |
+| `thumb256`, `preview2048` | `stored_objects` | WebP from the poster frame, as for photos (`preview2048` only with `OPENPHOTOS_PREVIEWS=eager`) |
+| `poster` | `stored_objects` | the poster frame as WebP, 2048 px at most, always made |
+| `assets.thumbhash`, `phash`, `dominant_color`, `preview_status` | row | from the poster frame, as for photos |
+| `video720` | `stored_objects` | the proxy, an encrypted MP4 (when `proxy_status` is `ready`) |
+
+**Poster.** One frame at 10 % of the duration (the first seconds are often black), chosen as the
+most representative of the next 24 frames (`thumbnail` filter), turned upright by ffmpeg, tone
+mapped to SDR if the video is HDR (PQ or HLG, through `zscale` and `tonemap`; if a build has no
+`zscale` the plain conversion is used), at most 2048 px. It goes through the same sandboxed decoder
+as a photo, so the derivatives and hashes are made by one code path. If 10 % gives no frame, the
+first frame is tried.
+
+**Proxy.** H.264 High profile, `yuv420p`, AAC-LC stereo 128 kbit/s, short edge
+`OPENPHOTOS_VIDEO_PROXY_HEIGHT` (720, never enlarged: 1280 x 720 or 720 x 1280), CRF
+`OPENPHOTOS_VIDEO_PROXY_CRF` (23) with a peak-bitrate cap (4000 kbit/s up to 720, 8000 above),
+preset `veryfast`, `+faststart`, rotation applied to the picture (the proxy has no rotation flag),
+and **no metadata of any kind**: no GPS, make, model, title or chapters (`-map_metadata -1`,
+bit-exact flags). Only the first video and the first audio stream are kept. After encoding, the
+proxy is probed again and must be H.264 and about as long as the source. Variable frame rate is
+kept as it is. An HDR video is tone mapped to BT.709.
+
+`asset_videos.proxy_status` and what `GET /api/assets/{id}/video` serves for it:
+
+| `proxy_status` | `proxy_reason` | `video` serves |
+|---|---|---|
+| `ready` | | the proxy (`video720`) |
+| `direct` | `browser_playable` | the **original**: an MP4 (not QuickTime) of 8-bit H.264 (baseline, main or high) with AAC or no audio, not HDR, 1920 px or less on the long edge, index first (`moov` before `mdat`), at most `OPENPHOTOS_VIDEO_DIRECT_MAX_BYTES` (1 GiB) and `OPENPHOTOS_VIDEO_DIRECT_MAX_KBPS` (8000) |
+| `off` | `disabled` | the original (`OPENPHOTOS_VIDEO_PROXY=off`; the poster and facts are still made). Not every browser plays an HEVC or MOV original: that is the operator's choice. |
+| `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB; then nothing is read, `preview_status` is `failed` with `too_large`) |
+| `pending` | | nothing yet, or the previous proxy while a rerun makes a new one |
+| `failed` | `timeout`, `memory`, `crashed`, `corrupt`, `failed` | 404: no proxy could be made; the client offers the original as a download |
+
+The decision is in `media/ffmpeg.py` (`plan_proxy`), the delivery fallback in
+`media/access.py` (`video_is_original`) and `api/assets.py`. A proxy that exists always wins over
+the original.
+
+### Failures
+
+A video that cannot be read sets `preview_status = failed` with `preview_error` one of `corrupt`
+(no moov, truncated, no video stream, implausible size), `unsupported` (not MP4/MOV/3GP, Matroska/
+WebM, AVI or MPEG-TS by its first bytes), `too_large`, `timeout`, `memory` or `crashed`, and the
+job fails permanently (dead-letter list; `retry_dead` after a limit is raised). A proxy that fails
+after the poster succeeded keeps `preview_status = ready` and sets `proxy_status = failed`; the job
+then also fails permanently so it is visible. A missing `ffmpeg`, a full scratch directory or a
+lost database connection are not the file's fault: the job retries with backoff and nothing is
+marked. Rerunning replaces the objects as the thumbnail stage does (new objects first, one commit,
+then the old ones are deleted).
+
+### The ffmpeg sandbox
+
+ffmpeg and ffprobe parse hostile files with a large C code base, so they run like the image
+decoder: in a child process, never in the server (`media/ffmpeg.py`, `media/_tool_child.py`).
+
+* **No shell, clean environment, no stdin**: an argument list; only `PATH`, `LANG` and the like
+  are passed, no database URL, keys or proxy variables; the working directory is the job's scratch
+  directory and `TMPDIR` points there.
+* **Limits** (Linux, macOS): `RLIMIT_AS` (`OPENPHOTOS_VIDEO_MEMORY_MB`, 4096), `RLIMIT_CPU`,
+  `RLIMIT_FSIZE` (no output larger than about twice what the bitrate cap allows), no core dumps,
+  `no_new_privs`, and a new empty network namespace when the kernel allows it (as for the image
+  decoder; Docker's default seccomp profile blocks it).
+* **Deadlines**: 60 s for `ffprobe`, 120 s for a poster, and `120 s + 3 x duration` for a proxy
+  (`OPENPHOTOS_VIDEO_TRANSCODE_TIMEOUT_FACTOR`); at the deadline the whole process group is killed.
+* **No URLs, no playlists**: every command carries `-protocol_whitelist file,pipe`, so ffmpeg cannot
+  open an `http:` or `tcp:` input even if a file asks it to. Before ffmpeg starts, the first bytes
+  of the file must identify one of four containers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS) and
+  that demuxer is forced with `-f`. HLS and DASH manifests, `concat` and `subfile` scripts, SDP
+  files and everything else are refused with `unsupported` without ffmpeg ever seeing them. The
+  input has the fixed name `input` and is opened as `file:input`.
+* **Output**: `ffprobe`'s JSON is capped at 4 MiB and parsed defensively (wrong types, missing
+  fields, NaN, absurd sizes are all handled); stderr is capped at 16 KiB.
+
+### Where the decrypted video lives
+
+A video cannot stay in memory: ffmpeg must seek in its input (an iPhone file has the index at the
+end) and write a seekable output (`+faststart` rewrites the file), and an hour of 1080p is gigabytes.
+So the stage writes the decrypted original and the proxy under `OPENPHOTOS_SCRATCH_DIR` (default:
+`openphotos-scratch` in the system temp directory), and this is the one place where this server
+writes decrypted user content to a file system. The rules, in `jobs/scratch.py`:
+
+* one directory per job (mode 0700, files 0600), a fixed file name, so nothing user-supplied
+  reaches the file system;
+* the free space is checked before anything is written (`original + min(original, 4 GiB) + 64 MiB`);
+* the directory is removed in a `finally`: after success, failure, timeout, cancellation and
+  shutdown. If the whole worker is killed, the next video job removes `job-*` directories older
+  than two days;
+* the job log says whether the directory is a `tmpfs` or a `disk`.
+
+**Operator duty.** In a container, `OPENPHOTOS_SCRATCH_DIR` is not a tmpfs by default. Either mount
+a tmpfs there (`tmpfs: /scratch` in compose with `size:` for the largest video you accept, plus the
+proxy; set `OPENPHOTOS_SCRATCH_DIR=/scratch`) or point it at the encrypted volume that also holds the
+Postgres data (encryption design section 4.3). With disk encryption off, decrypted video can
+survive on the disk after a crash until the next sweep. This amends the first draft of encryption
+design 7.3 (a loopback range server so that the input never touches a file); the reasons are in the
+amended table row there. Posters and proxies are encrypted before they leave the worker, like every
+other object.
+
+### Settings
+
+`OPENPHOTOS_VIDEO_PROXY` (`on`/`off`), `OPENPHOTOS_VIDEO_PROXY_HEIGHT` (720; 1080 is the other
+sensible value), `OPENPHOTOS_VIDEO_PROXY_CRF` (23), `OPENPHOTOS_VIDEO_PROXY_MAX_KBPS` (4000 or 8000),
+`OPENPHOTOS_VIDEO_PROXY_PRESET` (`veryfast`), `OPENPHOTOS_VIDEO_THREADS` (2),
+`OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS`, `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES`,
+`OPENPHOTOS_VIDEO_DIRECT_MAX_BYTES`, `OPENPHOTOS_VIDEO_DIRECT_MAX_KBPS`,
+`OPENPHOTOS_VIDEO_PROBE_TIMEOUT_SECONDS`, `OPENPHOTOS_VIDEO_TRANSCODE_TIMEOUT_FACTOR`,
+`OPENPHOTOS_VIDEO_MEMORY_MB`, `OPENPHOTOS_FFMPEG_PATH`, `OPENPHOTOS_FFPROBE_PATH` (use your own
+build, for example an LGPL-only one, see `docs/design/codecs.md` section 6) and
+`OPENPHOTOS_SCRATCH_DIR`.
+
+### Rerunning and versions
+
+The handler version is `VIDEO_VERSION` in `jobs/video.py` (poster position, proxy parameters,
+direct-play rule). Change them, bump it and call `openphotos.jobs.rerun_stale(db, stage="video")`.
+Settings such as the height or CRF are not in the version: to rebuild proxies after changing them,
+enqueue the `video` stage for the assets you want redone.
+
+### Development
+
+Install ffmpeg (`apt install ffmpeg`, or any build with libx264). The tests generate their clips
+with ffmpeg itself (colour bars and a sine, rotated, HEVC, 10-bit HDR, no audio, variable frame
+rate, Matroska, truncated) and skip without it; CI installs it and sets
+`OPENPHOTOS_REQUIRE_FFMPEG=1`, which turns a missing tool into a failure.
+
+### Limits
+
+No hardware transcoding, no HLS or adaptive streaming, one proxy size, no pairing of Live Photos
+and motion photos (the still and the clip are two assets), no anamorphic (non-square pixel)
+correction, no Dolby Vision profile 5 handling (it is tone mapped as HDR10 and may look off), and
+the "one hour of 1080p in one hour" target has not been measured on the reference server (OP-033);
+`veryfast` is chosen to leave room.
 
 ## Uploads
 

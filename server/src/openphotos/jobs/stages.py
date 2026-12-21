@@ -4,9 +4,9 @@ The ``metadata`` stage reads the original once to resolve the capture date, GPS,
 video facts; later stages (``place``, ``thumb`` ...) depend on its output.
 
 Upload completion (OP-023, ``openphotos.uploads.service``) enqueues ``metadata`` and ``thumb`` for
-every new asset and ``video`` for videos; ``thumb`` and ``video`` are handled by later issues and
-wait in the queue until then. The two ``upload-*`` stages belong to the upload service
-(``openphotos.uploads.jobs``).
+every new asset and ``video`` for videos. For a video the ``thumb`` job does nothing: the ``video``
+stage (``openphotos.jobs.video``, OP-028) makes the poster, thumbnails and proxy. The two
+``upload-*`` stages belong to the upload service (``openphotos.uploads.jobs``).
 """
 
 STAGE_METADATA = "metadata"

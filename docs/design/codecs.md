@@ -73,8 +73,8 @@ LGPL-3.0-or-later libvips and is a development tool, never distributed by this p
   unsupported`, and everything else keeps working (originals are stored untouched either way).
 * **AVIF is AV1.** AOMedia's patent licence is royalty free and covers decoders (libaom, dav1d).
   Some claims by non-members are public (Sisvel's AV1 pool); verify for OP-032.
-* No H.264, HEVC or AAC *encoding* is part of this issue; the video proxy (OP-028) is separate and has
-  its own switch (`OPENPHOTOS_VIDEO_PROXY=off`).
+* No H.264, HEVC or AAC *encoding* is part of OP-026; the video proxy (OP-028, section 6) has its own
+  switch (`OPENPHOTOS_VIDEO_PROXY=off`).
 
 ## 5. What the sandbox does and does not give
 
@@ -96,7 +96,104 @@ bucket (R5 in the risk register), a read-only root filesystem, a non-root user, 
 or a stricter seccomp profile; a stricter seccomp filter for the child (allowing only read,
 write, mmap and futex) is the next hardening step.
 
-## 6. Open items for OP-032
+## 6. Video: ffmpeg and ffprobe (OP-028)
+
+Written with OP-028; same status as the rest of this file (input for OP-032, not legal advice).
+
+### 6.1 What is installed and how it is used
+
+The image installs Debian 13's `ffmpeg` package (pinned to the 7.1 series, `ffmpeg=7:7.1.*`), which
+brings `ffprobe`, the `libav*` libraries and the codec libraries Debian links into it. Debian
+builds ffmpeg with `--enable-gpl --enable-version3` and, among others, **libx264** (H.264 encoder,
+GPL-2.0-or-later), **libx265** (HEVC encoder, GPL-2.0-or-later; linked, never used by OpenPhotos),
+libzimg (HDR tone mapping, WTFPL-2.0), libvpx, libaom, dav1d, libopus and libmp3lame. The binary as
+a whole is therefore **GPL-3.0-or-later**; the ffmpeg source files themselves are LGPL-2.1-or-later
+and GPL-2.0-or-later. The image records the Debian package versions and the first two lines of
+`ffmpeg -version` (which include the `configuration:` line) in
+`/usr/share/openphotos-native-components.txt`, and the build fails if the encoder list has no
+libx264. Verify the flags against the published image for OP-032.
+
+OpenPhotos uses ffmpeg only as a **separate executable**: `ffprobe` and `ffmpeg` are started with an
+argument list, read files in a scratch directory, write files and standard output, and exit; nothing
+is linked into the Python process and there is no shared address space (`openphotos.media.ffmpeg`).
+What it is used for: `ffprobe` (facts), one frame as PNG (poster), and an H.264/AAC proxy. HEVC and
+other source codecs are only *decoded* (by ffmpeg's own LGPL decoders); nothing is encoded but
+H.264 (libx264) and AAC (ffmpeg's native encoder).
+
+### 6.2 Licence analysis
+
+* **Our code and ffmpeg are separate works.** The GPL FAQ treats pipes, command-line arguments and
+  files between two programs as ordinary communication between separate programs unless they
+  exchange complex internal data structures. We pass file names, flags, JSON and image bytes. The
+  AGPL-3.0 licence of OpenPhotos therefore does not extend to ffmpeg, and ffmpeg's GPL does not
+  extend to OpenPhotos. Each keeps its own terms; the Docker image is an *aggregate* of the two.
+* **Even if it were called a combined work, it would be allowed.** GPL-3.0 section 13 and AGPL-3.0
+  section 13 let a GPL-3.0 work and an AGPL-3.0 work be combined: the GPL terms stay on the GPL
+  part, the AGPL terms (including the network clause) on the AGPL part. The trap would be
+  GPL-2.0-*only* code, which cannot be combined with AGPL-3.0; Debian's ffmpeg is built under
+  version 3 (`--enable-version3`), and x264 and x265 are "or later". We link nothing, so the
+  question does not arise for the Python code.
+* **AGPL section 13 and the network.** Section 13 obliges an operator who *modifies* OpenPhotos to
+  offer the source to remote users. It is not triggered by an unmodified ffmpeg on the server, and
+  the GPL has no network clause: running ffmpeg to answer requests, without handing the binary to
+  anyone, creates no GPL duty. Duties start when the image is **distributed** (pushed to a registry,
+  attached to a release, given to someone).
+* **Distributing the image** conveys ffmpeg, x264 and x265 as object code: GPL-3.0 section 6
+  requires the corresponding source with it or a written offer. For unmodified Debian packages the
+  practical route is the one base-image maintainers use: keep each package's
+  `/usr/share/doc/<package>/copyright` in the image (it is: nothing is deleted), record the exact
+  versions (`openphotos-native-components.txt`), and state in the release notes that the source is
+  `apt-get source ffmpeg x264 x265 ...` for those versions from Debian 13, kept available at
+  `snapshot.debian.org` and `deb-src`. OP-032 settles the wording of that offer and checks it holds
+  for the life of each published tag (GPL-3.0 section 6(b) asks for three years).
+* **Operators who build the image themselves** download the packages from Debian and distribute
+  nothing, so no GPL duty arises for them.
+* **Operators who want no GPL binary in the image** have three options: (1) point
+  `OPENPHOTOS_FFMPEG_PATH` and `OPENPHOTOS_FFPROBE_PATH` at their own build, for instance a static
+  or an LGPL-only build, or the host's ffmpeg in a mount; (2) build the image variant described
+  next; (3) switch proxies off. Probing and poster frames need no GPL component.
+* **An LGPL-only ffmpeg** (no `--enable-gpl`, so no libx264, libx265 or libzimg) can still run
+  `ffprobe`, decode every source codec, scale, pick a poster frame and write PNG. It cannot encode
+  H.264 with libx264 (the encoders that remain are hardware ones, VAAPI, VideoToolbox and NVENC,
+  whose licences are the platform's, and OpenH264, whose Cisco-built binary carries Cisco's patent
+  licence but is not in Debian main), and it has no `zscale` filter, so HDR posters are not tone
+  mapped (the job then falls back to the plain conversion). With such a build set
+  `OPENPHOTOS_VIDEO_PROXY=off`: videos that are not already browser playable are then served as the
+  original. Shipping this as a second image variant is an OP-032 decision; the code needs no change
+  for it.
+
+### 6.3 Patents
+
+* **H.264 (AVC).** Encoding with libx264 happens on the operator's own server for the operator's
+  own files; this project sells, broadcasts and distributes no H.264 stream. Via LA (the AVC pool)
+  licenses makers of encoders and decoders and distributors of such products; the x264 project
+  distributes source only and leaves licences to those who ship binaries. Publishing an image that
+  contains a compiled encoder is a distribution of an AVC encoder: whether that needs a licence
+  depends on the jurisdiction and on the patents still in force (the oldest AVC patents have
+  expired; some run to about 2030). We make no claim either way. **For OP-032 and counsel.**
+  `OPENPHOTOS_VIDEO_PROXY=off` removes all H.264 *encoding* from a running instance.
+* **AAC.** AAC-LC is encoded with ffmpeg's native encoder. The core AAC-LC patents (Via LA's AAC
+  pool) are largely expired; HE-AAC and later profiles are not encoded. Verify for OP-032.
+* **HEVC.** Decoding only, through ffmpeg's built-in decoder, for iPhone and other HEVC originals.
+  Same position as HEIC in section 4: no patent licence is distributed, none is claimed. The HEVC
+  *encoder* (libx265) is linked into Debian's ffmpeg but never invoked: the argument lists in
+  `media/ffmpeg.py` name `libx264`, and the poster is written as PNG.
+* **Browsers.** H.264/AAC in MP4 is the one combination every target browser (Safari included)
+  plays without extra codecs, which is why it is the proxy format and why originals already in it
+  are served as they are.
+
+### 6.4 What the sandbox does for ffmpeg
+
+Described in `server/README.md` ("Video") and in the docstrings of `media/ffmpeg.py`,
+`media/_tool_child.py` and `jobs/scratch.py`. In short: an argument list without a shell, a clean
+environment, no stdin, a wall-clock deadline that kills the process group, `RLIMIT_AS`,
+`RLIMIT_CPU`, `RLIMIT_FSIZE`, `no_new_privs` and a network namespace where the kernel allows it
+(where a container profile forbids the namespace, `-protocol_whitelist file,pipe` is what keeps
+ffmpeg off the network), and only four demuxers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS) are
+ever selected, by magic bytes and `-f`, which keeps playlists, `concat` scripts and other text
+formats away from ffmpeg altogether.
+
+## 7. Open items for OP-032
 
 * Record the exact versions and the full dependency list of `libvips42t64`, `libheif1` and the
   plugins in the published image (`/usr/share/openphotos-native-components.txt` has the versions).
@@ -104,3 +201,7 @@ write, mmap and futex) is the next hardening step.
 * Confirm the licence of each Debian package against its `copyright` file (the table above is
   from the upstream projects).
 * Windows wheel: confirm whether HEIC decodes at all.
+* Video (section 6): the wording and duration of the source offer for the GPL packages in a published
+  image; whether to publish an LGPL-only image variant without libx264; the AVC and AAC patent
+  position for an image that contains an encoder; the exact `ffmpeg -version` configuration of the
+  published image.
