@@ -11,9 +11,7 @@ import { summarize } from '../upload/addFiles'
 import { activeLocale, formatDate } from './format'
 import { DEFAULT_LOCALE, PSEUDO_LOCALE, i18n } from './index'
 import { pseudoLocalizeMessage } from './pseudo'
-import type { Photo } from '../types'
 
-const photo = (id: string): Photo => ({ id, name: 'sunset', url: 'data:,', createdAt: 0, favorite: false, album: 'Imports' })
 
 /**
  * Under the pseudo-locale every ASCII letter is accented, so ASCII letters on screen can only come
@@ -78,7 +76,7 @@ describe('pseudo-locale (en-XA)', () => {
   it('transforms the sidebar and the not-found screen', () => {
     const { container: side } = render(
       <MemoryRouter>
-        <Sidebar photos={[photo('a')]} />
+        <Sidebar counts={{ photos: 1, favorites: 0 }} mode="local" />
       </MemoryRouter>,
     )
     expect(untranslated(side)).toEqual([])

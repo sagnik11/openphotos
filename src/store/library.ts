@@ -1,24 +1,25 @@
-import { useCallback, useEffect, useState } from 'react'
 import { i18n } from '../i18n'
-import type { Photo } from '../types'
+import type { AlbumSummary, Photo } from '../types'
+import type { LibraryQuery, LibraryStore, ListState, StoreNotice } from './types'
+import { visiblePhotos } from './visible'
 
 /**
- * Persistence boundary for the photo library. The only implementation today is
- * localStorage; a server-backed client can satisfy the same interface later.
+ * Persistence of the browser-only library (0.1.0): one JSON array under `openphotos.library`.
  * `save` throws when the data could not be written.
  */
-export interface LibraryStore {
+export interface LocalPersistence {
   load(): Photo[]
   save(photos: Photo[]): void
 }
 
-const STORAGE_KEY = 'openphotos.library'
+export const STORAGE_KEY = 'openphotos.library'
 const seed: Photo[] = []
 
-export const localStorageStore: LibraryStore = {
+export const localStorageStore: LocalPersistence = {
   load() {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') || seed
+      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
+      return Array.isArray(value) ? value : seed
     } catch {
       return seed
     }
@@ -32,7 +33,7 @@ const isQuota = (e: unknown) =>
   e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014)
 
 /** A plain-language message saying what was not saved, or null when the save worked. */
-export function trySave(store: LibraryStore, photos: Photo[]): string | null {
+export function trySave(store: LocalPersistence, photos: Photo[]): string | null {
   try {
     store.save(photos)
     return null
@@ -44,28 +45,98 @@ export function trySave(store: LibraryStore, photos: Photo[]): string | null {
   }
 }
 
-export function useLibrary(store: LibraryStore = localStorageStore) {
-  const [photos, setPhotos] = useState<Photo[]>(() => store.load())
-  const [saveError, setSaveError] = useState<string | null>(null)
+const unsupported = () => Promise.reject(new Error('not available in the browser-only library'))
 
-  useEffect(() => {
-    setSaveError(trySave(store, photos))
-  }, [store, photos])
+/** The browser-only library: everything in memory, written to localStorage after each change. */
+export class LocalLibraryStore implements LibraryStore {
+  readonly mode = 'local' as const
+  readonly canEditAlbums = false
+  private photos: Photo[]
+  private error: string | null = null
+  private version = 0
+  private listeners = new Set<() => void>()
+  private memo = new Map<string, { version: number; state: ListState }>()
+
+  private persistence: LocalPersistence
+
+  constructor(persistence: LocalPersistence = localStorageStore) {
+    this.persistence = persistence
+    this.photos = persistence.load()
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => void this.listeners.delete(listener)
+  }
+
+  getVersion = () => this.version
+
+  private set(photos: Photo[]) {
+    this.photos = photos
+    this.error = trySave(this.persistence, photos)
+    this.version++
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  list(query: LibraryQuery): ListState {
+    const key = `${query.view}\u0000${query.album ?? ''}\u0000${query.query}`
+    const hit = this.memo.get(key)
+    if (hit && hit.version === this.version) return hit.state
+    const photos = visiblePhotos(this.photos, query.view, query.album, query.query)
+    const state: ListState = { photos, hasMore: false, loading: false, error: false, total: photos.length }
+    this.memo.set(key, { version: this.version, state })
+    return state
+  }
+
+  open() {}
+  loadMore() {}
+  requestPhoto() {}
+
+  photo(id: string) {
+    return this.photos.find((p) => p.id === id)
+  }
+
+  albums(): AlbumSummary[] {
+    const counts = new Map<string, number>()
+    for (const p of this.photos) counts.set(p.album, (counts.get(p.album) ?? 0) + 1)
+    return [...counts].map(([name, count]) => ({ id: name, name, count, coverUrl: null }))
+  }
+
+  /** Album ids are names here; an unknown name still titles the (empty) page, as in 0.1.0. */
+  albumName(id: string) {
+    return id
+  }
+
+  counts() {
+    return { photos: this.photos.length, favorites: this.photos.filter((p) => p.favorite).length }
+  }
+
+  saveError() {
+    return this.error
+  }
 
   // A batch is inserted once, keeping the order it was selected in.
-  const addPhotos = useCallback((batch: Photo[]) => {
-    setPhotos((current) => [...batch, ...current])
-  }, [])
+  addPhotos(batch: Photo[]) {
+    this.set([...batch, ...this.photos])
+  }
 
-  const toggleFavorite = useCallback((id: string) => {
-    setPhotos((items) =>
-      items.map((p) => (p.id === id ? { ...p, favorite: !p.favorite } : p)),
-    )
-  }, [])
+  toggleFavorite(id: string) {
+    this.set(this.photos.map((p) => (p.id === id ? { ...p, favorite: !p.favorite } : p)))
+  }
 
-  const removePhotos = useCallback((ids: string[]) => {
-    setPhotos((items) => items.filter((p) => !ids.includes(p.id)))
-  }, [])
+  removePhotos(ids: string[]) {
+    this.set(this.photos.filter((p) => !ids.includes(p.id)))
+  }
 
-  return { photos, saveError, addPhotos, toggleFavorite, removePhotos }
+  addToAlbum = unsupported
+  removeFromAlbum = unsupported
+  renameAlbum = unsupported
+  deleteAlbum = unsupported
+  retry = unsupported
+  sync = () => Promise.resolve()
+  onNotice(_listener: (notice: StoreNotice) => void) {
+    return () => {}
+  }
+  start() {}
+  dispose() {}
 }

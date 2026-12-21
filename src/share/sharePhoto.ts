@@ -1,4 +1,4 @@
-import type { Photo } from '../types'
+import type { Photo, ServerMedia } from '../types'
 
 export type ShareOutcome = 'shared' | 'downloaded' | 'cancelled'
 
@@ -34,9 +34,18 @@ function download(file: File) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
+/** A server photo's original file, fetched (same origin, so the session cookie goes along). */
+async function fetchOriginal(photo: Photo & { server: ServerMedia }): Promise<File> {
+  const media = photo.server
+  const response = await fetch(media.originalUrl, { credentials: 'same-origin' })
+  if (!response.ok) throw new Error(`original: HTTP ${response.status}`)
+  const blob = await response.blob()
+  return new File([blob], media.fileName, { type: blob.type || media.mime })
+}
+
 /** Shares the image file where the browser allows it, otherwise downloads it. */
 export async function sharePhoto(photo: Photo): Promise<ShareOutcome> {
-  const file = photoToFile(photo)
+  const file = photo.server ? await fetchOriginal({ ...photo, server: photo.server }) : photoToFile(photo)
   if (typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: photo.name })

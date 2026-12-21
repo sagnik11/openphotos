@@ -278,6 +278,19 @@ async def test_rev_counts_user_edits_only(app: FastAPI, who: Who) -> None:
 
 
 @pytest.mark.anyio
+async def test_album_counts_and_covers_are_per_album(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    lib = who.library()
+    photo = await add_asset(app, lib, taken=T0, roles=("thumb256",))
+    full = (await api.post("/api/albums", json={"name": "Full", "assetIds": [str(photo)]})).json()
+    empty = (await api.post("/api/albums", json={"name": "Empty"})).json()
+    albums = {a["id"]: a for a in (await api.get("/api/albums")).json()}
+    assert albums[full["id"]]["count"] == 1 and albums[full["id"]]["cover"]
+    assert albums[empty["id"]]["count"] == 0 and albums[empty["id"]]["cover"] is None
+
+
+@pytest.mark.anyio
 async def test_albums(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
     lib = who.library()
     old = await add_asset(app, lib, taken=T0, roles=("thumb256",))

@@ -1,0 +1,109 @@
+/**
+ * The library API on an OpenPhotos server (server/README.md, "Library API"). `LibraryApi` is the seam the
+ * server-backed store talks through, so tests can pass a fake.
+ */
+import { apiRequest, getJson, postJson } from '../api/http'
+
+export type AssetRow = {
+  id: string
+  kind: 'photo' | 'video'
+  mime: string
+  fileName: string
+  isRaw: boolean
+  /** The other file of a RAW+JPEG pair; the listing shows the pair once, as the JPEG. */
+  pair: { id: string; fileName: string; mime: string; isRaw: boolean; original: string | null } | null
+  takenAt: { local: string | null; tzOffsetMin: number | null; source: string | null }
+  sortKey: string
+  uploadedAt: string
+  width: number | null
+  height: number | null
+  durationMs: number | null
+  thumbhash: string | null
+  color: string | null
+  favorite: boolean
+  rev: number
+  previewStatus: 'pending' | 'ready' | 'failed' | 'unsupported'
+  previewError: string | null
+  videoStatus: 'pending' | 'ready' | 'failed' | null
+  /** Variant name -> version. */
+  variants: Record<string, string>
+}
+
+export type AssetPage = { items: AssetRow[]; nextCursor: string | null; syncToken: string }
+
+export type AlbumRow = {
+  id: string
+  name: string
+  count: number
+  cover: { assetId: string; thumb: string | null } | null
+  coverAssetId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type Changes = {
+  assets: AssetRow[]
+  removedAssets: string[]
+  albums: AlbumRow[]
+  removedAlbums: string[]
+  next: string
+  more: boolean
+}
+
+export type LibrarySummary = { assets: number; favorites: number; albums: number; syncToken: string }
+
+export type PageQuery = { favorite?: boolean; albumId?: string | null; q?: string; cursor?: string | null; limit?: number }
+
+export interface LibraryApi {
+  summary(): Promise<LibrarySummary>
+  page(query: PageQuery): Promise<AssetPage>
+  changes(since: string): Promise<Changes>
+  asset(id: string): Promise<AssetRow>
+  /** Rejects with an `ApiError` (status 412, `detail.asset` the current row) when `rev` is stale. */
+  setFavorite(id: string, favorite: boolean, rev?: number): Promise<AssetRow>
+  trash(ids: string[]): Promise<number>
+  retry(id: string): Promise<AssetRow>
+  albums(): Promise<AlbumRow[]>
+  createAlbum(name: string, assetIds: string[]): Promise<AlbumRow>
+  renameAlbum(id: string, name: string): Promise<AlbumRow>
+  deleteAlbum(id: string): Promise<void>
+  addToAlbum(id: string, assetIds: string[]): Promise<number>
+  removeFromAlbum(id: string, assetIds: string[]): Promise<number>
+}
+
+export const PAGE_SIZE = 100
+
+const enc = encodeURIComponent
+
+export function createLibraryApi(): LibraryApi {
+  return {
+    summary: () => getJson<LibrarySummary>('/api/library'),
+    page({ favorite = false, albumId = null, q = '', cursor = null, limit = PAGE_SIZE }) {
+      if (q) {
+        // Search text travels in the body, not the URL (it would end up in proxy logs).
+        return postJson<AssetPage>('/api/assets/query', { favorite, albumId, q, cursor, limit })
+      }
+      const params = new URLSearchParams({ limit: String(limit) })
+      if (favorite) params.set('favorite', 'true')
+      if (albumId) params.set('album', albumId)
+      if (cursor) params.set('cursor', cursor)
+      return getJson<AssetPage>(`/api/assets?${params}`)
+    },
+    changes: (since) => getJson<Changes>(`/api/changes?since=${enc(since)}`),
+    asset: (id) => getJson<{ row: AssetRow }>(`/api/assets/${enc(id)}`).then((d) => d.row),
+    setFavorite: (id, favorite, rev) =>
+      apiRequest<AssetRow>(`/api/assets/${enc(id)}/favorite`, {
+        method: favorite ? 'PUT' : 'DELETE',
+        headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
+      }).then((r) => r.data),
+    trash: (ids) => postJson<{ count: number }>('/api/assets/trash', { assetIds: ids }).then((d) => d.count),
+    retry: (id) => postJson<AssetRow>(`/api/assets/${enc(id)}/retry`),
+    albums: () => getJson<AlbumRow[]>('/api/albums'),
+    createAlbum: (name, assetIds) => postJson<AlbumRow>('/api/albums', { name, assetIds }),
+    renameAlbum: (id, name) => apiRequest<AlbumRow>(`/api/albums/${enc(id)}`, { method: 'PATCH', json: { name } }).then((r) => r.data),
+    deleteAlbum: (id) => apiRequest(`/api/albums/${enc(id)}`, { method: 'DELETE' }).then(() => undefined),
+    addToAlbum: (id, assetIds) => postJson<{ count: number }>(`/api/albums/${enc(id)}/assets`, { assetIds }).then((d) => d.count),
+    removeFromAlbum: (id, assetIds) =>
+      postJson<{ count: number }>(`/api/albums/${enc(id)}/assets/remove`, { assetIds }).then((d) => d.count),
+  }
+}

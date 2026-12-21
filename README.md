@@ -4,7 +4,7 @@ Your photos, in your hands. OpenPhotos is a privacy-first, open-source photo lib
 
 ## What works today
 
-This is an early, browser-only version. Everything below is covered by automated tests.
+Without a server this is a browser-only photo library; with one, the same screens show the server's library (see [Library on a server](#library-on-a-server)). Everything below is covered by automated tests.
 
 - Add several image files at once. Files that are not images are skipped, and the message says how many.
 - Browse your photos in a responsive grid.
@@ -56,6 +56,21 @@ When the page is served next to an OpenPhotos server, the top bar shows an **Upl
 - **Keep the tab open.** The page asks the browser to warn before closing and holds a screen wake lock while uploading. On iPhone and iPad, uploads still stop when the screen locks or the app is left.
 
 The client talks to the server only through `src/upload/api.ts`; the contract is in `server/README.md` ("Uploads").
+
+## Library on a server
+
+Signed in to a server whose keys are set up, the grid, favorites, albums, search and the viewer show the server's library (`ServerLibraryStore` in `src/store/server.ts`). Signed out, or with no server, the app uses the browser-only library exactly as before. Both sit behind one interface, `LibraryStore` (`src/store/types.ts`), chosen once at startup.
+
+- **Pages.** The timeline, favorites, an album or a search loads 100 rows at a time with keyset cursors; the next page is asked for when the end of the grid is about two screens away. Server tiles are squares in rows, so a new page adds rows at the end instead of re-flowing the columns above, and only the rows within about a screen and a half of the viewport are in the page (padding stands in for the rest), so a library of tens of thousands scrolls like one of a hundred. Row data stays in memory for the session.
+- **Grid loading.** Each row carries the ThumbHash, dominant colour and thumbnail version, so every tile shows its placeholder from the list response with no extra request. A thumbnail is requested only once its tile is within about a screen of the viewport (an IntersectionObserver), through a small queue: top to bottom, left to right, at most six at once, `fetchpriority="high"` for the first screen. A tile that leaves before its image arrives clears its `src`, which cancels the request. While you scroll or wheel faster than about two screens a second nothing new starts; loading resumes 120 ms after you slow down, so the tiles you flew past are never fetched. Tiles use `srcset` with the small thumbnail (`thumb_s`) on ordinary screens and the medium one (`thumb_m`) on high-density screens, or the older `thumb` for photos the server has not regenerated yet. URLs are versioned (`/api/assets/{id}/thumb_s?v=…`) and served as immutable, so each thumbnail is downloaded once. The image fades in over its placeholder (no fade with reduced motion).
+- **Viewer.** The server's preview image, falling back to the original when the browser can show it; **Download original** saves the file as uploaded. Videos play the proxy (or the original when it plays as it is) with the poster frame, or say they are still being prepared. A RAW+JPEG pair is one tile, the JPEG, with a **RAW** badge, and the viewer offers **Download JPEG** and **Download RAW**.
+- **Processing.** A photo the server has not processed yet shows a "Processing…" tile; one that failed offers **Retry** and **Download**.
+- **Edits.** Favorites show at once and are sent with the row's revision (`If-Match`); if the photo changed elsewhere, the latest version is shown and a message says so. Select photos to add them to an album (an existing one or a new one), or to remove them from the album you are in; albums can be renamed and deleted.
+- **Live updates.** The app keeps an `EventSource` on `/api/events`. An event only says that something changed; the app then asks `/api/changes` for everything after its sync token, so nothing is missed across reconnects. If the stream cannot be opened, it polls every 15 seconds instead. It also catches up when an upload finishes, when the tab becomes visible again and when the network comes back.
+
+### Moving a browser-only library to the server
+
+If this browser still holds photos from the browser-only version, the library page offers once to upload them. They go through the upload queue (hashed, resumable, and never sent twice: a photo already on the server counts as done), keeping their names and dates; favorites are set and each album becomes a server album of the same name (an existing album with that name is reused). Nothing is removed from the browser until every photo is on the server and you choose **Remove from this browser**. **Not now** hides the offer; **Account → Photos on this device** brings it back. Running it again is safe.
 
 ## Signing in and first-run setup
 

@@ -94,3 +94,47 @@
     align-items: center;
   }
 }
+
+/* Server library (OP-030): the placeholder fills the stage while the preview loads. */
+.lightbox-media {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 12rem;
+  max-height: 72dvh;
+  background-color: var(--color-ink);
+  background-size: cover;
+  background-position: center;
+}
+
+.lightbox-media img,
+video.lightbox-media {
+  width: 100%;
+  max-height: 72dvh;
+  object-fit: contain;
+}
+
+.lightbox-state {
+  position: relative;
+  aspect-ratio: 4 / 3;
+}
+
+.lightbox-state img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0.6;
+}
+
+.lightbox-state p {
+  position: relative;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-paper);
+}
+
+.lightbox-actions a.btn {
+  text-decoration: none;
+}

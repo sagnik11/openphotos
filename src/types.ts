@@ -3,8 +3,49 @@ export type View = 'photos' | 'favorites' | 'albums'
 export type Photo = {
   id: string
   name: string
+  /** The image a tile shows: a data URL in the browser-only library, the thumbnail URL on a server. */
   url: string
   createdAt: number
   favorite: boolean
+  /** The album name in the browser-only library; empty on a server (albums are many-to-many there). */
   album: string
+  /** Present only for photos from an OpenPhotos server (OP-030). */
+  server?: ServerMedia
 }
+
+/** pending: not processed yet; failed: no preview could be made; unsupported: no preview for this kind of file yet. */
+export type MediaStatus = 'pending' | 'ready' | 'failed' | 'unsupported'
+
+export type ServerMedia = {
+  kind: 'photo' | 'video'
+  fileName: string
+  mime: string
+  isRaw: boolean
+  /** The other file of a RAW+JPEG pair (shown as one tile, the JPEG): its original, for download. */
+  pair: { fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
+  /** For If-Match on edits. */
+  rev: number
+  /** The timeline key; lists are ordered by (sortKey desc, id desc). */
+  sortKey: string
+  width: number | null
+  height: number | null
+  durationMs: number | null
+  /** The ThumbHash decoded to a data URL, shown while the thumbnail loads. */
+  placeholder: string | null
+  color: string | null
+  status: MediaStatus
+  error: string | null
+  /** Videos: whether `videoUrl` plays yet. */
+  videoStatus: 'pending' | 'ready' | 'failed' | null
+  thumbUrl: string | null
+  /** `thumb_s 1x, thumb_m 2x` once the server has made both sizes; null until then (``thumbUrl`` is `thumb`). */
+  thumbSrcSet: string | null
+  previewUrl: string | null
+  originalUrl: string
+  downloadUrl: string
+  videoUrl: string | null
+  posterUrl: string | null
+}
+
+/** An album card. In the browser-only library the id is the album name. */
+export type AlbumSummary = { id: string; name: string; count: number; coverUrl: string | null }

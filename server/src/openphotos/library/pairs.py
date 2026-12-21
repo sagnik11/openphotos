@@ -42,10 +42,17 @@ def displayed() -> ColumnElement[bool]:
 def in_album(
     album_id: uuid.UUID | ColumnElement[uuid.UUID] | InstrumentedAttribute[uuid.UUID],
 ) -> ColumnElement[bool]:
-    """The asset, or the other file of its pair, is in the album."""
-    return exists().where(
-        AlbumAsset.album_id == album_id,
-        or_(AlbumAsset.asset_id == Asset.id, AlbumAsset.asset_id == Asset.paired_with),
+    """The asset, or the other file of its pair, is in the album.
+
+    Correlated explicitly: nested in a per-album subquery (``list_albums``), automatic correlation
+    would only look one level up and match the album table inside the EXISTS (any album)."""
+    return (
+        exists()
+        .where(
+            AlbumAsset.album_id == album_id,
+            or_(AlbumAsset.asset_id == Asset.id, AlbumAsset.asset_id == Asset.paired_with),
+        )
+        .correlate_except(AlbumAsset)
     )
 
 

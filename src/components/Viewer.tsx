@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatDate } from '../i18n/format'
-import type { Photo } from '../types'
+import { browserCanShow } from '../store/rows'
+import type { Photo, ServerMedia } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Icon } from './Icon'
@@ -20,6 +22,73 @@ type Props = {
   onRemove: (ids: string[]) => void
 }
 
+/**
+ * A server photo: the preview (a large JPEG the server made), falling back to the original when the browser can
+ * show it, then to the thumbnail; the tile's placeholder shows underneath while it loads. Videos play the proxy
+ * (or the original when it plays as is) with the poster frame, or say they are still being prepared.
+ */
+function ServerMediaView({ photo, media }: { photo: Photo; media: ServerMedia }) {
+  const { t } = useTranslation()
+  const sources = [media.previewUrl, browserCanShow(media.mime) ? media.originalUrl : null, media.thumbUrl].filter(
+    (s): s is string => !!s,
+  )
+  const [failed, setFailed] = useState(0)
+  const backdrop = media.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
+  if (media.kind === 'video') {
+    if (media.videoStatus === 'ready' && media.videoUrl) {
+      return (
+        <video
+          className="lightbox-media"
+          src={media.videoUrl}
+          poster={media.posterUrl ?? media.previewUrl ?? undefined}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label={photo.name}
+        />
+      )
+    }
+    return (
+      <div className="lightbox-media lightbox-state" style={backdrop}>
+        {media.posterUrl && <img src={media.posterUrl} alt="" />}
+        <p role="status">{media.videoStatus === 'failed' ? t('viewer.videoFailed') : t('viewer.videoProcessing')}</p>
+      </div>
+    )
+  }
+  const src = sources[failed]
+  if (!src) {
+    return (
+      <div className="lightbox-media lightbox-state" style={backdrop}>
+        <p role="status">{media.status === 'pending' ? t('viewer.processing') : t('viewer.noPreview')}</p>
+      </div>
+    )
+  }
+  return (
+    <div className="lightbox-media" style={backdrop}>
+      <img key={src} src={src} alt={photo.name} decoding="async" onError={() => setFailed((n) => n + 1)} />
+    </div>
+  )
+}
+
+type Download = { url: string; label: string }
+
+/** The originals the viewer offers: the file itself, and for a RAW+JPEG pair both files, each named by type. */
+function downloadsOf(media: ServerMedia, t: (key: 'viewer.downloadOriginal' | 'viewer.downloadRaw' | 'viewer.downloadJpeg' | 'viewer.downloadHeif') => string): Download[] {
+  const label = (file: { isRaw: boolean; mime: string }) =>
+    file.isRaw
+      ? t('viewer.downloadRaw')
+      : file.mime === 'image/jpeg'
+        ? t('viewer.downloadJpeg')
+        : file.mime === 'image/heic' || file.mime === 'image/heif'
+          ? t('viewer.downloadHeif')
+          : t('viewer.downloadOriginal')
+  if (!media.pair) return [{ url: media.downloadUrl, label: t('viewer.downloadOriginal') }]
+  return [
+    { url: media.downloadUrl, label: label(media) },
+    { url: media.pair.downloadUrl, label: label(media.pair) },
+  ]
+}
+
 export function Viewer({
   photo,
   hasPrev,
@@ -36,6 +105,8 @@ export function Viewer({
   const { t } = useTranslation()
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    // Keys belong to the video controls while they have focus.
+    if (e.target instanceof HTMLVideoElement && e.key !== 'Escape') return
     const actions: Record<string, () => void> = {
       Escape: onClose,
       ArrowLeft: onPrev,
@@ -59,11 +130,24 @@ export function Viewer({
       onKeyDown={onKeyDown}
     >
       <div className="lightbox-card">
-        <img src={photo.url} alt={photo.name} />
+        {photo.server ? (
+          // Keyed by its sources too: a preview made while the viewer is open restarts the fallbacks.
+          <ServerMediaView
+            key={[photo.id, photo.server.previewUrl, photo.server.originalUrl, photo.server.videoUrl].join(' ')}
+            photo={photo}
+            media={photo.server}
+          />
+        ) : (
+          <img src={photo.url} alt={photo.name} />
+        )}
         <div className="lightbox-info">
           <div>
             <h2>{photo.name}</h2>
-            <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
+            {photo.server ? (
+              <p>{formatDate(photo.createdAt)}</p>
+            ) : (
+              <p>{t('viewer.meta', { album: photo.album, date: formatDate(photo.createdAt) })}</p>
+            )}
           </div>
           <div className="lightbox-actions">
             <Button
@@ -86,6 +170,13 @@ export function Viewer({
               <Icon name="heart" />
               {t('action.favorite')}
             </Button>
+            {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
+            {photo.server &&
+              downloadsOf(photo.server, t).map((d) => (
+                <a key={d.url} className="btn btn--secondary" href={d.url} download>
+                  {d.label}
+                </a>
+              ))}
             <Button onClick={() => onShare(photo)}>
               <Icon name="share" />
               {t('action.share')}

@@ -3,12 +3,11 @@ import { Link, NavLink } from 'react-router'
 import { useAuth } from '../auth/session'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
-import type { Photo } from '../types'
 import { Icon } from './Icon'
 
-type Props = { photos: Photo[] }
+type Props = { counts: { photos: number; favorites: number }; mode: 'local' | 'server' }
 
-export function Sidebar({ photos }: Props) {
+export function Sidebar({ counts, mode }: Props) {
   const search = useQuerySearch()
   const { t } = useTranslation()
   const { state } = useAuth()
@@ -33,7 +32,7 @@ export function Sidebar({ photos }: Props) {
           >
             <Icon name={icon} />
             <span>{t(`nav.${id}`)}</span>
-            {to === '/favorites' && <b>{photos.filter((p) => p.favorite).length}</b>}
+            {to === '/favorites' && <b>{counts.favorites}</b>}
           </NavLink>
         ))}
       </nav>
@@ -58,13 +57,20 @@ export function Sidebar({ photos }: Props) {
           )}
         </nav>
       )}
-      <div className="storage-note">
-        <span>{t('sidebar.storedOnDevice')}</span>
-        <div>
-          <i style={{ width: `${Math.min(100, photos.length * 4)}%` }} />
+      {mode === 'server' ? (
+        <div className="storage-note">
+          <span>{t('sidebar.storedOnServer')}</span>
+          <small>{t('sidebar.serverCount', { count: counts.photos })}</small>
         </div>
-        <small>{t('sidebar.localCount', { count: photos.length })}</small>
-      </div>
+      ) : (
+        <div className="storage-note">
+          <span>{t('sidebar.storedOnDevice')}</span>
+          <div>
+            <i style={{ width: `${Math.min(100, counts.photos * 4)}%` }} />
+          </div>
+          <small>{t('sidebar.localCount', { count: counts.photos })}</small>
+        </div>
+      )}
       <a
         className="github-link"
         href="https://github.com/sagnik11/openphotos"

@@ -1,20 +1,22 @@
 import { Link } from 'react-router'
 import { useQuerySearch } from '../hooks/useQuerySearch'
-import type { Photo } from '../types'
+import type { AlbumSummary } from '../types'
 
-type Props = {
-  albums: string[]
-  photos: Photo[]
-}
+type Props = { albums: AlbumSummary[] }
 
-export function AlbumRow({ albums, photos }: Props) {
+export function AlbumRow({ albums }: Props) {
   const search = useQuerySearch()
   return (
     <div className="album-row">
       {albums.map((album) => (
-        <Link key={album} to={{ pathname: `/albums/${encodeURIComponent(album)}`, search }}>
-          <span>{photos.filter((p) => p.album === album).length}</span>
-          <b>{album}</b>
+        <Link
+          key={album.id}
+          to={{ pathname: `/albums/${encodeURIComponent(album.id)}`, search }}
+          className={album.coverUrl ? 'has-cover' : undefined}
+          style={album.coverUrl ? { backgroundImage: `url("${album.coverUrl}")` } : undefined}
+        >
+          <span>{album.count}</span>
+          <b>{album.name}</b>
         </Link>
       ))}
     </div>

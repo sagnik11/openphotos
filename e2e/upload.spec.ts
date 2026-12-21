@@ -64,6 +64,11 @@ async function mockServer(page: Page): Promise<Mock> {
     if (pathname === '/api/me') {
       return json(route, 200, { id: 'u1', email: 'm@example.com', displayName: 'Max', role: 'member', libraryId: 'l1', createdAt: '2026-01-01T00:00:00Z' })
     }
+    // An empty server library (OP-030; e2e/library.spec.ts covers a full one).
+    if (pathname === '/api/library') return json(route, 200, { assets: 0, favorites: 0, albums: 0, syncToken: '0' })
+    if (pathname === '/api/assets') return json(route, 200, { items: [], nextCursor: null, syncToken: '0' })
+    if (pathname === '/api/albums') return json(route, 200, [])
+    if (pathname === '/api/changes') return json(route, 200, { assets: [], removedAssets: [], albums: [], removedAlbums: [], next: '0', more: false })
     if (pathname === '/api/uploads/check') return json(route, 200, { known: {} })
     if (pathname === '/api/uploads' && method === 'GET') {
       return json(route, 200, [...mock.sessions.values()].map(describeSession))
