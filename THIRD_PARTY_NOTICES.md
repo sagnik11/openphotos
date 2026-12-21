@@ -68,7 +68,7 @@ Development-only tools in the `dev` dependency group (pytest, ruff, pyright, htt
 
 ## Auth service (Node)
 
-Runtime dependencies of the auth service, declared in `auth/package.json` (`dependencies`); exact versions are pinned in `auth/package-lock.json`. `scripts/check-notices.mjs` checks this list as well. Of the packages these bring in, all are MIT-licensed except `pg-int8` and `split2` (ISC, dependencies of `pg`), checked against `auth/package-lock.json` for this release; verify again on upgrades.
+Runtime dependencies of the auth service, declared in `auth/package.json` (`dependencies`); exact versions are pinned in `auth/package-lock.json`. `scripts/check-notices.mjs` checks this list as well. Of the packages these bring in, all are MIT-licensed except `pg-int8` and `split2` (ISC, dependencies of `pg`) and, through `@better-auth/passkey`, `asn1js` (BSD-3-Clause), `reflect-metadata` (Apache-2.0) and `tslib` (0BSD), checked against `auth/package-lock.json` for this release; verify again on upgrades.
 
 | Package | Version range | License | Homepage |
 |---|---|---|---|
@@ -76,6 +76,7 @@ Runtime dependencies of the auth service, declared in `auth/package.json` (`depe
 | `pg` (Postgres client; brings `pg-pool`, `pg-protocol`, `pg-types`, MIT, and `pg-int8`, `split2`, ISC) | ^8.23.1 | MIT | https://node-postgres.com/ |
 | `@node-rs/argon2` (argon2id password hashing; prebuilt native packages such as `@node-rs/argon2-linux-x64-gnu`, MIT, built from the RustCrypto `argon2` crate, MIT OR Apache-2.0, verify) | ^2.2.2 | MIT | https://github.com/napi-rs/node-rs |
 | `zod` (request validation) | ^4.6.7 | MIT | https://zod.dev/ |
+| `@better-auth/passkey` (passkeys; brings `@simplewebauthn/server` and `@simplewebauthn/browser`, MIT, which bring `@peculiar/x509` and the `@peculiar/asn1-*` packages, `@levischuck/tiny-cbor`, `@hexagon/base64`, `tsyringe`, `pvtsutils`, `pvutils`, all MIT, `asn1js`, BSD-3-Clause, `reflect-metadata`, Apache-2.0, and `tslib`, 0BSD) | ^1.7.31 | MIT | https://better-auth.com/docs/plugins/passkey |
 
 Development-only tools in the auth service's `devDependencies` (TypeScript, Vitest, oxlint, `@types/*`) are not used at run time. One caveat: Vitest is also an optional peer dependency of `better-auth`, so npm marks it `devOptional` and an `npm ci --omit=dev` install (as in `auth/Dockerfile`) still contains `vitest`, `vite` and their dependencies, which the service never loads. Besides MIT packages, that tree includes `lightningcss` and its platform binaries (MPL-2.0), `detect-libc` and `expect-type` (Apache-2.0), `source-map-js` (BSD-3-Clause) and `picocolors` (ISC); all are compatible with AGPL-3.0 and keep their license files in `node_modules`. Removing them from the image is left to the production image work (OP-021).
 

@@ -26,6 +26,10 @@ export interface Config {
   /** Proxies whose X-Forwarded-For is trusted for the client address. */
   forwardedAllowIps: string[];
   rateLimitEnabled: boolean;
+  /** WebAuthn relying party id: the public URL's host, or a registrable suffix of it. */
+  passkeyRpId: string;
+  /** Origins a passkey ceremony may come from (default: the public URL). */
+  passkeyOrigins: string[];
 }
 
 export class ConfigError extends Error {}
@@ -92,6 +96,16 @@ export function loadConfig(env: Env = process.env): Config {
   if (environment === 'production' && !cookieSecure) throw new ConfigError('OPENPHOTOS_COOKIE_SECURE=false is refused in production');
   const publicUrl = origin('OPENPHOTOS_PUBLIC_URL', str(env, 'OPENPHOTOS_PUBLIC_URL', environment === 'production' ? undefined : 'http://localhost:5173'));
   if (environment === 'production' && !publicUrl.startsWith('https://')) throw new ConfigError('OPENPHOTOS_PUBLIC_URL must be https:// in production');
+  const passkeyRpId = str(env, 'OPENPHOTOS_PASSKEY_RP_ID', new URL(publicUrl).hostname).toLowerCase();
+  const passkeyOrigins = list(env, 'OPENPHOTOS_PASSKEY_ORIGINS', [publicUrl]).map((value) => origin('OPENPHOTOS_PASSKEY_ORIGINS', value));
+  for (const allowed of passkeyOrigins) {
+    // WebAuthn: the rpID must be the origin's host or a registrable suffix of it.
+    const host = new URL(allowed).hostname;
+    if (host !== passkeyRpId && !host.endsWith(`.${passkeyRpId}`)) {
+      throw new ConfigError(`OPENPHOTOS_PASSKEY_RP_ID (${passkeyRpId}) must be the host of ${allowed} or a parent domain of it`);
+    }
+    if (environment === 'production' && !allowed.startsWith('https://')) throw new ConfigError('OPENPHOTOS_PASSKEY_ORIGINS must be https:// in production');
+  }
   const setupToken = env.OPENPHOTOS_SETUP_TOKEN || null;
   // At most 256: the setup route refuses longer tokens (src/plugin.ts).
   if (setupToken !== null && (setupToken.length < 16 || setupToken.length > 256)) {
@@ -115,5 +129,7 @@ export function loadConfig(env: Env = process.env): Config {
     setupTokenRequired: bool(env, 'OPENPHOTOS_SETUP_TOKEN_REQUIRED', true),
     forwardedAllowIps: list(env, 'OPENPHOTOS_FORWARDED_ALLOW_IPS', ['127.0.0.1']),
     rateLimitEnabled: bool(env, 'OPENPHOTOS_RATE_LIMIT_ENABLED', true),
+    passkeyRpId,
+    passkeyOrigins,
   };
 }
