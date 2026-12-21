@@ -37,10 +37,12 @@ COPY docker/apt.postgresql.org.asc /usr/share/postgresql-common/pgdg/apt.postgre
 # Image decoding (OP-026, docs/design/codecs.md). libvips and libheif come from Debian and are
 # linked dynamically (LGPL). HEIC decoding is libde265 (LGPL-3.0), AVIF is dav1d (BSD-2-Clause) with
 # libaom as the fallback (BSD-2-Clause plus the AOM patent licence). The x265 HEVC encoder plugin
-# is deliberately not installed: it is GPL-2.0 and nothing here encodes HEVC. With
-# --no-install-recommends, no other encoder and no ImageMagick delegate comes along either.
-# Video (OP-028): Debian's ffmpeg (a GPL build with libx264) runs only as a separate executable,
-# one process per call; see docs/design/codecs.md section 6. Pinned to the 7.1 series of Debian 13.
+# is deliberately not installed: it is GPL-2.0 and nothing here encodes HEIC. No other libheif
+# encoder plugin is installed either. libvips42t64 does hard-depend on ImageMagick's libmagickcore,
+# poppler, librsvg and others (never reached from user data, docs/design/codecs.md section 9).
+# Video (OP-028): Debian's ffmpeg (a GPL build with libx264 and libx265) runs only as a separate
+# executable, one process per call; see docs/design/codecs.md sections 6 and 9. Pinned to the 7.1
+# series of Debian 13. libx265 cannot be removed: it is a hard dependency of libavcodec61.
 RUN set -eux; \
     . /etc/os-release; \
     test "$VERSION_CODENAME" = trixie; \
@@ -69,6 +71,8 @@ RUN set -eux; \
 WORKDIR /app
 # Code and migrations stay owned by root: the service user can read them, not change them.
 COPY --from=builder /app/.venv /app/.venv
+# Written offer of source for the GPL and LGPL components (OP-032, docs/design/codecs.md section 9).
+COPY docker/SOURCE-OFFER.txt /usr/share/doc/openphotos/SOURCE-OFFER.txt
 COPY alembic.ini ./
 COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:$PATH" \
@@ -78,20 +82,36 @@ ENV PATH="/app/.venv/bin:$PATH" \
     OPENPHOTOS_PORT=8080 \
     OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
     OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore
-# Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or the client tools are
-# not 16, and record what was installed (for OP-032). dpkg-query exits 1 when a pattern matches
-# nothing (libx265 is absent on purpose); the list is still written.
+# Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or is a nonfree build, a
+# HEIF encoder plugin or ImageMagick came along, a licence file is missing, or the client tools
+# are not 16; record what was installed (OP-032). dpkg-query exits 1 when a pattern matches
+# nothing; the list is still written. libx265 is in the list on purpose: Debian links it into
+# ffmpeg (docs/design/codecs.md section 9), it is only the libheif x265 plugin that is absent.
 RUN set -eux; \
     python -c "import pyvips; assert pyvips.type_find('VipsOperation', 'heifload_buffer'), 'no HEIF'"; \
     ffmpeg -hide_banner -encoders | grep -q libx264; \
+    ffmpeg -hide_banner -encoders | grep -q libvpx-vp9; \
+    ffmpeg -hide_banner -encoders | grep -q libopus; \
+    # (a leading "!" does not trip "set -e", hence the explicit ifs)
+    if ffmpeg -hide_banner -buildconf | grep -q -- --enable-nonfree; then \
+        echo "ffmpeg is a nonfree build" >&2; exit 1; \
+    fi; \
+    for p in libheif-plugin-x265 libheif-plugin-aomenc libheif-plugin-rav1e libheif-plugin-svtenc imagemagick; do \
+        if dpkg -s "$p" >/dev/null 2>&1; then echo "$p must not be installed" >&2; exit 1; fi; \
+    done; \
+    for d in ffmpeg libde265 libheif1 libvips42t64 libx264 libx265; do \
+        set -- /usr/share/doc/${d}*/copyright; \
+        test -s "$1" || { echo "no copyright file for $d" >&2; exit 1; }; \
+    done; \
     "$OPENPHOTOS_PG_DUMP_PATH" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'; \
     "$OPENPHOTOS_PG_RESTORE_PATH" --version | grep -E '^pg_restore \(PostgreSQL\) 16\.'; \
-    dpkg-query -W -f='${binary:Package} ${Version}\n' \
-        'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' \
+    { dpkg-query -W -f='${binary:Package} ${Version}\n' \
+        'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' 'libraw*' 'libpoppler*' \
+        'libmagick*' 'imagemagick*' 'libimagequant*' 'libfftw*' \
         'ffmpeg' 'libav*' 'libsw*' 'libx264*' 'libx265*' 'libzimg*' 'libvpx*' 'libopus*' 'libmp3lame*' \
-        'postgresql-client*' 'libpq*' \
-        > /usr/share/openphotos-native-components.txt || true; \
-    ffmpeg -version | sed -n '1p;2p' >> /usr/share/openphotos-native-components.txt
+        'postgresql-client*' 'libpq*' || true; } \
+        | awk 'NF > 1' > /usr/share/openphotos-native-components.txt; \
+    ffmpeg -version | grep -E '^(ffmpeg version|configuration:)' >> /usr/share/openphotos-native-components.txt
 USER 10001:10001
 EXPOSE 8080
 # The API's liveness (503 in key-error mode, see server/README.md). compose.yml turns it off for

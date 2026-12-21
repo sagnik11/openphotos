@@ -168,4 +168,4 @@ link-only access, and no media URL works with a token alone.
   with pinned base digests; SBOMs and vulnerability scans run in CI only.
 * **libvips carries loaders OpenPhotos never uses** (PDF, SVG and others from Debian's package).
   They are unreachable from user data (magic-byte allow-list, `VIPS_BLOCK_UNTRUSTED`), but a
-  slimmer libvips build would remove the code entirely (codecs.md section 2).
+  slimmer libvips build would remove the code entirely (codecs.md sections 2 and 9.4: the inventory found ImageMagick's libmagickcore, poppler and librsvg as hard dependencies of the Debian package).
