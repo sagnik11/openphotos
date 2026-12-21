@@ -19,6 +19,10 @@ Semantics, in short:
 * ``fail`` re-queues with exponential backoff until ``attempts`` reaches ``max_attempts``, then
   the job is ``dead`` (the dead-letter state) and keeps its last error.
 * ``reclaim_expired`` returns ``running`` jobs whose lease ran out to ``queued`` (or ``dead``).
+* ``defer`` puts a running job back with a short delay and refunds the attempt: for a failure that
+  is the instance's setup, not the job's (keys not ready, no bucket connected yet).
+* ``revive_setup_dead`` re-queues dead jobs whose recorded error is such a setup failure (from
+  before ``defer`` existed); ``dead_reason`` names it for the admin API.
 """
 
 import re
@@ -50,6 +54,28 @@ BACKOFF_CAP = timedelta(hours=1)
 ERROR_LIMIT = 4000  # characters of error text kept
 
 STAGE_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+DEFER_DELAY = timedelta(seconds=10)
+
+# Why a job could not run yet although nothing is wrong with it (``defer``, ``dead_reason``).
+REASON_KEYS_NOT_READY = "keys_not_ready"
+REASON_STORAGE_NOT_CONFIGURED = "storage_not_configured"
+
+# The error text (``<exception class>: <message>``) that such failures recorded before the worker
+# deferred them, when they used up the attempts and went dead. The messages are the ones
+# ``keys.keyring`` and ``storage`` raise for "setup not finished", "checks not run", "the master
+# key changed" and "no bucket connected yet".
+SETUP_ERROR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("KeyLifecycleError: Confirm the recovery kit", REASON_KEYS_NOT_READY),
+    ("KeyLifecycleError: This instance has no master key yet", REASON_KEYS_NOT_READY),
+    ("KeyLifecycleError: The key checks have not run yet", REASON_KEYS_NOT_READY),
+    ("KeyLifecycleError: The master key changed", REASON_KEYS_NOT_READY),
+    (
+        "StorageConfigError: storage_provider=file is for tests and development only",
+        REASON_STORAGE_NOT_CONFIGURED,
+    ),
+    ("StorageNotConfigured: ", REASON_STORAGE_NOT_CONFIGURED),
+)
 
 
 def utcnow() -> datetime:
@@ -106,6 +132,7 @@ class DeadJob:
     attempts: int
     error: str | None
     updated_at: datetime
+    reason: str | None = None  # ``dead_reason``: set when the job died of the instance's setup
 
 
 @dataclass(frozen=True)
@@ -114,6 +141,21 @@ class QueueStats:
     oldest_pending_seconds: dict[str, float]  # stage -> age of the oldest due queued job
     dead_total: int
     dead_recent: list[DeadJob]
+
+
+def dead_reason(error: str | None) -> str | None:
+    """``keys_not_ready`` or ``storage_not_configured`` when ``error`` is a setup failure
+    (``SETUP_ERROR_PREFIXES``), else None."""
+    if error:
+        for prefix, reason in SETUP_ERROR_PREFIXES:
+            if error.startswith(prefix):
+                return reason
+    return None
+
+
+def _like_prefix(prefix: str) -> str:
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
 
 
 def _clip(error: str) -> str:
@@ -381,6 +423,67 @@ RETURNING status
     return row.status if row else None
 
 
+async def defer(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    worker_id: str,
+    reason: str,
+    error: str,
+    *,
+    delay: timedelta = DEFER_DELAY,
+    now: datetime | None = None,
+) -> bool:
+    """Put a running job back for a failure that is the instance's, not the job's: queued again
+    after ``delay``, the attempt refunded, never dead. ``reason`` (``REASON_*``) and ``error`` are
+    recorded in ``error`` so the admin list says why the job waits. False when the worker no
+    longer holds the job."""
+    moment = now or utcnow()
+    row = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0), "
+                "run_after = :run_after, error = :error, locked_by = NULL, "
+                "lease_expires_at = NULL, updated_at = :now "
+                "WHERE id = :id AND locked_by = :worker AND status = 'running' RETURNING id"
+            ),
+            {
+                "id": job_id,
+                "worker": worker_id,
+                "run_after": moment + delay,
+                "error": _clip(f"waiting ({reason}): {error}"),
+                "now": moment,
+            },
+        )
+    ).first()
+    return row is not None
+
+
+async def revive_setup_dead(
+    db: AsyncSession, *, reason: str | None = None, now: datetime | None = None
+) -> int:
+    """Re-queue, with a fresh attempt budget, the dead jobs that died of the instance's setup
+    (``dead_reason``; only ``reason``'s if given). Returns how many."""
+    patterns = [
+        _like_prefix(prefix)
+        for prefix, why in SETUP_ERROR_PREFIXES
+        if reason is None or why == reason
+    ]
+    rows = (
+        await db.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', attempts = 0, run_after = :now, "
+                "locked_by = NULL, lease_expires_at = NULL, updated_at = :now "
+                "WHERE status = 'dead' AND error LIKE ANY(CAST(:patterns AS text[])) "
+                "RETURNING stage"
+            ).bindparams(bindparam("patterns", type_=ARRAY(Text))),
+            {"patterns": patterns, "now": now or utcnow()},
+        )
+    ).all()
+    for stage in {r.stage for r in rows}:
+        await _notify(db, stage)
+    return len(rows)
+
+
 async def release(
     db: AsyncSession, job_id: uuid.UUID, worker_id: str, *, now: datetime | None = None
 ) -> bool:
@@ -599,7 +702,7 @@ async def stats(
         )
     }
     dead = [
-        DeadJob(r.id, r.stage, r.asset_id, r.attempts, r.error, r.updated_at)
+        DeadJob(r.id, r.stage, r.asset_id, r.attempts, r.error, r.updated_at, dead_reason(r.error))
         for r in await db.execute(
             text(
                 "SELECT id, stage, asset_id, attempts, error, updated_at FROM jobs "

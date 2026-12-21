@@ -19,6 +19,11 @@ Settings (``settings`` table, encryption design section 8):
 * ``crypto.rotation``: master-key rotation state, ``{"state": "prepared" | "committed", ...}``
 * ``crypto.disk_encryption_ack``: the owner ticked "this host uses disk encryption"
 * ``backup.last_success_at``: when the last database backup finished
+
+``notify_changed`` tells other processes that the key state changed (setup, kit confirmation, a
+rotation, a restored key file). On Postgres it is a ``NOTIFY openphotos_keys`` sent with the
+transaction, so it arrives only if the change commits; the worker listens for it and checks the
+keys again instead of waiting for its periodic re-check.
 """
 
 import asyncio
@@ -43,6 +48,9 @@ S_BACKUP_LAST_SUCCESS = "backup.last_success_at"
 
 # ``BackupRow`` has a field named ``bytes``, which shadows the builtin inside the class body.
 Blob = bytes
+
+#: Postgres channel for ``notify_changed``; the payload is the event name, never key material.
+KEYS_NOTIFY_CHANNEL = "openphotos_keys"
 
 KEY_ACTIVE = "active"
 KEY_RETIRING = "retiring"
@@ -162,6 +170,10 @@ class KeyRepository(Protocol):
         **detail: Any,
     ) -> None: ...
 
+    async def notify_changed(self, event: str) -> None:
+        """Tell other processes, when this transaction commits, that the key state changed."""
+        ...
+
     async def insert_backup(self, row: BackupRow) -> None: ...
 
     async def list_backups(self) -> list[BackupRow]:
@@ -181,6 +193,7 @@ class _MemoryState:
         default_factory=list
     )
     backups: dict[uuid.UUID, BackupRow] = field(default_factory=dict)
+    notifications: list[str] = field(default_factory=list)  # ``notify_changed`` events
 
 
 class MemoryKeyRepository:
@@ -343,6 +356,9 @@ class MemoryKeyRepository:
         self._write("audit").audit.append(
             (action, actor_id, None if target is None else str(target), detail)
         )
+
+    async def notify_changed(self, event: str) -> None:
+        self._state.notifications.append(event)
 
     async def insert_backup(self, row: BackupRow) -> None:
         self._write("insert_backup").backups[row.id] = replace(row)

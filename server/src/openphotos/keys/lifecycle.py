@@ -147,6 +147,7 @@ async def setup_keys(
             master_key_id=master.key_id_hex,
             system_key_version=1,
         )
+        await repo.notify_changed("setup")
         committing = True
         await repo.commit()
     except BaseException:
@@ -282,6 +283,8 @@ async def confirm_kit(
             master_key_id=master.key_id_hex,
             library_keys_created=created,
         )
+        if first:
+            await repo.notify_changed("kit_confirmed")  # setup is complete: status ``ready``
         await repo.commit()
     except BaseException:
         await _rollback(repo)
@@ -435,6 +438,7 @@ async def rotate_library_key(
             to_version=new_version,
             master_key_id=master.key_id_hex,
         )
+        await repo.notify_changed("library_rotated")
         await repo.commit()
     except BaseException:
         await _rollback(repo)
@@ -606,6 +610,7 @@ async def commit_master_rotation(
             library_keys=counts["library_keys"],
             credentials=counts["credentials"],
         )
+        await repo.notify_changed("rotation_committed")
         await repo.commit()
     except BaseException:
         await _rollback(repo)
@@ -867,6 +872,7 @@ async def restore_key_file(
     )
     try:
         await repo.audit("keys.file_restored", actor_id=actor_id, master_key_id=master.key_id_hex)
+        await repo.notify_changed("key_file_restored")
         await repo.commit()
     except Exception:
         await _rollback(repo)

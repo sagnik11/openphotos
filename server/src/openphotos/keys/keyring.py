@@ -89,6 +89,15 @@ REFUSED = frozenset(
 RECHECK = frozenset({UNCHECKED, KEYSTORE_UNAVAILABLE})
 RECHECK_INTERVAL = 5.0  # seconds between checks while the database is unreachable
 
+#: ``KeyLifecycleError`` codes that say "the keys are not ready" rather than "this job's key is
+#: bad": setup not finished, checks not run (or the database unreachable), the master key changed
+#: under the process, or a refusal state. A job that fails with one of them is not at fault; the
+#: worker puts it back without counting the attempt (``jobs.runner``).
+KEY_STATE_CODES = frozenset(
+    {"setup_incomplete", "keys_not_checked", "master_key_changed"}
+    | (REFUSED - {KEYSTORE_AUTH_FAILED})
+)
+
 
 @dataclass(frozen=True, slots=True)
 class KeyStatus:
@@ -219,6 +228,32 @@ class Keyring:
             self._status.code == KEYSTORE_UNAVAILABLE
             and self._clock() - self._last_check >= RECHECK_INTERVAL
         )
+
+    async def refresh(self, repo: KeyRepository, store: ObjectStore | None = None) -> KeyStatus:
+        """Run the checks again in a process that keeps using the keyring meanwhile (the worker).
+
+        ``check`` drops the key while it runs, so a job asking for a key at that moment would
+        fail. Here the checks run on a scratch keyring and the outcome replaces this keyring's
+        state in one step. Unwrapped keys stay cached while the master key stays the same.
+        """
+        probe = Keyring(
+            self._environ, cache_ttl=self._cache_ttl, cache_size=self._cache_size, clock=self._clock
+        )
+        probe._status = self._status  # so that only a change of status is logged
+        status = await probe.check(repo, store)
+        same_key = (
+            self._master is not None
+            and probe._master is not None
+            and self._master.key_id == probe._master.key_id
+            and self._instance_id == probe._instance_id
+        )
+        if not same_key:
+            self._cache = probe._cache
+        self._master = probe._master
+        self._instance_id = probe._instance_id
+        self._last_check = probe._last_check
+        self._status = status
+        return status
 
     async def ensure_checked(self, repo: KeyRepository, store: ObjectStore | None = None) -> None:
         if self._status.code in RECHECK:
@@ -461,6 +496,15 @@ def _usable_message(code: str) -> str:
     )
 
 
+def is_key_state_error(exc: KeyLifecycleError, status: KeyStatus) -> bool:
+    """Whether ``exc`` means the keys are not ready (``KEY_STATE_CODES``), given the process's
+    current ``status``. ``keystore_auth_failed`` counts only while the status says so too: raised
+    for one stored key while the status is ``ready``, it is that key's problem, not the state's."""
+    if exc.code in KEY_STATE_CODES:
+        return True
+    return exc.code == KEYSTORE_AUTH_FAILED and status.code == KEYSTORE_AUTH_FAILED
+
+
 def _state_error(status: KeyStatus) -> KeyLifecycleError:
     if status.code == KIT_UNCONFIRMED:
         return KeyLifecycleError(
@@ -572,4 +616,5 @@ async def finish_rotation(
         previous_master_key_id=rotation.get("prev_mkid") if isinstance(rotation, dict) else None,
         old_rows_deleted=deleted,
     )
+    await repo.notify_changed("rotation_finished")  # the key files are switched by now
     await repo.commit()

@@ -16,6 +16,12 @@ class StorageConfigError(StorageError):
     """The storage settings are unusable (for example FileStore in production)."""
 
 
+class StorageNotConfigured(StorageConfigError):  # noqa: N818 - reads as a state
+    """No bucket is connected yet: the owner has not saved one in the setup wizard and the
+    environment names none that can be used. Not a failure of whatever needed the bucket; it
+    works once the wizard is done (``StoreProvider`` loads the saved connection then)."""
+
+
 def create_store(settings: Settings) -> ObjectStore:
     provider = settings.storage_provider
     if provider == "file":

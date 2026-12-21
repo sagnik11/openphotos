@@ -6,7 +6,8 @@ bucket. The mocked suite in `e2e/` stays the fast check; this one proves the dep
 
 One serial story in `tests/journey.spec.ts`:
 
-1. first run: setup token, owner account, recovery kit (two groups typed back), bucket through the wizard
+1. first run: setup token, owner account, recovery kit (two groups typed back, 7 s after the kit is shown,
+   so the worker always sees the keys set up but the kit not yet confirmed), bucket through the wizard
 2. upload six files at once: EXIF JPEG, RAW+JPEG pair, PNG, a short video, a 61 MiB file; wait for processing
 3. view: preview image loads, the video plays a frame
 4. download: "Download original" is byte for byte the uploaded file (SHA-256), also for the RAW of the pair

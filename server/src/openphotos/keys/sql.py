@@ -9,14 +9,14 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.auth.audit import audit as write_audit
 from openphotos.crypto.keks import KekKind
 from openphotos.db.models import DbBackup, Library, LibraryKey, Setting, StorageConfig, SystemKey
-from openphotos.keys.repo import KEY_RETIRED, BackupRow, KeyRow
+from openphotos.keys.repo import KEY_RETIRED, KEYS_NOTIFY_CHANNEL, BackupRow, KeyRow
 
 #: Advisory lock id for key operations ("OPKEYS" in ASCII, distinct from the setup lock).
 KEYS_LOCK_ID = 0x4F504B455953
@@ -194,6 +194,13 @@ class SqlKeyRepository:
         **detail: Any,
     ) -> None:
         write_audit(self.session, action, actor_id=actor_id, target=target, **detail)
+
+    async def notify_changed(self, event: str) -> None:
+        # Postgres delivers a NOTIFY when the transaction commits, and drops it on rollback.
+        await self.session.execute(
+            text("SELECT pg_notify(:channel, :event)"),
+            {"channel": KEYS_NOTIFY_CHANNEL, "event": event},
+        )
 
     async def insert_backup(self, row: BackupRow) -> None:
         self.session.add(

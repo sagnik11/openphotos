@@ -470,6 +470,13 @@ In key-error mode every `/api` route answers 503 `{"detail": {"code", "message"}
 `/api/health` answers 503 `{"status": "key_error", "code", "message", "version"}`, so the cause
 is visible without logs. The worker exits with code 3. Messages name MKIDs (public), never keys.
 
+Until the status is `ready` the routes that read or write encrypted data (uploads, media,
+downloads, library, shares, trash, usage) answer 409 `setup_incomplete`, so nothing can be
+uploaded before the kit is confirmed. The worker claims jobs only at `ready` too (see "Running the
+worker"). Key changes are announced with `NOTIFY openphotos_keys` when they commit (setup, kit
+confirmation, master and library key rotation, a restored key file); the payload is the event
+name only.
+
 Unwrapped library and system keys are cached in memory for `OPENPHOTOS_KEY_CACHE_TTL_SECONDS`
 (default 600) in a bounded LRU; an MKID change empties the cache.
 
@@ -641,6 +648,7 @@ Redis: the queue is the `jobs` table (migration 0005), claimed with `FOR UPDATE 
 | Reclaim | `reclaim_expired` (run by every worker every 30 s) returns `running` jobs whose lease ran out to `queued`, or to `dead` when the attempts are used up. |
 | Retry | `max_attempts` defaults to 4: the first run and three retries. A failure waits 30 s, 60 s, 120 s ... (doubling, capped at 1 h) and records the error. After the last attempt the job is `dead` and keeps its error. A `PermanentError` skips the retries. |
 | Dead letters | `dead` is the dead-letter state. `retry(job_id)` and `retry_dead(stage=None)` queue them again with a fresh budget. |
+| Setup failures | A job that fails because the instance is not set up yet is not at fault and does not use an attempt: the keys are not `ready` (a `KeyLifecycleError` with a key-state code such as `setup_incomplete`, `keys_not_checked` or `master_key_changed`), or no bucket is connected yet (`StorageNotConfigured`: production, nothing saved by the wizard). `defer` puts it back after 10 s with the attempt refunded and `error` set to `waiting (keys_not_ready): ...` or `waiting (storage_not_configured): ...`; it never goes `dead` for this. Jobs that went dead for these reasons before (the error text says so; `dead_reason`) are queued again by `revive_setup_dead`, which the worker runs at start and whenever the keys become ready. |
 | Cancel | `cancel(job_id)` and `cancel_for_asset(asset_id)` set `cancelled`; a running handler stops at its next heartbeat. |
 | Versions | Each stage handler has a `version`. It is stored on the job when it succeeds (`jobs.model_version`). After changing a handler or model, call `rerun_stale(db, stage=...)`: succeeded and dead jobs recorded under another version go back to `queued` at backfill priority. `include_missing=True` also creates the job for every asset that has none (used when a feature is switched on). |
 
@@ -658,7 +666,7 @@ from openphotos.jobs import JobContext, PermanentError, register
 async def thumb(ctx: JobContext) -> None:
     asset_id = ctx.job.asset_id  # also ctx.job.payload, attempts, library_id
     original = await ctx.store.get(...)  # ObjectStore from storage.factory.create_store
-    ctx.keyring.require_master()  # keys, checked at worker start
+    ctx.keyring.require_master()  # keys: the worker claims jobs only while they are ready
     await ctx.session.execute(...)  # the job's transaction
 ```
 
@@ -677,8 +685,18 @@ uv run worker                 # or: uv run openphotos worker (same code)
 
 * At start it runs the key checks (design 5.3). A refusal (missing, damaged or wrong master key,
   stored keys that fail authentication) logs the reason and **exits with code 3**, so a supervisor
-  can tell a key problem from a crash. In setup mode (keys not created yet) or while Postgres is
-  unreachable it waits and re-checks every 5 s instead of exiting.
+  can tell a key problem from a crash. While Postgres is unreachable it waits and re-checks every
+  5 s instead of exiting.
+* It claims jobs only while the key status is `ready`: after the owner confirmed the recovery kit,
+  not merely once the master key is loaded (`kit_unconfirmed`). In setup mode it runs and waits.
+  It checks the keys again when the API announces a change (`LISTEN openphotos_keys`, on the same
+  connection as the job notifications), when a job fails with a key error, every 5 s while not
+  ready and every 30 s while ready (the backstop for a key file replaced or removed by hand). If
+  the status leaves `ready` it stops claiming, logs why, and resumes when it is back; no restart is
+  needed for setup, kit confirmation or a rotation. The re-check runs on a scratch keyring and
+  swaps the result in, so jobs that are running keep their keys meanwhile.
+* Setup failures do not burn attempts (see "Setup failures" above). The `orphan-sweep` succeeds
+  without doing anything while no bucket is connected; `trash-sweep` needs no bucket.
 * Wake-ups: a `LISTEN openphotos_jobs` connection wakes the loop when work is enqueued; polling every
   `OPENPHOTOS_WORKER_POLL_SECONDS` (5) is the fallback if the connection drops.
 * Concurrency: each stage's `concurrency` bounds its running jobs; `OPENPHOTOS_WORKER_MAX_CONCURRENCY`
@@ -701,7 +719,9 @@ Owner only, through `require_role("owner")`:
 
 * `GET /api/admin/jobs/stats`: counts per stage and status, the age in seconds of the oldest due
   queued job per stage and overall, the dead-letter total and the 50 most recent dead jobs with
-  their errors.
+  their errors. A dead job's `reason` is `keys_not_ready` or `storage_not_configured` when it died
+  because setup was not finished (the worker queues those again by itself once the keys are ready),
+  else null.
 * `POST /api/admin/jobs/{id}/retry`: queue a `dead` or `cancelled` job again (404 unknown, 409 not
   retryable).
 
