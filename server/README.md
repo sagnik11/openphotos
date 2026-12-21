@@ -886,8 +886,8 @@ Videos are not transcoded or probed with ffprobe here; OP-028 adds that.
 8. the modified time the browser reported at upload (job payload `client_modified_at`, ISO 8601): `file-mtime`
 9. the upload time: `upload-time`
 
-File name patterns: `IMG_/VID_/PANO_/BURST…_YYYYMMDD_HHMMSS`, `PXL_YYYYMMDD_HHMMSSmmm` (Pixel, UTC),
-`Screenshot_YYYY-MM-DD-HH-MM-SS` and macOS `Screenshot … at HH.MM.SS`, Signal, `IMG-YYYYMMDD-WAnnnn`
+File name patterns: `IMG_/VID_/PANO_/BURST..._YYYYMMDD_HHMMSS`, `PXL_YYYYMMDD_HHMMSSmmm` (Pixel, UTC),
+`Screenshot_YYYY-MM-DD-HH-MM-SS` and macOS `Screenshot ... at HH.MM.SS`, Signal, `IMG-YYYYMMDD-WAnnnn`
 (WhatsApp: date only, noon), generic `YYYYMMDD_HHMMSS` or `YYYY-MM-DD HH.MM.SS`, and bare Unix
 epoch names. `DSC_0001.jpg` and `IMG_1234.HEIC` have no date.
 
