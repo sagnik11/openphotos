@@ -120,8 +120,10 @@ describe.skipIf(!enabled)('auth service + FastAPI on one database', () => {
       );
       return Object.fromEntries(result.rows.map((r) => [r.owner, r.keyed]));
     };
-    // The auth service created only the users; their first /api/me created the libraries, without
-    // keys because key setup has not run yet.
+    // The auth service created only the users; their first /api/me creates the libraries (here or
+    // in an earlier test), without keys because key setup has not run yet.
+    expect((await api('GET', '/api/me', owner)).status).toBe(200);
+    expect((await api('GET', '/api/me', member)).status).toBe(200);
     expect(await libraries()).toEqual({ [ownerId]: false, [memberId]: false });
 
     // The owner-only key routes work with the Better Auth session and keep the CSRF rule.

@@ -111,6 +111,15 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
     disabledPaths: ['/sign-up/email', '/request-password-reset', '/reset-password', '/verify-password', '/delete-user', '/change-email'],
     databaseHooks: {
       session: {
+        create: {
+          // Absolute lifetime from the start, in case OPENPHOTOS_SESSION_MAX_DAYS is set below the
+          // idle expiry: a new session never outlives now + max days.
+          async before(data) {
+            const expiresAt = (data as { expiresAt?: Date }).expiresAt;
+            const cap = new Date(Date.now() + config.sessionMaxDays * day * 1000);
+            if (expiresAt instanceof Date && expiresAt > cap) return { data: { ...data, expiresAt: cap } };
+          },
+        },
         update: {
           // Absolute lifetime: a refresh never moves expires_at past created_at + max days.
           async before(data, ctx) {

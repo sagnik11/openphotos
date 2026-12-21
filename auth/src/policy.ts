@@ -56,6 +56,13 @@ function isCommonWord(letters: string): boolean {
 
 const lettersOnly = (value: string): string => value.replace(/[^a-z]/g, '');
 
+/**
+ * Case folding for the comparisons, close to Python's str.casefold() that the server used:
+ * upper-casing first expands characters such as "ß" to "SS", so "paßword" compares as
+ * "password". (Only for the checks; the hash still sees the NFKC-normalized password.)
+ */
+export const foldCase = (value: string): string => value.toUpperCase().toLowerCase();
+
 /** Throws `PasswordPolicyError` when `password` is not acceptable. */
 export function checkPolicy(password: string, { email = '', name = '' }: { email?: string; name?: string } = {}): void {
   const value = normalizePassword(password);
@@ -63,10 +70,10 @@ export function checkPolicy(password: string, { email = '', name = '' }: { email
   if (length < MIN_LENGTH) throw new PasswordPolicyError('PASSWORD_TOO_SHORT', `Use at least ${MIN_LENGTH} characters.`);
   if (length > MAX_LENGTH) throw new PasswordPolicyError('PASSWORD_TOO_LONG', `Use at most ${MAX_LENGTH} characters.`);
 
-  const compact = value.toLowerCase().replace(/\s+/gu, '');
+  const compact = foldCase(value).replace(/\s+/gu, '');
   const letters = lettersOnly(compact);
   const personal = new Set(
-    [email.toLowerCase().split('@')[0] ?? '', name.toLowerCase()].map(lettersOnly).filter((p) => p.length >= 4),
+    [foldCase(email).split('@')[0] ?? '', foldCase(name)].map(lettersOnly).filter((p) => p.length >= 4),
   );
 
   if (

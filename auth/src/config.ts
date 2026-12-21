@@ -93,7 +93,10 @@ export function loadConfig(env: Env = process.env): Config {
   const publicUrl = origin('OPENPHOTOS_PUBLIC_URL', str(env, 'OPENPHOTOS_PUBLIC_URL', environment === 'production' ? undefined : 'http://localhost:5173'));
   if (environment === 'production' && !publicUrl.startsWith('https://')) throw new ConfigError('OPENPHOTOS_PUBLIC_URL must be https:// in production');
   const setupToken = env.OPENPHOTOS_SETUP_TOKEN || null;
-  if (setupToken !== null && setupToken.length < 16) throw new ConfigError('OPENPHOTOS_SETUP_TOKEN must be at least 16 characters');
+  // At most 256: the setup route refuses longer tokens (src/plugin.ts).
+  if (setupToken !== null && (setupToken.length < 16 || setupToken.length > 256)) {
+    throw new ConfigError('OPENPHOTOS_SETUP_TOKEN must be 16 to 256 characters');
+  }
   return {
     environment,
     host: str(env, 'OPENPHOTOS_AUTH_HOST', '127.0.0.1'),

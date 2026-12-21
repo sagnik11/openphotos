@@ -12,9 +12,9 @@ The guarantee "no library exists without a key once keys are set up" holds becau
   so it cannot interleave with the transaction that completes setup;
 - under that lock, "set up" is read from the database (``crypto.kit_confirmed_at``), not from
   this process's in-memory key status, so a confirmation that has just committed is seen;
-- if keys are set up but the master key is not usable here, creation fails (503) and nothing is
-  written. Before setup the library is created without a key; kit confirmation creates keys for
-  every library then.
+- if keys are set up but the master key is not usable here, or is not the current one (rotated
+  by another process), creation fails (503) and nothing is written. Before setup the library is
+  created without a key; kit confirmation creates keys for every library then.
 """
 
 import uuid
@@ -25,8 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.db.models import Library
 from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
+from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring
-from openphotos.keys.repo import S_KIT_CONFIRMED_AT
+from openphotos.keys.repo import S_KIT_CONFIRMED_AT, S_MASTER_KEY_ID
 from openphotos.keys.sql import SqlKeyRepository
 
 
@@ -58,8 +59,18 @@ async def ensure_library(
         await db.flush()
         keys_set_up = await repo.get_setting(S_KIT_CONFIRMED_AT) is not None
         if keys_set_up:
-            # Raises unless the master key is loaded and matches; the rollback below undoes the
-            # library row, so no library without a key is ever committed.
+            # Raises unless the master key is loaded; the rollback below undoes the library row,
+            # so no library without a key is ever committed.
+            master, _ = keyring.require_master(allow_unconfirmed=True)
+            # The key must be wrapped under the current master key. Another process may have
+            # rotated it (or this one is between the rotation commit and adopting the new key);
+            # a key wrapped under the old one would not be rewrapped and would be lost at cleanup.
+            if await repo.get_setting(S_MASTER_KEY_ID) != master.key_id_hex:
+                raise KeyLifecycleError(
+                    "master_key_changed",
+                    "The master key changed; restart the server.",
+                    status=503,
+                )
             await lifecycle.create_library_key(keyring, repo, library.id, actor_id=user_id)
         await repo.audit(
             "library.created", actor_id=user_id, target=library.id, with_key=keys_set_up

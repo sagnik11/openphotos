@@ -191,8 +191,8 @@ npm test
 The integration tests need a migrated, throwaway Postgres database and are skipped without one:
 
 ```sh
-cd server && OPENPHOTOS_DATABASE_URL=postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test uv run alembic upgrade head
-cd auth && OPENPHOTOS_TEST_DATABASE_URL=postgresql://openphotos:openphotos@localhost:5432/openphotos_test npm test
+(cd server && OPENPHOTOS_DATABASE_URL=postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test uv run alembic upgrade head)
+(cd auth && OPENPHOTOS_TEST_DATABASE_URL=postgresql://openphotos:openphotos@localhost:5432/openphotos_test npm test)
 ```
 
 They truncate the account tables. `OPENPHOTOS_REQUIRE_DB=1` makes a missing database a failure

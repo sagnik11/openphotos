@@ -1,6 +1,7 @@
 // Postgres access. The auth service shares the server's database; Alembic (server/migrations)
 // owns the schema and Better Auth never migrates it (see README "Database").
 import { Pool, types, type PoolClient } from 'pg';
+import { log } from './log.ts';
 
 export type Queryable = Pick<Pool | PoolClient, 'query'>;
 
@@ -23,7 +24,13 @@ export function toLibpqUrl(url: string): string {
 }
 
 export function createPool(databaseUrl: string, max = 10): Pool {
-  return new Pool({ connectionString: toLibpqUrl(databaseUrl), max, types: typeParsers });
+  const pool = new Pool({ connectionString: toLibpqUrl(databaseUrl), max, types: typeParsers });
+  // An idle connection that fails (database restart, network) is reported here; without a
+  // listener Node would treat it as an unhandled error and exit. The pool replaces the client.
+  pool.on('error', (error) => {
+    log.error('idle database connection failed', { error: error.message });
+  });
+  return pool;
 }
 
 /** Runs `fn` in a transaction on one pooled connection; rolls back on any error. */

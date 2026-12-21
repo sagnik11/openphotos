@@ -153,3 +153,21 @@ async def test_no_library_without_a_key_when_the_master_key_is_missing(
     assert response.status_code == 503, response.text
     assert user_id not in _libraries(engine)
     assert all(_libraries(engine).values())
+
+
+async def test_no_library_key_under_a_superseded_master_key(
+    keyed_app: FastAPI, api: httpx.AsyncClient, seed: Seeder, engine: sa.Engine
+) -> None:
+    owner_id = seed.user("owner")
+    await _set_up_keys(api, seed.session(owner_id))
+    # Another process rotated the master key: the database names a key this process does not
+    # hold. A library key wrapped under the old key would be lost at cleanup, so nothing is made.
+    seed.execute(
+        "UPDATE settings SET value = to_jsonb('00000000000000ff'::text) "
+        "WHERE key = 'crypto.master_key_id'"
+    )
+    user_id = seed.user("member")
+    response = await api.get("/api/me", headers=cookie(seed.session(user_id)))
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]["code"] == "master_key_changed"
+    assert user_id not in _libraries(engine)

@@ -217,6 +217,15 @@ describe('sessions', () => {
     expect(expiresAt).toBeGreaterThan(Date.now());
   });
 
+  it('caps a new session at the absolute lifetime when it is shorter than the idle expiry', async () => {
+    const h = await memoryHarness({ OPENPHOTOS_SESSION_IDLE_DAYS: '30', OPENPHOTOS_SESSION_MAX_DAYS: '7' });
+    const user = await h.addUser();
+    const { sessionCookie } = await h.signIn(user.email);
+    const expiresAt = new Date(sessionRow(h.db, tokenOf(sessionCookie!)).expires_at as Date).getTime();
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7 * DAY);
+    expect(expiresAt).toBeGreaterThan(Date.now() + 6 * DAY);
+  });
+
   it('sign-out deletes the session', async () => {
     const h = await memoryHarness();
     const user = await h.addUser();

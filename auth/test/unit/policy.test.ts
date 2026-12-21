@@ -37,6 +37,9 @@ describe('password policy', () => {
     ['openphotos2026!', 'PASSWORD_TOO_COMMON'],
     ['mayasmith-2026', 'PASSWORD_TOO_COMMON'],
     ['Maya Smith 1990', 'PASSWORD_TOO_COMMON'],
+    // Case folding as Python's casefold(): "ß" compares as "ss".
+    ['paßword123456', 'PASSWORD_TOO_COMMON'],
+    ['PASSWORD123456', 'PASSWORD_TOO_COMMON'],
   ])('refuses %s with %s', (password, code) => {
     expect(codeOf(password)).toBe(code);
   });
