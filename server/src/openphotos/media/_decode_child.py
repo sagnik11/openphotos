@@ -1,0 +1,161 @@
+"""The decoder child process: ``python -I -m openphotos.media._decode_child``.
+
+Started by ``openphotos.media.sandbox``, never imported by the server. It reads one request from
+stdin, decodes with libvips (``openphotos.media.derive``) and writes one response to the
+original stdout, then exits. Hardening, in order, before any image byte is parsed:
+
+* file descriptor 1 is moved to stderr so a library that prints cannot corrupt the response;
+* resource limits (Linux, macOS): address space, CPU seconds, no core dumps, few open files;
+* Linux: ``no_new_privs``, and a new network namespace (``unshare(CLONE_NEWUSER | CLONE_NEWNET)``)
+  when the kernel allows unprivileged user namespaces;
+* ``pyvips`` is imported (this loads libvips and every codec), then an audit hook refuses
+  sockets, new processes, ``exec`` and ``fork`` for the rest of the run (all platforms);
+* libvips is told to refuse untrusted loaders (``VIPS_BLOCK_UNTRUSTED``, set by the parent).
+
+Request on stdin: one JSON line ``{"max_pixels": int, "want_preview": bool}``, then the image
+bytes up to end of input. Response on the saved stdout: one JSON line, then the binary parts
+whose lengths the line lists (``parts``), in order.
+
+On Windows the resource limits and the namespace step do nothing (the wall-clock timeout in the
+parent still applies); see docs/design/codecs.md.
+"""
+
+import json
+import os
+import sys
+from typing import Any
+
+MAX_REQUEST_LINE = 4096
+
+
+def apply_limits(memory_bytes: int, cpu_seconds: int) -> None:
+    """Set the hard limits on this process. A no-op where ``resource`` does not exist (Windows)."""
+    try:
+        import resource
+    except ImportError:
+        return
+    limits = [(resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, cpu_seconds)]
+    if hasattr(resource, "RLIMIT_AS") and sys.platform != "darwin":  # macOS ignores RLIMIT_AS
+        limits.append((resource.RLIMIT_AS, memory_bytes))
+    if hasattr(resource, "RLIMIT_NOFILE"):
+        limits.append((resource.RLIMIT_NOFILE, 64))
+    for which, value in limits:
+        _soft, hard = resource.getrlimit(which)
+        value = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(which, (value, value))
+
+
+def drop_network() -> str:
+    """Leave the network namespace of the server (Linux). Returns what was achieved:
+    ``"namespace"`` or ``"none"`` (not Linux, or the kernel or container profile refused)."""
+    if not sys.platform.startswith("linux"):
+        return "none"
+    import contextlib
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    with contextlib.suppress(Exception):
+        libc.prctl(38, 1, 0, 0, 0)  # PR_SET_NO_NEW_PRIVS
+    clone_newuser, clone_newnet = 0x10000000, 0x40000000
+    uid, gid = os.getuid(), os.getgid()
+    if libc.unshare(clone_newnet) == 0:  # root, or CAP_SYS_ADMIN
+        return "namespace"
+    if libc.unshare(clone_newuser | clone_newnet) != 0:
+        return "none"
+    # Map our own ids into the new user namespace so file permissions keep working.
+    with contextlib.suppress(OSError):
+        with open("/proc/self/setgroups", "w") as f:
+            f.write("deny")
+        with open("/proc/self/uid_map", "w") as f:
+            f.write(f"{uid} {uid} 1")
+        with open("/proc/self/gid_map", "w") as f:
+            f.write(f"{gid} {gid} 1")
+    return "namespace"
+
+
+_BLOCKED = (
+    "socket.",
+    "subprocess.Popen",
+    "os.exec",
+    "os.fork",
+    "os.forkpty",
+    "os.posix_spawn",
+    "os.spawn",
+    "os.system",
+    "ctypes.dlopen",
+    "ctypes.cdll",
+)
+
+
+def install_audit_hook() -> None:
+    def hook(event: str, args: tuple[Any, ...]) -> None:
+        if event.startswith(_BLOCKED):
+            raise PermissionError(f"{event} is not allowed in the decoder")
+
+    sys.addaudithook(hook)
+
+
+def _read_request() -> tuple[dict[str, Any], bytes]:
+    stdin = sys.stdin.buffer
+    line = stdin.readline(MAX_REQUEST_LINE)
+    request = json.loads(line)
+    return request, stdin.read()
+
+
+def _respond(out: Any, header: dict[str, Any], parts: list[bytes]) -> None:
+    header = {**header, "parts": [len(p) for p in parts]}
+    out.write(json.dumps(header, separators=(",", ":")).encode() + b"\n")
+    for part in parts:
+        out.write(part)
+    out.flush()
+
+
+def main(argv: list[str]) -> int:
+    out = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)  # stray prints from native code go to stderr, not into the response
+    memory, cpu = int(argv[1]), int(argv[2])
+    apply_limits(memory, cpu)
+    network = drop_network()
+    try:
+        request, data = _read_request()
+    except (ValueError, OSError):
+        _respond(out, {"ok": False, "code": "internal", "message": "bad request"}, [])
+        return 0
+    try:
+        import pyvips  # noqa: F401
+
+        from openphotos.media import derive
+    except Exception as exc:
+        _respond(out, {"ok": False, "code": "unavailable", "message": f"libvips: {exc}"[:300]}, [])
+        return 0
+    install_audit_hook()
+    try:
+        result = derive.make_derivatives(
+            data,
+            max_pixels=int(request["max_pixels"]),
+            want_preview=bool(request.get("want_preview", True)),
+        )
+    except derive.DeriveError as exc:
+        _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
+        return 0
+    except MemoryError:
+        _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
+        return 0
+    header = {
+        "ok": True,
+        "network": network,
+        "format": result.format,
+        "width": result.width,
+        "height": result.height,
+        "thumb_size": result.thumb_size,
+        "preview_size": result.preview_size,
+        "phash": result.phash,
+        "thumbhash": result.thumbhash.hex(),
+        "color": result.color.hex(),
+    }
+    _respond(out, header, [result.thumb, result.preview or b""])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

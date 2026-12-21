@@ -16,6 +16,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
 FROM python:3.12-slim AS runtime
+# Image decoding (OP-026, docs/design/codecs.md). libvips and libheif come from Debian and are
+# linked dynamically (LGPL). HEIC decoding is libde265 (LGPL-3.0), AVIF is dav1d (BSD-2-Clause) with
+# libaom as the fallback (BSD-2-Clause plus the AOM patent licence). The x265 HEVC encoder plugin
+# is deliberately not installed: it is GPL-2.0 and nothing here encodes HEVC. With
+# --no-install-recommends, no other encoder and no ImageMagick delegate comes along either.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libvips42t64 \
+        libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 openphotos \
     && useradd --system --uid 10001 --gid openphotos --no-create-home openphotos
 WORKDIR /app
@@ -26,6 +36,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     OPENPHOTOS_HOST=0.0.0.0 \
     OPENPHOTOS_PORT=8080
+# Fail the build if libvips cannot load HEIF/AVIF, and record what was installed (for OP-032).
+RUN python -c "import pyvips; assert pyvips.type_find('VipsOperation', 'heifload_buffer'), 'no HEIF'" \
+    && dpkg-query -W -f='${binary:Package} ${Version}\n' 'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' \
+        > /usr/share/openphotos-native-components.txt
 USER openphotos
 EXPOSE 8080
 CMD ["api"]

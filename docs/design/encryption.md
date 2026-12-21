@@ -346,7 +346,7 @@ No object metadata is sent to the provider: no `x-amz-meta-*` or `x-goog-meta-*`
 |---|---|---|
 | File names, dates, GPS, captions, tags, people names, album names | Postgres | Filters, facets, sorting and search run in SQL |
 | Raw ExifTool JSON (`asset_metadata.raw`) | Postgres | Lets fields be re-derived without bucket reads. **Requirement:** ExifTool MUST NOT be run with binary extraction (`-b`) for this column, so embedded preview images and thumbnails never land in Postgres. |
-| `phash`, `dominant_color` | Postgres | Near-duplicate search and placeholders. Low resolution, but derived from content. |
+| `phash`, `dominant_color`, `thumbhash` | Postgres | Near-duplicate search and placeholders. Low resolution, but derived from content. |
 | Image embeddings | Postgres (pgvector) | HNSW indexing needs plaintext vectors. Embeddings from image-text models can be partly inverted into rough images: treat them as sensitive. |
 | Face vectors | Postgres (pgvector) | Clustering and matching need them. They are biometric templates. |
 | Content SHA-256 | Postgres | Exact-duplicate detection ([section 6](#6-deduplication-and-hashing)) |

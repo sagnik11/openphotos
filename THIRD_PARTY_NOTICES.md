@@ -43,6 +43,26 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `cryptography` (AES-256-GCM and HKDF for encryption at rest; its binary wheels statically link OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause | https://cryptography.io/ |
 | `cffi` (dependency of `cryptography`) | MIT-0 | https://cffi.readthedocs.io/ |
 | `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
+| `pyvips` (thumbnails, previews and perceptual hashes, OP-026; binds the libvips shared library, which the Docker image installs from Debian; see below and `docs/design/codecs.md`) | MIT | https://github.com/libvips/pyvips |
+| `pyvips-binary` (Windows development only, in the `dev` group; wheel that bundles libvips 8.18 and its codecs; never installed in the image) | LGPL-3.0-or-later | https://github.com/kleisauke/pyvips-binary |
+
+Native components of the server image (Debian packages, dynamically linked, not Python packages). Versions are written to `/usr/share/openphotos-native-components.txt` in the image. Findings and patent notes: `docs/design/codecs.md`.
+
+| Component | License | Used for | Homepage |
+|---|---|---|---|
+| `libvips` | LGPL-2.1-or-later | decode, resize and WebP encode of images | https://www.libvips.org/ |
+| `libheif` | LGPL-3.0-or-later | HEIF/HEIC/AVIF container reading (decode only) | https://github.com/strukturag/libheif |
+| `libde265` | LGPL-3.0-or-later | HEVC decoding for HEIC (patent note in `docs/design/codecs.md`) | https://github.com/strukturag/libde265 |
+| `dav1d` | BSD-2-Clause | AV1 decoding for AVIF | https://code.videolan.org/videolan/dav1d |
+| `libaom` | BSD-2-Clause with the AOMedia patent licence | AV1 decoding for AVIF (fallback) | https://aomedia.googlesource.com/aom/ |
+| `libjpeg-turbo` | IJG, BSD-3-Clause and zlib | JPEG decoding | https://libjpeg-turbo.org/ |
+| `libwebp` | BSD-3-Clause | WebP decoding and encoding | https://developers.google.com/speed/webp |
+| `libpng` | libpng-2.0 | PNG decoding | http://www.libpng.org/pub/png/libpng.html |
+| `libtiff` | libtiff (BSD-like) | TIFF decoding | https://libtiff.gitlab.io/libtiff/ |
+| `giflib` or `libnsgif` | MIT | GIF decoding | https://giflib.sourceforge.net/ |
+| `glib`, `lcms2`, `libexif`, `orc` | LGPL-2.1-or-later, MIT, LGPL-2.1-or-later, BSD-2-Clause | libvips dependencies (colour management, utilities) | https://www.libvips.org/install.html |
+
+Not installed, on purpose: `x265` (GPL-2.0-or-later, an HEVC encoder), `libaom` and `rav1e` encoder plugins, ImageMagick. The server never encodes HEIC or AVIF.
 
 Development-only tools in the `dev` dependency group (pytest, ruff, pyright, httpx, moto) are not distributed and are not listed.
 

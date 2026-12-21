@@ -15,6 +15,9 @@ dependencies = [
     "cryptography>=44",
     "aiobotocore>=3.10,<4",
     "gcloud-aio-storage>=9.6,<10",
+    # Needs the libvips shared library (with libheif) from the system: see Dockerfile and
+    # docs/design/codecs.md. Only pyvips itself (MIT) is installed from PyPI.
+    "pyvips>=3.0,<4",
 ]
 
 [project.scripts]
@@ -29,6 +32,9 @@ dev = [
     "pyright>=1.1.380",
     "pytest>=8.3",
     "ruff>=0.6",
+    # Windows has no system libvips: this wheel bundles one (AVIF yes, HEIC/HEVC no, see
+    # docs/design/codecs.md). Never installed on Linux, where the system libvips is used.
+    "pyvips-binary>=8.16; sys_platform == 'win32'",
 ]
 
 [build-system]
@@ -47,12 +53,13 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]  # asserts and fixed test passwords
+"tests/**" = ["S101", "S105", "S106", "S311"]  # asserts, fixed passwords, seeded fixtures
 
 [tool.pyright]
 include = ["src", "tests", "migrations"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
+pythonPlatform = "Linux"  # the server runs on Linux; Windows only for development
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

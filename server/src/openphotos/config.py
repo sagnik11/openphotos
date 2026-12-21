@@ -100,6 +100,18 @@ class Settings(BaseSettings):
     # Per user and per API process, requests per minute.
     upload_rate_create_per_minute: int = Field(default=240, ge=1)  # create, check, complete, abort
     upload_rate_parts_per_minute: int = Field(default=1200, ge=1)
+    # Thumbnails and previews (OP-026); see server/README.md "Thumbnails and previews". "lazy" makes
+    # only the 256 px thumbnail at upload time; the 2048 px preview is made when a ``thumb`` job
+    # with payload {"preview": true} runs (OP-029 enqueues it when a viewer asks for one).
+    previews: Literal["eager", "lazy"] = "eager"
+    # Decoders run in a sandboxed child process (openphotos.media.sandbox).
+    decode_timeout_seconds: float = Field(
+        default=60.0, ge=1
+    )  # wall clock, then the child is killed
+    decode_memory_mb: int = Field(default=4096, ge=256)  # address space limit (Linux only)
+    decode_max_pixels: int = Field(default=200_000_000, ge=1_000_000)  # decompression-bomb guard
+    # The original is held in memory (decrypted) while it is decoded; larger files get no preview.
+    decode_max_original_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
 
 
 @lru_cache
