@@ -4,7 +4,7 @@ name: Cloudflare overlay
 # runs the stack with a stand-in for cloudflared at its fixed address and checks the app, the
 # client address the services record, untrusted CF-Connecting-IP, closed host ports, SSE and an
 # 8 MiB upload part. See the script's docstring. Cloudflare's own network is "verify on first
-# deploy" (docs/self-hosting.md, section 15).
+# deploy" (docs/self-hosting.md, section 16).
 #
 # Third-party actions are pinned by commit SHA where deploy-smoke.yml pins them (tag in the comment).
 on:

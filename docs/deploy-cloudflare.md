@@ -15,7 +15,7 @@ You do everything below in a browser, except one command that needs Docker (step
 about an hour the first time, most of it waiting for builds.
 
 Would you rather run your own server and use Cloudflare only for DNS, R2 or a Tunnel? That is
-[self-hosting.md, section 15](./self-hosting.md#15-behind-cloudflare-vps).
+[self-hosting.md, section 16](./self-hosting.md#16-behind-cloudflare-vps).
 
 > [!IMPORTANT]
 > **Read this before you start.** On Cloudflare, Cloudflare runs the code that decrypts your
@@ -109,7 +109,8 @@ Write the following down as you go; the steps say when to note each:
 2. **Engine**: **Postgres**. **Region**: the one closest to you; the containers run near the
    visitor, but the database stays where you put it, so close to you means faster pages for you.
    **Size**: the smallest one whose **connection limit** is at least **30**. OpenPhotos opens at
-   most 26 connections (api 11, worker 10, auth 5, with the default pool settings), and a deploy
+   most 27 connections (api 11, worker 11 with its default three job slots, auth 5; each
+   with the default pool settings), and a deploy
    briefly adds one for the migrations. You can resize later, and lower the pools instead
    ([section 15](#15-optional-settings)).
 3. Create it, and wait until it shows as ready.
@@ -194,10 +195,11 @@ On a computer with Docker, in a copy of your fork:
 git clone https://github.com/<you>/openphotos.git
 cd openphotos
 docker build -t openphotos-server server
-docker run --rm openphotos-server openphotos keys init
+docker run --rm --network none openphotos-server openphotos keys init
 ```
 
-The last command prints the recovery kit, once. Its last line is
+The last command (offline: it needs no database, bucket or network) prints the key id and
+the recovery kit, once. Its last line is
 `OPENPHOTOS_MASTER_KEY=OPK1-.....-.....-...`: the part after `=` is the kit, and the value of the
 secret in step 10. Nothing is stored anywhere: if you lose the output, run it again and use the
 new kit (before the first upload only).
@@ -205,7 +207,7 @@ new kit (before the first upload only).
 To check a kit you typed or copied without showing it on screen, paste it into:
 
 ```sh
-docker run --rm -i openphotos-server openphotos keys check --stdin
+docker run --rm -i --network none openphotos-server openphotos keys check --stdin
 ```
 
 **Keep the kit safe**:
@@ -341,7 +343,7 @@ Domains & Routes** that your host name is listed (**verify on first deploy**).
 * The Worker sends `Strict-Transport-Security` itself. Leave the zone's own **HSTS** setting
   (SSL/TLS > Edge Certificates) as it is; if you turn it on, do not add `preload` without reading
   the note in `deploy/Caddyfile`.
-* The settings in [self-hosting.md, section 15.5](./self-hosting.md#155-cloudflare-settings-that-must-stay-off)
+* The settings in [self-hosting.md, section 16.5](./self-hosting.md#165-cloudflare-settings-that-must-stay-off)
   apply to this host name too: keep **Rocket Loader**, **Email Address Obfuscation**, automatic
   **Web Analytics** injection and image optimisation off for it. They inject scripts that the
   Content-Security-Policy blocks, or rewrite responses that must arrive byte for byte.
@@ -457,6 +459,10 @@ worker instance ([section 15](#15-optional-settings)), and a PlanetScale size th
   could technically read every library on this server. The owner of this project accepted that
   for this deployment ([design decision Q21](./product-plan/11-decisions.md),
   [docs/design/cloudflare-native.md](./design/cloudflare-native.md)).
+* **Decrypted files touch Cloudflare's disks.** While the worker processes a video or a large
+  original, the decrypted file sits in its scratch directory on the container's temporary disk
+  (on a self-hosted server that is memory only). It is removed when the job ends and the disk is
+  wiped when the container stops.
 * **The bucket stays encrypted.** Originals, thumbnails and database backups are encrypted before
   they are written, so anyone who has only the bucket (another provider, a leaked bucket token)
   sees ciphertext, as on a self-hosted server.
@@ -467,7 +473,7 @@ worker instance ([section 15](#15-optional-settings)), and a PlanetScale size th
   `no-store`).
 
 If you want Cloudflare to hold only ciphertext, run your own server and use R2 with DNS only
-([self-hosting.md, section 15.2](./self-hosting.md#152-option-a-recommended-vps-cloudflare-dns-dns-only-and-r2)).
+([self-hosting.md, section 16.2](./self-hosting.md#162-option-a-recommended-vps-cloudflare-dns-dns-only-and-r2)).
 
 ## 18. R2 notes
 
@@ -557,10 +563,10 @@ and worker containers (**verify on first deploy**).
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
 | The page loads without styles or scripts and the console shows CSP errors | A zone feature injects scripts: turn off Rocket Loader, Email Address Obfuscation and automatic Web Analytics for the host (step 11) |
 | Uploads fail with 413 | An upload part over 16 MiB (the server's default part size is 8 MiB) |
-| The map stays empty, or tiles fail with range errors | A Compression Rule or other transform applies to `/api/maps/*`: remove it ([self-hosting.md, section 15.5](./self-hosting.md#155-cloudflare-settings-that-must-stay-off)) |
+| The map stays empty, or tiles fail with range errors | A Compression Rule or other transform applies to `/api/maps/*`: remove it ([self-hosting.md, section 16.5](./self-hosting.md#165-cloudflare-settings-that-must-stay-off)) |
 | Live updates stop; the page catches up only every 15 seconds | The event stream was cut and the app fell back to polling. Nothing is lost; please report how long streams last (section 19, item 7) |
 | Thumbnails for large RAW files or videos never appear; the worker log shows out-of-memory or no space left | The worker's instance is too small for the file: `OPENPHOTOS_WORKER_INSTANCE=standard-4` ([section 15](#15-optional-settings)) |
-| PlanetScale reports too many connections | OpenPhotos needs up to 26 (step 3). Lower `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` and `OPENPHOTOS_AUTH_DB_POOL_MAX`, or choose a size with a higher connection limit |
+| PlanetScale reports too many connections | OpenPhotos needs up to 27 (step 3). Lower `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` and `OPENPHOTOS_AUTH_DB_POOL_MAX`, or choose a size with a higher connection limit |
 | The wizard says "Enter the account ID" | It must be the 32-character Account ID from the R2 overview page, not your email, the bucket name or a URL |
 | Test connection: `connectivity` **Failed**, access denied | The key pair is wrong, the token was deleted or rolled, or it is not scoped to this bucket. Create a new token (step 5) with **Object Read & Write** on this bucket |
 | `connectivity` **Failed**, bucket not found | Bucket name typo, or the wrong jurisdiction: a bucket created in the EU jurisdiction is only reachable at the `.eu.` endpoint. Choose **European Union (EU)** in the form |

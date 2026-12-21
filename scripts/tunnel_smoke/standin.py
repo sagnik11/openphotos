@@ -2,7 +2,7 @@
 
 It takes cloudflared's place in deploy/cloudflare/compose.tunnel.yml (same service, same fixed
 address on the frontend network) and does to each request what cloudflared does with the public
-hostname settings in docs/self-hosting.md, section 15.3 (option B):
+hostname settings in docs/self-hosting.md, section 16.3 (option B):
 
 * connects to https://proxy:443 with SNI = the public host name (originServerName) and does not
   verify the certificate (noTLSVerify: Caddy's internal CA);
