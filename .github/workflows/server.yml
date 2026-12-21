@@ -52,6 +52,8 @@ jobs:
       OPENPHOTOS_TEST_GCS_FLAVOR: fakegcs
       # Makes the real pg_dump/pg_restore backup round trip fail instead of skip without the tools.
       OPENPHOTOS_REQUIRE_PG_DUMP: "1"
+      # Makes the HEIC and AVIF decode tests fail instead of skip if the codecs are missing.
+      OPENPHOTOS_REQUIRE_HEIC: "1"
     steps:
       - uses: actions/checkout@v4
       - name: pg_dump/pg_restore 16 from the Postgres service container
@@ -92,6 +94,15 @@ jobs:
             fsouza/fake-gcs-server:1.56.1@sha256:af5fcc12a29db42953c9659dc44b478c164b78f6303390cf25fc93037d78522b \
             -scheme http -port 4443 -backend memory -public-host 127.0.0.1:4443 \
             -external-url http://127.0.0.1:4443
+      - name: libvips with HEIC and AVIF
+        # What the Docker image installs (libvips, libheif with the libde265, dav1d and aom
+        # decoders) plus the x265 and aom encoder plugins, which only the tests use to make HEIC
+        # and AVIF fixtures; the image does not ship them (docs/design/codecs.md).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvips42t64 \
+            libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
+            libheif-plugin-x265 libheif-plugin-aomenc
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true

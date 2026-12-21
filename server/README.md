@@ -920,6 +920,99 @@ permanently (`PermanentError`) so it is visible in the dead-letter list.
 * `client_modified_at` comes from the client's `lastModified` at upload create (OP-023).
 * The `place` stage (OP-025's reverse geocoding bullet) is not part of this change.
 
+## Thumbnails and previews
+
+The `thumb` stage (OP-026) turns a photo into what the grid and the viewer show. It runs after
+upload, in the worker, and writes everything encrypted.
+
+| Output | Where | What |
+|---|---|---|
+| `thumb256` | `stored_objects` (role), bucket `d/<2 hex>/<id>` | WebP, quality 80, longest edge 256 px, aspect kept, never enlarged |
+| `preview2048` | same | WebP, quality 80, longest edge 2048 px (2x for a 1024 px viewer), never enlarged |
+| `assets.width`, `height` | row | size of the original after EXIF orientation |
+| `assets.thumbhash` | row | ThumbHash placeholder, about 25 bytes (the client decodes it to a blurred image) |
+| `assets.phash` | row | 64-bit dHash of the oriented thumbnail, signed bigint with the same bits; near-duplicates are a small Hamming distance (`openphotos.media.derive.hamming`) |
+| `assets.dominant_color` | row | mean sRGB colour, 3 bytes |
+| `assets.preview_status`, `preview_error` | row | `ready`, `failed` or `unsupported`, and the reason |
+
+Derivatives hold no metadata: no EXIF, GPS, XMP or ICC profile (colours are converted to sRGB
+first). Every derivative is its own encrypted object (a fresh data key under the library key,
+role in the header), so a thumbnail is as protected as the photo. `thumbhash`, `phash` and
+`dominant_color` are low-resolution values derived from content and sit in Postgres (encryption
+design section 4.2).
+
+Formats: JPEG, PNG, WebP, GIF (first frame), TIFF (first page), HEIC/HEIF (primary image) and AVIF.
+EXIF orientation 1 to 8 is applied. Videos and RAW files get `preview_status = unsupported`
+(`preview_error` is `video` or `raw`) and the job succeeds; OP-028 and OP-027 add them (TODO in
+`jobs/thumbs.py`).
+
+### Failures
+
+A file that cannot be decoded sets `preview_status = failed` with `preview_error` one of `corrupt`,
+`unsupported` (not an accepted format, or a HEIC/AVIF codec missing), `pixel_limit`, `too_large`,
+`timeout`, `memory` or `crashed`, and the job fails permanently (it is listed with the dead jobs;
+`retry_dead` re-runs it after a limit is raised). The UI shows "couldn't make a preview" from the
+status. A rerun that fails keeps the derivatives it already has. A missing libvips is not a file
+problem: the job retries and the status is not touched.
+
+### The decoder sandbox
+
+Decoders parse hostile input, so the server process never does. Each image is decoded by a child
+process (`python -I -m openphotos.media._decode_child`, started by `openphotos.media.sandbox`):
+
+* **Deadline**: `OPENPHOTOS_DECODE_TIMEOUT_SECONDS` (60); the child is killed, not asked.
+* **Memory**: `OPENPHOTOS_DECODE_MEMORY_MB` (4096) as an address-space limit (`RLIMIT_AS`), plus a
+  CPU limit; Linux only. On Windows (development) there is no memory limit, only the deadline.
+* **No network**: the child leaves the network namespace when the kernel allows it, and an audit
+  hook refuses sockets, new processes, `exec` and `fork` in its Python code on every platform.
+  Docker's default seccomp profile blocks the namespace call, so in a container this is the hook
+  only: also restrict the worker container's network. See `docs/design/codecs.md` section 5.
+* **Clean environment**: no database URL, keys or proxy variables are passed; the working
+  directory is an empty temporary directory.
+* **Input**: the decrypted original is passed over a pipe from memory, so no unencrypted file is
+  ever written; the price is memory, so originals over `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES`
+  (256 MiB) get `too_large`. Each worker slot holds at most one original plus the child's copy.
+* **Decompression bombs**: the header is read first; images over `OPENPHOTOS_DECODE_MAX_PIXELS`
+  (200 million) are refused with `pixel_limit` before any pixel is decoded.
+* **Allow-list**: the format is taken from the magic bytes and only the formats above are decoded;
+  libvips is run with `VIPS_BLOCK_UNTRUSTED=1`.
+
+A child costs a fraction of a second of start-up on Linux (1 to 2 s on Windows), which is why the
+stage runs two at a time per worker by default; measuring the 8 photos/s target on the reference
+server belongs to the performance job (OP-033), and a warm child pool is the follow-up if it is
+short.
+
+### Settings
+
+* `OPENPHOTOS_PREVIEWS`: `eager` (default) makes both sizes at upload; `lazy` makes only the
+  thumbnail. In lazy mode a `thumb` job with payload `{"preview": true}` makes the preview (the
+  media endpoint, OP-029, enqueues it when a viewer asks).
+* `OPENPHOTOS_DECODE_TIMEOUT_SECONDS`, `OPENPHOTOS_DECODE_MEMORY_MB`,
+  `OPENPHOTOS_DECODE_MAX_PIXELS` and `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES`, as above.
+
+### Rerunning and versions
+
+A rerun writes the new objects, switches the database to them in one commit, then deletes the old
+objects from the bucket, so a crash leaves the old set, or the new set plus at worst one
+unreferenced object (the purge job, OP-031, is the place to sweep those). The handler version is
+`openphotos.media.derive.DERIVE_VERSION` (sizes, quality, hash version). Change a size and call
+`openphotos.jobs.rerun_stale(db, stage="thumb")` to re-queue every asset made under the old one.
+
+### Libraries and licences
+
+libvips (LGPL-2.1+) with libheif and libde265 (LGPL-3.0), dav1d and libaom (BSD-2-Clause) is used
+as a system library; nothing is statically linked. HEIC is HEVC: see the patent note and the full
+component list in `docs/design/codecs.md`. The image installs the libvips and libheif decoders
+from Debian; the HEVC encoder (x265, GPL) is not installed. For development on Linux, install
+libvips with libheif from the system (`apt install libvips42t64 libheif-plugin-libde265
+libheif-plugin-dav1d`); on Windows `uv sync` installs the `pyvips-binary` wheel (AVIF works, the
+HEIC tests skip locally and are required in CI with `OPENPHOTOS_REQUIRE_HEIC=1`).
+
+### Not here yet
+
+Video posters (OP-028), RAW previews (OP-027), serving derivatives (OP-029), the 8 photos/s
+measurement (OP-033), and a seccomp filter for the child.
+
 ## Uploads
 
 Resumable, encrypted uploads with de-duplication (OP-023). Design: `docs/product-plan/03-architecture.md`

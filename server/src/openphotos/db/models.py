@@ -108,6 +108,7 @@ TAKEN_AT_SOURCES = (
     "user",
 )
 DATE_CONFIDENCES = ("high", "medium", "low")
+PREVIEW_STATUSES = ("ready", "failed", "unsupported")  # null: the thumb stage has not run
 OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
 KEY_STATES = ("active", "retiring", "retired")
 # "uploading": parts accepted. "verifying": assembled, the whole-file hash is computed by an
@@ -445,6 +446,7 @@ class Asset(Base):
         _in("taken_at_confidence", DATE_CONFIDENCES, "taken_at_confidence"),
         CheckConstraint("orientation BETWEEN 1 AND 8", name="orientation"),
         CheckConstraint("length(sha256) = 64", name="sha256_hex"),
+        _in("preview_status", PREVIEW_STATUSES, "preview_status"),
         Index("ix_assets_library_id_taken_at_local", "library_id", text("taken_at_local DESC")),
         Index("ix_assets_library_id_trashed_at", "library_id", "trashed_at"),
     )
@@ -493,6 +495,13 @@ class Asset(Base):
     # 64-bit dHash, stored as signed bigint (reinterpret the bits).
     phash: Mapped[int | None] = mapped_column(BigInteger)
     dominant_color: Mapped[Blob | None] = mapped_column(LargeBinary)  # 3 bytes RGB
+    # ThumbHash placeholder (about 25 bytes, OP-026): a blurry preview the client shows while the
+    # thumbnail loads. Like phash and dominant_color it is derived from content at low resolution.
+    thumbhash: Mapped[Blob | None] = mapped_column(LargeBinary)
+    # Outcome of the thumb stage: ready, failed (preview_error says why: corrupt, pixel_limit,
+    # too_large, timeout, memory, crashed, unsupported) or unsupported (video, raw: later issues).
+    preview_status: Mapped[str | None] = mapped_column(Text)
+    preview_error: Mapped[str | None] = mapped_column(Text)
     rev: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
 
 
