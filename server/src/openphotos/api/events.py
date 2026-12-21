@@ -45,7 +45,8 @@ async def events(
     ] = None,
 ) -> StreamingResponse:
     """Change notifications for the library: ``hello``, ``change`` and ``reset`` events, with a
-    comment every ``OPENPHOTOS_EVENTS_HEARTBEAT_SECONDS``. Resumes after ``Last-Event-ID``."""
+    comment every ``OPENPHOTOS_EVENTS_HEARTBEAT_SECONDS``. Resumes after ``Last-Event-ID``.
+    Also ``album`` and ``shared-reset`` events for albums shared with the user or by them."""
     start = parse_last_event_id(last_event_id)
     if start is None:
         start = since
@@ -56,6 +57,7 @@ async def events(
         state.sessionmaker,
         state.events,
         lib.library_id,
+        user_id=lib.user_id,
         last_event_id=start,
         heartbeat=state.settings.events_heartbeat_seconds,
     )

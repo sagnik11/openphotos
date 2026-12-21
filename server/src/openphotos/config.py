@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,15 @@ def _auth_secret(value: SecretStr | None) -> SecretStr | None:
     if value is not None and len(value.get_secret_value()) < 32:
         raise ValueError("must be at least 32 characters")
     return value
+
+
+def _origin(value: str) -> str:
+    parts = urlsplit(value.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("must be an absolute http(s) URL")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("must be an origin without a path")
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 class Settings(BaseSettings):
@@ -167,6 +177,31 @@ class Settings(BaseSettings):
     trash_retention_days: int = Field(default=30, ge=1, le=3650)
     orphan_grace_hours: int = Field(default=48, ge=24)
     orphan_sweep_interval_hours: int = Field(default=168, ge=0)
+    # Album sharing (SHR-5); see server/README.md "Album sharing". The public origin builds invite
+    # and album links (the same variable as the auth service; no path, no trailing slash).
+    public_url: Annotated[str, AfterValidator(_origin)] = "http://localhost:5173"
+    # Invites made by sharing with an unknown email: lifetime (the auth service's own setting) and
+    # whether members (not only owners and admins) may create them.
+    invite_ttl_days: int = Field(default=7, ge=1)
+    members_can_invite: bool = False
+    share_rate_per_minute: int = Field(default=20, ge=1)  # share creations per user, per process
+    # ZIP downloads (POST /api/downloads): most files in one archive, and how long a download link
+    # from POST /api/downloads/links stays valid.
+    download_max_files: int = Field(default=10_000, ge=1)
+    download_link_seconds: int = Field(default=300, ge=10, le=3600)
+    # Optional mail on share. Unset host: nothing is sent and the API returns the link instead.
+    # Port 465 uses implicit TLS; otherwise STARTTLS is used unless smtp_starttls is false.
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str | None = None
+    smtp_starttls: bool = True
+    smtp_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.smtp_host) and bool(self.smtp_from)
 
 
 @lru_cache

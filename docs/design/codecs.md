@@ -60,7 +60,7 @@ GIF, TIFF, HEIC/HEIF and AVIF, and the child runs with `VIPS_BLOCK_UNTRUSTED=1`,
 libvips refuse loaders it marks as untrusted. A smaller libvips build for the production image is
 a possible hardening; OP-021 kept Debian's package (a source build of libvips and libheif would
 have to be maintained and patched by this project) and lists it as a follow-up in
-[security.md](./security.md#5-known-gaps).
+[security.md](./security.md#6-known-gaps).
 
 ## 3. AGPL compatibility
 

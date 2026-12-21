@@ -112,6 +112,17 @@ services:
       OPENPHOTOS_MASTER_KEY_FILE: /run/openphotos/keys/master.key
       OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
       OPENPHOTOS_LOG_FORMAT: json
+      # Album sharing (server/README.md, "Album sharing"): links in invites and mails, whether
+      # members may invite new people through a share, and the optional notification mail
+      # (docs/self-hosting.md, "Sharing albums and email"). The api and the worker need the same.
+      OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
+      OPENPHOTOS_MEMBERS_CAN_INVITE: ${OPENPHOTOS_MEMBERS_CAN_INVITE:-false}
+      OPENPHOTOS_SMTP_HOST: ${OPENPHOTOS_SMTP_HOST:-}
+      OPENPHOTOS_SMTP_PORT: ${OPENPHOTOS_SMTP_PORT:-587}
+      OPENPHOTOS_SMTP_USER: ${OPENPHOTOS_SMTP_USER:-}
+      OPENPHOTOS_SMTP_PASSWORD: ${OPENPHOTOS_SMTP_PASSWORD:-}
+      OPENPHOTOS_SMTP_FROM: ${OPENPHOTOS_SMTP_FROM:-}
+      OPENPHOTOS_SMTP_STARTTLS: ${OPENPHOTOS_SMTP_STARTTLS:-true}
       # Ciphertext cache for thumbnails and other small derivatives (docs/self-hosting.md,
       # "Thumbnail cache"). Size in bytes (2 GiB). Remove both settings to turn the cache off.
       OPENPHOTOS_CIPHERTEXT_CACHE_DIR: /var/cache/openphotos
@@ -154,6 +165,17 @@ services:
       OPENPHOTOS_DATABASE_URL: *database-url
       OPENPHOTOS_MASTER_KEY_FILE: /run/openphotos/keys/master.key
       OPENPHOTOS_LOG_FORMAT: json
+      # Album sharing (server/README.md, "Album sharing"): links in invites and mails, whether
+      # members may invite new people through a share, and the optional notification mail
+      # (docs/self-hosting.md, "Sharing albums and email"). The api and the worker need the same.
+      OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
+      OPENPHOTOS_MEMBERS_CAN_INVITE: ${OPENPHOTOS_MEMBERS_CAN_INVITE:-false}
+      OPENPHOTOS_SMTP_HOST: ${OPENPHOTOS_SMTP_HOST:-}
+      OPENPHOTOS_SMTP_PORT: ${OPENPHOTOS_SMTP_PORT:-587}
+      OPENPHOTOS_SMTP_USER: ${OPENPHOTOS_SMTP_USER:-}
+      OPENPHOTOS_SMTP_PASSWORD: ${OPENPHOTOS_SMTP_PASSWORD:-}
+      OPENPHOTOS_SMTP_FROM: ${OPENPHOTOS_SMTP_FROM:-}
+      OPENPHOTOS_SMTP_STARTTLS: ${OPENPHOTOS_SMTP_STARTTLS:-true}
       # The CPU limit below is not what os.cpu_count() reports; size the job slots to it.
       OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${OPENPHOTOS_WORKER_MAX_CONCURRENCY:-2}
       # Decrypted video lives here while ffmpeg works (OP-028, encryption design 7.3): the tmpfs

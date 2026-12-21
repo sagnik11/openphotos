@@ -198,12 +198,23 @@ async def _pairs(db: AsyncSession, assets: Sequence[Asset]) -> dict[uuid.UUID, P
     return out
 
 
-async def build_rows(db: AsyncSession, found: Sequence[tuple[Asset, str | None]]) -> list[AssetRow]:
+async def build_rows(
+    db: AsyncSession,
+    found: Sequence[tuple[Asset, str | None]],
+    *,
+    viewer_library: uuid.UUID | None = None,
+) -> list[AssetRow]:
+    """With ``viewer_library``, rows of assets from another library (a shared album) say
+    ``favorite: false``: favorites are per user, and the owner's are not shown to recipients."""
     versions = await variant_versions(db, [a.id for a, _ in found])
     pairs = await _pairs(db, [a for a, _ in found])
-    return [
+    rows = [
         to_row(asset, status, versions[asset.id], pairs.get(asset.id)) for asset, status in found
     ]
+    if viewer_library is not None:
+        foreign = {a.id for a, _ in found if a.library_id != viewer_library}
+        rows = [r.model_copy(update={"favorite": False}) if r.id in foreign else r for r in rows]
+    return rows
 
 
 async def load_rows(
@@ -212,9 +223,11 @@ async def load_rows(
     asset_ids: Sequence[uuid.UUID],
     *,
     include_hidden: bool = False,
+    viewer_library: uuid.UUID | None = None,
 ) -> list[AssetRow]:
     """Rows for these assets of the library that are not in the trash (any order). The RAW of a
-    pair is left out unless ``include_hidden``, so the change feed reports it as removed."""
+    pair is left out unless ``include_hidden``, so the change feed reports it as removed.
+    ``viewer_library``: see ``build_rows``."""
     if not asset_ids:
         return []
     where = [
@@ -225,4 +238,5 @@ async def load_rows(
     if not include_hidden:
         where.append(displayed())
     result = await db.execute(row_select().where(*where))
-    return await build_rows(db, [(a, s) for a, s in result.tuples()])
+    found = [(a, s) for a, s in result.tuples()]
+    return await build_rows(db, found, viewer_library=viewer_library)
