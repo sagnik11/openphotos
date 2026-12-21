@@ -179,6 +179,7 @@ test('first run: owner account, recovery kit, bucket, library', async () => {
   // The recovery kit is shown once; two of its groups are typed back to prove it was saved.
   await expect(page).toHaveURL(/\/setup\/kit$/)
   await page.getByRole('button', { name: 'Create my recovery kit' }).click()
+  await expect(page.locator('.kit-groups code').first()).toBeVisible()
   const groups = await page.locator('.kit-groups code').allTextContents()
   expect(groups).toHaveLength(12)
   await page.getByLabel('I have saved my recovery kit in a safe place.').check()
