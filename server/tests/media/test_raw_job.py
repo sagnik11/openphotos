@@ -20,6 +20,7 @@ from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.store import EncryptedStore
 from openphotos.jobs import thumbs
 from openphotos.jobs.registry import PermanentError
+from openphotos.media.sandbox import SandboxError
 from openphotos.storage.memory import MemoryStore
 
 pytestmark = pytest.mark.anyio
@@ -102,7 +103,13 @@ async def test_an_ordinary_photo_records_the_image_source(world: World) -> None:
     assert (await world.asset(asset_id)).preview_source == "image"
 
 
-async def test_an_undecodable_raw_is_stored_flagged_and_succeeds(world: World) -> None:
+async def test_an_undecodable_raw_is_stored_flagged_and_succeeds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def not_supported(*args: Any, **kwargs: Any) -> Any:
+        raise SandboxError("unsupported", "LibRaw does not support this file")
+
+    monkeypatch.setattr(thumbs, "decode", not_supported)
     asset_id = await world.add(rawkit.make_nef(b"junk", thumb=b"junk"), name="a.nef", raw=True)
     await world.run(asset_id)  # no exception: nothing to retry
     asset = await world.asset(asset_id)

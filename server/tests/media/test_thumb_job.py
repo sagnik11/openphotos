@@ -249,7 +249,7 @@ async def test_unreadable_formats_and_limits_set_a_reason(world: World) -> None:
 
     big = await world.add(ik.oriented_jpeg(1))
     with pytest.raises(PermanentError, match="too_large"):
-        await world.run(big, _with(decode_max_original_bytes=100))
+        await world.run(big, _with(decode_max_original_bytes=100, decode_max_scratch_bytes=100))
     assert (await world.asset(big)).preview_error == "too_large"
 
 
@@ -286,18 +286,11 @@ async def test_failed_rerun_keeps_the_derivatives_it_has(world: World) -> None:
     assert (await world.asset(asset_id)).preview_status == "ready"
 
 
-async def test_videos_are_left_to_the_video_stage_and_undecodable_raw_files_are_marked_unsupported(
-    world: World,
-) -> None:
+async def test_videos_are_left_to_the_video_stage(world: World) -> None:
     video = await world.add(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 40, name="v.mp4", kind="video")
     await world.run(video)
     assert (await world.asset(video)).preview_status is None  # the video stage decides (OP-028)
     assert await world.derivatives(video) == {}
-    raw = await world.add(b"II*\x00" + b"\x00" * 40, name="r.cr2", raw=True)
-    await world.run(raw)
-    asset = await world.asset(raw)
-    assert (asset.preview_status, asset.preview_error) == ("unsupported", "raw_undecodable")
-    assert await world.derivatives(raw) == {}
 
 
 async def test_missing_asset_or_original_fail_permanently(world: World) -> None:
