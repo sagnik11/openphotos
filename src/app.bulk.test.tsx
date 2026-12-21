@@ -14,6 +14,16 @@ const library = (n: number) =>
     row({ id: `p${n - i}`, sortKey: `2024-01-01T00:00:00.${String(n - i).padStart(6, '0')}`, fileName: `IMG_${n - i}.jpg` }),
   )
 
+/** Adds a route to a running mock server; returns the bodies it received. */
+function mockServerRoute(server: ReturnType<typeof mockServer>, key: string, reply: { status?: number; body?: unknown }) {
+  const bodies: unknown[] = []
+  server.routes[key] = (call) => {
+    bodies.push(call.body)
+    return reply
+  }
+  return () => bodies
+}
+
 function album(id: string, name: string, count: number): AlbumRow {
   return { id, name, count, cover: null, coverAssetId: null, createdAt: '2024-01-01T00:00:00Z', updatedAt: '2024-01-01T00:00:00Z' }
 }
@@ -229,13 +239,14 @@ describe('the selection bar on a server', () => {
     expect(buttons[0]).toHaveFocus()
   })
 
-  it('downloads one photo by its direct link and several one at a time, saying the browser may ask', async () => {
-    serve(library(3))
+  it('downloads one photo by its direct link and several as one ZIP through a download link', async () => {
+    const server = serve(library(3))
     const user = userEvent.setup()
     const clicks: string[] = []
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       clicks.push(this.getAttribute('href')!)
     })
+    const links = mockServerRoute(server, 'POST /api/downloads/links', { status: 201, body: { url: '/api/downloads/tok1', expiresAt: '2026-12-21T12:05:00Z' } })
     renderApp('/')
     await waitFor(() => expect(within(grid()).getAllByRole('gridcell')).toHaveLength(3))
     await user.click(screen.getByRole('checkbox', { name: 'Select IMG_2' }))
@@ -244,9 +255,40 @@ describe('the selection bar on a server', () => {
 
     await user.click(screen.getByRole('checkbox', { name: 'Select IMG_3' }))
     await user.click(within(bar()).getByRole('button', { name: 'Download' }))
-    await waitFor(() => expect(clicks).toHaveLength(3))
-    expect(clicks.slice(1)).toEqual(['/api/assets/p3/original?download=1', '/api/assets/p2/original?download=1'])
-    expect(toast()).toHaveTextContent('Downloading 2 files one at a time. Your browser may ask you to allow multiple downloads.')
+    await waitFor(() => expect(clicks).toHaveLength(2))
+    expect(clicks[1]).toBe('/api/downloads/tok1')
+    expect(links()).toEqual([{ assetIds: ['p3', 'p2'] }])
+    expect(toast()).toHaveTextContent('Preparing a ZIP of 2 photos.')
+  })
+
+  it('falls back to one file at a time when the server has no ZIP endpoint', async () => {
+    const server = serve(library(3))
+    const user = userEvent.setup()
+    const clicks: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicks.push(this.getAttribute('href')!)
+    })
+    mockServerRoute(server, 'POST /api/downloads/links', { status: 404, body: { detail: 'Not Found' } })
+    renderApp('/')
+    await waitFor(() => expect(within(grid()).getAllByRole('gridcell')).toHaveLength(3))
+    await user.click(screen.getByRole('checkbox', { name: 'Select IMG_3' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select IMG_2' }))
+    await user.click(within(bar()).getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(clicks).toHaveLength(2), { timeout: 3000 })
+    expect(clicks).toEqual(['/api/assets/p3/original?download=1', '/api/assets/p2/original?download=1'])
+  })
+
+  it('says so when the server refuses an archive that is too big', async () => {
+    const server = serve(library(3))
+    const user = userEvent.setup()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    mockServerRoute(server, 'POST /api/downloads/links', { status: 413, body: { detail: { code: 'too_many_files', message: 'Too many.' } } })
+    renderApp('/')
+    await waitFor(() => expect(within(grid()).getAllByRole('gridcell')).toHaveLength(3))
+    await user.click(screen.getByRole('checkbox', { name: 'Select IMG_3' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select IMG_2' }))
+    await user.click(within(bar()).getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(toast()).toHaveTextContent('That is more files than this server allows in one download.'))
   })
 })
 

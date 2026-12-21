@@ -65,6 +65,8 @@ export type UploadItemView = {
   etaSeconds: number | null
   error: UploadError | null
   assetId: string | null
+  /** The album the file goes into once it is uploaded (or found to be a duplicate), if any. */
+  albumId: string | null
   /** Set while the file waits to retry a request ('retry') or for the network to come back ('network'). */
   waiting: 'network' | 'retry' | null
   partsDone: number
@@ -121,6 +123,9 @@ export type UploadOptions = {
 }
 
 export type UploadInput = File | { file: File; relativePath?: string | null }
+
+/** A file that finished: uploaded (`done`) or already in the library (`duplicate`, with that asset's id). */
+export type FinishedUpload = { id: string; assetId: string; albumId: string | null; state: 'done' | 'duplicate' }
 
 export type EngineDeps = {
   transport: UploadTransport
@@ -330,6 +335,7 @@ type Item = {
   state: UploadState
   error: UploadError | null
   assetId: string | null
+  albumId: string | null
   sessionId: string | null
   partSize: number
   expiresAt: number | null
@@ -364,6 +370,7 @@ export class UploadEngine {
   private readonly items = new Map<string, Item>()
   private readonly sem: Semaphore
   private readonly listeners = new Set<() => void>()
+  private readonly finishListeners = new Set<(finished: FinishedUpload) => void>()
   private readonly onlineWaiters = new Set<() => void>()
   private online: boolean
   private checkQueue: Array<{ sha: string; resolve: (assetId: string | null) => void }> = []
@@ -403,6 +410,12 @@ export class UploadEngine {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** Called once per file as it finishes (uploaded or a duplicate), with the album it was meant for. */
+  onFinished(listener: (finished: FinishedUpload) => void): () => void {
+    this.finishListeners.add(listener)
+    return () => this.finishListeners.delete(listener)
   }
 
   /** The same object until something changes, so it works with `useSyncExternalStore`. */
@@ -468,6 +481,7 @@ export class UploadEngine {
         file: null,
       })
       item.state = 'interrupted'
+      item.albumId = r.albumId ?? null
       item.sessionId = r.sessionId
       item.partSize = r.partSize
       item.fingerprint = r.fingerprint
@@ -480,8 +494,11 @@ export class UploadEngine {
   /**
    * Queues files. A file that matches an interrupted upload (same name, size and modified time) takes that
    * upload's place and resumes it, once its content fingerprint agrees. Returns how many were new and resumed.
+   * With `albumId`, each file is added to that album when it finishes (see `onFinished`); the album is kept
+   * with the queue record, so an upload resumed after a reload still goes there.
    */
-  add(inputs: UploadInput[]): { added: number; resumed: number } {
+  add(inputs: UploadInput[], options: { albumId?: string | null } = {}): { added: number; resumed: number } {
+    const albumId = options.albumId ?? null
     let added = 0
     let resumed = 0
     for (const input of inputs) {
@@ -494,6 +511,7 @@ export class UploadEngine {
         match.file = file
         match.type = file.type || match.type
         match.needsVerify = true
+        if (albumId) match.albumId = albumId
         match.state = 'queued'
         match.view = null
         resumed++
@@ -508,6 +526,7 @@ export class UploadEngine {
         relativePath,
         file,
       })
+      item.albumId = albumId
       item.state = 'queued'
       added++
     }
@@ -880,6 +899,7 @@ export class UploadEngine {
       state: 'queued',
       error: null,
       assetId: null,
+      albumId: null,
       sessionId: null,
       partSize: 0,
       expiresAt: null,
@@ -954,6 +974,7 @@ export class UploadEngine {
       fingerprint: item.fingerprint,
       expiresAt: item.expiresAt,
       createdAt: item.createdAt,
+      albumId: item.albumId,
     }
     void this.store.put(record)
   }
@@ -969,6 +990,8 @@ export class UploadEngine {
     item.meter.reset()
     void this.store.remove(item.id)
     this.bump(true, item)
+    const finished: FinishedUpload = { id: item.id, assetId, albumId: item.albumId, state }
+    for (const listener of [...this.finishListeners]) listener(finished)
   }
 
   private fail(item: Item, error: UploadError) {
@@ -1051,6 +1074,7 @@ export class UploadEngine {
       etaSeconds: speed > 0 ? Math.ceil((item.size - bytesDone) / speed) : null,
       error: item.error,
       assetId: item.assetId,
+      albumId: item.albumId,
       waiting: item.waiting,
       partsDone: item.received.size,
       partsTotal: item.partSize > 0 ? Math.ceil(item.size / item.partSize) : 0,

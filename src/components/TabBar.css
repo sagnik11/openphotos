@@ -3,6 +3,7 @@
   inset: auto 0 0 0;
   z-index: var(--z-tabbar);
   display: grid;
+  /* One column per tab: TabBar sets the count (Shared and Account join with a server). */
   grid-template-columns: repeat(3, 1fr);
   margin: 0;
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -30,11 +31,6 @@
 
 .tab-bar a[aria-current='page'] .icon {
   color: var(--color-focus);
-}
-
-/* A fourth tab (Account) when signed in to a server. */
-.tab-bar--4 {
-  grid-template-columns: repeat(4, 1fr);
 }
 
 /* Desktop (60rem and up) shows the sidebar instead. Keep this after the base `.tab-bar` rule so it wins. */

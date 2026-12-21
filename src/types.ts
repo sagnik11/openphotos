@@ -1,5 +1,8 @@
-/** `trash` lists the Trash (server only); the other three are the library's views. */
-export type View = 'photos' | 'favorites' | 'albums' | 'trash'
+/**
+ * `trash` lists the Trash and `shared` is an album someone else shared with the user (`/shared/:albumId`), both
+ * server only; the other three are the library's views.
+ */
+export type View = 'photos' | 'favorites' | 'albums' | 'trash' | 'shared'
 
 export type Photo = {
   id: string
@@ -50,5 +53,21 @@ export type ServerMedia = {
   trash: { trashedAt: string; purgeAt: string; daysRemaining: number } | null
 }
 
+/** The signed-in user's relation to an album: its owner, or the role of the share it reached them by (SHR-5). */
+export type AlbumRole = 'owner' | 'viewer' | 'contributor'
+
 /** An album card. In the browser-only library the id is the album name. */
-export type AlbumSummary = { id: string; name: string; count: number; coverUrl: string | null }
+export type AlbumSummary = {
+  id: string
+  name: string
+  count: number
+  coverUrl: string | null
+  /** Server albums: `owner`, or `viewer` / `contributor` for an album shared with the user. Absent means owner. */
+  role?: AlbumRole
+  /** Shared with the user: the owner's display name. */
+  ownerName?: string | null
+  /** The owner's albums: how many people it is shared with, pending invites included. */
+  sharedWith?: number
+  /** Shared with the user: when the share became active (ISO). */
+  sharedAt?: string | null
+}

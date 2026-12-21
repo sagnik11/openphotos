@@ -16,7 +16,16 @@ export type ListState = {
   total: number | null
 }
 
-export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed'
+export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed' | 'leaveFailed'
+
+/** The albums other people shared with the user (SHR-5). */
+export type SharedAlbumsState = {
+  albums: AlbumSummary[]
+  /** The list has been fetched at least once. */
+  loaded: boolean
+  loading: boolean
+  error: boolean
+}
 
 /**
  * The library behind the screens (OP-030). Two implementations: the browser-only library in localStorage
@@ -37,8 +46,23 @@ export interface LibraryStore {
   /** Fetches a photo that is not loaded (a deep link to the viewer). */
   requestPhoto(id: string): void
   albums(): AlbumSummary[]
+  /** An album by id: one of the user's own, or one shared with them (server). */
+  album(id: string): AlbumSummary | undefined
   /** The album's display name, or null when there is no such album. */
   albumName(id: string): string | null
+  /** Albums shared with the user (server); empty in the browser-only library. */
+  sharedAlbums(): SharedAlbumsState
+  /** Fetches the shared albums again (the Shared page, after an invite was accepted). */
+  refreshShared(): Promise<void>
+  /** Leaves an album shared with the user; it disappears from Shared with me. */
+  leaveAlbum(albumId: string): Promise<void>
+  /** Photos went into the album outside this store (an album upload): refresh its list, count and cover. */
+  albumAdded(albumId: string): void
+  /**
+   * Changes when the shares of one of the user's albums changed elsewhere (a live `share` event), so a list of the
+   * people it is shared with can fetch again.
+   */
+  shareRevision(albumId: string): number
   counts(): { photos: number; favorites: number }
   /** The browser-only library's "not saved" message; null otherwise. */
   saveError(): string | null
@@ -50,8 +74,11 @@ export interface LibraryStore {
 
   /** Album editing, favorites conflicts, retries and live updates exist only on a server. */
   readonly canEditAlbums: boolean
+  /** Sharing albums by email and Shared with me (SHR-5) exist only on a server. */
+  readonly canShare: boolean
   addToAlbum(target: { albumId: string } | { name: string }, ids: string[]): Promise<AlbumSummary>
-  removeFromAlbum(albumId: string, ids: string[]): Promise<void>
+  /** Resolves with how many the server took out (a contributor's request skips other people's photos). */
+  removeFromAlbum(albumId: string, ids: string[]): Promise<number>
   renameAlbum(albumId: string, name: string): Promise<void>
   /** Sets the album's cover to a photo, or back to the default (the newest photo) with null. */
   setAlbumCover(albumId: string, assetId: string | null): Promise<void>

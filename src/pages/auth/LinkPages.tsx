@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import { acceptInvite, inspectLink, resetPassword, type LinkInfo } from '../../auth/api'
+import { acceptInvite, hasSharedAlbums, inspectLink, resetPassword, type LinkInfo } from '../../auth/api'
 import { errorText, fieldProblems } from '../../auth/errors'
 import { useAuth } from '../../auth/session'
 import { useForm } from '../../auth/useForm'
@@ -63,7 +63,12 @@ const validatePasswords = (t: ReturnType<typeof useTranslation>['t'], password: 
   return problems
 }
 
-/** `/invite/:token` (and `/invite#token`): choose a name and password and join. */
+/**
+ * `/invite/:token` (and `/invite#token`): choose a name and password and join. The page shows nothing about why the
+ * invite was made: an invite from an album share (SHR-5) looks like any other, and `/link/inspect` tells nothing of
+ * the album. Once the account exists, albums already shared with that email are attached to it, so a new account
+ * with shared albums lands on Shared with me.
+ */
 export function InvitePage() {
   const { t } = useTranslation()
   const token = useLinkToken()
@@ -99,8 +104,9 @@ export function InvitePage() {
       },
       async () => {
         await acceptInvite({ token, email: email.trim(), name: name.trim(), password, acknowledgeOperatorAccess: ack })
-        await refresh()
-        navigate('/', { replace: true })
+        const state = await refresh()
+        const shared = state.status === 'signed-in' && state.keys === 'ready' && (await hasSharedAlbums())
+        navigate(shared ? '/shared' : '/', { replace: true })
       },
       (error) => fieldProblems(t, error, { password: 'invite-password', email: 'invite-email' }),
     )

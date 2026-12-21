@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlbumPicker, TrashConfirm } from '../components/AlbumDialogs'
+import { isApiError } from '../api/http'
+import { errorText } from '../auth/errors'
 import { downloadSelection, TooManyFiles, type DownloadTarget } from '../download'
 import type { ToastInput } from '../hooks/useToast'
 import type { LibraryStore } from '../store/types'
@@ -51,12 +53,18 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       await downloadSelection(target, {
         photo: (id) => store.photo(id),
         albumPhotos: (albumId) => store.albumPhotos(albumId),
+        albumCount: (albumId) => store.album(albumId)?.count,
         onStart: (plan) => {
-          if (plan.method !== 'direct') setToast(t(`download.started.${plan.method}`, { count: plan.files }))
+          if (plan.method === 'archive') setToast(t('download.started.archive', { count: plan.photos }))
+          else if (plan.method === 'one-at-a-time') setToast(t('download.started.one-at-a-time', { count: plan.files }))
         },
       })
     } catch (error) {
-      setToast(error instanceof TooManyFiles ? t('download.tooMany', { count: error.files, limit: error.limit }) : t('download.failed'))
+      if (error instanceof TooManyFiles) setToast(t('download.tooMany', { count: error.files, limit: error.limit }))
+      else if (isApiError(error) && error.status === 404) setToast(t('download.notFound'))
+      // 413 too_many_files, offline, too fast: the shared wording for that error; anything else is generic.
+      else if (isApiError(error) && (error.code || error.network || error.status === 429)) setToast(errorText(t, error))
+      else setToast(t('download.failed'))
     }
   }
 
@@ -66,10 +74,15 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     /** Opens the album picker (server library only). */
     addToAlbum: (ids: string[], done?: Done) => setDialog({ kind: 'album', ids, done }),
     async removeFromAlbum(albumId: string, ids: string[], done?: Done) {
+      const shared = (store.album(albumId)?.role ?? 'owner') !== 'owner'
       try {
-        await store.removeFromAlbum(albumId, ids)
+        const removed = await store.removeFromAlbum(albumId, ids)
         done?.()
-        setToast(t('albums.removed', { count: ids.length, name: store.albumName(albumId) ?? '' }))
+        const name = store.albumName(albumId) ?? ''
+        // A contributor can take out only what they added; the server skips the rest (a pair may count twice).
+        if (shared && removed === 0) setToast(t('shared.removeNoneOwn'))
+        else if (shared && removed < ids.length) setToast(t('shared.removeSomeOwn', { count: removed, name }))
+        else setToast(t('albums.removed', { count: ids.length, name }))
       } catch {
         // The store showed a notice.
       }

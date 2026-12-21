@@ -18,6 +18,7 @@ const item = (over: Partial<UploadItemView>): UploadItemView => ({
   etaSeconds: 6,
   error: null,
   assetId: null,
+  albumId: null,
   waiting: null,
   partsDone: 1,
   partsTotal: 4,

@@ -7,9 +7,14 @@ import { useUsage } from '../storage/useUsage'
 import { formatBytes } from '../upload/format'
 import { Icon } from './Icon'
 
-type Props = { counts: { photos: number; favorites: number }; mode: 'local' | 'server' }
+type Props = {
+  counts: { photos: number; favorites: number }
+  mode: 'local' | 'server'
+  /** Shows "Shared with me" (a server library). */
+  shared?: boolean
+}
 
-export function Sidebar({ counts, mode }: Props) {
+export function Sidebar({ counts, mode, shared = false }: Props) {
   const search = useQuerySearch()
   const { t } = useTranslation()
   const { state } = useAuth()
@@ -38,6 +43,12 @@ export function Sidebar({ counts, mode }: Props) {
             {to === '/favorites' && <b>{counts.favorites}</b>}
           </NavLink>
         ))}
+        {shared && (
+          <NavLink to={{ pathname: '/shared', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="shared" />
+            <span>{t('nav.shared')}</span>
+          </NavLink>
+        )}
         {mode === 'server' && (
           <NavLink to={{ pathname: '/trash', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="trash" />

@@ -1,6 +1,7 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
 import { library, loaded, makeRow, mockLibrary } from './libraryMock'
+import { mockSharing } from './sharingMock'
 
 // Selection, the selection bar and albums on the server library (OP-040, OP-041 part), against the mocked server.
 
@@ -153,8 +154,9 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(5)
 })
 
-test('download: one photo by its direct link, several one at a time with a gap, and a whole album', async ({ page }) => {
+test('download: one photo by its direct link, several as one ZIP through a download link, and a whole album', async ({ page }) => {
   const m = await mockLibrary(page, library(4))
+  const sharing = await mockSharing(page, m)
   m.albums.push({ id: 'al1', name: 'Goa', members: new Set(['a00001', 'a00002']) })
   await page.goto('/')
   await expect(cell(page, 'IMG_0004')).toBeVisible()
@@ -162,26 +164,25 @@ test('download: one photo by its direct link, several one at a time with a gap, 
   await page.getByRole('checkbox', { name: 'Select IMG_0004' }).click()
   await bar(page).getByRole('button', { name: 'Download' }).click()
   await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00004'])
-  // One file: no notice about multiple downloads.
+  // One file: no notice, no archive.
   await expect(toast(page)).toHaveCount(0)
+  expect(sharing.links).toEqual([])
 
-  m.downloads.length = 0
   await page.getByRole('checkbox', { name: 'Select IMG_0003' }).click()
   await page.getByRole('checkbox', { name: 'Select IMG_0002' }).click()
   await bar(page).getByRole('button', { name: 'Download' }).click()
-  await expect(toast(page)).toContainText('Downloading 3 files one at a time. Your browser may ask you to allow multiple downloads.')
-  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00004', 'a00003', 'a00002'])
-  // A short gap between files (500 ms in the client; allow for timer slack).
-  expect(m.downloads[1]!.at - m.downloads[0]!.at).toBeGreaterThanOrEqual(350)
-  expect(m.downloads[2]!.at - m.downloads[1]!.at).toBeGreaterThanOrEqual(350)
-  // The page stayed where it was.
+  await expect(toast(page)).toContainText('Preparing a ZIP of 3 photos.')
+  await expect.poll(() => sharing.zips.length).toBe(1)
+  expect(sharing.links).toEqual([{ assetIds: ['a00004', 'a00003', 'a00002'] }])
+  // One browser download, not one per file, and the page stayed where it was.
+  expect(m.downloads.map((d) => d.id)).toEqual(['a00004'])
   await expect(page).toHaveURL(/\/$/)
 
-  m.downloads.length = 0
   await nav(page, /Albums/).click()
   await page.getByRole('link', { name: /Goa/ }).click()
   await page.getByRole('button', { name: 'Download album' }).click()
-  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00002', 'a00001'])
+  await expect.poll(() => sharing.zips.length).toBe(2)
+  expect(sharing.links.at(-1)).toEqual({ albumId: 'al1' })
 })
 
 test('albums: create, add photos with the picker, cover from the selection and the viewer, remove, rename and delete', async ({ page }) => {
@@ -193,8 +194,8 @@ test('albums: create, add photos with the picker, cover from the selection and t
   await page.getByRole('button', { name: 'Create album' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Porto' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'This album is empty' })).toBeVisible()
-  // The header keeps a place for sharing, but shows no Share button until the sharing API exists.
-  await expect(page.getByRole('button', { name: /Share/ })).toHaveCount(0)
+  // The owner can share it (the dialog is covered in sharing.spec.ts).
+  await expect(page.getByRole('button', { name: 'Share', exact: true })).toBeVisible()
   await expectNoSeriousViolations(page)
 
   // Add photos: the library grid in selection mode, where a click selects.
@@ -241,18 +242,22 @@ test('albums: create, add photos with the picker, cover from the selection and t
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(6)
 })
 
-test('a RAW+JPEG pair is one item: one tile to select, both files to download', async ({ page }) => {
+test('a RAW+JPEG pair is one item: one tile to select, both files in the download', async ({ page }) => {
   const m = await mockLibrary(page, [
     makeRow(1),
     makeRow(2, { pair: { id: 'raw2', fileName: 'IMG_0002.CR3', mime: 'image/x-canon-cr3', isRaw: true, original: 'o' } }),
   ])
+  const sharing = await mockSharing(page, m)
   await page.goto('/')
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(2)
   await page.keyboard.press('ControlOrMeta+a')
   await expect(page.getByText('2 selected', { exact: true })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select IMG_0001' }).click()
   await bar(page).getByRole('button', { name: 'Download' }).click()
-  await expect.poll(() => m.downloads.map((d) => d.id)).toEqual(['a00002', 'raw2'])
+  // Two files, so one ZIP; the server adds the RAW of the pair it is asked for.
+  await expect.poll(() => sharing.zips.length).toBe(1)
+  expect(sharing.links).toEqual([{ assetIds: ['a00002'] }])
+  expect(m.downloads).toEqual([])
 })
 
 test('the viewer adds to an album and moves to the trash', async ({ page }) => {

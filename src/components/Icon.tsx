@@ -62,6 +62,14 @@ const paths: Record<string, ReactNode> = {
     </>
   ),
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
+  shared: (
+    <>
+      <path d="M7 3h12a2 2 0 0 1 2 2v12" />
+      <rect x="3" y="7" width="14" height="14" rx="2" />
+      <circle cx="10" cy="12.5" r="2" />
+      <path d="M6.5 18.5a3.5 3.5 0 0 1 7 0" />
+    </>
+  ),
   user: (
     <>
       <circle cx="12" cy="8" r="4" />
