@@ -91,7 +91,20 @@ Runtime dependencies of the auth service, declared in `auth/package.json` (`depe
 | `zod` (request validation) | ^4.6.7 | MIT | https://zod.dev/ |
 | `@better-auth/passkey` (passkeys; brings `@simplewebauthn/server` and `@simplewebauthn/browser`, MIT, which bring `@peculiar/x509` and the `@peculiar/asn1-*` packages, `@levischuck/tiny-cbor`, `@hexagon/base64`, `tsyringe`, `pvtsutils`, `pvutils`, all MIT, `asn1js`, BSD-3-Clause, `reflect-metadata`, Apache-2.0, and `tslib`, 0BSD) | ^1.7.31 | MIT | https://better-auth.com/docs/plugins/passkey |
 
-Development-only tools in the auth service's `devDependencies` (TypeScript, Vitest, oxlint, `@types/*`) are not used at run time. One caveat: Vitest is also an optional peer dependency of `better-auth`, so npm marks it `devOptional` and an `npm ci --omit=dev` install (as in `auth/Dockerfile`) still contains `vitest`, `vite` and their dependencies, which the service never loads. Besides MIT packages, that tree includes `lightningcss` and its platform binaries (MPL-2.0), `detect-libc` and `expect-type` (Apache-2.0), `source-map-js` (BSD-3-Clause) and `picocolors` (ISC); all are compatible with AGPL-3.0 and keep their license files in `node_modules`. Removing them from the image is left to the production image work (OP-021).
+Development-only tools in the auth service's `devDependencies` (TypeScript, Vitest, oxlint, `@types/*`) are not used at run time and are not in the image. Vitest is also an optional peer dependency of `better-auth`, so npm marks it `devOptional` and a plain `npm ci --omit=dev` install would still contain `vitest`, `vite` and their dependencies (among them `lightningcss`, MPL-2.0); `auth/Dockerfile` removes them with `auth/scripts/prune-production.mjs`, and the build fails if they are still present.
+
+## Container images
+
+The images built from this repository (`compose.yml`; nothing is published yet) contain, besides the packages above:
+
+| Component | License | Where | Homepage |
+|---|---|---|---|
+| Caddy 2.11 (official image, Alpine Linux base) | Apache-2.0 (Alpine packages: their own licenses, in the image) | `proxy` (`deploy/web/Dockerfile`) | https://caddyserver.com/ |
+| Node.js 24 (official image, Debian 13 base) | MIT, with the licenses of its bundled dependencies (Debian packages: `/usr/share/doc/*/copyright`) | `auth` | https://nodejs.org/ |
+| Python 3.12 (official image, Debian 13 base) | PSF-2.0 (Debian packages: `/usr/share/doc/*/copyright`) | `server` | https://www.python.org/ |
+| PostgreSQL 16 client tools (`postgresql-client-16`, `libpq5` from apt.postgresql.org) | PostgreSQL License | `server` (`pg_dump`, `pg_restore` for backups) | https://www.postgresql.org/ |
+
+Third-party images used unchanged: `pgvector/pgvector` (PostgreSQL License; pgvector is PostgreSQL License) for `db`, and `chrislusf/seaweedfs` (Apache-2.0) for the optional `seaweedfs` service.
 
 ## Not listed
 

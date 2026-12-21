@@ -23,6 +23,11 @@ dist-ssr
 *.sln
 *.sw?
 
+# Production secrets (compose.yml, docs/self-hosting.md)
+.env
+/keys/
+/secrets/
+
 # Test output
 test-results
 playwright-report

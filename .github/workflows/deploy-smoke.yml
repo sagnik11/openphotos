@@ -1,0 +1,150 @@
+name: Deploy
+# The production deployment (OP-021): lint compose.yml and the Caddyfile, build every image for
+# amd64 and arm64 (nothing is pushed), write an SBOM and scan it, and run the end-to-end smoke test
+# of the production stack (scripts/deploy_smoke.py). Weekly as well, so new CVEs in the pinned
+# base images show up without a code change.
+#
+# Third-party actions are pinned by commit SHA (tag in the comment, checked 2026-12-21).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "compose.yml"
+      - ".env.example"
+      - ".dockerignore"
+      - "deploy/**"
+      - "server/**"
+      - "auth/**"
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tsconfig*.json"
+      - "scripts/deploy_smoke.py"
+      - "scripts/check-csp.mjs"
+      - ".github/workflows/deploy-smoke.yml"
+  schedule:
+    - cron: "23 4 * * 1" # Mondays 04:23 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+
+env:
+  # Keep in step with deploy/web/Dockerfile.
+  CADDY_IMAGE: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: compose.yml is valid (with placeholder values)
+        run: |
+          cat > "$RUNNER_TEMP/lint.env" <<'ENV'
+          OPENPHOTOS_DOMAIN=photos.example.com
+          POSTGRES_PASSWORD=0000000000000000000000000000000000000000000000000000000000000000
+          BETTER_AUTH_SECRET=placeholder-placeholder-placeholder-00
+          ENV
+          docker compose version
+          docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml config --quiet
+          docker compose --env-file "$RUNNER_TEMP/lint.env" -f compose.yml --profile seaweedfs config --quiet
+      - name: The Caddyfile is valid (caddy validate, in the pinned image)
+        run: |
+          docker run --rm -e OPENPHOTOS_DOMAIN=photos.example.com \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: CSP is identical in the Caddyfile, vite.config.ts and index.html
+        run: node scripts/check-csp.mjs
+
+  images:
+    # Native builds on both architectures (no emulation). Each image gets an SPDX SBOM (artifact)
+    # and a Grype scan: the full report is kept as an artifact and in the job summary; the job
+    # fails only on critical vulnerabilities that have a fix available.
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [web, auth, server]
+        arch: [amd64, arm64]
+        include:
+          - image: web
+            context: .
+            dockerfile: deploy/web/Dockerfile
+          - image: auth
+            context: auth
+            dockerfile: auth/Dockerfile
+          - image: server
+            context: server
+            dockerfile: server/Dockerfile
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build openphotos-${{ matrix.image }} (${{ matrix.arch }})
+        run: |
+          docker build --pull -t "openphotos-${{ matrix.image }}:ci" \
+            -f "${{ matrix.dockerfile }}" "${{ matrix.context }}"
+      - name: Image runs as a non-root user and has a healthcheck
+        run: |
+          user="$(docker image inspect -f '{{.Config.User}}' "openphotos-${{ matrix.image }}:ci")"
+          echo "user: $user"
+          case "${user%%:*}" in ""|0|root) echo "::error::image runs as root"; exit 1;; esac
+          docker image inspect -f '{{json .Config.Healthcheck}}' "openphotos-${{ matrix.image }}:ci" | grep -q '"Test"'
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: openphotos-${{ matrix.image }}:ci
+          format: spdx-json
+          artifact-name: sbom-${{ matrix.image }}-${{ matrix.arch }}.spdx.json
+          upload-release-assets: false
+      - name: Vulnerability report (every severity, informational)
+        id: report
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: openphotos-${{ matrix.image }}:ci
+          fail-build: false
+          output-format: table
+          output-file: grype-${{ matrix.image }}-${{ matrix.arch }}.txt
+          by-cve: true
+      - name: Report to the job summary
+        if: always()
+        run: |
+          {
+            echo "### Grype: openphotos-${{ matrix.image }} (${{ matrix.arch }})"
+            echo '```'
+            head -c 60000 "grype-${{ matrix.image }}-${{ matrix.arch }}.txt" 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: grype-${{ matrix.image }}-${{ matrix.arch }}
+          path: grype-${{ matrix.image }}-${{ matrix.arch }}.txt
+          retention-days: 30
+      - name: Fail on critical vulnerabilities with a fix available
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: openphotos-${{ matrix.image }}:ci
+          only-fixed: true
+          severity-cutoff: critical
+          fail-build: true
+          output-format: table
+          by-cve: true
+
+  smoke:
+    # The whole production stack on one runner, through the proxy only. See the script's docstring
+    # for what it checks.
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Docker versions
+        run: docker version && docker compose version
+      - name: Smoke test of compose.yml
+        run: python3 scripts/deploy_smoke.py

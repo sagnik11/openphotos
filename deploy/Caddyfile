@@ -1,0 +1,181 @@
+# OpenPhotos reverse proxy (compose.yml service `proxy`, image deploy/web/Dockerfile).
+#
+# One origin (03-architecture.md section 12): /api/auth/* goes to the auth service, the rest of
+# /api/* to the API, everything else is the web client (static files, SPA fallback). The browser
+# only ever talks to this origin. Read docs/self-hosting.md before changing anything here.
+#
+# Environment (set by compose.yml from .env):
+#   OPENPHOTOS_DOMAIN  the public host name, e.g. photos.example.com. Caddy obtains and renews its
+#                      certificate automatically (ACME, Let's Encrypt or ZeroSSL); "localhost" or
+#                      an IP address gets a certificate from Caddy's own local CA instead.
+#
+# Checked in CI with `caddy validate` (.github/workflows/deploy-smoke.yml).
+
+{
+	# No admin API: the configuration only changes with a restart, and nothing can reach it.
+	admin off
+	# The local CA (localhost) cannot be installed into a trust store from a container.
+	skip_install_trust
+	# Clients that send no SNI (some health checkers) still get this site's certificate.
+	default_sni {$OPENPHOTOS_DOMAIN}
+
+	servers {
+		# Caddy is the edge: X-Forwarded-For from clients is never trusted, so the auth service and
+		# the API (which trust only this proxy's address) see the real client address. If you put
+		# another proxy or a CDN in front of Caddy, list its addresses here, for example:
+		#   trusted_proxies static 192.0.2.10
+		#   trusted_proxies_strict
+		timeouts {
+			# Slow-header clients are cut off early. Bodies and responses have no total limit, so
+			# 8 MiB upload parts over a slow uplink and long media streams keep working; Caddy's
+			# defaults still close a connection on which no byte moves for a minute
+			# (read_body_idle, write_idle) and idle keep-alive connections after `idle`.
+			read_header 15s
+			idle 2m
+		}
+	}
+}
+
+{$OPENPHOTOS_DOMAIN} {
+	# Security headers on every response of this site (web client, API and auth service). `defer`
+	# applies them when the response is written. Plain fields replace any value an upstream set;
+	# fields with `?` are defaults, written only when the upstream sent none, so the stricter
+	# per-response values of the media endpoint (`default-src 'none'; sandbox`, `no-referrer`,
+	# server/src/openphotos/media/delivery.py) are kept.
+	header {
+		defer
+		# Two years. `preload` is left out on purpose: the preload list covers the whole registrable
+		# domain and its subdomains, and leaving it takes months. Add it only if every host under
+		# your domain is HTTPS-only and you have submitted the domain at https://hstspreload.org.
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		# Identical to contentSecurityPolicy in vite.config.ts. index.html carries the same policy
+		# minus frame-ancestors as a <meta> tag (ignored there by browsers); both apply, and they
+		# agree. scripts/check-csp.mjs fails CI if the three drift apart.
+		?Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		?X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		# Not no-referrer: with it, browsers send `Origin: null` on same-origin POST requests made
+		# with fetch() (Fetch standard, "append a request Origin header"), and the auth service's
+		# trusted-origin check would refuse every sign-in. Invite and reset tokens travel in the URL
+		# fragment, which is never sent in Referer.
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		# Camera, microphone and location off; WebAuthn (passkeys) allowed for this origin only.
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"
+		Cross-Origin-Opener-Policy "same-origin"
+		?Cross-Origin-Resource-Policy "same-origin"
+		-Server
+	}
+
+	# Access log on stdout (rotated by Docker; see compose.yml). Cookie, Set-Cookie and
+	# Authorization values are redacted by Caddy. API filters travel in request bodies, not in
+	# query strings, so they do not appear here.
+	log {
+		output stdout
+		format json
+	}
+
+	# Reserved: anything server-to-server between the auth service and the API must never be
+	# reachable from outside. There is no such route today (FastAPI validates the session cookie
+	# against the database itself); keep this block so a future one cannot leak by accident.
+	handle /api/internal/* {
+		respond 404
+	}
+
+	handle /api/auth/* {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy auth:8081 {
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	# Upload parts are the only large request bodies: 8 MiB by default
+	# (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES), with headroom. The server rejects anything larger
+	# than the part size itself; this limit only stops oversized bodies before they reach it.
+	@uploadPart {
+		method PUT
+		path_regexp ^/api/uploads/[^/]+/parts/[0-9]+$
+	}
+	handle @uploadPart {
+		request_body {
+			max_size 16MiB
+		}
+		reverse_proxy api:8080 {
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	# Server-sent events (OP-030): a long-lived text/event-stream response. Every event is flushed
+	# at once (flush_interval -1), nothing is buffered or compressed (encode is only used for the
+	# web client below), and there is no total response or upstream read timeout. Caddy's
+	# write_idle (1 minute) restarts before every write, so quiet periods between events do not
+	# end the stream; only a write that stalls for a minute does.
+	@events path /api/events /api/events/*
+	handle @events {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy api:8080 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 1MiB
+		}
+		# Media responses (thumbnails, previews, originals and video with Range) stream straight
+		# through: no buffering, flushed as they arrive, no timeout on long downloads. Range and
+		# conditional headers and 206 responses pass unchanged. They are never compressed (only
+		# the web client's text assets are, below).
+		reverse_proxy api:8080 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	# The web client. Hashed build assets are immutable; everything else (index.html) is
+	# revalidated so a new release is picked up at once.
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@notAssets not path /assets/*
+		header @notAssets Cache-Control "no-cache"
+		# Client-side routes (/settings, /invite, ...) get index.html. A missing /assets/ file
+		# stays a 404 rather than an HTML page.
+		@spa {
+			not path /assets/*
+			not file
+		}
+		rewrite @spa /index.html
+		# Text only: images, fonts in binary formats and media are never compressed.
+		encode zstd gzip {
+			match {
+				header Content-Type text/*
+				header Content-Type application/javascript*
+				header Content-Type application/json*
+				header Content-Type application/manifest+json*
+				header Content-Type image/svg+xml*
+			}
+		}
+		file_server
+	}
+}
+
+# Container healthcheck (compose.yml, deploy/web/Dockerfile): plain HTTP on the loopback interface
+# only, never published.
+http://:2020 {
+	bind 127.0.0.1
+	respond /healthz 200
+}

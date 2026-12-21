@@ -1,0 +1,21 @@
+# Build context of deploy/web/Dockerfile (the repository root). auth/ and server/ are built from
+# their own directories with their own .dockerignore files.
+**/node_modules
+.git
+.github
+.claude
+.hallmark
+auth
+server
+docs
+e2e
+dev
+dist
+dist-ssr
+test-results
+playwright-report
+*.local
+.env
+.env.*
+secrets
+keys

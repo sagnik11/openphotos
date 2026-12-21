@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "check:i18n": "node scripts/check-i18n.mjs",
+    "check:csp": "node scripts/check-csp.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

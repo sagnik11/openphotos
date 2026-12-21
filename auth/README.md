@@ -14,7 +14,9 @@ browser ──> one origin ──┬─ /api/auth/*  ──> auth service (this,
 ```
 
 In development the Vite dev server is that origin (`vite.config.ts` proxies `/api/auth` and
-`/api`); in production it is the reverse proxy (OP-021).
+`/api`); in production it is the Caddy proxy of `compose.yml` (`deploy/Caddyfile`, guide in
+`docs/self-hosting.md`). There, `OPENPHOTOS_FORWARDED_ALLOW_IPS` is the proxy's fixed address, so
+only the proxy's `X-Forwarded-For` decides the client address.
 
 ## Layout
 
@@ -54,7 +56,13 @@ export OPENPHOTOS_COOKIE_SECURE=false                     # plain-http developme
 npm run dev                                               # http://127.0.0.1:8081/api/auth/health
 ```
 
-`npm run build && npm start` runs the compiled output (`dist/`), as the Docker image does.
+`npm run build && npm start` runs the compiled output (`dist/`), as the Docker image does. The
+image (`Dockerfile`) holds only the compiled code and the production dependencies:
+`npm ci --omit=dev` alone would keep Vitest, Vite and their trees, because Vitest is an optional
+peer of better-auth (npm marks such packages `devOptional`), so `scripts/prune-production.mjs`
+then deletes every installed package the runtime dependencies do not reach (following
+dependencies, optional dependencies such as the argon2 binaries, and required peers, not optional
+peers). npm, npx and corepack are removed from the runtime image too.
 `docker compose -f compose.dev.yml up --build` from the repository root runs everything.
 
 ### First-run setup

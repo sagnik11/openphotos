@@ -1,0 +1,101 @@
+# Security model (threat model, lite)
+
+Status: Phase 1 baseline (OP-021). This page summarizes who is trusted with what in a deployed
+instance and where the known gaps are. The encryption design has its own, detailed attacker
+table ([encryption.md section 3](./encryption.md)); deployment details are in
+[docs/self-hosting.md](../self-hosting.md). Report vulnerabilities as described in
+[SECURITY.md](../../SECURITY.md).
+
+## 1. Scope and assumptions
+
+* One instance serves one household: a few accounts that trust the operator (03 section 7). It is
+  not a multi-tenant service.
+* The operator controls the host, Docker, `.env`, the key file and the bucket account. Anyone with
+  Docker access on the host is equivalent to root and to the operator.
+* The production stack is `compose.yml` behind its own Caddy proxy. Other deployments must provide
+  the same properties (one origin, HTTPS, the headers, a trusted-proxy setting that only trusts
+  the proxy).
+
+## 2. Trust boundaries
+
+```
+ [browser] ──HTTPS──> [proxy] ──frontend──> [auth] [api] ──data──> [db]
+  untrusted   TLS edge   internal network      │      │     internal network
+                                               │      └──egress──> [bucket provider]  untrusted storage
+                                               │      [worker] ──> [decoder child]    untrusted input
+```
+
+| Boundary | What crosses it | Controls |
+|---|---|---|
+| Internet to proxy | Every request, uploads, credentials | TLS (automatic certificates, HSTS); request-size limits (16 MiB for upload parts, 1 MiB otherwise); header timeouts; security headers (CSP, frame denial, nosniff, Referrer-Policy, Permissions-Policy, COOP, CORP; decrypted media keep their own stricter `default-src 'none'; sandbox` and `no-referrer`) |
+| Proxy to auth and api | Requests with the client address in `X-Forwarded-For` | Internal network; Caddy discards client-sent `X-Forwarded-For`; auth and api trust it only from the proxy's fixed address, so a client cannot choose the address used for rate limits and the audit log. No auth-to-api endpoint exists; `/api/internal/*` is reserved and answers 404 at the proxy |
+| Browser session | The `__Host-` session cookie | `HttpOnly; Secure; SameSite=Lax`, HMAC-signed with `BETTER_AUTH_SECRET`, validated against the database on every request; CSRF header plus origin checks on every state-changing request (auth/README.md, "Security design") |
+| api and worker to the bucket | Encrypted objects only | AES-256-GCM envelope encryption before upload; the provider never receives keys or plaintext; private bucket enforced by the connection check |
+| Services to Postgres | Metadata in plaintext, keys only wrapped | Internal network, no published port, password authentication; disk encryption is the operator's duty |
+| Worker to decoder child | Decrypted original bytes (hostile input) | Separate process with a deadline, memory and CPU limits, clean environment, no file on disk, an audit hook refusing sockets and new processes; see the gaps below |
+
+## 3. What is encrypted where
+
+| Data | At rest | In transit |
+|---|---|---|
+| Originals, thumbnails, previews, database backups | Encrypted (OPHE v1, per-object data keys under per-library keys under the master key) in the bucket | Browser to proxy: TLS. Server to bucket: TLS (your endpoint's scheme; the bundled SeaweedFS is plain HTTP on an internal network) |
+| Library and system keys | Postgres, wrapped by the master key | Never leave the host |
+| Master key | `master.key` on the host (0600, uid 10001) and the offline recovery kit | Shown once at setup or rotation, over TLS, `Cache-Control: no-store` |
+| Bucket credentials | Postgres, sealed under a key derived from the master key | Sent once over TLS by the owner |
+| Metadata: file names, dates, GPS, tags, people names, embeddings | **Plaintext** in Postgres (needed for search and filters) | Proxy to services on internal networks, unencrypted |
+| Decrypted video during transcoding | The worker's scratch tmpfs (RAM; swap must be encrypted or off), one 0700 directory per job, removed when the job ends | n/a |
+| Passwords | argon2id hashes in Postgres | TLS |
+| Session tokens | Postgres (useless as a cookie without `BETTER_AUTH_SECRET`) | Cookie over TLS |
+| `.env` secrets | Host file (keep it 0600) and container environment | n/a |
+
+Between the proxy and the services traffic is plain HTTP inside Docker networks on the same host.
+That is acceptable because the host is already trusted with the keys; do not split the stack
+across hosts without adding TLS.
+
+## 4. What the operator can see
+
+The operator (anyone with root or Docker access on the host) can read everything: the master key,
+every photo (by decrypting with it), all metadata, the audit log and the environment secrets. The
+encryption protects the library from the **storage provider** and from anyone who gets the bucket
+or its credentials, not from the operator ([encryption.md section 2](./encryption.md)). Members are
+told this when they accept an invite (09 R11). An end-to-end encrypted mode is not part of v1.0.
+
+What a thief of each piece learns:
+
+| Stolen | Exposed |
+|---|---|
+| The bucket, or its credentials | Object sizes, counts and timing; no content |
+| A database copy without the key file | All metadata in plaintext; no photo content |
+| The key file or the recovery kit, plus the bucket | All photo content |
+| A powered-off disk with full-disk encryption | Nothing |
+| A running host | Everything |
+
+## 5. Known gaps
+
+* **No seccomp filter for the decoder child.** Docker's default seccomp profile blocks `unshare`,
+  so in a container the child cannot drop into an empty network namespace; it relies on the Python
+  audit hook, which stops Python code but not native code. A memory-corruption bug in libvips,
+  libheif or libde265 that reaches code execution could open sockets with the worker's network
+  access (Postgres and the internet, for the bucket). Mitigations in place: non-root, read-only
+  root filesystem, no capabilities, `no-new-privileges`, memory and PID limits, a clean
+  environment without database URL or keys. Next steps: a seccomp filter for the child (allowing
+  little more than read, write, mmap and futex), and an egress policy limiting the worker to the
+  database and the bucket host (codecs.md section 5).
+* **Auth lockout limits.** Sign-in is rate-limited per client address and route (5 a minute), with
+  counters in Postgres; there is no per-account lockout. A distributed guesser is limited only per
+  address. Passwords must be 12+ characters and not common, and passkeys are available. Rate
+  limits depend on the proxy reporting the client address correctly (section 2); a misconfigured
+  `trusted_proxies` makes every client share one limit, or lets clients pick their own address.
+* **Metadata in plaintext.** Only disk encryption protects Postgres at rest, and the server cannot
+  verify that it is on.
+* **The worker and the API have general outbound access** (they must reach a bucket anywhere).
+  Restrict it with a host firewall if your bucket's addresses are known.
+* **The auth service can crash** on a request that arrives while Postgres is unreachable (an
+  unhandled rejection in the database driver path); Docker restarts it. Follow-up.
+* **Swagger UI** at `/api/docs` is reachable but blocked by the CSP (it loads scripts from a CDN);
+  the OpenAPI document at `/api/openapi.json` is public. Neither exposes data.
+* **No image signing or published images yet.** Images are built on the host from the repository
+  with pinned base digests; SBOMs and vulnerability scans run in CI only.
+* **libvips carries loaders OpenPhotos never uses** (PDF, SVG and others from Debian's package).
+  They are unreachable from user data (magic-byte allow-list, `VIPS_BLOCK_UNTRUSTED`), but a
+  slimmer libvips build would remove the code entirely (codecs.md section 2).
