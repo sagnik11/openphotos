@@ -81,6 +81,34 @@ def noise_picture(seed: int, width: int = 640, height: int = 480) -> pyvips.Imag
     return small.resize(width / 12, vscale=height / 9, kernel="cubic")
 
 
+def photo_like(seed: int, width: int, height: int) -> pyvips.Image:
+    """Picture with natural-image statistics for size budgets: noise at several scales (about
+    1/f), a sky-like gradient, hard-edged discs and sensor grain. ``noise_picture`` is far too
+    smooth to say anything about file sizes."""
+    rng = random.Random(seed)
+    base = max(width, height)
+    layers = None
+    for octave in range(7):  # cell sizes base/8 ... base/512: coarse to fine, amplitude 1/f
+        cell = max(base // (8 * 2**octave), 2)
+        cw, ch = max(width // cell, 2), max(height // cell, 2)
+        noise = pyvips.Image.gaussnoise(cw, ch, mean=0.0, sigma=1.0, seed=rng.randrange(1 << 30))
+        noise = noise.resize(width / cw, vscale=height / ch, kernel="cubic")
+        layers = noise if layers is None else layers + noise
+    assert layers is not None
+    layers = layers.crop(0, 0, width, height) * (30.0 / layers.deviate())
+    ramp = pyvips.Image.xyz(width, height)[1] * (-60.0 / height) + 150.0
+    img = (ramp + layers).bandjoin([ramp * 0.9 + layers * 0.8 + 10, ramp * 0.7 + layers * 0.6 + 40])
+    xy = pyvips.Image.xyz(width, height)
+    for _ in range(12):
+        r = rng.randrange(base // 14, base // 4)
+        cx, cy = rng.randrange(width), rng.randrange(height)
+        mask = ((xy[0] - cx) ** 2 + (xy[1] - cy) ** 2) < r * r
+        color = [rng.randrange(40, 230) * 0.5 for _ in range(3)]
+        img = mask.ifthenelse(img * 0.5 + color, img)
+    grain = pyvips.Image.gaussnoise(width, height, mean=0.0, sigma=5.0, seed=rng.randrange(1 << 30))
+    return (img + grain).cast("uchar").copy(interpretation="srgb")
+
+
 def gradient(width: int = 90, height: int = 60, *, reverse: bool = False) -> pyvips.Image:
     ramp = pyvips.Image.xyz(width, height)[0] * (255.0 / (width - 1))
     if reverse:

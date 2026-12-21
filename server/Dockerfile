@@ -62,7 +62,10 @@ RUN set -eux; \
     python -m pip uninstall -y pip; \
     groupadd --system --gid 10001 openphotos; \
     useradd --system --uid 10001 --gid openphotos --no-create-home --home-dir /nonexistent \
-        --shell /usr/sbin/nologin openphotos
+        --shell /usr/sbin/nologin openphotos; \
+    # The API's ciphertext cache (OPENPHOTOS_CIPHERTEXT_CACHE_DIR in compose.yml). It exists here,
+    # owned by the service user, so a named volume mounted on it starts out writable by that user.
+    install -d -o 10001 -g 10001 -m 0700 /var/cache/openphotos
 WORKDIR /app
 # Code and migrations stay owned by root: the service user can read them, not change them.
 COPY --from=builder /app/.venv /app/.venv

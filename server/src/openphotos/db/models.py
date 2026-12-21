@@ -120,7 +120,16 @@ PREVIEW_SOURCES = ("image", "embedded", "demosaic")
 # ``browser_playable``, ``disabled``, ``duration`` or ``size``). ``failed``: no proxy (reason is the
 # error code) and ``video`` answers 404.
 PROXY_STATUSES = ("pending", "ready", "direct", "off", "skipped", "failed")
-OBJECT_ROLES = ("original", "thumb256", "preview2048", "video720", "poster", "facecrop")
+OBJECT_ROLES = (
+    "original",
+    "thumb256",
+    "preview2048",
+    "video720",
+    "poster",
+    "facecrop",
+    "thumb_s",
+    "thumb_m",
+)
 KEY_STATES = ("active", "retiring", "retired")
 # "uploading": parts accepted. "verifying": assembled, the whole-file hash is computed by an
 # ``upload-verify`` job. "complete": an asset (new or an existing duplicate) is linked. "failed":

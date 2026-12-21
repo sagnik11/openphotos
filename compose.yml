@@ -112,7 +112,15 @@ services:
       OPENPHOTOS_MASTER_KEY_FILE: /run/openphotos/keys/master.key
       OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
       OPENPHOTOS_LOG_FORMAT: json
+      # Ciphertext cache for thumbnails and other small derivatives (docs/self-hosting.md,
+      # "Thumbnail cache"). Size in bytes (2 GiB). Remove both settings to turn the cache off.
+      OPENPHOTOS_CIPHERTEXT_CACHE_DIR: /var/cache/openphotos
+      OPENPHOTOS_CIPHERTEXT_CACHE_BYTES: ${OPENPHOTOS_CIPHERTEXT_CACHE_BYTES:-2147483648}
     volumes:
+      # The cache holds CIPHERTEXT only: each file is an encrypted object exactly as the bucket
+      # stores it, still unreadable without the library key. It is a cache: delete the volume
+      # at any time. Keep it on a disk with at least the size above free.
+      - api-cache:/var/cache/openphotos
       # Key setup and master-key rotation write the key file here, so the API needs write access
       # while they run. Set OPENPHOTOS_KEY_DIR_READ_ONLY=true once the kit is confirmed.
       - type: bind
@@ -277,6 +285,7 @@ networks:
 
 volumes:
   db-data:
+  api-cache: # ciphertext of small derivatives, see the api service
   caddy-data:
   caddy-config:
   seaweedfs-data:

@@ -331,6 +331,48 @@ async def test_rerun_stale_requeues_only_other_versions(
     assert again == queue.StaleResult(0, 0)
 
 
+async def test_rerun_stale_regenerates_thumbnails_made_under_the_old_version_at_low_priority(
+    sessionmaker: SM, library_id: uuid.UUID, new_asset: AssetFactory
+) -> None:
+    """The sized thumbnail set bumped DERIVE_VERSION: a library made under version 2 is requeued
+    by ``rerun_stale(stage="thumb")``, behind fresh uploads, and a second call finds nothing."""
+    from openphotos.media.derive import DERIVE_VERSION
+
+    old_version = "2:t256:p2048:q80"
+    assert old_version != DERIVE_VERSION
+    ids = []
+    for _ in range(2):
+        asset = await new_asset()
+        job = await enqueue(
+            sessionmaker, library_id, stage="thumb", asset_id=asset, version=old_version, now=T0
+        )
+        ids.append(job.id)
+    await claim(sessionmaker, stages=["thumb"], batch=2, now=T0)
+    for job_id in ids:
+        await call(sessionmaker, queue.complete, job_id, "w1", version=old_version, now=T0)
+    fresh = await new_asset()
+    upload = await enqueue(
+        sessionmaker,
+        library_id,
+        stage="thumb",
+        asset_id=fresh,
+        priority=queue.PRIORITY_FRESH,
+        now=T0,
+    )
+
+    result = await call(sessionmaker, queue.rerun_stale, stage="thumb", now=T0)
+    assert result == queue.StaleResult(requeued=2, created=0)
+    for job_id in ids:
+        job = await row(sessionmaker, job_id)
+        assert job["status"] == "queued" and job["model_version"] == DERIVE_VERSION
+        assert job["priority"] == queue.PRIORITY_BACKFILL
+    claimed = await claim(sessionmaker, stages=["thumb"], batch=3, now=T0)
+    assert claimed[0].id == upload.id  # a new upload is made before the backfill
+    assert await call(sessionmaker, queue.rerun_stale, stage="thumb", now=T0) == (
+        queue.StaleResult(0, 0)
+    )
+
+
 async def test_rerun_stale_can_backfill_missing_assets(
     sessionmaker: SM, library_id: uuid.UUID, new_asset: AssetFactory
 ) -> None:

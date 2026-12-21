@@ -1,6 +1,7 @@
 """Helpers for the media delivery tests: encrypted objects in a store, a tiny app around
 ``deliver`` (no database), and a raw ASGI caller that can simulate a client going away."""
 
+import asyncio
 import contextlib
 import tracemalloc
 import uuid
@@ -15,13 +16,22 @@ from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.media.delivery import VARIANTS, Target, deliver
+from openphotos.storage.ciphertext_cache import CiphertextCache
 from openphotos.storage.memory import MemoryStore
 from openphotos.storage.types import ByteRange
 
 LIBRARY_ID = uuid.UUID("01940000-0000-7000-8000-0000000000a1")
 KEK = Kek(KekKind.LIBRARY, LIBRARY_ID, 1, bytes(range(0xA0, 0xC0)))
 CHUNK = 64 * 1024
-ROLE_OF = {"original": Role.ORIGINAL, "thumb": Role.THUMB256, "preview": Role.PREVIEW2048}
+ROLE_OF = {
+    "original": Role.ORIGINAL,
+    "thumb": Role.THUMB256,
+    "thumb_s": Role.THUMB_S,
+    "thumb_m": Role.THUMB_M,
+    "preview": Role.PREVIEW2048,
+    "video": Role.VIDEO720,
+    "poster": Role.POSTER,
+}
 
 
 class TrackingStore(MemoryStore):
@@ -31,6 +41,8 @@ class TrackingStore(MemoryStore):
         super().__init__()
         self.opened = 0
         self.closed = 0
+        self.delay = 0.0  # seconds a GET takes before it answers (a bucket's round trip)
+        self.range_gets = 0
         self.chunks_served = 0
 
     async def get(self, key: str, *, byte_range: ByteRange | None = None) -> AsyncIterator[bytes]:
@@ -39,6 +51,9 @@ class TrackingStore(MemoryStore):
             return await super().get(key, byte_range=byte_range)  # raises NotFound
         start, stop = byte_range.resolve(info.size) if byte_range else (0, info.size)
         self.opened += 1
+        self.range_gets += byte_range is not None
+        if self.delay:
+            await asyncio.sleep(self.delay)
         return self._tracked(memoryview(data), start, stop)
 
     async def _tracked(self, view: memoryview, start: int, stop: int) -> AsyncIterator[bytes]:
@@ -61,6 +76,7 @@ class World:
     store: TrackingStore = field(default_factory=TrackingStore)
     targets: dict[str, Target] = field(default_factory=dict)
     plain: dict[str, bytes] = field(default_factory=dict)
+    cache: CiphertextCache | None = None
 
     async def add(
         self,
@@ -73,8 +89,9 @@ class World:
         key_version: int = 1,
     ) -> Target:
         object_id = uuid.uuid4()
-        key = f"o/{object_id.hex[-2:]}/{object_id}"
         role = ROLE_OF[variant]
+        prefix = "o" if variant == "original" else "d"  # as in production (originals vs derived)
+        key = f"{prefix}/{object_id.hex[-2:]}/{object_id}"
         written = await EncryptedStore(self.store).put(
             key, data, kek=KEK, role=role, object_id=object_id
         )
@@ -109,6 +126,7 @@ class World:
                 KEK,
                 download=download,
                 requested_version=v,
+                cache=self.cache,
             )
 
         return app

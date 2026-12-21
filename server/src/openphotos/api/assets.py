@@ -9,7 +9,8 @@ Routes (the client contract and header rules are in server/README.md, "Media del
   The variant-to-role mapping is ``openphotos.media.delivery.VARIANTS``.
 * ``GET /api/assets/{id}``: the asset's basic facts and which variants exist, with their ETag,
   size and type, plus the compact row the library listing returns (``row``, OP-030: the
-  viewer opens a deep link with it). Listing is ``GET /api/assets`` (``openphotos.api.library``).
+  viewer opens a deep link with it), and ``thumbs``: the thumbnails with their pixel sizes, for
+  ``srcset``. Listing is ``GET /api/assets`` (``openphotos.api.library``).
 
 Every route needs a signed-in user (``current_user_id``, shared with the upload routes: it also
 makes sure the library exists) and finished key setup. An asset that does not exist, is not the
@@ -33,6 +34,7 @@ from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.rows import AssetRow, load_rows, to_row
 from openphotos.media import access
 from openphotos.media.delivery import VARIANTS, VIDEO_ORIGINAL, Target, deliver, etag_of
+from openphotos.media.sizes import thumb_entries
 from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
@@ -128,7 +130,15 @@ async def get_media(
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
     estore = EncryptedStore(await _store(request))
-    return await deliver(request, target, estore, kek, download=download, requested_version=v)
+    return await deliver(
+        request,
+        target,
+        estore,
+        kek,
+        download=download,
+        requested_version=v,
+        cache=getattr(request.app.state, "ciphertext_cache", None),
+    )
 
 
 class VariantOut(ApiModel):
@@ -136,6 +146,16 @@ class VariantOut(ApiModel):
     size: int
     mime: str
     version: str
+
+
+class ThumbOut(ApiModel):
+    """A thumbnail for ``srcset``: ``/api/assets/{id}/{variant}?v={version}``, ``width`` wide."""
+
+    variant: str
+    width: int
+    height: int
+    version: str
+    url: str
 
 
 class AssetOut(ApiModel):
@@ -156,6 +176,9 @@ class AssetOut(ApiModel):
     preview_source: str | None  # image, embedded (a RAW's JPEG) or demosaic (LibRaw)
     variants: dict[str, VariantOut]
     row: AssetRow  # as in GET /api/assets
+    # The thumbnails that exist, narrowest first, with their sizes: what a client needs for
+    # ``<img srcset>`` (server/README.md, "Thumbnail sizes"). Empty until the thumbnail is made.
+    thumbs: list[ThumbOut]
 
 
 @router.get("/{asset_id}", response_model=AssetOut)
@@ -190,6 +213,20 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
     return _asset_out(asset, variants, row)
 
 
+def _thumbs_out(asset: Asset, variants: dict[str, VariantOut]) -> list[ThumbOut]:
+    versions = {name: v.version for name, v in variants.items()}
+    return [
+        ThumbOut(
+            variant=e.variant,
+            width=e.width,
+            height=e.height,
+            version=e.version,
+            url=f"/api/assets/{asset.id}/{e.variant}?v={e.version}",
+        )
+        for e in thumb_entries(asset.width or 0, asset.height or 0, versions)
+    ]
+
+
 def _asset_out(asset: Asset, variants: dict[str, VariantOut], row: AssetRow) -> AssetOut:
     return AssetOut(
         row=row,
@@ -207,4 +244,5 @@ def _asset_out(asset: Asset, variants: dict[str, VariantOut], row: AssetRow) -> 
         preview_error=asset.preview_error,
         preview_source=asset.preview_source,
         variants=variants,
+        thumbs=_thumbs_out(asset, variants),
     )

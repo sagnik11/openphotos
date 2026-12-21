@@ -10,6 +10,9 @@ Rules from the design that this layer enforces:
 * every object is written once (``if_absent=True``) under a key whose last segment is its
   object id, and that id is checked again before reading (3.7, 2.5);
 * objects go to the provider as ``application/octet-stream`` with no metadata (4.1);
+* a small derivative may be read through a ``CiphertextCache`` (``cache=``): the cache holds the
+  object exactly as the bucket does (ciphertext), and decryption and verification are the same
+  on a hit;
 * range reads use the header from the database as associated data, fetch only the covering
   chunks in one ranged GET, and compare the stored header when the range starts at chunk 0 (3.5).
 """
@@ -31,6 +34,7 @@ from openphotos.crypto.ophe import (
     decrypt_stream,
     plan_range,
 )
+from openphotos.storage.ciphertext_cache import CiphertextCache
 from openphotos.storage.errors import InvalidRange, SizeMismatch
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.types import ByteRange, ObjectInfo
@@ -110,8 +114,12 @@ class EncryptedStore:
         expect: Expect,
         header: bytes | None,
         plaintext_bytes: int | None,
+        cache: CiphertextCache | None = None,
     ) -> AsyncIterator[bytes]:
         """Stream the whole decrypted object.
+
+        ``cache`` (with ``header`` and ``plaintext_bytes``): read the ciphertext through the
+        cache when it accepts the object; a hit costs no bucket request.
 
         Pass ``header`` and ``plaintext_bytes`` from ``stored_objects``; the stored header must
         equal ``header``. ``header=None`` (and usually ``plaintext_bytes=None``) is recovery mode:
@@ -128,6 +136,11 @@ class EncryptedStore:
         opened = OpenedObject(header, kek, expect)
         if plaintext_bytes is not None:
             check_plaintext_len(plaintext_bytes)
+        if cache is not None and plaintext_bytes is not None:
+            size = ciphertext_length(plaintext_bytes, opened.header.chunk_size)
+            if cache.accepts(key, size):
+                data = await cache.read(key, size, lambda: self._store.get(key))
+                return opened.decrypt_stream(_one(data), plaintext_len=plaintext_bytes)
         source = await self._store.get(key)
         return opened.decrypt_stream(source, plaintext_len=plaintext_bytes)
 
@@ -140,6 +153,7 @@ class EncryptedStore:
         expect: Expect,
         header: bytes,
         plaintext_bytes: int,
+        cache: CiphertextCache | None = None,
     ) -> AsyncIterator[bytes]:
         """Stream exactly the plaintext bytes of ``byte_range`` (inclusive; ``end=None`` means to
         the end, an ``end`` past the end is clamped, a ``start`` at or past the end raises
@@ -154,6 +168,15 @@ class EncryptedStore:
         plan = plan_range(start, stop - 1, plaintext_bytes, opened.header.log2_chunk)
         with_header = plan.first_chunk == 0
         fetch = ByteRange(0 if with_header else plan.ct_start, plan.ct_end)
+        if cache is not None:
+            size = ciphertext_length(plaintext_bytes, opened.header.chunk_size)
+            if cache.accepts(key, size):  # the whole small object is cached; slice it
+                data = await cache.read(key, size, lambda: self._store.get(key))
+                begin, stop = fetch.resolve(size)
+                piece = data[begin:stop]
+                return opened.decrypt_range(
+                    _one(piece), plan, plaintext_len=plaintext_bytes, source_has_header=with_header
+                )
         try:
             source = await self._store.get(key, byte_range=fetch)
         except InvalidRange:
@@ -162,3 +185,7 @@ class EncryptedStore:
         return opened.decrypt_range(
             source, plan, plaintext_len=plaintext_bytes, source_has_header=with_header
         )
+
+
+async def _one(data: bytes) -> AsyncIterator[bytes]:
+    yield data

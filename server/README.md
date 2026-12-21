@@ -943,7 +943,9 @@ upload, in the worker, and writes everything encrypted.
 
 | Output | Where | What |
 |---|---|---|
-| `thumb256` | `stored_objects` (role), bucket `d/<2 hex>/<id>` | WebP, quality 80, longest edge 256 px, aspect kept, never enlarged |
+| `thumb_s` | same | WebP, quality 75, **short** edge 200 px, long edge at most 600 px, never enlarged: 1x screens and dense views |
+| `thumb_m` | same | WebP, quality 70, short edge 400 px, long edge at most 1200 px, never enlarged: 2x screens |
+| `thumb256` | `stored_objects` (role), bucket `d/<2 hex>/<id>` | WebP, quality 80, longest edge 256 px, aspect kept, never enlarged. Kept for clients that predate the sized set; a 3:2 landscape gets 171 px of height, soft on a 2x row of 180 to 240 px |
 | `preview2048` | same | WebP, quality 80, longest edge 2048 px (2x for a 1024 px viewer), never enlarged |
 | `assets.width`, `height` | row | size of the original after EXIF orientation |
 | `assets.thumbhash` | row | ThumbHash placeholder, about 25 bytes (the client decodes it to a blurred image) |
@@ -962,6 +964,86 @@ EXIF orientation 1 to 8 is applied. RAW files are described under [RAW](#raw), o
 many megapixels or hundreds of megabytes under [Heavy files](#heavy-files). `assets.preview_source`
 says which pixels the derivatives came from (`image`, `embedded` or `demosaic`).
 Videos are the `video` stage's: see [Video](#video).
+
+### Thumbnail sizes
+
+The grid shows justified rows 180 to 240 CSS px tall, so a tile is sized by its **height** (its
+short edge, for a landscape picture), not by its longest edge. `thumb_s` and `thumb_m` follow that:
+
+| Variant | Short edge | Long edge cap | WebP quality | 3:2 landscape | Portrait 2:3 | Square | 3:1 panorama |
+|---|---|---|---|---|---|---|---|
+| `thumb_s` | 200 | 600 (3x) | 75 | 300 x 200 | 200 x 300 | 200 x 200 | 600 x 200 |
+| `thumb_m` | 400 | 1200 (3x) | 70 | 600 x 400 | 400 x 600 | 400 x 400 | 1200 x 400 |
+| `thumb256` (legacy) | | 256 | 80 | 256 x 171 | 171 x 256 | 256 x 256 | 256 x 85 |
+
+The size rule is `openphotos.media.sizes.thumb_dimensions`: scale so the short edge is the
+target, but not more than the long-edge cap allows, and never above 1 (a picture smaller than the
+target keeps its own size). When no preview is wanted the decoder shrinks the source only as far as
+the largest of these needs (600 px for a 3:2 photo, 1200 for a panorama), so a 24 MP JPEG costs a
+1/8 shrink-on-load instead of 1/16.
+
+**Byte budgets.** Quality was tuned per size by encoding generated photo-like pictures (1/f noise,
+hard edges and sensor grain, 3000 x 2000 and similar) at q60 to q80 and picking the knee: below it
+the files stop shrinking much, above it they grow fast. libwebp effort 6 (about 10 % smaller than
+the default; 40 to 520 ms per thumbnail, once per photo) is used for both.
+
+| Picture | `thumb_s` (q75) | `thumb_m` (q70) |
+|---|---|---|
+| 3:2 landscape | 10.5 KB | 34 KB |
+| 2:3 portrait | 9.8 KB | 31 KB |
+| square | 6.3 KB | 19 KB |
+| 3:1 panorama | 20 KB | 66 KB |
+
+That is the busy end: sensor grain and fine texture everywhere, which compresses worst. The test
+fixtures (`tests/media/test_thumb_sizes.py`) measure 6 to 8 KB and 17 to 23 KB for 3:2, 2:3 and
+square, and a smooth sky or a studio background is smaller still. Expect 8 to 15 KB and 20 to
+40 KB for typical photos. A panorama has three times the pixels of a 3:2 picture at the same short
+edge, so its files are about twice as big.
+
+**Why not AVIF.** AVIF thumbnails were measured and rejected. At the same PSNR as the WebP files
+AVIF (libaom) was 1 % smaller at short edge 200 and 7.5 % smaller at 400 (3 to 10 %), well short of
+the 20 % that would justify a second format, and it encoded 5 to 10 times slower. The production
+image has no AV1 encoder either (only decoders are installed, see `docs/design/codecs.md`, which
+has the details).
+
+**Existing libraries.** `DERIVE_VERSION` is now `3:...`, so `rerun_stale(db, stage="thumb")`
+re-queues every photo made under version 2 at `PRIORITY_BACKFILL` (90, behind uploads, which are
+10), a few at a time (the stage runs two jobs per worker). Until a photo has been regenerated it
+has no `thumb_s` or `thumb_m` and the client uses `thumb`. A RAW is regenerated from its embedded
+JPEG by ranged reads, so the backfill reads a few MB per RAW, not the file. Videos are not touched
+by this backfill (re-running the `video` stage would transcode them again): a video gets its sized
+thumbnails the next time its video stage runs, and new videos get them at upload.
+
+**Using them (client).** `GET /api/assets/{id}` lists what exists in `thumbs`, narrowest first,
+each with `variant`, pixel `width` and `height`, `version` and a ready `url` (`?v=` makes it
+immutable). List rows carry the same names and versions in `variants`;
+`openphotos.media.sizes.thumb_entries(width, height, versions)` computes `thumbs` from the asset's
+size and those versions, if a client or another endpoint wants the pixel sizes without the detail.
+Build the tile like this:
+
+```html
+<img
+  src="/api/assets/ID/thumb_s?v=VS"
+  srcset="/api/assets/ID/thumb_s?v=VS 300w,
+          /api/assets/ID/thumb_m?v=VM 600w"
+  sizes="300px"
+  width="300" height="200"
+  loading="lazy" decoding="async" alt="">
+```
+
+* `srcset` with `w` descriptors and an accurate `sizes` (the width the tile is laid out at, which in
+  a justified row is `row height x aspect ratio`, so set it per tile) lets the browser pick
+  `thumb_s` on a 1x screen and `thumb_m` on a 2x one, and `thumb_m` again when the grid is zoomed
+  in. Set `width` and `height` from the asset's size so the row does not reflow. The `w` values are
+  the file widths from `thumbs` (exact for photos, within a pixel for videos and for RAW files
+  with a small embedded preview).
+* Show the ThumbHash as the background and fade the image in. In the dense, zoomed-out views
+  (tiles of about 100 to 150 px) `sizes` makes the browser pick `thumb_s` even on 2x screens.
+* A library that has not been regenerated yet lists only `thumb`: use `src=".../thumb?v=..."` with
+  no `srcset`.
+* Always include `?v=`: that is what makes the response `private, max-age=31536000, immutable`
+  (the browser never revalidates, and a regenerated file has a new URL). Without it the answer
+  revalidates by ETag.
 
 ### Failures
 
@@ -1003,6 +1085,9 @@ short.
 
 ### Settings
 
+* `OPENPHOTOS_CIPHERTEXT_CACHE_DIR`, `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` and
+  `OPENPHOTOS_CIPHERTEXT_CACHE_MAX_OBJECT_BYTES`: the API's ciphertext cache for these files, see
+  [Ciphertext cache](#ciphertext-cache) under Media delivery.
 * `OPENPHOTOS_PREVIEWS`: `eager` (default) makes both sizes at upload; `lazy` makes only the
   thumbnail. In lazy mode a `thumb` job with payload `{"preview": true}` makes the preview (the
   media endpoint, OP-029, enqueues it when a viewer asks).
@@ -1444,7 +1529,7 @@ endpoint returns a bucket URL, a credential or a key. Code: `api/assets.py` (rou
 | Method and path | Answer |
 |---|---|
 | `GET` or `HEAD /api/assets/{id}/{variant}` | the decrypted file |
-| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants}`; `variants` maps each variant that exists to `{etag, size, mime, version}` |
+| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants, thumbs}`; `variants` maps each variant that exists to `{etag, size, mime, version}`; `thumbs` lists the thumbnails that exist, narrowest first, as `{variant, width, height, version, url}` for `srcset` ([Thumbnail sizes](#thumbnail-sizes)) |
 
 Query: `download=1` sends an attachment; `v=<version>` (see Caching).
 
@@ -1454,6 +1539,8 @@ The variant is a URL name; one table (`VARIANTS` in `media/delivery.py`) maps it
 |---|---|---|---|
 | `original` | `original` | the asset's own type | `private, no-cache, no-transform` |
 | `thumb` | `thumb256` | `image/webp` | immutable at its version |
+| `thumb_s` | `thumb_s` | `image/webp` | immutable at its version |
+| `thumb_m` | `thumb_m` | `image/webp` | immutable at its version |
 | `preview` | `preview2048` | `image/webp` | immutable at its version |
 | `poster` | `poster` | `image/webp` | immutable at its version |
 | `video` | `video720` | `video/mp4` | `private, max-age=86400` at its version |
@@ -1490,8 +1577,11 @@ will be added. The database connection is released before streaming starts.
   one** (`version` from the asset detail, which is the ETag without quotes), so a regenerated file has a new
   URL; otherwise (no `v`, or an old one) it is `private, no-cache` and revalidates by ETag (a cheap `304`). A
   video proxy is `private, max-age=86400` at its version. Decrypted plaintext is never cached on the server
-  (design 7.3), so there is no in-process thumbnail cache; the optional ciphertext cache from the backlog is
-  not built in this issue.
+  (design 7.3), so there is no in-process thumbnail cache; small derivatives can be kept as ciphertext
+  (below). Responses do not vary by request header (nothing is negotiated on `Accept` or
+  `Accept-Encoding`; the proxy does not compress media), so there is no `Vary` and every cache, the
+  browser's included, keeps one copy per URL. Each of `thumb`, `thumb_s`, `thumb_m`, `preview` and
+  `poster` is tested to answer `private, max-age=31536000, immutable` at its version.
 * **Safety**: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
   `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy: no-referrer` on every answer (including
   304 and 416). A file is shown inline only if its type is an image (not SVG), video or audio type; anything
@@ -1511,13 +1601,50 @@ so a slow client slows the bucket read (backpressure), and when the client goes 
 closed immediately. Decryption runs on the event loop: AES-GCM in `cryptography` costs about 36 microseconds (design 7.4 benchmark)
 per 64 KiB chunk and releases the GIL, so a thread hop would cost more than it saves.
 
+### Ciphertext cache
+
+A grid of 100 tiles is 100 bucket requests. The API keeps the **ciphertext** of small derivatives on
+local disk (`storage/ciphertext_cache.py`), so each thumbnail is read from the bucket once:
+
+* **What**: objects under `d/` (derivatives, never `o/`, the originals) whose stored size is at most
+  `OPENPHOTOS_CIPHERTEXT_CACHE_MAX_OBJECT_BYTES` (512 KiB): `thumb`, `thumb_s`, `thumb_m`, and posters
+  and previews that small. Video proxies and large previews stream from the bucket as before. `deliver`
+  offers only derivatives, and the cache itself refuses everything else.
+* **How**: a request for such an object reads the whole ciphertext through the cache (a miss makes one
+  bucket `GET` and keeps the bytes), then decrypts and verifies it exactly as for a bucket stream.
+  Ranges are cut from the cached object. The file is the OPHE object byte for byte, named by a hash of
+  its bucket key, so the directory shows neither ids nor image bytes.
+* **Encryption**: plaintext is never cached on the server (encryption design 7.3). The cache holds what
+  the bucket holds and it is decrypted and authenticated on every hit (about 10 microseconds for a 12 KB
+  thumbnail), so nothing on that disk is more sensitive than the bucket. The directory is mode 0700.
+  Design 7.3 already described this cache; it now says what was built (default 2 GiB, configurable, off
+  when no directory is set).
+* **Bound**: `OPENPHOTOS_CIPHERTEXT_CACHE_BYTES` (default 2 GiB, at least 1 MiB). The least recently used
+  files are removed when the total goes over; the order survives a restart (file modification times).
+* **Invalidation**: a regenerated derivative has a new object id and so a new key; the old file is never
+  asked for again and ages out. `CiphertextCache.evict(keys)` removes entries at once: the purge job
+  (OP-031) must call it with the keys it deletes (`app.state.ciphertext_cache`), and the delivery path
+  calls it when a cached file fails verification (and then reads the bucket once more).
+* **Concurrency**: a file is written to a temporary name in the same directory and renamed into place,
+  so a reader never sees part of one; a temporary file left by a crash is removed at start. Concurrent
+  requests for an object that is not cached share one bucket `GET`, and a request that goes away does not
+  cancel the read the others wait for. A failed write (disk full) is logged and the request is served
+  anyway.
+* **Off** when `OPENPHOTOS_CIPHERTEXT_CACHE_DIR` is unset (development, tests). `compose.yml` sets it to
+  `/var/cache/openphotos` on the `api-cache` volume (docs/self-hosting.md, "Thumbnail cache"). One API
+  process per directory.
+
+Measured in `tests/media/test_thumb_cache.py` (40 thumbnails of 12 KB per screen, a simulated 20 ms bucket
+round trip, on a Windows development machine): without the cache a screen is 40 bucket `GET`s and about
+1.1 s, and a revisit costs the same again; with it the 40 `GET`s happen once and a revisit takes about
+0.1 s (3 ms per tile, the HTTP stack included). Fifty simultaneous requests for one thumbnail do one `GET`.
+
 ### Limits
 
 * A video opened directly in a tab is subject to the response CSP (`default-src 'none'` also blocks the
   browser's media element on a media document); `<img>` and `<video>` embedded in the app are not affected,
   and `?download=1` works.
-* The server-side ciphertext cache for thumbnails (backlog OP-029) and "clear cached photos on sign-out"
-  are not part of this change.
+* "Clear cached photos on sign-out" is not part of this change.
 * No `/api/assets` listing yet (OP-030); the detail is per asset.
 * `Last-Modified` and `If-Modified-Since` are not supported.
 

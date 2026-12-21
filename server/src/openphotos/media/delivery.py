@@ -41,7 +41,14 @@ from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.storage.errors import InvalidRange, NotFound, StorageError, StorageUnavailable
+from openphotos.storage.ciphertext_cache import CiphertextCache
+from openphotos.storage.errors import (
+    InvalidRange,
+    NotFound,
+    SizeMismatch,
+    StorageError,
+    StorageUnavailable,
+)
 from openphotos.storage.types import ByteRange
 
 log = logging.getLogger("openphotos.media")
@@ -67,6 +74,8 @@ VARIANTS: Final[dict[str, Variant]] = {
     for v in (
         Variant("original", "original", None, "original", ""),
         Variant("thumb", "thumb256", "image/webp", "derivative", "-thumb.webp"),
+        Variant("thumb_s", "thumb_s", "image/webp", "derivative", "-thumb-s.webp"),
+        Variant("thumb_m", "thumb_m", "image/webp", "derivative", "-thumb-m.webp"),
         Variant("preview", "preview2048", "image/webp", "derivative", "-preview.webp"),
         Variant("poster", "poster", "image/webp", "derivative", "-poster.webp"),
         Variant("video", "video720", "video/mp4", "video", "-720p.mp4"),
@@ -300,7 +309,7 @@ def _storage_failure(exc: Exception, target: Target) -> HTTPException:
         return api_error(
             503, "storage_unavailable", "The bucket is not reachable.", headers={"Retry-After": "5"}
         )
-    if isinstance(exc, CryptoError | InvalidRange):
+    if isinstance(exc, CryptoError | InvalidRange | SizeMismatch):
         log.error("stored object %s failed verification: %s", target.object_id, type(exc).__name__)
         return api_error(500, "integrity_error", "The stored file failed verification.")
     log.error("reading stored object %s failed: %s", target.object_id, type(exc).__name__)
@@ -308,7 +317,10 @@ def _storage_failure(exc: Exception, target: Target) -> HTTPException:
 
 
 async def _stream_body(
-    first: bytes, rest: AsyncIterator[bytes], target: Target
+    first: bytes,
+    rest: AsyncIterator[bytes],
+    target: Target,
+    cache: CiphertextCache | None = None,
 ) -> AsyncIterator[bytes]:
     try:
         yield first
@@ -319,15 +331,46 @@ async def _stream_body(
         log.error(
             "stored object %s failed during streaming: %s", target.object_id, type(exc).__name__
         )
+        if cache is not None:
+            cache.evict([target.key])  # a damaged cached copy must not fail the next request too
         raise
     finally:
         await _aclose(rest)
 
 
 async def _open(
-    estore: EncryptedStore, target: Target, kek: Kek, span: Span | None
+    estore: EncryptedStore,
+    target: Target,
+    kek: Kek,
+    span: Span | None,
+    cache: CiphertextCache | None = None,
 ) -> tuple[bytes, AsyncIterator[bytes]]:
-    """Start the read and decrypt its first chunk, so errors found now become real responses."""
+    """Start the read and decrypt its first chunk, so errors found now become real responses.
+
+    ``cache`` is used for small derivatives only; the cache itself refuses anything else. A
+    cached copy that fails verification is dropped and the object is read from the bucket once
+    more, so a damaged file on the cache disk never becomes a lasting error."""
+    cache = cache if target.variant.cache == "derivative" else None
+    for attempt in (1, 2):
+        held = cache is not None and target.key in cache
+        try:
+            return await _start(estore, target, kek, span, cache)
+        except (CryptoError, StorageError) as exc:
+            if cache is not None and isinstance(exc, CryptoError | SizeMismatch):
+                cache.evict([target.key])  # never keep what failed verification
+                if held and attempt == 1:
+                    continue
+            raise _storage_failure(exc, target) from None
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def _start(
+    estore: EncryptedStore,
+    target: Target,
+    kek: Kek,
+    span: Span | None,
+    cache: CiphertextCache | None,
+) -> tuple[bytes, AsyncIterator[bytes]]:
     upstream: AsyncIterator[bytes] | None = None
     try:
         if span is None:
@@ -337,6 +380,7 @@ async def _open(
                 expect=target.expect,
                 header=target.header,
                 plaintext_bytes=target.plaintext_bytes,
+                cache=cache,
             )
         else:
             upstream = await estore.get_range(
@@ -346,15 +390,16 @@ async def _open(
                 expect=target.expect,
                 header=target.header,
                 plaintext_bytes=target.plaintext_bytes,
+                cache=cache,
             )
         try:
             first = await anext(upstream)
         except StopAsyncIteration:
             raise CryptoError("the object ended before its first chunk") from None
-    except (CryptoError, StorageError) as exc:
+    except (CryptoError, StorageError):
         if upstream is not None:
             await _aclose(upstream)
-        raise _storage_failure(exc, target) from None
+        raise
     return first, upstream
 
 
@@ -392,6 +437,7 @@ async def deliver(
     *,
     download: bool = False,
     requested_version: str | None = None,
+    cache: CiphertextCache | None = None,
 ) -> Response:
     """Answer ``GET`` or ``HEAD`` for ``target`` (already authorised)."""
     size = target.plaintext_bytes
@@ -454,8 +500,9 @@ async def deliver(
     if request.method == "HEAD" or length == 0:
         return Response(status_code=status, headers=headers)
 
-    first, upstream = await _open(estore, target, kek, window)
-    body = _stream_body(first, upstream, target)
+    cache = cache if target.variant.cache == "derivative" else None
+    first, upstream = await _open(estore, target, kek, window, cache)
+    body = _stream_body(first, upstream, target, cache)
     return DecryptedStream(body, upstream, status_code=status, headers=headers)
 
 
