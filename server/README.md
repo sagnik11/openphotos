@@ -28,6 +28,7 @@ server/
     backups/                   encrypted pg_dump backups and restore
     jobs/                      Postgres job queue, handler registry, worker loop (OP-022), metadata stage
     media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
+    uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
     cli.py                     `openphotos keys ...`, `openphotos backup ...`, `openphotos worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -365,7 +366,7 @@ deletes them (replace the prefix if you set `OPENPHOTOS_STORAGE_GCS_PREFIX`):
 
 ```json
 {"rule": [{"action": {"type": "Delete"},
-           "condition": {"age": 2, "matchesPrefix": ["!mpu/"]}}]}
+           "condition": {"age": 8, "matchesPrefix": ["!mpu/"]}}]}
 ```
 
 ```sh
@@ -787,10 +788,12 @@ S3 abort rule:
             "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}]}
 ```
 
-GCS cleanup rule (use `matchesPrefix` `<your prefix>!mpu/` if you set a prefix):
+GCS cleanup rule (use `matchesPrefix` `<your prefix>!mpu/` if you set a prefix). Keep its age above the
+upload session lifetime (`OPENPHOTOS_UPLOAD_SESSION_TTL_HOURS`, 7 days), or it deletes the parts of uploads that
+can still be resumed:
 
 ```json
-{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1, "matchesPrefix": ["!mpu/"]}}]}
+{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 8, "matchesPrefix": ["!mpu/"]}}]}
 ```
 
 ### Minimal permissions
@@ -941,6 +944,161 @@ permanently (`PermanentError`) so it is visible in the dead-letter list.
   no metadata yet.
 * Without GPS or `OffsetTime`, the zone of a camera photo is unknown, and a video's container date
   is shown as UTC.
-* The queue does not yet pass `client_modified_at`; OP-023 (upload completion) should set it in the
-  payload when it enqueues `metadata`.
+* `client_modified_at` comes from the client's `lastModified` at upload create (OP-023).
 * The `place` stage (OP-025's reverse geocoding bullet) is not part of this change.
+
+## Uploads
+
+Resumable, encrypted uploads with de-duplication (OP-023). Design: `docs/product-plan/03-architecture.md`
+9.1 and `docs/design/encryption.md` 7.1. Code: `src/openphotos/uploads/` (`service.py`, `media.py`,
+`runtime.py`, `jobs.py`), `api/uploads.py`, and the part protocol in `crypto/upload.py`.
+
+Every route needs a signed-in user and finished key setup (409 `setup_incomplete` before that), and the
+CSRF header on `POST`, `PUT` and `DELETE`. A session belongs to the user who created it: for anyone else
+it does not exist (404). Files go into the user's own library; de-duplication is per library.
+
+### Endpoints
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `POST /api/uploads/check` | `{"sha256": [hex, ...]}` (1 to 1000) | `{"known": {hex: assetId}}`: files the library already has |
+| `POST /api/uploads` | `{"fileName", "size", "mime"?, "sha256"?, "lastModified"?, "hints"?}` | 201 `{"duplicate": false, "assetId": null, "upload": Upload}`, or 200 `{"duplicate": true, "assetId", "upload": null}` when the declared SHA-256 is already in the library (nothing to send) |
+| `PUT /api/uploads/{id}/parts/{n}` | the part's raw bytes, exact `Content-Length` | 200 `{"partNumber", "size", "sha256", "alreadyStored"}` |
+| `GET /api/uploads/{id}` | | `Upload` (below) |
+| `GET /api/uploads` | | your open sessions, newest first (resume after a reload) |
+| `POST /api/uploads/{id}/complete` | | 200 `{"state": "complete", "assetId", "duplicate"}`, or 202 `{"state": "verifying"}` |
+| `DELETE /api/uploads/{id}` | | 204; removes what the session stored. Idempotent |
+
+`Upload` is `{"id", "state", "fileName", "size", "mime", "kind", "isRaw", "partSize", "partCount",
+"receivedParts": [n, ...], "receivedBytes", "createdAt", "expiresAt", "assetId", "duplicate", "failure"}`.
+`state` is `uploading`, `verifying`, `complete`, `failed` (see `failure`), `aborted` or `expired`.
+`lastModified` (the file's last-modified time: ISO 8601, or Unix ms as `File.lastModified` gives it; no
+zone means UTC) becomes the `metadata` job's `client_modified_at`, the last fallback for the capture date.
+`hints` (`relativePath`, `tzOffsetMin`, `takenAt`) travel in the same payload. The capture time stays
+unknown until that stage has read the file.
+
+**Parts.** Part `n` (1-based) is bytes `[(n-1) * partSize, n * partSize)` of the file; every part but the
+last is exactly `partSize` bytes (8 MiB by default, larger for files that would need more than 10,000
+parts: always use the `partSize` the session returns). Parts can be sent in any order and several at
+once. A part counts as received when its `PUT` returns 200; `receivedParts` and `receivedBytes` include
+only those.
+
+### Error codes
+
+Errors are `{"detail": {"code", "message", ...}}`.
+
+| Status | Code | Meaning and what the client does |
+|---|---|---|
+| 400 | `file_name_invalid`, `part_number_invalid`, `part_size_invalid` (`expectedBytes`), `part_incomplete`, `length_invalid` | Fix the request; `part_incomplete` (the connection dropped mid-part): send the part again |
+| 404 | `upload_not_found` | Not yours, or never existed |
+| 409 | `part_mismatch` (`partNumber`) | A part was re-sent with **different** bytes: the file changed while uploading. The session is cancelled; hash the file again and **start a new session** |
+| 409 | `upload_failed` (`failure`) | The session was cancelled earlier (`part_mismatch`, `hash_mismatch`, `integrity`): start a new session |
+| 409 | `hash_mismatch` | On complete: the file's SHA-256 is not the one declared at create. Nothing was stored; re-hash and start again |
+| 409 | `parts_missing` (`missingParts`) | On complete: send these parts first |
+| 409 | `upload_not_active`, `upload_complete` | The session was aborted or already completed |
+| 409 | `setup_incomplete` | Keys are not set up yet |
+| 410 | `upload_expired` | Past `expiresAt`: start a new session |
+| 411 | `length_required` | Send `Content-Length` (no chunked parts) |
+| 413 | `file_too_large` (`maxBytes`), `part_too_large` | Over `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES`; or the body ran past `Content-Length` |
+| 415 | `unsupported_media_type` | Not a supported photo, RAW or video type (below) |
+| 429 | `too_many_uploads` (`limit`), `rate_limited` | Too many open sessions, or too many requests: wait `Retry-After` seconds and queue the rest |
+| 502 | `storage_integrity`, `upload_damaged` | The bucket returned something wrong; start again |
+| 503 | `storage_unavailable` | The bucket or its connection is unavailable: retry after `Retry-After` |
+
+### Client algorithm
+
+```
+for each file (a few files at a time):
+    sha = SHA-256 of the file (streamed; Web Crypto or a wasm hasher)
+    (batch) POST /uploads/check with many hashes; skip the known ones
+    r = POST /uploads {fileName, size, mime, sha256: sha, lastModified}
+        429 -> wait Retry-After and try again; other files keep going
+        r.duplicate -> done (r.assetId)
+    keep r.upload.id with the file's identity (name, size, lastModified) for resume
+    send the parts not in receivedParts, 3 or 4 at a time, each retried with backoff:
+        PUT /uploads/{id}/parts/{n}       progress = sum of `size` of the 200 answers
+        409 part_mismatch -> the file changed: re-hash it and start a new session
+        410, 409 upload_failed -> start a new session
+    POST /uploads/{id}/complete
+        202 -> poll GET /uploads/{id} every few seconds until complete or failed
+        409 parts_missing -> send missingParts, then complete again
+on reload: GET /uploads (or GET /uploads/{id}) and continue with the parts not in receivedParts
+```
+
+Declaring `sha256` is optional but recommended: it is what makes a known file cost no upload, and it lets
+the server prove that the stored file is the one the client read.
+
+### Limits
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES` | 64 GiB | Largest file |
+| `OPENPHOTOS_UPLOAD_PART_SIZE_BYTES` | 8 MiB | Part size (a multiple of 64 KiB; at least 5 MiB on S3) |
+| `OPENPHOTOS_UPLOAD_SESSION_TTL_HOURS` | 168 | How long a session can be resumed (at least 24) |
+| `OPENPHOTOS_UPLOAD_MAX_SESSIONS_PER_USER` | 32 | Open sessions per user; beyond it 429 `too_many_uploads` |
+| `OPENPHOTOS_UPLOAD_MAX_PARALLEL_PARTS` | 8 | Part requests held in memory at once per API process; the rest wait |
+| `OPENPHOTOS_UPLOAD_INLINE_VERIFY_MAX_BYTES` | 64 MiB | See "Whole-file hash" |
+| `OPENPHOTOS_UPLOAD_RATE_CREATE_PER_MINUTE` | 240 | Creates, checks, completes and aborts per user per minute, per process |
+| `OPENPHOTOS_UPLOAD_RATE_PARTS_PER_MINUTE` | 1200 | Part requests per user per minute, per process |
+
+The file extension decides the type; a declared MIME type must be generic (empty,
+`application/octet-stream`) or of the same family, or the request is refused. Photos: JPEG, PNG, GIF,
+WebP, TIFF, HEIC/HEIF, AVIF. RAW (stored as photos with `isRaw`): DNG, CR2, CR3, CRW, NEF, NRW, ARW, SRF,
+SR2, RAF, ORF, RW2, RWL, PEF, SRW, X3F, 3FR, IIQ, ERF, KDC, DCR, MRW, MOS. Video: MP4, M4V, MOV, MKV, WebM,
+AVI, MTS/M2TS, 3GP/3G2. The content itself is checked by the pipeline stages, not here.
+
+Memory: a part request holds about two parts (plaintext and ciphertext), so the default needs about
+8 x 2 x 8 MiB per API process for part bodies.
+
+### How a part is stored (encryption design 7.1)
+
+Each session has one object id and one data key, created at `POST /uploads`. The key exists only wrapped,
+in the session's 108-byte OPHE header (`uploads.crypto_header`); it is never stored or logged otherwise.
+For each part the server:
+
+1. reads exactly `Content-Length` bytes into memory (never to disk);
+2. hashes them and records the hash in `upload_parts` (insert if absent, committed) **before** encrypting:
+   the write-ahead record;
+3. if a record already existed with a different hash, refuses with 409 `part_mismatch` and cancels the
+   session without encrypting anything. With the same hash, the part is either already stored (the answer
+   says `alreadyStored: true` and nothing is written) or encrypted again to the identical ciphertext;
+4. encrypts the part's 64 KiB chunks with nonces fixed by their position in the file (only the file's last
+   chunk carries the final flag) and sends it as multipart part `n`; part 1 starts with the header.
+
+So the bucket only ever sees one ciphertext per (key, nonce): AES-GCM nonce reuse cannot happen, even when
+a client re-sends a part after a timeout or two requests race (the argument is in `crypto/upload.py`). The
+assembled object is a normal OPHE v1 object, byte for byte what one-pass encryption would produce, and
+`EncryptedStore` reads it whole or by range.
+
+### Completion, de-duplication and the pipeline
+
+`complete` assembles the multipart upload and takes the plaintext SHA-256 ("Whole-file hash"). If the
+client declared one and it differs: 409 `hash_mismatch`, the session fails and the object is deleted. If
+the library already has that hash: the answer is the existing asset with `duplicate: true`, and the new
+object is deleted. Otherwise one transaction creates the `assets` row (`kind` photo or video, RAW as photo
+with `is_raw`, capture time unresolved), the `stored_objects` row (role `original`, the header, both sizes)
+and the first jobs: `metadata` and `thumb` at `PRIORITY_FRESH`, plus `video` at `PRIORITY_VIDEO` for
+videos. Those stages arrive with later issues; their jobs wait in the queue until then.
+
+**Whole-file hash.** When the API process saw every part in order it has a running hash, and completion
+is instant. Otherwise (parallel or out-of-order parts, several API processes, a restart) the server reads
+the object back, decrypts it (which also authenticates every chunk) and hashes it: inline up to
+`OPENPHOTOS_UPLOAD_INLINE_VERIFY_MAX_BYTES`, above that in an `upload-verify` job while the session shows
+`verifying` (202). Clients that send parts in parallel should expect 202 for large files, and poll.
+
+### Abort, expiry and cleanup
+
+`DELETE` aborts the multipart upload. Every session queues an `upload-cleanup` job for its expiry time;
+the job expires the library's stale sessions (state `expired`) and removes the bucket leftovers of
+aborted, expired, failed and duplicate sessions. A removal that fails (bucket down) is retried by another
+job five minutes later. The worker must be running for expiry and `upload-verify`; it uses the same
+bucket as the API (the saved connection, else `OPENPHOTOS_STORAGE_*`). Keep the bucket's
+incomplete-multipart rule (S3) or `!mpu/` rule (GCS) longer than the session lifetime, as recommended
+under "Connecting your bucket".
+
+### Not here yet
+
+* Rate limits and the running hash are per API process: with several processes the limits multiply and
+  more completions hash by reading back.
+* No presigned direct-to-bucket uploads: parts pass through the server, which encrypts them.
+* No per-user storage quota; `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES` bounds a single file only.

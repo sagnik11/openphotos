@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos import __version__
-from openphotos.api import admin_jobs, admin_storage, auth, health, keys, users
+from openphotos.api import admin_jobs, admin_storage, auth, health, keys, uploads, users
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.accounts import users_exist
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
@@ -20,6 +20,7 @@ from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys.keyring import Keyring
 from openphotos.logging import configure_logging
 from openphotos.storage.runtime import StoreProvider
+from openphotos.uploads.runtime import UploadRuntime
 
 log = logging.getLogger("openphotos.api")
 
@@ -111,6 +112,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker,
         lambda: app.state.keyring.require_master(allow_unconfirmed=True),
     )
+    # Per-process upload state: running hashes, rate limits, the in-memory part bound (OP-023).
+    app.state.uploads = UploadRuntime(settings)
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
@@ -120,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(keys.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
+    app.include_router(uploads.router, prefix="/api")
     return app
 
 

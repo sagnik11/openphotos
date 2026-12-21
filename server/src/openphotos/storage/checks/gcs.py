@@ -18,9 +18,11 @@ from openphotos.storage.gcs import GCS_ROOT, MPU_DIR, GCSStore
 
 PUBLIC_MEMBERS = {"allUsers": "everyone", "allAuthenticatedUsers": "any Google account"}
 
+# Longer than an upload session lives (OPENPHOTOS_UPLOAD_SESSION_TTL_HOURS, 7 days): parts of a
+# session that is still resumable must not be deleted under it (OP-023).
 SUGGESTED_CLEANUP_RULE = {
     "action": {"type": "Delete"},
-    "condition": {"age": 1, "matchesPrefix": [MPU_DIR]},
+    "condition": {"age": 8, "matchesPrefix": [MPU_DIR]},
 }
 
 
@@ -204,10 +206,10 @@ def _lifecycle(kind: str, meta: dict[str, Any], key_prefix: str) -> tuple[Outcom
             "Nothing removes abandoned multipart uploads. GCS uploads are assembled from "
             f"temporary objects under {MPU_DIR}; an interrupted upload leaves them behind, "
             "billed.",
-            f"Add a lifecycle rule that deletes objects older than 1 day with matchesPrefix "
+            f"Add a lifecycle rule that deletes objects older than 8 days with matchesPrefix "
             f"'{key_prefix + MPU_DIR}'.",
             {"suggested_rule": {**SUGGESTED_CLEANUP_RULE, "condition": {
-                "age": 1, "matchesPrefix": [key_prefix + MPU_DIR]}}},
+                "age": 8, "matchesPrefix": [key_prefix + MPU_DIR]}}},
         )
     )  # fmt: skip
     return lifecycle, abort

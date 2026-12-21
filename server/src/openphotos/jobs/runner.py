@@ -34,6 +34,7 @@ from openphotos.keys.keyring import Keyring
 
 if TYPE_CHECKING:
     from openphotos.storage.protocol import ObjectStore
+    from openphotos.storage.runtime import StoreProvider
 
 log = logging.getLogger("openphotos.worker")
 
@@ -60,6 +61,7 @@ class Worker:
         keyring: Keyring,
         *,
         store_factory: Callable[[], "ObjectStore"] | None = None,
+        storage: "StoreProvider | None" = None,
         registry: dict[str, StageSpec] | None = None,
         worker_id: str | None = None,
         listen_url: str | None = None,
@@ -81,6 +83,7 @@ class Worker:
         self._cap = max_concurrency or default_max_concurrency()
         self._clock = clock
         self._store_factory = store_factory
+        self._storage = storage
         self._store: ObjectStore | None = None
         self._wake = asyncio.Event()
         self._inflight: dict[uuid.UUID, ClaimedJob] = {}
@@ -246,6 +249,7 @@ class Worker:
                 keyring=self._keyring,
                 log=jlog,
                 _store=self._get_store,
+                _storage=self._storage.get if self._storage is not None else None,
             )
             try:
                 async with asyncio.timeout(spec.timeout):

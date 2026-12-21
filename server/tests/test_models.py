@@ -26,6 +26,7 @@ def test_expected_tables_exist() -> None:
         "stored_objects",
         "library_keys",
         "uploads",
+        "upload_parts",
         "jobs",
     }
 

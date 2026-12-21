@@ -47,10 +47,18 @@ class JobContext:
     keyring: "Keyring"
     log: logging.LoggerAdapter[logging.Logger]
     _store: Callable[[], "ObjectStore"] = field(repr=False)
+    _storage: Callable[[], Awaitable["ObjectStore"]] | None = field(default=None, repr=False)
 
     @property
     def store(self) -> "ObjectStore":
         """The object store from the storage factory (created on first use, shared)."""
+        return self._store()
+
+    async def object_store(self) -> "ObjectStore":
+        """The bucket the API uses: the connection saved through ``/api/admin/storage`` when
+        the worker has a ``StoreProvider``, else ``store``."""
+        if self._storage is not None:
+            return await self._storage()
         return self._store()
 
 
@@ -101,5 +109,6 @@ def register(
 def load_handlers() -> dict[str, StageSpec]:
     """Import every module that registers handlers and return the registry."""
     from openphotos.jobs import builtin, metadata  # noqa: F401
+    from openphotos.uploads import jobs  # noqa: F401
 
     return REGISTRY
