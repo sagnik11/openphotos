@@ -1,3 +1,4 @@
+import type { TimelineIndexLoader } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo, View } from '../types'
 
 /** What a library page shows: a view, the album (its id) inside the Albums view, and the search text. */
@@ -45,6 +46,13 @@ export interface LibraryStore {
   photo(id: string): Photo | undefined
   /** Fetches a photo that is not loaded (a deep link to the viewer). */
   requestPhoto(id: string): void
+  /**
+   * The timeline index of a list (OP-035), kept current with the live stream; null where a list has none (the Trash,
+   * the Albums overview, the browser-only library).
+   */
+  timeline(query: LibraryQuery): TimelineIndexLoader | null
+  /** Fetches the rows of photos that are not loaded (timeline tiles near the viewport, a selection before an action). */
+  loadPhotos(ids: readonly string[]): Promise<void>
   albums(): AlbumSummary[]
   /** An album by id: one of the user's own, or one shared with them (server). */
   album(id: string): AlbumSummary | undefined

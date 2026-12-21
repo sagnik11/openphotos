@@ -101,6 +101,18 @@
     "videoProcessing": "Preparing…",
     "raw": "RAW"
   },
+  "timeline": {
+    "group": "Group by",
+    "mode": {
+      "day": "Day",
+      "month": "Month",
+      "year": "Year"
+    },
+    "items": "{count, plural, one {# item} other {# items}}",
+    "selectDay": "Select day",
+    "selectMonth": "Select month",
+    "scrubber": "Jump to date"
+  },
   "viewer": {
     "previous": "Previous photo",
     "next": "Next photo",

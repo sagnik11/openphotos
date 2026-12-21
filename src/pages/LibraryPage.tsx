@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import { usePhotoActions } from '../actions/usePhotoActions'
@@ -10,6 +10,7 @@ import { EmptyState } from '../components/EmptyState'
 import { Icon } from '../components/Icon'
 import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar, type BarAction } from '../components/SelectionBar'
+import { Timeline } from '../components/Timeline'
 import { SaveError } from '../components/Toast'
 import { Viewer } from '../components/Viewer'
 import type { ToastInput } from '../hooks/useToast'
@@ -18,8 +19,11 @@ import { useViewerParam } from '../hooks/useViewerParam'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
+import type { GroupMode } from '../timeline/groups'
+import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
 import { Button } from '../ui/Button'
+import { SegmentedControl } from '../ui/SegmentedControl'
 
 export type LibraryContext = {
   store: LibraryStore
@@ -39,6 +43,8 @@ type Props = LibraryContext & { view: View }
 
 type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | null
 
+const NO_PHOTOS: Photo[] = []
+
 export function LibraryPage({ view, store, query, banner, albumUploads, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
@@ -49,15 +55,32 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   const search = useQuerySearch()
   const viewer = useViewerParam()
   const [dialog, setDialog] = useState<AlbumDialog>(null)
-  const photoActions = usePhotoActions(store, setToast)
 
   const listQuery = useMemo<LibraryQuery>(() => ({ view, album, query }), [view, album, query])
-  useEffect(() => store.open(listQuery), [store, listQuery])
-
   // The Albums view lists album cards; a photo grid only appears once an album is chosen.
   const albumList = view === 'albums' && album === null
+
+  // On a server, Photos, Favorites and albums are the justified timeline (OP-035): the whole filtered index at once,
+  // rows and thumbnails only near the viewport. A server without the index (or the browser-only library) pages the grid.
+  const loader = albumList ? null : store.timeline(listQuery)
+  const [mode, setMode] = useGroupMode(view)
+  const timeline = useTimeline(loader, mode)
+  const timelineOn = loader !== null && timeline.status !== 'unsupported'
+  const snapshot = timeline.snapshot
+  const isFavorite = useCallback(
+    (id: string) => {
+      const at = snapshot.positionOf(id)
+      return at < 0 ? undefined : snapshot.isFavorite(at)
+    },
+    [snapshot],
+  )
+  const photoActions = usePhotoActions(store, setToast, { isFavorite: timelineOn ? isFavorite : undefined })
+
+  useEffect(() => {
+    if (!timelineOn) store.open(listQuery)
+  }, [store, listQuery, timelineOn])
   const list = store.list(listQuery)
-  const visible = list.photos
+  const visible = timelineOn ? NO_PHOTOS : list.photos
   const albums = store.albums()
   const albumInfo = album !== null ? store.album(album) : undefined
   // Until a shared album's details arrive, offer only what every recipient may do.
@@ -68,23 +91,42 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   // The viewer shows whatever the library says about this id, so it can never go stale.
   // If the photo is removed (or the id is unknown), `active` is undefined and no viewer shows.
   const active = viewer.openId ? store.photo(viewer.openId) : undefined
-  const activeIndex = active ? visible.findIndex((p) => p.id === active.id) : -1
-  const prev = activeIndex > 0 ? visible[activeIndex - 1] : undefined
-  const next = activeIndex >= 0 ? visible[activeIndex + 1] : undefined
+  // Previous and next: across the whole timeline (its index), or the pages loaded so far.
+  const activeIndex = active ? (timelineOn ? snapshot.find(active.id) : visible.findIndex((p) => p.id === active.id)) : -1
+  const total = timelineOn ? snapshot.count : visible.length
+  const idAt = (i: number) => (timelineOn ? snapshot.idAt(i) : visible[i]!.id)
+  const prevId = activeIndex > 0 ? idAt(activeIndex - 1) : undefined
+  const nextId = activeIndex >= 0 && activeIndex < total - 1 ? idAt(activeIndex + 1) : undefined
 
-  // The selection is by id over what is loaded; another view, album or search starts a new one.
-  const order = useMemo(() => visible.map((p) => p.id), [visible])
+  // The selection is by id: over the whole index on the timeline (Ctrl+A selects every item, loaded or not), else over
+  // what is loaded; another view, album or search starts a new one.
+  const order = useMemo(() => (timelineOn ? () => snapshot.order() : visible.map((p) => p.id)), [timelineOn, snapshot, visible])
   const selection = useSelection(order, `${view}\u0000${album ?? ''}\u0000${query}`)
-  useSelectionShortcuts(selection, !albumList && visible.length > 0 && !active && dialog === null)
+  useSelectionShortcuts(selection, !albumList && total > 0 && !active && dialog === null)
 
   // A deep link to a photo that is not loaded yet; and paging on in the viewer as it nears the end.
   useEffect(() => {
-    if (viewer.openId && !active) store.requestPhoto(viewer.openId)
-  }, [store, viewer.openId, active])
-  const nearEnd = activeIndex >= 0 && activeIndex >= visible.length - 3
+    if (!viewer.openId || active) return
+    if (timelineOn) void store.loadPhotos([viewer.openId])
+    else store.requestPhoto(viewer.openId)
+  }, [store, viewer.openId, active, timelineOn])
+  const nearEnd = !timelineOn && activeIndex >= 0 && activeIndex >= visible.length - 3
   useEffect(() => {
     if (nearEnd && list.hasMore) store.loadMore(listQuery)
   }, [store, nearEnd, list.hasMore, listQuery])
+  // On the timeline the viewer's neighbours may not have rows yet: fetch a few either side, so stepping is instant.
+  useEffect(() => {
+    if (!timelineOn || activeIndex < 0) return
+    const ids: string[] = []
+    for (let i = Math.max(0, activeIndex - 3); i <= Math.min(snapshot.count - 1, activeIndex + 3); i++) ids.push(snapshot.idAt(i))
+    void store.loadPhotos(ids)
+  }, [store, timelineOn, snapshot, activeIndex])
+  /** Steps the viewer once the target's row is there (a far jump, Home or End, may need a fetch). */
+  const stepTo = (id: string | undefined) => {
+    if (!id) return
+    if (store.photo(id)) return viewer.step(id)
+    void store.loadPhotos([id]).then(() => viewer.step(id))
+  }
 
   useEffect(
     () =>
@@ -104,7 +146,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   }
 
   const title = album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
-  const count = albumList ? albums.length : (list.total ?? visible.length)
+  const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
   // Renaming, the cover, deleting and sharing are the owner's; a contributor adds and removes their own photos.
   const editAlbums = store.canEditAlbums && owned
@@ -114,15 +156,23 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   const selected = selection.ids
   const clear = selection.clear
   const barActions: BarAction[] = []
+  // A contributor's photo in the user's own album lives in their library: not the user's to favorite or trash.
+  const foreignSelected =
+    timelineOn &&
+    selected.some((id) => {
+      const at = snapshot.positionOf(id)
+      return at >= 0 && snapshot.isForeign(at)
+    })
+  const mine = owned && !foreignSelected
   if (selected.length > 0) {
     const allFavorite = photoActions.allFavorite(selected)
     // Someone else's photos cannot be favorited, filed in the user's albums or moved to the trash.
-    if (owned) {
+    if (mine) {
       barActions.push({
         id: 'favorite',
         label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
         icon: 'heart',
-        onSelect: () => photoActions.favorite(selected),
+        onSelect: () => void photoActions.favorite(selected),
       })
     }
     if (editAlbums) {
@@ -154,7 +204,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
     }
-    if (owned) {
+    if (mine) {
       barActions.push({
         id: 'trash',
         label: server ? t('trash.move') : t('action.remove'),
@@ -165,8 +215,64 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     }
   }
 
+  /** Favorites a tile whose row may not be loaded yet (the store needs its revision). */
+  const toggleFavorite = (id: string) => {
+    if (store.photo(id)) return store.toggleFavorite(id)
+    void store.loadPhotos([id]).then(() => store.toggleFavorite(id))
+  }
+
+  const groupSwitch = (
+    <SegmentedControl<GroupMode>
+      aria-label={t('timeline.group')}
+      value={mode}
+      onChange={setMode}
+      options={[
+        { value: 'day', label: t('timeline.mode.day') },
+        { value: 'month', label: t('timeline.mode.month') },
+        { value: 'year', label: t('timeline.mode.year') },
+      ]}
+    />
+  )
+
+  const activeForeign = timelineOn && activeIndex >= 0 && snapshot.isForeign(activeIndex)
+
   let body: ReactNode = null
-  if (!albumList) {
+  if (!albumList && timelineOn) {
+    const empty = timeline.status === 'ready' && timeline.layout?.count === 0
+    if (timeline.status === 'error' && !timeline.layout) {
+      body = (
+        <div className="library-status" role="alert">
+          <p>{t('library.loadFailed')}</p>
+          <Button onClick={timeline.retry}>{t('error.retry')}</Button>
+        </div>
+      )
+    } else if (empty && album !== null && (editAlbums || (server && !owned)) && !query) {
+      body = (
+        <div className="empty">
+          <Icon name="album" />
+          <h2>{t('albums.empty.title')}</h2>
+          <p>{addPhotos ? t('albums.empty.body') : t('shared.emptyViewer')}</p>
+        </div>
+      )
+    } else if (empty) {
+      body = <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} />
+    } else {
+      // Also while loading: the grid measures its width, which the first layout needs.
+      body = (
+        <Timeline
+          data={timeline}
+          label={title}
+          store={store}
+          selection={selection}
+          selecting={selected.length > 0}
+          onOpen={(id) => viewer.open(id)}
+          onToggleFavorite={owned ? toggleFavorite : undefined}
+          onRetry={owned ? (id) => void store.retry(id) : undefined}
+          toolbar={groupSwitch}
+        />
+      )
+    }
+  } else if (!albumList) {
     if (visible.length) {
       body = (
         <PhotoGrid
@@ -340,17 +446,17 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
       {active && (
         <Viewer
           photo={active}
-          hasPrev={!!prev}
-          hasNext={!!next}
-          onPrev={() => prev && viewer.step(prev.id)}
-          onNext={() => next && viewer.step(next.id)}
-          onFirst={() => visible[0] && viewer.step(visible[0].id)}
-          onLast={() => visible.length > 0 && viewer.step(visible[visible.length - 1].id)}
+          hasPrev={!!prevId}
+          hasNext={!!nextId}
+          onPrev={() => stepTo(prevId)}
+          onNext={() => stepTo(nextId)}
+          onFirst={() => total > 0 && stepTo(idAt(0))}
+          onLast={() => total > 0 && stepTo(idAt(total - 1))}
           onClose={viewer.close}
-          onFavorite={owned ? (id) => store.toggleFavorite(id) : undefined}
+          onFavorite={owned && !activeForeign ? (id) => store.toggleFavorite(id) : undefined}
           onShare={share}
           trash={server}
-          onRemove={owned ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
+          onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
           onAddToAlbum={editAlbums ? (p) => photoActions.addToAlbum([p.id]) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />

@@ -24,6 +24,7 @@
 @import '../components/SelectionBar.css';
 @import '../components/PhotoGrid.css';
 @import '../components/PhotoCard.css';
+@import '../components/Timeline.css';
 @import '../components/AlbumRow.css';
 @import '../components/EmptyState.css';
 @import '../components/Viewer.css';

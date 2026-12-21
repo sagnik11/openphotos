@@ -1,6 +1,6 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
-import { library, loaded, mockLibrary, type Mock } from './libraryMock'
+import { idOf, library, loaded, type Mock, mockLibrary } from './libraryMock'
 
 // The Trash page and the storage meter (OP-031), against the mocked server.
 
@@ -17,7 +17,7 @@ const usageRequests = (m: Mock) => m.requests.filter((r) => r.path === '/api/sto
 /** Moves the rows with these numbers (IMG_000n) into the trash, oldest trashed first. */
 function trashRows(m: Mock, numbers: number[]) {
   for (const n of numbers) {
-    const id = `a${String(n).padStart(5, '0')}`
+    const id = idOf(n)
     const row = m.rows.find((r) => r.id === id)!
     m.rows = m.rows.filter((r) => r !== row)
     m.trashed.push(row)
@@ -37,8 +37,8 @@ const focusContained = (page: Page) =>
 test('lists the trash: days left on every tile, the header, a sidebar entry, no serious a11y violations', async ({ page }) => {
   const m = await mockLibrary(page, library(6))
   trashRows(m, [1, 2, 3])
-  m.daysLeft.set('a00001', 1)
-  m.daysLeft.set('a00002', 12)
+  m.daysLeft.set(idOf(1), 1)
+  m.daysLeft.set(idOf(2), 12)
   await page.goto('/trash')
   await expect(page.getByRole('heading', { level: 1, name: 'Trash' })).toBeVisible()
   await expect(grid(page).getByRole('gridcell')).toHaveCount(3)
@@ -99,8 +99,8 @@ test('Delete forever: the confirm dialog traps focus, Escape cancels, and keyboa
   await expect(dialog).toHaveCount(0)
   await expect(toast(page)).toContainText('Deleted 2 photos forever')
   await expect(grid(page).getByRole('gridcell')).toHaveCount(1)
-  expect(m.requests.find((r) => r.path === '/api/trash/purge')!.body).toEqual({ assetIds: ['a00003', 'a00002'] })
-  expect(m.trashed.map((r) => r.id)).toEqual(['a00001'])
+  expect(m.requests.find((r) => r.path === '/api/trash/purge')!.body).toEqual({ assetIds: [idOf(3), idOf(2)] })
+  expect(m.trashed.map((r) => r.id)).toEqual([idOf(1)])
 })
 
 test('Empty Trash names the count, can be cancelled with Escape, and leaves the empty state', async ({ page }) => {
@@ -138,7 +138,7 @@ test('Restore from the selection bar: out of the list at once, back in the libra
   await bar(page).getByRole('button', { name: 'Restore' }).click()
   await expect(toast(page)).toContainText('Restored 1 photo')
   await expect(grid(page).getByRole('gridcell')).toHaveCount(1)
-  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: ['a00002'] })
+  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: [idOf(2)] })
   await sidebar(page).getByRole('link', { name: 'Photos' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Photos' })).toBeVisible()
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(3)
@@ -154,7 +154,7 @@ test('a photo trashed in the library shows up in the Trash page without a reload
   await expect(page.getByRole('heading', { name: 'The Trash is empty' })).toBeVisible()
   // Another tab moves a photo to the trash: the change feed says it is gone from the library.
   trashRows(m, [2])
-  m.changed.set('a00002', ++m.seq)
+  m.changed.set(idOf(2), ++m.seq)
   await expect(cell(page, 'IMG_0002')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'The Trash is empty' })).toHaveCount(0)
 })
@@ -162,7 +162,7 @@ test('a photo trashed in the library shows up in the Trash page without a reload
 test('the viewer opens read-only with Restore and Delete forever', async ({ page }) => {
   const m = await mockLibrary(page, library(3))
   trashRows(m, [1, 2])
-  m.daysLeft.set('a00002', 3)
+  m.daysLeft.set(idOf(2), 3)
   await page.goto('/trash')
   await expect(grid(page).getByRole('gridcell')).toHaveCount(2)
   await page.getByRole('button', { name: 'Open IMG_0002' }).click()
@@ -185,12 +185,12 @@ test('the viewer opens read-only with Restore and Delete forever', async ({ page
   await confirm.getByRole('button', { name: 'Delete forever' }).click()
   await expect(viewer).toHaveCount(0)
   await expect(grid(page).getByRole('gridcell')).toHaveCount(1)
-  expect(m.requests.find((r) => r.path === '/api/trash/purge')!.body).toEqual({ assetIds: ['a00002'] })
+  expect(m.requests.find((r) => r.path === '/api/trash/purge')!.body).toEqual({ assetIds: [idOf(2)] })
 
   await page.getByRole('button', { name: 'Open IMG_0001' }).click()
   await page.getByRole('dialog', { name: 'IMG_0001' }).getByRole('button', { name: 'Restore' }).click()
   await expect(page.getByRole('heading', { name: 'The Trash is empty' })).toBeVisible()
-  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: ['a00001'] })
+  expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: [idOf(1)] })
 })
 
 test('pages through a long trash', async ({ page }) => {

@@ -1,6 +1,6 @@
 import { expect as baseExpect, test } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
-import { indexOf, library, loaded, makeRow, mockLibrary, tiles } from './libraryMock'
+import { idOf, indexOf, library, loaded, makeRow, mockLibrary, tiles } from './libraryMock'
 
 // The server library (OP-030) against a mocked server: pages, thumbnails in viewport order, the viewer, favorites,
 // albums, live updates over SSE and the migration of a 0.1.0 library. The real stack is covered by the server's
@@ -10,36 +10,44 @@ import { indexOf, library, loaded, makeRow, mockLibrary, tiles } from './library
 const expect = baseExpect.configure({ timeout: 15_000 })
 test.describe.configure({ timeout: 90_000 })
 
-test('the grid pages, shows placeholders at once and loads thumbnails only near the viewport', async ({ page }) => {
+test('the timeline has the whole index at once, rows and thumbnails only near the viewport', async ({ page }) => {
   test.setTimeout(150_000)
   const m = await mockLibrary(page, library(1000))
   await page.goto('/')
-  await expect.poll(() => loaded(page)).toBe(100)
+  // One index request for the whole list (OP-034); no pages.
+  await expect.poll(() => loaded(page)).toBe(1000)
   await expect(page.getByRole('heading', { name: 'Photos', level: 1 })).toBeVisible()
   await expect(page.getByText('1,000 photos', { exact: true })).toBeVisible()
-  // Every tile has its placeholder from the list response; no request per row.
+  expect(m.requests.filter((r) => r.path === '/api/assets')).toEqual([])
+  // Rows (names, thumbnails' versions, placeholders) only for the tiles near the viewport, in a few requests; no
+  // request per row.
   const first = page.locator('.photo-thumb').first()
   await expect(first).toHaveAttribute('style', /background-image: url\("data:image\/png;base64,/)
-  expect(m.requests.filter((r) => /^\/api\/assets\/[^/]+$/.test(r.path))).toEqual([])
+  expect(m.requests.filter((r) => /^\/api\/assets\/[^/]+$/.test(r.path) && r.path !== '/api/assets/rows')).toEqual([])
 
   // First paint: about one screen plus a screen of margin, in order from the top.
   await expect.poll(() => m.thumbs.length).toBeGreaterThan(5)
   await page.waitForTimeout(800)
   const firstPaint = [...m.thumbs]
-  const columns = await page.evaluate(() => getComputedStyle(document.querySelector('.photo-grid')!).gridTemplateColumns.split(' ').length)
-  const rowHeight = await first.evaluate((el) => el.closest('.photo-card')!.getBoundingClientRect().height)
   const viewport = page.viewportSize()!.height
-  const expected = Math.ceil((2 * viewport) / rowHeight + 1) * columns
+  // The tiles within two screens of the top (the thumbnail queue's margin is a screen).
+  const expected = await page.evaluate(
+    (bottom) => [...document.querySelectorAll('[role="gridcell"][data-index]')].filter((el) => el.getBoundingClientRect().top < bottom).length,
+    2 * viewport,
+  )
+  const firstRows = m.rowRequests.flat()
+  expect(firstRows.length).toBeLessThanOrEqual(2 * expected)
+  expect(Math.max(...firstRows.map((id) => indexOf(id, 1000)))).toBeLessThan(2 * expected)
   expect(firstPaint.length).toBeLessThanOrEqual(expected)
   expect(Math.max(...firstPaint.map((id) => indexOf(id, 1000)))).toBeLessThan(expected)
-  expect(firstPaint[0]).toBe('a01000')
+  expect(firstPaint[0]).toBe(idOf(1000))
   // Versioned, immutable URLs; nothing else appended.
   // Sized thumbnails where the server has them (thumb_s at 1x, thumb_m at 2x), `thumb` where it does not yet.
   const firstImg = page.locator('.photo-thumb img').first()
-  await expect(firstImg).toHaveAttribute('src', '/api/assets/a01000/thumb_s?v=s1000')
-  await expect(firstImg).toHaveAttribute('srcset', '/api/assets/a01000/thumb_s?v=s1000 1x, /api/assets/a01000/thumb_m?v=m1000 2x')
+  await expect(firstImg).toHaveAttribute('src', `/api/assets/${idOf(1000)}/thumb_s?v=s1000`)
+  await expect(firstImg).toHaveAttribute('srcset', `/api/assets/${idOf(1000)}/thumb_s?v=s1000 1x, /api/assets/${idOf(1000)}/thumb_m?v=m1000 2x`)
   const secondImg = page.locator('.photo-thumb img').nth(1)
-  await expect(secondImg).toHaveAttribute('src', '/api/assets/a00999/thumb?v=t999')
+  await expect(secondImg).toHaveAttribute('src', `/api/assets/${idOf(999)}/thumb?v=t999`)
   expect(await secondImg.getAttribute('srcset')).toBeNull()
   // The browser picks one size by the screen: thumb_s on 1x (Chromium, Firefox here), thumb_m on 2x (WebKit's
   // Desktop Safari profile); never both.
@@ -51,15 +59,15 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
   await expectNoSeriousViolations(page)
 
   // Scrolling to the bottom quickly: a fling, as a wheel would make it: a wheel event and two screens of scroll
-  // every 16 ms (input arrives on its own clock, not the page's frames), until every page is in and the end is
-  // reached. Pages load as the end comes near; the tiles flown past are never requested.
+  // every 16 ms (input arrives on its own clock, not the page's frames), until the end is reached. The tiles flown
+  // past are never requested: neither their rows nor their thumbnails.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
         const started = performance.now()
         const timer = setInterval(() => {
           const atEnd = innerHeight + scrollY >= document.body.scrollHeight - 4
-          if ((atEnd && document.querySelector('.photo-grid')?.getAttribute('data-count') === '1000') || performance.now() - started > 60_000) {
+          if (atEnd || performance.now() - started > 60_000) {
             clearInterval(timer)
             return resolve()
           }
@@ -68,13 +76,13 @@ test('the grid pages, shows placeholders at once and loads thumbnails only near 
         }, 16)
       }),
   )
-  await expect.poll(() => loaded(page)).toBe(1000)
   await page.waitForTimeout(1000)
   // Windowed: only the rows near the viewport are in the DOM, not all 1,000 tiles.
   expect(await tiles(page).count()).toBeLessThanOrEqual(expected * 3)
   const indices = m.thumbs.map((id) => indexOf(id, 1000))
   const middle = indices.filter((i) => i >= 150 && i < 850)
   expect(middle).toEqual([])
+  expect(m.rowRequests.flat().filter((id) => indexOf(id, 1000) >= 150 && indexOf(id, 1000) < 850)).toEqual([])
   expect(m.thumbs.length).toBeLessThan(firstPaint.length + 4 * expected)
   // The tiles at the bottom did load, once the fling stopped.
   expect(indices.some((i) => i >= 990)).toBe(true)
@@ -89,14 +97,14 @@ test('the viewer shows the preview, and a favorite and an album are saved', asyn
 
   await page.getByRole('button', { name: 'Open IMG_0005' }).click()
   const viewer = page.getByRole('dialog', { name: 'IMG_0005' })
-  await expect(viewer.locator('img').first()).toHaveAttribute('src', '/api/assets/a00005/preview?v=p5')
-  await expect(viewer.getByRole('link', { name: 'Download original' })).toHaveAttribute('href', '/api/assets/a00005/original?download=1')
+  await expect(viewer.locator('img').first()).toHaveAttribute('src', `/api/assets/${idOf(5)}/preview?v=p5`)
+  await expect(viewer.getByRole('link', { name: 'Download original' })).toHaveAttribute('href', `/api/assets/${idOf(5)}/original?download=1`)
   await expectNoSeriousViolations(page)
   await viewer.getByRole('button', { name: 'Close photo' }).click()
 
   await page.getByRole('button', { name: 'Add to favorites' }).first().click()
   await expect(page.getByRole('button', { name: 'Remove from favorites' }).first()).toBeVisible()
-  const put = m.requests.find((r) => r.method === 'PUT' && r.path === '/api/assets/a00005/favorite')!
+  const put = m.requests.find((r) => r.method === 'PUT' && r.path === `/api/assets/${idOf(5)}/favorite`)!
   expect(put.headers['if-match']).toBe('"1"')
   expect(put.headers['x-openphotos-csrf']).toBe('1')
   await page.getByRole('navigation', { name: 'Library' }).getByRole('link', { name: /Favorites/ }).click()
@@ -110,7 +118,7 @@ test('the viewer shows the preview, and a favorite and an album are saved', asyn
   await expectNoSeriousViolations(page)
   await picker.getByRole('button', { name: 'Create album' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Added 1 photo to Lisbon' })).toBeVisible()
-  expect(m.requests.find((r) => r.method === 'POST' && r.path === '/api/albums')!.body).toEqual({ name: 'Lisbon', assetIds: ['a00003'] })
+  expect(m.requests.find((r) => r.method === 'POST' && r.path === '/api/albums')!.body).toEqual({ name: 'Lisbon', assetIds: [idOf(3)] })
   await page.getByRole('navigation', { name: 'Library' }).getByRole('link', { name: /Albums/ }).click()
   await page.getByRole('link', { name: /Lisbon/ }).click()
   await expect(page.getByRole('heading', { name: 'Lisbon', level: 1 })).toBeVisible()

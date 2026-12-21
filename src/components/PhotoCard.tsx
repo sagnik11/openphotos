@@ -1,15 +1,13 @@
-import { useEffect, useRef, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
+import { useRef, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useThumb } from '../grid/thumbLoader'
 import { clickKind, type ClickKind } from '../selection/selection'
 import { formatDate, formatDuration } from '../i18n/format'
 import type { Photo, ServerMedia } from '../types'
 import { Icon } from './Icon'
+import { useLongPress } from './useLongPress'
 
-/** A touch held this long selects the tile (and starts selection mode). */
-export const LONG_PRESS_MS = 500
-/** Moving the finger further than this (px) is a scroll, not a long press. */
-const LONG_PRESS_SLOP = 10
+export { LONG_PRESS_MS } from './useLongPress'
 
 type Props = {
   photo: Photo
@@ -26,50 +24,6 @@ type Props = {
   /** Leave out to hide the favorite button (the album's photo picker). */
   onToggleFavorite?: (id: string) => void
   onRetry?: (id: string) => void
-}
-
-/**
- * Long press on touch and pen: selecting the tile after `LONG_PRESS_MS` unless the finger moved, and swallowing the
- * click (and the context menu) that would otherwise follow.
- */
-function useLongPress(onLongPress: () => void) {
-  const press = useRef<{ timer: ReturnType<typeof setTimeout> | undefined; x: number; y: number; fired: boolean } | null>(null)
-  useEffect(() => () => clearTimeout(press.current?.timer), [])
-  const stop = () => {
-    if (press.current) {
-      clearTimeout(press.current.timer)
-      press.current.timer = undefined
-    }
-  }
-  return {
-    onPointerDown(e: PointerEvent<HTMLElement>) {
-      clearTimeout(press.current?.timer)
-      press.current = null
-      if (e.pointerType === 'mouse' || !e.isPrimary) return
-      const state = { x: e.clientX, y: e.clientY, fired: false, timer: undefined as ReturnType<typeof setTimeout> | undefined }
-      state.timer = setTimeout(() => {
-        state.timer = undefined
-        state.fired = true
-        onLongPress()
-      }, LONG_PRESS_MS)
-      press.current = state
-    },
-    onPointerMove(e: PointerEvent<HTMLElement>) {
-      const p = press.current
-      if (p?.timer !== undefined && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP) stop()
-    },
-    onPointerUp: stop,
-    onPointerCancel: stop,
-    onClickCapture(e: MouseEvent<HTMLElement>) {
-      if (!press.current?.fired) return
-      press.current = null
-      e.preventDefault()
-      e.stopPropagation()
-    },
-    onContextMenu(e: MouseEvent<HTMLElement>) {
-      if (press.current) e.preventDefault()
-    },
-  }
 }
 
 /** A server photo's picture: the placeholder at once, the thumbnail when its turn in the queue comes. */

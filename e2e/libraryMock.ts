@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
 import type { Page, Route } from '@playwright/test'
+import type { AssetRow } from '../src/store/api'
+import { encodeIndex, MEDIA_TYPE } from '../src/timeline/format'
+import { entryFromRow } from '../src/timeline/indexStore'
 
 // A mocked OpenPhotos server library for the browser tests (OP-030, OP-031, OP-040, OP-041): pages, the change feed
 // and live updates, media, favorites, trash (list, restore, purge, empty), the storage meter and albums. The contract is server/README.md, "Library API" and "Live
@@ -10,9 +13,14 @@ const THUMBHASH = 'IosCBYBoZluJiIiEd5iIgFiMoLUH'
 
 export type Row = Record<string, unknown> & { id: string; sortKey: string; favorite: boolean; rev: number; fileName: string }
 
+/** The id of row `n`: a UUID (the timeline index carries ids as 16 bytes), ending in n so it reads in a test. */
+export const idOf = (n: number, kind = 'a') => `00000000-0000-4000-${kind === 'a' ? '8000' : '9000'}-${String(n).padStart(12, '0')}`
+/** n of an id made by `idOf`. */
+export const nOf = (id: string) => Number(id.slice(-12))
+
 /** Row `n` of the library; higher n is newer. Ids sort with n. */
 export function makeRow(n: number, over: Partial<Row> = {}): Row {
-  const id = `a${String(n).padStart(5, '0')}`
+  const id = idOf(n)
   const minute = String(n % 60).padStart(2, '0')
   return {
     id,
@@ -46,6 +54,12 @@ export type Album = { id: string; name: string; members: Set<string>; coverAsset
 
 export type Mock = {
   rows: Row[]
+  /** Ids asked for through `POST /api/assets/rows` (the timeline's tiles near the viewport), per request. */
+  rowRequests: string[][]
+  /** The rows of an album someone else shared with this user (the sharing mock sets it); their items are foreign. */
+  sharedAlbumRows: (albumId: string) => Row[] | undefined
+  /** Every row of the albums shared with this user (for `POST /api/assets/rows`). */
+  sharedRows?: () => Row[]
   albums: Album[]
   seq: number
   changed: Map<string, number>
@@ -92,6 +106,8 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
   const role = options.role ?? 'member'
   const m: Mock = {
     rows: [...rows],
+    rowRequests: [],
+    sharedAlbumRows: () => undefined,
     albums: [],
     seq: 1,
     changed: new Map(),
@@ -171,6 +187,33 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
       const start = q.cursor ? all.findIndex((r) => r.id === q.cursor) + 1 : 0
       const items = all.slice(start, start + limit)
       return json(route, 200, { items, nextCursor: start + limit < all.length ? items.at(-1)!.id : null, syncToken: String(m.seq) })
+    }
+    // The timeline (OP-034, OP-035): the whole filtered list as one binary index, then rows for the tiles near the
+    // viewport. Always a 200: a fulfilled 304 never completes in Playwright's WebKit (the client's revalidation is in
+    // the unit tests).
+    if (path === '/api/timeline/index' && method === 'POST') {
+      const q = (body ?? {}) as { favorite?: boolean; albumId?: string; q?: string }
+      const shared = q.albumId ? m.sharedAlbumRows(q.albumId) : undefined
+      const members = q.albumId && !shared ? m.albums.find((a) => a.id === q.albumId)?.members : undefined
+      if (q.albumId && !shared && !members) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
+      const list = [...(shared ?? m.rows)]
+        .filter((r) => !q.favorite || r.favorite)
+        .filter((r) => !members || members.has(r.id))
+        .filter((r) => !q.q || r.fileName.toLowerCase().includes(q.q.toLowerCase()))
+        .sort(order)
+      const etag = `"tl1-${m.seq}-${list.length}-${q.albumId ?? ''}-${q.favorite ? 'f' : ''}"`
+      const own = (r: Row) => m.rows.includes(r)
+      const entries = list.map((r) => entryFromRow(r as unknown as AssetRow, !own(r)))
+      return route
+        .fulfill({ status: 200, headers: { 'content-type': MEDIA_TYPE, etag }, body: Buffer.from(encodeIndex(entries, m.seq)) })
+        .catch(() => {})
+    }
+    if (path === '/api/assets/rows' && method === 'POST') {
+      const ids = (body as { ids: string[] }).ids
+      m.rowRequests.push(ids)
+      const all = [...m.rows, ...(m.sharedRows?.() ?? [])]
+      const items = ids.map((id) => all.find((r) => r.id === id)).filter((r): r is Row => !!r)
+      return json(route, 200, { items, missing: ids.filter((id) => !items.some((r) => r.id === id)), syncToken: String(m.seq) })
     }
     if (path === '/api/changes') {
       const since = Number(url.searchParams.get('since'))
@@ -327,6 +370,6 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
 export const library = (n: number) => Array.from({ length: n }, (_, i) => makeRow(i + 1))
 export const tiles = (page: Page) => page.locator('.photo-card')
 /** How many photos the grid holds (only the rows near the viewport are in the DOM). */
-export const loaded = (page: Page) => page.locator('.photo-grid').getAttribute('data-count').then(Number)
+export const loaded = (page: Page) => page.getByRole('grid').getAttribute('data-count').then(Number)
 /** Index (0 = newest) of a row id in a library of n. */
-export const indexOf = (id: string, n: number) => n - Number(id.slice(1))
+export const indexOf = (id: string, n: number) => n - nOf(id)

@@ -98,6 +98,10 @@ export function fakeLibrary(initial: AssetRow[] = []) {
         more: false,
       }
     }),
+    rows: vi.fn(async (ids: string[]) => ({
+      items: ids.filter((id) => rows.has(id)).map((id) => rows.get(id)!),
+      missing: ids.filter((id) => !rows.has(id)),
+    })),
     asset: vi.fn(async (id: string) => {
       const r = rows.get(id)
       if (!r) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })

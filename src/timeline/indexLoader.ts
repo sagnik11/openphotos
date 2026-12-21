@@ -72,7 +72,7 @@ export type IndexLoaderOptions = {
 
 export const MAX_ROW_IDS = 500
 
-type IndexAnswer = { status: 304 } | { status: 200; buffer: ArrayBuffer; etag: string | null }
+export type IndexAnswer = { status: 304 } | { status: 200; buffer: ArrayBuffer; etag: string | null }
 
 /** One request to `POST /api/timeline/index`. Throws `ApiError` like the rest of the client. */
 export async function fetchIndex(
@@ -155,6 +155,7 @@ export class TimelineIndexLoader {
   private running: Promise<void> | null = null
   private again: 'sync' | 'refetch' | null = null
   private disposed = false
+  private loading: Promise<TimelineIndexStore> | null = null
   private readonly bounds: { from: number; to: number }
 
   constructor(options: IndexLoaderOptions) {
@@ -180,8 +181,18 @@ export class TimelineIndexLoader {
     for (const listener of [...this.listeners]) listener(event)
   }
 
-  /** Fetches the index (304 keeps the one in memory). Emits `reset` when it was replaced. */
-  async load(): Promise<TimelineIndexStore> {
+  /**
+   * Fetches the index (304 keeps the one in memory). Emits `reset` when it was replaced. Calls made while a fetch is on
+   * its way share it.
+   */
+  load(): Promise<TimelineIndexStore> {
+    this.loading ??= this.fetchNow().finally(() => {
+      this.loading = null
+    })
+    return this.loading
+  }
+
+  private async fetchNow(): Promise<TimelineIndexStore> {
     const answer = await fetchIndex(this.filter, this.index ? this.etag : null, { fetchImpl: this.fetchImpl })
     if (answer.status === 304 && this.index) return this.index
     if (answer.status === 304) throw new Error('304 without an index') // cannot happen: no tag was sent
@@ -189,6 +200,29 @@ export class TimelineIndexLoader {
     this.etag = answer.etag
     this.emit({ type: 'reset', index: this.index })
     return this.index
+  }
+
+  /**
+   * Takes items out at once (the user trashed them, or took them out of the album shown), before the change feed says
+   * so; the feed's removal later finds nothing to do. Emits one `patch`.
+   */
+  removeIds(ids: Iterable<string>) {
+    const index = this.index
+    if (!index) return
+    const ops: PatchOp[] = []
+    const wanted = new Set(ids)
+    if (wanted.size <= 32) {
+      for (const id of wanted) {
+        const position = index.indexOf(id)
+        if (position < 0) continue
+        index.removeAt(position)
+        ops.push({ type: 'remove', position })
+      }
+    } else {
+      // Many (a whole selection): one pass over the index.
+      for (const position of index.removeIds(wanted)) ops.push({ type: 'remove', position })
+    }
+    if (ops.length) this.emit({ type: 'patch', ops })
   }
 
   /** Opens the live stream; events schedule a sync (or a refetch). */
