@@ -44,7 +44,6 @@ type Props = {
   onToggleFavorite?: (id: string) => void
   onRetry?: (id: string) => void
   /** Shown above the grid, next to the group switch. */
-  toolbar?: ReactNode
   /** The index keys are upload times (an `uploaded-*` order): headers say "Uploaded …". */
   uploaded?: boolean
   /** The list view's columns and order; needed once the layout is a list's. */
@@ -81,11 +80,11 @@ type Band = { top: number; bottom: number }
 type Anchor = { id: string; index: number; offset: number }
 
 /**
- * Where the page was, over which layout, when the anchor was last taken (`anchor` is null above the grid). `source` is
- * the list it was taken from: in another list (a filter changed) an anchor that is not in it means the top, not the
- * same position.
+ * Where the page was (`viewTop`: how far the viewport is into the grid), over which layout, when the anchor was last
+ * taken (`anchor` is null above the grid). `source` is the list it was taken from: in another list (a filter changed)
+ * an anchor that is not in it means the top, not the same position.
  */
-type Seen = { anchor: Anchor | null; scrollY: number; layout: LayoutResult; snapshot: TimelineSnapshot; source: unknown }
+type Seen = { anchor: Anchor | null; scrollY: number; viewTop: number; layout: LayoutResult; snapshot: TimelineSnapshot; source: unknown }
 
 /** The top bar's height: sticky headers sit below it and jumps land below it. */
 function topInset(): number {
@@ -129,7 +128,7 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, uploaded = false, list, draggable = false, onReorder, groupAction }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
@@ -203,8 +202,15 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       if (keepAnchor && seen.current) return
       // Nothing moved: the anchor stays. (After a switch of views it is the photo that was kept, which need not
       // start a row in the new one; switching again keeps the same photo.)
-      if (!force && seen.current?.layout === layout && Math.abs(seen.current.scrollY - window.scrollY) <= 0.5) return
-      seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, layout, snapshot, source }
+      if (!force && seen.current?.layout === layout) {
+        if (Math.abs(seen.current.scrollY - window.scrollY) <= 0.5) return
+        // Something above the grid changed height and the browser scrolled along: the photos did not move.
+        if (Math.abs(seen.current.viewTop - viewTop) <= 0.5) {
+          seen.current = { ...seen.current, scrollY: window.scrollY }
+          return
+        }
+      }
+      seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, viewTop, layout, snapshot, source }
     },
     [layout, snapshot, source],
   )
@@ -219,7 +225,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       const switched = last.layout.options.style !== layout.options.style
       // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
       // now, in the layout that was on screen. The old one would undo the scroll.
-      const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, -el.getBoundingClientRect().top) : last.anchor
+      const viewTop = -el.getBoundingClientRect().top
+      const a = scrolledSince(last.scrollY) && Math.abs(viewTop - last.viewTop) > 0.5 ? anchorAt(last.layout, last.snapshot, viewTop) : last.anchor
       let index = a ? snapshot.find(a.id) : -1
       if (a && index < 0) {
         if (last.source !== source) window.scrollTo({ top: 0, behavior: instant })
@@ -233,7 +240,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
         const target = gridTop + y - offset
         if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo({ top: target, behavior: instant })
         if (switched) {
-          seen.current = { anchor: { id: a.id, index, offset }, scrollY: window.scrollY, layout, snapshot, source }
+          seen.current = { anchor: { id: a.id, index, offset }, scrollY: window.scrollY, viewTop: -el.getBoundingClientRect().top, layout, snapshot, source }
           measure(true, true)
           return
         }
@@ -570,8 +577,6 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const groups = layout ? layout.groupKey.length : 0
   return (
     <ThumbLoaderProvider value={loader}>
-      {/* Its room is kept while the photos load, so they come in where the skeleton is. */}
-      <div className={cx('timeline-tools', !layout && 'is-waiting')}>{toolbar}</div>
       {!layout && <Loading shape="timeline" label={t('library.loading')} />}
       <div className="timeline-frame">
         <div

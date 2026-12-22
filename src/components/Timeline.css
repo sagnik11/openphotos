@@ -1,27 +1,8 @@
 /* The justified timeline (OP-035). Everything inside the grid is absolutely placed from the layout worker's numbers,
  * so the browser does no layout work of its own while scrolling: groups at their top, rows translated inside their
  * group, tiles translated inside their row. Only the rows near the viewport are in the DOM. */
-.timeline-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  margin-block-end: var(--space-3);
-}
-
-.timeline-tools.is-waiting {
-  visibility: hidden;
-}
-
-.timeline-tools:empty {
-  display: none;
-}
-
 .timeline-frame {
   position: relative;
-  /* Room for the scrubber on the right edge. */
-  padding-inline-end: 1.5rem;
 }
 
 .timeline {
@@ -156,6 +137,68 @@
   text-align: center;
 }
 
+/* A tile too narrow for both controls and its words: closer to the edges, and no heart to add. */
+.timeline-tile.is-narrow .timeline-state {
+  grid-template-columns: minmax(0, auto);
+  padding-inline: 2px;
+}
+
+.timeline-tile.is-narrow .timeline-state > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-tile.is-narrow .select-btn {
+  inset-inline-start: 0.15rem;
+}
+
+.timeline-tile.is-narrow .favorite-btn {
+  inset-inline-end: 0.15rem;
+}
+
+.timeline-tile.is-narrow .favorite-btn:not(.favored) {
+  display: none;
+}
+
+/* The whole list's processing, in one line above it. */
+.processing-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-4);
+  color: var(--color-muted);
+  font-size: var(--text-md);
+}
+
+.processing-line .spinner {
+  width: 1rem;
+  height: 1rem;
+}
+
+.processing-line progress {
+  flex: 0 1 10rem;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-paper-3);
+  accent-color: var(--color-accent);
+}
+
+.processing-line progress::-webkit-progress-bar {
+  background: var(--color-paper-3);
+}
+
+.processing-line progress::-webkit-progress-value {
+  background: var(--color-accent);
+}
+
+.processing-line progress::-moz-progress-bar {
+  background: var(--color-accent);
+}
+
 .timeline-actions {
   position: absolute;
   inset-inline: 0;
@@ -188,7 +231,7 @@
   }
 }
 
-@media (min-width: 60rem) {
+@media (hover: hover) and (pointer: fine) {
   .timeline.is-selecting .select-btn {
     opacity: 1;
   }
@@ -255,7 +298,8 @@
   inset-block: calc(var(--topbar-height) + 0.75rem) calc(56px + env(safe-area-inset-bottom) + 0.75rem);
   inset-inline-end: 0;
   z-index: 5;
-  width: 1.5rem;
+  /* In the page's margin, so the photos end where the toolbar above them does. */
+  width: 1.25rem;
 }
 
 .scrubber__track {
@@ -283,7 +327,7 @@
 .scrubber__tick {
   position: absolute;
   inset-block-start: 0;
-  inset-inline-end: 0.5rem;
+  inset-inline-end: 5px;
   width: 5px;
   height: 1px;
   background: var(--color-muted);
@@ -293,8 +337,8 @@
 .scrubber__year {
   position: absolute;
   inset-block-start: -0.55em;
-  inset-inline-end: 1rem;
-  padding: 0 0.2rem;
+  /* Beside the thumb, never under it. */
+  inset-inline-end: 5px;
   border-radius: var(--radius-sm);
   color: var(--color-muted);
   background: color-mix(in oklch, var(--color-paper) 85%, transparent);
@@ -308,8 +352,8 @@
   position: absolute;
   will-change: transform;
   inset-block-start: -1.4rem;
-  inset-inline-end: 0.2rem;
-  width: 0.4rem;
+  inset-inline-end: 0;
+  width: 4px;
   height: 2.8rem;
   border-radius: var(--radius-pill);
   background: var(--color-focus);
@@ -343,12 +387,8 @@
 }
 
 @media (min-width: 40rem) {
-  .timeline-frame {
-    padding-inline-end: 2.75rem;
-  }
-
   .scrubber {
-    width: 3.25rem;
+    width: 2rem;
   }
 
   .scrubber__year,
@@ -357,9 +397,8 @@
   }
 
   .scrubber__thumb {
-    inset-block-start: -2px;
-    width: 1.4rem;
-    height: 4px;
+    inset-block-start: -0.7rem;
+    height: 1.4rem;
   }
 }
 
@@ -367,49 +406,4 @@
   .scrubber {
     inset-block-end: 1rem;
   }
-}
-
-/* Where dragged photos will land in album order. */
-.timeline [data-drop]::after {
-  content: '';
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  background: var(--color-accent);
-  pointer-events: none;
-}
-
-.timeline [data-drop='before']::after {
-  left: 0;
-}
-
-.timeline [data-drop='after']::after {
-  right: 0;
-}
-
-.timeline--list [data-drop]::after {
-  left: 0;
-  right: 0;
-  width: auto;
-  height: 4px;
-}
-
-.timeline--list [data-drop='before']::after {
-  bottom: auto;
-}
-
-.timeline--list [data-drop='after']::after {
-  top: auto;
-}
-
-/* Another list (a filter, a search) is on its way: the old one stays, quieter, if it takes a moment. */
-.timeline {
-  transition: opacity var(--duration-base) var(--ease-out);
-}
-
-.timeline.is-stale {
-  opacity: 0.55;
-  transition-delay: 250ms;
 }

@@ -57,6 +57,18 @@
   font-size: var(--text-2xs);
 }
 
+/* Small screens: no room beside the placeholder, and rarely a keyboard. */
+@media (max-width: 39.99rem) {
+  .search input {
+    padding-inline-end: var(--space-3);
+    text-overflow: ellipsis;
+  }
+
+  .search kbd {
+    display: none;
+  }
+}
+
 .file-input {
   display: none;
 }

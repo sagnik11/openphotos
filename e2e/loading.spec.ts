@@ -75,6 +75,38 @@ test.describe('the library', () => {
     await expect(tile(page, 1)).toBeVisible()
   })
 
+  test('many photos processing: one line with the count, still tiles, and nothing on top of their words', async ({ page }) => {
+    await page.setViewportSize({ width: 650, height: 900 })
+    const pending = { previewStatus: 'pending' as const, variants: { original: 'o' } }
+    const mock = await mockLibrary(page, Array.from({ length: 12 }, (_, i) => makeRow(i + 1, { ...pending, ...(i % 3 ? {} : { width: 900, height: 1600 }) })))
+    await page.goto('/')
+    const line = page.locator('.processing-line')
+    await expect(line).toHaveText('Processing 12 photos on the server')
+    await expect(page.locator('.timeline .spinner')).toHaveCount(0)
+    await expectNoSeriousViolations(page)
+    // With the pointer on a tile its controls come out, clear of the word.
+    for (const n of [12, 10]) {
+      await tile(page, n).hover()
+      const clear = await tile(page, n).evaluate((el) => {
+        const word = el.querySelector('.timeline-state > span')!.getBoundingClientRect()
+        const controls = [...el.querySelectorAll('.select-btn, .favorite-btn')].map((b) => b.getBoundingClientRect())
+        return controls.every((b) => b.bottom <= word.top || b.right <= word.left || b.left >= word.right)
+      })
+      expect(clear).toBe(true)
+    }
+    const finish = (from: number, to: number) => {
+      for (let i = from; i < to; i++) {
+        Object.assign(mock.rows[i]!, makeRow(i + 1))
+        mock.changed.set(mock.rows[i]!.id, ++mock.seq)
+      }
+    }
+    finish(0, 5)
+    await expect(line).toHaveText('Processing on the server: 5 of 12 photos done', { timeout: 15_000 })
+    await expect(line.getByRole('progressbar')).toHaveAttribute('value', '5')
+    finish(5, 12)
+    await expect(line).toHaveCount(0, { timeout: 15_000 })
+  })
+
   test('tiles: loading, still processing and failed look different, and a failed one can be tried again', async ({ page }) => {
     const m = await mockLibrary(page, [makeRow(1), makeRow(2), makeRow(3, { previewStatus: 'pending', variants: { original: 'o3' } })])
     const broken = await breakable(page, new RegExp(`/api/assets/${idOf(2)}/thumb`))

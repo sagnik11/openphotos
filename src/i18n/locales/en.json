@@ -66,6 +66,8 @@
     }
   },
   "library": {
+    "processingAll": "{total, plural, one {Processing # photo on the server} other {Processing # photos on the server}}",
+    "processingSome": "Processing on the server: {done, number} of {total, number} photos done",
     "eyebrow": "Your private library",
     "backToAlbums": "← All albums",
     "photoCount": "{count, plural, one {# photo} other {# photos}}",
@@ -172,6 +174,7 @@
     },
     "sortTitle": "Sort",
     "sortLabel": "Sort: {sort}",
+    "sortValue": ": {sort}",
     "sort": {
       "taken-desc": "Date taken, newest first",
       "taken-asc": "Date taken, oldest first",
@@ -1440,7 +1443,7 @@
   "export": {
     "title": "Export your library",
     "action": "Export",
-    "back": "Account",
+    "back": "← Account",
     "accountBody": "Download all your photos as you uploaded them, with their dates, places, favorites and albums in files other programs can read.",
     "accountAction": "Export everything",
     "busy": "Another export is being downloaded. Wait for it or stop it before you start a new one.",

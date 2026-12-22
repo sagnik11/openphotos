@@ -127,6 +127,21 @@ test('switching keeps the photo at the top, the filter, the sort and the selecti
   await expect.poll(() => new URL(page.url()).search).toBe('?view=bento&sort=name-asc&type=photo')
 })
 
+test('something above the grid that changes height with the view does not lose the photo', async ({ page }) => {
+  await open(page)
+  await page.addStyleTag({ content: 'main:has(.timeline [data-view=justified]) .filter-bar { padding-block-end: 60px }' })
+  await page.evaluate(() => window.scrollTo(0, 4000))
+  await page.waitForTimeout(400)
+  const top = (await onScreen(page))[0]!
+  for (const [name, style] of [['List', 'list'], ['Bento', 'bento'], ['Timeline', 'justified']] as const) {
+    await view(page, name).dispatchEvent('click')
+    await shown(page, style)
+    // Long enough for the browser's own correction of the scroll position, and the grid's look at it.
+    await page.waitForTimeout(200)
+    expect(await onScreen(page), `${name} keeps item ${top}`).toContain(top)
+  }
+})
+
 test('list: columns, sorting by header, cells by keyboard, selection and the viewer', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 800 })
   const mock = await open(page, 400, '/?view=list')
@@ -335,4 +350,30 @@ test('the map: there with the filters, back with them; a long press selects in t
   const back = new URL(page.url())
   expect(back.pathname).toBe('/')
   expect([back.searchParams.get('view'), back.searchParams.get('type'), back.searchParams.get('sort')]).toEqual(['bento', 'photo', 'name-asc'])
+})
+
+test('the toolbar has two rows at most, and it and the photos share their edges, at every width', async ({ page }) => {
+  await open(page, 60)
+  for (const width of [360, 480, 600, 650, 720, 800, 959, 960, 1100, 1200, 1280, 1440, 1600]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const box = (el: Element) => el.getBoundingClientRect()
+            const shown = [...document.querySelectorAll('.filter-bar__controls .btn, .filter-bar__controls .segmented')].filter((el) => box(el).width > 0)
+            const bar = box(document.querySelector('.filter-bar')!)
+            const rows = new Set(shown.map((el) => Math.round((box(el).top + box(el).bottom) / 2)))
+            const tiles = [...document.querySelectorAll('.timeline [role=gridcell][data-id]')].map((el) => box(el).right)
+            return {
+              rows: rows.size <= 2,
+              left: Math.round(Math.min(...shown.map((el) => box(el).left)) - bar.left),
+              right: Math.round(bar.right - Math.max(...shown.map((el) => box(el).right))),
+              photos: Math.abs(bar.right - Math.max(...tiles)) <= 1.5,
+            }
+          }),
+        { message: `at ${width}px` },
+      )
+      .toEqual({ rows: true, left: 0, right: 0, photos: true })
+  }
 })

@@ -108,6 +108,10 @@
   font-weight: var(--font-weight-semibold);
 }
 
+.storage-note small {
+  display: block;
+}
+
 .storage-note div {
   height: 4px;
   margin-block: 0.55rem;

@@ -53,6 +53,9 @@ type Props = {
   actions: TileActions
 }
 
+/** Below this width the select and favorite buttons would touch. */
+const NARROW = 80
+
 function Thumb({ box, thumb, srcSet, media, label }: { box: Ref<HTMLSpanElement>; thumb: ThumbState; srcSet: string | null; media: ServerMedia; label: string }) {
   const placeholder = media.placeholder
   const style: CSSProperties | undefined = placeholder ? { backgroundImage: `url("${placeholder}")` } : undefined
@@ -147,7 +150,7 @@ export const TimelineTile = memo(function TimelineTile({
       tabIndex={tabbable ? 0 : -1}
       data-id={id}
       data-index={index}
-      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder', !photo && loading && 'is-loading', letterbox && 'is-letterbox')}
+      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder', !photo && loading && 'is-loading', width < NARROW && 'is-narrow', letterbox && 'is-letterbox')}
       style={{ transform: `translateX(${x}px)`, width, height, backgroundColor: background }}
       onFocus={() => actions.focus(id)}
       {...longPress}
@@ -157,13 +160,14 @@ export const TimelineTile = memo(function TimelineTile({
         className="photo-open"
         tabIndex={-1}
         onClick={(e) => actions.activate(id, clickKind(e))}
-        // The words on it (a state, RAW, a video's length) are part of the name, so the visible text is in it (WCAG 2.5.3).
-        aria-label={formatList([t('photo.open', { name: name ?? date }), state, raw, video].filter((part) => part !== null))}
+        // The words on it (a state, Bento's date on hover, RAW, a video's length) are part of the name, so the visible text is in it (WCAG 2.5.3).
+        aria-label={formatList([t('photo.open', { name: name ?? date }), state, bento && name ? date : null, raw, video].filter((part) => part !== null))}
       >
         {photo && media && picked && !broken && <Thumb box={box} thumb={thumb} srcSet={picked.srcSet} media={media} label={photo.name} />}
         {state && (
           <span className={`photo-tile-state timeline-state is-${broken ? 'broken' : status}`}>
-            {height >= 90 && (status === 'pending' && !broken ? <span className="spinner" aria-hidden="true" /> : <Icon name={broken ? 'warning' : isVideo ? 'video' : 'photos'} />)}
+            {/* No spinner while processing: there may be a screenful of these, and the line above the list has one. */}
+            {height >= 90 && (broken || status !== 'pending') && <Icon name={broken ? 'warning' : isVideo ? 'video' : 'photos'} />}
             <span>{state}</span>
           </span>
         )}

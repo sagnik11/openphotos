@@ -47,9 +47,9 @@
 .select-btn,
 .favorite-btn {
   position: absolute;
-  inset-block-start: 0.55rem;
-  width: 36px;
-  height: 36px;
+  inset-block-start: 0.4rem;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   border: 1px solid color-mix(in oklch, var(--color-white) 70%, transparent);
@@ -59,15 +59,22 @@
 }
 
 .select-btn {
-  inset-inline-start: 0.55rem;
+  inset-inline-start: 0.4rem;
+}
+
+/* An empty ring to tick, not a white disc over the picture. */
+.photo-card:not(.selected) .select-btn {
+  border: 2px solid white;
+  background: color-mix(in oklch, black 30%, transparent);
 }
 
 .favorite-btn {
-  inset-inline-end: 0.55rem;
+  inset-inline-end: 0.4rem;
 }
 
+.select-btn .icon,
 .favorite-btn .icon {
-  width: 1rem;
+  width: 0.9rem;
 }
 
 .favorite-btn.favored {
@@ -102,7 +109,10 @@
   .photo-card {
     margin-block-end: var(--space-4);
   }
+}
 
+/* With a mouse they come with the pointer, the keyboard or a selection; a finger has no other way to find them. */
+@media (hover: hover) and (pointer: fine) {
   .select-btn,
   .favorite-btn {
     opacity: 0;
@@ -111,6 +121,8 @@
 
   .photo-card:hover .select-btn,
   .photo-card:hover .favorite-btn,
+  .photo-card:focus-visible .select-btn,
+  .photo-card:focus-visible .favorite-btn,
   .select-btn:focus-visible,
   .favorite-btn:focus-visible,
   .photo-card.selected .select-btn,
@@ -237,12 +249,12 @@
   -webkit-user-drag: none;
 }
 
-/* The round buttons draw at 36px; their hit area reaches the 44px target. */
+/* The round buttons draw at 28px; their hit area reaches the 44px target. */
 .select-btn::after,
 .favorite-btn::after {
   content: '';
   position: absolute;
-  inset: -5px;
+  inset: -8px;
 }
 
 .photo-card.selected .photo-open {
@@ -256,7 +268,7 @@
 }
 
 /* While selecting, every checkbox shows, so it is clear that a tap selects. */
-@media (min-width: 60rem) {
+@media (hover: hover) and (pointer: fine) {
   .photo-grid.is-selecting .select-btn {
     opacity: 1;
   }
@@ -284,3 +296,4 @@
     opacity: 0.35;
   }
 }
+

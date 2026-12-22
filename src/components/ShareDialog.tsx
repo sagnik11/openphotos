@@ -422,7 +422,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
           {status}
         </p>
         <div className="dialog-actions">
-          <Button variant="primary" onClick={onClose}>
+          <Button onClick={onClose}>
             {t('share.done')}
           </Button>
         </div>

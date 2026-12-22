@@ -119,34 +119,42 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   return (
     <div className={cx('filter-bar', facets.busy && 'is-busy')}>
       <div className="filter-bar__row">
-        <div role="toolbar" aria-label={t('filters.toolbar')} className="filter-bar__facets" onKeyDown={onToolbarKeyDown}>
-          {shown.map((facet, i) => (
-            <FacetButton
-              key={facet}
-              facet={facet}
-              selected={facetCount(state, facet)}
-              open={open === facet}
-              onOpenChange={(next) => setOpen(next ? facet : open === facet ? null : open)}
-              tabIndex={i === Math.min(active, shown.length - 1) ? 0 : -1}
-              onFocus={() => setActive(i)}
-            >
-              <FacetContent facet={facet} state={state} onChange={onChange} data={data} />
-            </FacetButton>
-          ))}
-        </div>
-        <Button className="filter-bar__sheet-btn" aria-haspopup="dialog" onClick={() => setSheet(true)}>
-          {t('filters.open', { count: filtered })}
-        </Button>
-        <div className="filter-bar__end">
-          {views}
-          {!map && (
-          <Menu
-            className="filter-bar__sort"
-            label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
-            align="end"
-            items={sortItems}
-          />
-          )}
+        <div className={cx('filter-bar__controls', shown.length > 9 && 'has-many')}>
+          <div role="toolbar" aria-label={t('filters.toolbar')} className="filter-bar__facets" onKeyDown={onToolbarKeyDown}>
+            {shown.map((facet, i) => (
+              <FacetButton
+                key={facet}
+                facet={facet}
+                selected={facetCount(state, facet)}
+                open={open === facet}
+                onOpenChange={(next) => setOpen(next ? facet : open === facet ? null : open)}
+                tabIndex={i === Math.min(active, shown.length - 1) ? 0 : -1}
+                onFocus={() => setActive(i)}
+              >
+                <FacetContent facet={facet} state={state} onChange={onChange} data={data} />
+              </FacetButton>
+            ))}
+          </div>
+          <Button className="filter-bar__sheet-btn" aria-haspopup="dialog" onClick={() => setSheet(true)}>
+            {t('filters.open', { count: filtered })}
+          </Button>
+          <div className="filter-bar__end">
+            {views}
+            {!map && (
+            <Menu
+              className="filter-bar__sort"
+              label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
+              text={
+                <span>
+                  {t('filters.sortTitle')}
+                  <span className="filter-bar__sort-value">{t('filters.sortValue', { sort: t(`filters.sort.${state.sort}`) })}</span>
+                </span>
+              }
+              align="end"
+              items={sortItems}
+            />
+            )}
+          </div>
         </div>
       </div>
       {chips.length > 0 && (

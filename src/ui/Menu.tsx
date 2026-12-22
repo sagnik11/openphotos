@@ -19,6 +19,8 @@ export type MenuItem = {
 type Props = {
   /** The trigger's text, or its accessible name when `hideLabel` is set. */
   label: string
+  /** What the trigger shows, when that can be shorter than `label`: its words must start the label. */
+  text?: ReactNode
   items: MenuItem[]
   icon?: ReactNode
   hideLabel?: boolean
@@ -32,7 +34,7 @@ type Props = {
  * jumps to the next item starting with it, Enter or Space activates, Esc and Tab close. Focus returns to the
  * button after a choice or Esc. Opening with ArrowDown or ArrowUp lands on the first or last item.
  */
-export function Menu({ label, items, icon, hideLabel = false, variant = 'secondary', align, className }: Props) {
+export function Menu({ label, text, items, icon, hideLabel = false, variant = 'secondary', align, className }: Props) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -132,9 +134,9 @@ export function Menu({ label, items, icon, hideLabel = false, variant = 'seconda
             {icon}
           </IconButton>
         ) : (
-          <Button {...triggerProps} ref={attach} variant={variant} onKeyDown={onKeyDown} onClick={onClick}>
+          <Button {...triggerProps} ref={attach} variant={variant} aria-label={text ? label : undefined} title={text ? label : undefined} onKeyDown={onKeyDown} onClick={onClick}>
             {icon}
-            {label}
+            {text ?? label}
           </Button>
         )
       }}
