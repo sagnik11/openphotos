@@ -110,6 +110,7 @@ async def test_names_dates_and_albums_come_from_the_backup(bucket: Bucket, out: 
         "photos/2024-07/IMG_1 (2).JPG",
         "photos/2024-07/IMG_1.JPG",
     ]
+    assert [p["tie"] for p in told["photos"]] == [0, 0]
     assert told["cover"] == second_about["sha256"] and told["photosInAlbum"] == 2
 
     manifest = json.loads((out / "Anna/openphotos-export.json").read_text("utf-8"))

@@ -30,7 +30,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,7 @@ from openphotos.crypto.ophe import HEADER_LEN, Expect, Header, OpenedObject, Rol
 from openphotos.db.models import Asset
 from openphotos.export import sidecars
 from openphotos.export.names import Names
+from openphotos.export.service import Member, in_order
 from openphotos.recovery import content
 from openphotos.recovery.bucket import Keys, ReadOnlyStore, load_keys, read_from
 from openphotos.recovery.catalogue import Catalogue, Reading, read_newest_backup
@@ -557,17 +558,18 @@ class Recovery:
         for album in self._catalogue.rows(
             "SELECT * FROM albums WHERE library_id = ? ORDER BY lower(name), id", (library,)
         ):
-            members = list(
-                self._catalogue.rows(
+            rows = {
+                uuid.UUID(row["id"]): row
+                for row in self._catalogue.rows(
                     "SELECT a.id, a.library_id, a.sha256, a.taken_at_sort, d.path, m.position, "  # noqa: S608
-                    f"m.added_at {_PHOTOS} JOIN album_assets m ON m.asset_id = a.id "
-                    "WHERE m.album_id = ? AND a.purge_requested_at IS NULL "
-                    "AND a.trashed_at IS NULL",
+                    "m.added_at, a.trashed_at IS NULL AND a.purge_requested_at IS NULL AS live "
+                    f"{_PHOTOS} JOIN album_assets m ON m.asset_id = a.id WHERE m.album_id = ?",
                     (album["id"],),
                 )
-            )
-            own = [m for m in members if m["library_id"] == library]
-            cover = next((m["sha256"] for m in own if m["id"] == album["cover_asset_id"]), None)
+            }
+            members = in_order(_member(row, library) for row in rows.values())
+            own = [(m, rows[m.asset_id]) for m in members if m.own]
+            cover = next((r["sha256"] for _, r in own if r["id"] == album["cover_asset_id"]), None)
             about = {
                 "format": "openphotos-album",
                 "version": sidecars.VERSION,
@@ -576,16 +578,17 @@ class Recovery:
                 "createdAt": sidecars.iso(_moment(album["created_at"])),
                 "cover": cover,
                 "photosInAlbum": len(own),
-                "photosOfOthers": len(members) - len(own),
+                "photosOfOthers": sum(r["live"] for r in rows.values()) - len(own),
                 "photos": [
                     {
-                        "path": member["path"].removeprefix(f"{folder}/"),
-                        "sha256": member["sha256"],
-                        "position": member["position"],
-                        "addedAt": sidecars.iso(added),
+                        "path": row["path"].removeprefix(f"{folder}/"),
+                        "sha256": row["sha256"],
+                        "position": format(m.position, "f") if m.position is not None else None,
+                        "addedAt": sidecars.iso(m.added_at),
+                        "tie": m.tie,
                     }
-                    for member, added in _in_order(own)
-                    if member["path"] is not None
+                    for m, row in own
+                    if row["path"] is not None
                 ],
             }
             path = names.take("albums", album["name"], ".json")
@@ -701,22 +704,14 @@ def _printable(name: str) -> str:
     return "".join(ch if ch.isprintable() else "?" for ch in name)
 
 
-def _in_order(members: list[sqlite3.Row]) -> Iterator[tuple[sqlite3.Row, datetime]]:
-    """The album's order (``openphotos.library.order``). Photos added at the same moment get a
-    moment each, a microsecond apart, as in an export: the order survives an import."""
-
-    def key(m: sqlite3.Row) -> tuple[bool, Decimal, datetime, str, str]:
-        position = Decimal(m["position"]) if m["position"] is not None else Decimal(0)
-        added = datetime.fromisoformat(m["added_at"])
-        return m["position"] is None, position, added, m["taken_at_sort"] or "", m["id"]
-
-    before: tuple[str | None, datetime] | None = None
-    for member in sorted(members, key=key):
-        added = datetime.fromisoformat(member["added_at"])
-        if before is not None and before[0] == member["position"] and added <= before[1]:
-            added = before[1] + timedelta(microseconds=1)
-        before = member["position"], added
-        yield member, added
+def _member(row: sqlite3.Row, library: str) -> Member:
+    return Member(
+        asset_id=uuid.UUID(row["id"]),
+        position=Decimal(row["position"]) if row["position"] is not None else None,
+        added_at=datetime.fromisoformat(row["added_at"]),
+        taken=datetime.fromisoformat(row["taken_at_sort"]),
+        own=row["live"] == 1 and row["library_id"] == library,
+    )
 
 
 async def _save(stream: Any, partial: Path, progress: Callable[[int], None]) -> tuple[str, int]:

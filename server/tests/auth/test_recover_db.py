@@ -23,6 +23,8 @@ from sitekit import PART, Site
 
 from openphotos import cli
 from openphotos.backups.pg import PgTools
+from openphotos.db.models import Asset
+from openphotos.export.service import Labels, build
 from openphotos.jobs.stages import STAGE_BACKUP, STAGE_METADATA
 
 pytestmark = pytest.mark.anyio
@@ -48,6 +50,7 @@ LATE = shot("2024:08:09 09:09:09", 9)
 class People:
     owner: str  # the folder of each
     member: str
+    exported: dict[str, bytes]  # the sidecars and albums of the owner's export
 
 
 async def key_of(site: Site, who: str, data: bytes) -> tuple[str, str]:
@@ -106,6 +109,7 @@ async def lived_in(site: Site) -> People:
         await ok(site, "POST", "/api/assets/trash", owner, json={"assetIds": [asset]})
     await ok(site, "POST", "/api/trash/purge", owner, json={"assetIds": [asset]})
     await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
+    exported = await export(site, library)
     await site.upload(owner, LATE, name="late.jpg")
 
     _, damaged = await key_of(site, owner, DAMAGED)
@@ -114,7 +118,22 @@ async def lived_in(site: Site) -> People:
     await site.bucket.put(damaged, bytes(whole))
     _, missing = await key_of(site, member, MISSING)
     await site.bucket.delete([missing])
-    return People("Sam", "Kim")
+    return People("Sam", "Kim", exported)
+
+
+async def export(site: Site, library: uuid.UUID) -> dict[str, bytes]:
+    """What an export of the whole library writes next to the photos."""
+    state = site.apps[0].state
+    async with state.sessionmaker() as db:
+        ids = list(await db.scalars(sa.select(Asset.id).where(Asset.library_id == library)))
+        labels = Labels(uuid.uuid4(), datetime.now(UTC).date(), part=1, parts=1, library=True)
+        archive = await build(db, state.keyring, library, ids, labels)
+    entries = {e.name.split("/", 1)[1]: e.ref for e in archive.planned.entries}
+    return {
+        name: data
+        for name, data in entries.items()
+        if isinstance(data, bytes) and name.startswith(("photos/", "albums/"))
+    }
 
 
 def recovered(out: Path) -> dict[str, bytes]:
@@ -156,6 +175,17 @@ def check_with_backup(out: Path, people: People) -> None:
     assert pair["pairedWith"] == {"fileName": "DSC_7.JPG", "sha256": about["sha256"]}
     (album,) = (out / people.owner / "albums").iterdir()
     assert len(json.loads(album.read_text("utf-8"))["photos"]) == 2
+    # The same sidecars and albums, to the byte, as an export has: an import reads both.
+    mine = out / people.owner
+    written = {
+        path.relative_to(mine).as_posix(): path.read_bytes()
+        for path in [*mine.glob("photos/*/*"), *mine.glob("albums/*")]
+        if path.suffix in (".json", ".xmp")
+    }
+    damaged = {f"photos/2021-11/damaged.jpg{ending}" for ending in (".json", ".xmp")}
+    assert people.exported.keys() - written.keys() == damaged
+    for name, data in written.items():
+        assert data.decode() == people.exported[name].decode(), name
     report = (out / "RECOVERY-REPORT.txt").read_text("utf-8")
     assert "come from the database backup of" in report
     assert "NOT RECOVERED: 2 files" in report
