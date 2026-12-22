@@ -1,15 +1,18 @@
 /**
- * Whether an export is being downloaded. The shell keeps the tab open for it on every page; the export code itself
- * loads only on the export page.
+ * Whether an export is being downloaded or an import is running. The shell keeps the tab open for them on every page;
+ * their code itself loads only on their pages.
  */
-let busy = false
+type Transfer = 'export' | 'import'
+
+const busy = new Set<Transfer>()
 const listeners = new Set<() => void>()
 
-export const exportActivity = {
-  get: () => busy,
-  set(value: boolean) {
-    if (value === busy) return
-    busy = value
+export const transferActivity = {
+  get: () => busy.size > 0,
+  set(transfer: Transfer, active: boolean) {
+    if (busy.has(transfer) === active) return
+    if (active) busy.add(transfer)
+    else busy.delete(transfer)
     for (const listener of [...listeners]) listener()
   },
   subscribe(listener: () => void) {

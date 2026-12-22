@@ -242,6 +242,19 @@ If one photo's file is damaged in your storage, its part says which one. You can
 
 **The export is not encrypted** and says where and when your photos were taken. Keep it somewhere safe.
 
+### Importing an export or a folder
+
+This brings an OpenPhotos export back, here or on another server. It also takes a folder of photos with XMP files from another program.
+
+1. Go to **Account → Import an export or a folder**.
+2. Click **Choose ZIP files** and select the parts of your export, all at once or a few at a time. If you unpacked them, or have a plain folder, click **Choose a folder**.
+3. Check what was found. OpenPhotos says if a part is missing, or if a ZIP file is damaged.
+4. Click **Start the import** and keep the tab open.
+
+Your photos come back with your favorites, corrected dates and places, and your albums with their order and cover. Photos that are already in your library are not uploaded again, and photos that are in your Trash come out of it. Dates, places, album names and orders you have changed since the export stay as they are now.
+
+If the import is interrupted, choose the same files again: it goes on where it stopped. Who your albums were shared with is not in an export, so share them again if you need to.
+
 ## 11. Trash
 
 - **Move to Trash** from the selection bar or the viewer. **Undo** brings photos back straight away.
@@ -288,6 +301,7 @@ On **Account** you can:
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
 - **Export everything**: see [Exporting your library](#exporting-your-library).
+- **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
 
 ## 15. Troubleshooting
