@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Button, IconButton } from './Button'
@@ -87,5 +87,40 @@ describe('VisuallyHidden', () => {
     )
     expect(screen.getByRole('button', { name: 'Search photos' })).toBeInTheDocument()
     expect(screen.getByText('Search photos')).toHaveClass('sr-only')
+  })
+})
+
+describe('a busy button', () => {
+  it('ignores clicks at once, keeps the focus, and says what is happening after a moment', () => {
+    vi.useFakeTimers()
+    try {
+      const onClick = vi.fn()
+      const onSubmit = vi.fn((e: { preventDefault: () => void }) => e.preventDefault())
+      const form = (busy: boolean) => (
+        <form onSubmit={onSubmit}>
+          <Button type="submit" busy={busy} busyText="Saving…" onClick={onClick}>
+            Save
+          </Button>
+        </form>
+      )
+      const { rerender } = render(form(false))
+      const button = screen.getByRole('button')
+      button.focus()
+      rerender(form(true))
+      fireEvent.click(button)
+      expect(onClick).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(button).toHaveFocus()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toHaveTextContent('Save')
+      act(() => void vi.advanceTimersByTime(300))
+      expect(button).toHaveTextContent('Saving…')
+      rerender(form(false))
+      expect(button).toHaveTextContent('Save')
+      fireEvent.click(button)
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

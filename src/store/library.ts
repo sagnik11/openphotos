@@ -151,6 +151,16 @@ export class LocalLibraryStore implements LibraryStore {
     return id
   }
 
+  photoState(id: string) {
+    return this.photo(id) ? ('ready' as const) : ('unknown' as const)
+  }
+
+  metaState() {
+    return 'ready' as const
+  }
+
+  reloadMeta() {}
+
   counts() {
     return { photos: this.photos.length, favorites: this.photos.filter((p) => p.favorite).length }
   }

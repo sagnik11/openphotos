@@ -174,7 +174,7 @@ describe('the server library', () => {
     await waitFor(() => expect(names()).toEqual(['DSC_1']))
     expect(screen.getAllByText('RAW')).toHaveLength(1)
     // The viewer offers both originals.
-    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_1' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Open DSC_1\b/ }))
     const viewer = await screen.findByRole('dialog', { name: 'DSC_1' })
     expect(within(viewer).getByRole('link', { name: 'Download JPEG' })).toHaveAttribute('href', '/api/assets/p0001/original?download=1')
     expect(within(viewer).getByRole('link', { name: 'Download RAW' })).toHaveAttribute('href', '/api/assets/r1/original?download=1')
@@ -190,7 +190,7 @@ describe('the server library', () => {
     await waitFor(() => expect(names()).toEqual(['ready', 'busy']))
     expect(screen.getByText('1:05')).toBeInTheDocument()
     expect(screen.getByText('Preparing…')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Open ready' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Open ready\b/ }))
     const viewer = await screen.findByRole('dialog', { name: 'ready' })
     const video = viewer.querySelector('video')!
     expect(video).toHaveAttribute('src', '/api/assets/v2/video?v=vv')
@@ -199,7 +199,7 @@ describe('the server library', () => {
     await userEvent.click(within(viewer).getByRole('button', { name: 'Next photo' }))
     const next = await screen.findByRole('dialog', { name: 'busy' })
     expect(next.querySelector('video')).toBeNull()
-    expect(within(next).getByText('This video is still being prepared for playback.')).toBeInTheDocument()
+    expect(within(next).getByText(/^The server is still preparing this video/)).toBeInTheDocument()
   })
 
   it('viewer info panel (OP-039): the file, the date and its source, camera and exposure, albums, and a slot for Edit date', async () => {
@@ -246,7 +246,7 @@ describe('the server library', () => {
     }
     renderApp('/')
     await waitFor(() => expect(names()).toEqual(['DSC_0042']))
-    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_0042' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Open DSC_0042\b/ }))
     const viewer = await screen.findByRole('dialog', { name: 'DSC_0042' })
     // Opening shows the preview, never the original; the tile manifest waits for a zoom past the preview.
     expect(within(viewer).getByRole('img', { name: 'DSC_0042' })).toHaveAttribute('src', '/api/assets/p0001/preview?v=p1')
@@ -314,7 +314,7 @@ describe('the server library', () => {
     }
     renderApp('/')
     await waitFor(() => expect(names()).toEqual(['DSC_1']))
-    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_1' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Open DSC_1\b/ }))
     const viewer = await screen.findByRole('dialog', { name: 'DSC_1' })
     expect(within(viewer).getByText('RAW', { selector: '.lightbox-badge' })).toBeInTheDocument()
     const toggle = await within(viewer).findByRole('radiogroup', { name: 'File shown' })
@@ -335,7 +335,7 @@ describe('the server library', () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
     renderApp('/')
     await waitFor(() => expect(names()).toEqual(['ready', 'still']))
-    await userEvent.click(screen.getByRole('button', { name: 'Open ready' }))
+    await userEvent.click(screen.getByRole('button', { name: /^Open ready\b/ }))
     const viewer = await screen.findByRole('dialog', { name: 'ready' })
     const video = viewer.querySelector('video')!
     expect(video).not.toHaveAttribute('autoplay')

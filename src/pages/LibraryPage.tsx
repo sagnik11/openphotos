@@ -23,6 +23,7 @@ import { Timeline } from '../components/Timeline'
 import { StorageNotice } from '../components/StorageNotice'
 import { SaveError } from '../components/Toast'
 import { Viewer } from '../components/Viewer'
+import { ViewerWait } from '../components/ViewerWait'
 import type { StorageProblem } from '../upload/engine'
 import type { ToastInput } from '../hooks/useToast'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
@@ -44,6 +45,8 @@ import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
 import { VisuallyHidden } from '../ui/VisuallyHidden'
 import { Button } from '../ui/Button'
+import { Loading, LoadFailed } from '../ui/Loading'
+import { useDelayed } from '../ui/useDelayed'
 import { Menu, type MenuItem } from '../ui/Menu'
 import { SegmentedControl } from '../ui/SegmentedControl'
 
@@ -232,6 +235,11 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
   const title = place ? place.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
+  // "0 photos" is an answer: until there is one, the heading says it is waiting (or nothing, when loading failed).
+  const meta = store.metaState()
+  const countFailed = albumList ? meta === 'failed' : timelineOn ? timeline.status === 'error' && !timeline.layout : list.error && visible.length === 0
+  const counted = albumList ? meta === 'ready' : timelineOn ? !!timeline.layout && !timeline.pending : !list.loading && !countFailed
+  const counting = useDelayed(!counted && !countFailed)
   // Renaming, the cover, deleting and sharing are the owner's; a contributor adds and removes their own photos.
   const editAlbums = store.canEditAlbums && owned
   const addPhotos = store.canEditAlbums && (owned || contributor)
@@ -279,6 +287,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
         id: 'favorite',
         label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
         icon: 'heart',
+        busy: photoActions.busy('favorite'),
         onSelect: () => void photoActions.favorite(selected),
       })
     }
@@ -293,6 +302,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
         label: t('selection.removeFromAlbum'),
         icon: 'album-remove',
         disabled: foreign,
+        busy: photoActions.busy('remove'),
         hint: t('shared.removeOwnOnly'),
         onSelect: () => void photoActions.removeFromAlbum(album, selected, clear),
       })
@@ -302,23 +312,24 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
         id: 'remove-from-album',
         label: t('selection.removeFromAlbum'),
         icon: 'album-remove',
+        busy: photoActions.busy('remove'),
         onSelect: () => void photoActions.removeFromAlbum(album, selected, clear),
       })
       if (selected.length === 1) {
-        barActions.push({ id: 'cover', label: t('albums.setCover'), icon: 'star', onSelect: () => void photoActions.setCover(album, selected[0]!, clear) })
+        barActions.push({ id: 'cover', label: t('albums.setCover'), icon: 'star', busy: photoActions.busy('cover'), onSelect: () => void photoActions.setCover(album, selected[0]!, clear) })
       }
     }
     if (canReorder) {
       barActions.push({ id: 'move', label: t('albums.order.move'), icon: 'move', onSelect: () => setDialog('move') })
     }
     if (mine && store.canEditDates) {
-      barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', onSelect: () => photoActions.editDate(selected, clear) })
+      barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', busy: photoActions.busy('date'), onSelect: () => photoActions.editDate(selected, clear) })
     }
     if (mine && store.canEditDates) {
-      barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', onSelect: () => photoActions.setLocation(selected, clear) })
+      barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', busy: photoActions.busy('location'), onSelect: () => photoActions.setLocation(selected, clear) })
     }
     if (server) {
-      barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
+      barActions.push({ id: 'download', label: t('action.download'), icon: 'download', busy: photoActions.busy('download'), onSelect: () => void photoActions.download(selected) })
     }
     if (mine) {
       barActions.push({
@@ -402,10 +413,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     const empty = timeline.status === 'ready' && timeline.layout?.count === 0
     if (timeline.status === 'error' && !timeline.layout) {
       body = (
-        <div className="library-status" role="alert">
-          <p>{t('library.loadFailed')}</p>
-          <Button onClick={timeline.retry}>{t('error.retry')}</Button>
-        </div>
+        <LoadFailed message={t('library.loadFailed')} onRetry={timeline.retry} />
       )
     } else if (empty && filtering && activeFilterCount({ ...filterState, q: '' }) > 0) {
       body = (
@@ -486,17 +494,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       )
     } else if (list.error) {
       body = (
-        <div className="library-status" role="alert">
-          <p>{t('library.loadFailed')}</p>
-          <Button onClick={() => store.open(listQuery)}>{t('error.retry')}</Button>
-        </div>
+        <LoadFailed message={t('library.loadFailed')} onRetry={() => store.open(listQuery)} />
       )
     } else if (list.loading) {
       saysStorage = true
       body = (
-        <p className="library-status" role="status">
-          {t('library.loading')}
-        </p>
+        <Loading shape="grid" label={t('library.loading')} />
       )
     } else if (album !== null && (editAlbums || (server && !owned)) && !query) {
       body = (
@@ -552,9 +555,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           <h1>{title}</h1>
         </div>
         <p>
-          {albumList
-            ? t('library.albumCount', { count })
-            : t('library.photoCount', { count })}
+          {counted ? (albumList ? t('library.albumCount', { count }) : t('library.photoCount', { count })) : counting ? t('status.loading') : '\u00a0'}
         </p>
       </div>}
       {editAlbums && albumList && (
@@ -582,7 +583,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
               </Link>
             )}
             {albumInfo.count > 0 && (
-              <Button variant="ghost" onClick={() => void photoActions.download({ albumId: albumInfo.id })}>
+              <Button variant="ghost" busy={photoActions.busy('download')} busyText={t('download.preparing')} onClick={() => void photoActions.download({ albumId: albumInfo.id })}>
                 <Icon name="download" />
                 {t('albums.download')}
               </Button>
@@ -615,7 +616,20 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
         </div>
       )}
       {albumInfo && albumUploads && <AlbumUploadProgress uploads={albumUploads} albumId={albumInfo.id} />}
-      {albumList && <AlbumRow albums={albums} detailed={server} />}
+      {albumList &&
+        (albums.length > 0 ? (
+          <AlbumRow albums={albums} detailed={server} />
+        ) : meta === 'loading' ? (
+          <Loading shape="cards" label={t('albums.loading')} />
+        ) : meta === 'failed' ? (
+          <LoadFailed message={t('albums.loadFailed')} onRetry={() => store.reloadMeta()} />
+        ) : (
+          <div className="empty">
+            <Icon name="album" />
+            <h2>{t('albums.none.title')}</h2>
+            <p>{server ? t('albums.none.body') : t('albums.none.local')}</p>
+          </div>
+        ))}
       {!albumList && timelineOn && (
         <FilterBar
           state={filterState}
@@ -624,6 +638,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           albumSort={album !== null && server}
           facets={facets}
           count={timeline.layout && !timeline.pending ? snapshot.count : null}
+          pending={timeline.pending}
           hide={place && PLACE_FACETS}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
           views={<ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
@@ -672,6 +687,13 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
             await store.deleteAlbum(albumInfo.id)
             void navigate({ pathname: '/albums', search })
           }}
+        />
+      )}
+      {server && viewer.openId && !active && (
+        <ViewerWait
+          state={store.photoState(viewer.openId)}
+          onRetry={() => (timelineOn ? void store.loadPhotos([viewer.openId!]) : store.requestPhoto(viewer.openId!))}
+          onClose={viewer.close}
         />
       )}
       {active && (

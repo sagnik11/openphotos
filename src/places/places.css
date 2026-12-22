@@ -261,3 +261,8 @@
     grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
   }
 }
+
+.places-section.is-stale .place-list {
+  opacity: 0.55;
+  transition: opacity var(--duration-base) var(--ease-out) 250ms;
+}

@@ -1,7 +1,7 @@
-import { memo, useRef, type CSSProperties } from 'react'
+import { memo, useRef, type CSSProperties, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { pickThumb } from '../grid/pickThumb'
-import { useThumb } from '../grid/thumbLoader'
+import { useThumb, type ThumbState } from '../grid/thumbLoader'
 import { formatDuration, formatList } from '../i18n/format'
 import { clickKind, type ClickKind } from '../selection/selection'
 import { mediaUrl } from '../store/rows'
@@ -19,6 +19,8 @@ export type TileActions = {
   focus: (id: string) => void
   favorite?: (id: string) => void
   retry?: (id: string) => void
+  /** Asks again for the rows that did not arrive. */
+  reload?: () => void
   /** The list view's camera cell. */
   filterCamera?: (model: string) => void
 }
@@ -40,6 +42,8 @@ type Props = {
   date: string
   /** The full row, once fetched; until then the tile is its colour. */
   photo: Photo | undefined
+  /** The row could not be fetched. */
+  rowFailed?: boolean
   selected: boolean
   tabbable: boolean
   /** The user may favorite their own photos here (not in an album shared with them). */
@@ -49,14 +53,11 @@ type Props = {
   actions: TileActions
 }
 
-function Thumb({ photo, media, width, height, label }: { photo: Photo; media: ServerMedia; width: number; height: number; label: string }) {
-  const box = useRef<HTMLSpanElement>(null)
-  const { src, srcSet } = pickThumb(media, width, height)
-  const thumb = useThumb(photo.id, src, box)
+function Thumb({ box, thumb, srcSet, media, label }: { box: Ref<HTMLSpanElement>; thumb: ThumbState; srcSet: string | null; media: ServerMedia; label: string }) {
   const placeholder = media.placeholder
   const style: CSSProperties | undefined = placeholder ? { backgroundImage: `url("${placeholder}")` } : undefined
   return (
-    <span ref={box} className="photo-thumb timeline-thumb" style={style}>
+    <span ref={box} className={cx('photo-thumb timeline-thumb', !thumb.loaded && !thumb.failed && 'is-loading')} style={style}>
       {thumb.src && (
         <img
           src={thumb.src}
@@ -91,6 +92,7 @@ export const TimelineTile = memo(function TimelineTile({
   durationMs,
   date,
   photo,
+  rowFailed = false,
   selected,
   tabbable,
   canFavorite,
@@ -103,7 +105,21 @@ export const TimelineTile = memo(function TimelineTile({
   const status = media?.status ?? previewOf(flags)
   // Nothing to show yet (processing), or nothing that can be shown (failed, unsupported): say so on the tile.
   const noThumb = media ? !media.thumbUrl : status !== 'ready'
-  const state = noThumb ? (status === 'pending' ? t('photo.processing') : status === 'failed' ? t('photo.failed') : t('photo.noPreview')) : null
+  const box = useRef<HTMLSpanElement>(null)
+  const picked = media && !noThumb ? pickThumb(media, width, height) : null
+  const thumb = useThumb(id, picked?.src ?? null, box)
+  // The picture (or the row that names it) exists on the server but did not arrive: asking again may help.
+  const broken = photo ? thumb.failed : rowFailed && !noThumb
+  const loading = !noThumb && !broken && !thumb.loaded
+  const state = broken
+    ? t('photo.loadFailed')
+    : noThumb
+      ? status === 'pending'
+        ? t('photo.processing')
+        : status === 'failed'
+          ? t('photo.failed')
+          : t('photo.noPreview')
+      : null
   const isVideo = media ? media.kind === 'video' : (flags & FLAG_VIDEO) !== 0
   const length = media?.durationMs ?? durationMs
   const video = isVideo ? (media?.videoStatus === 'pending' ? t('photo.videoProcessing') : length ? formatDuration(length) : t('photo.video')) : null
@@ -111,7 +127,8 @@ export const TimelineTile = memo(function TimelineTile({
   const raw = isRaw ? t('photo.raw') : null
   const failed = status === 'failed'
   const name = photo?.name ?? null
-  const label = [state, raw, video, name ?? date, name ? date : null, failed && actions.retry ? t('action.retry') : null, failed ? t('action.download') : null]
+  // What it is, then the words on the tile in the order they show, so they are in its name as one phrase.
+  const label = [name ?? date, name ? date : null, state, raw, video, broken ? t('error.retry') : null, failed && actions.retry ? t('action.retry') : null, failed ? t('action.download') : null]
     .filter(Boolean)
     .join(' ')
   const own = (flags & FLAG_FOREIGN) === 0
@@ -126,10 +143,11 @@ export const TimelineTile = memo(function TimelineTile({
       draggable={draggable}
       aria-selected={selected}
       aria-label={label}
+      aria-description={loading ? t('photo.loading') : undefined}
       tabIndex={tabbable ? 0 : -1}
       data-id={id}
       data-index={index}
-      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder', letterbox && 'is-letterbox')}
+      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder', !photo && loading && 'is-loading', letterbox && 'is-letterbox')}
       style={{ transform: `translateX(${x}px)`, width, height, backgroundColor: background }}
       onFocus={() => actions.focus(id)}
       {...longPress}
@@ -139,17 +157,16 @@ export const TimelineTile = memo(function TimelineTile({
         className="photo-open"
         tabIndex={-1}
         onClick={(e) => actions.activate(id, clickKind(e))}
-        // The badges' text (a video's length, RAW) is part of the name, so the visible text is in it (WCAG 2.5.3).
-        aria-label={formatList([t('photo.open', { name: name ?? date }), ...(video ? [video] : []), ...(raw ? [raw] : [])])}
+        // The words on it (a state, RAW, a video's length) are part of the name, so the visible text is in it (WCAG 2.5.3).
+        aria-label={formatList([t('photo.open', { name: name ?? date }), state, raw, video].filter((part) => part !== null))}
       >
-        {photo && media && !noThumb ? (
-          <Thumb photo={photo} media={media} width={width} height={height} label={photo.name} />
-        ) : state ? (
-          <span className={`photo-tile-state timeline-state is-${status}`}>
-            {height >= 90 && <Icon name={isVideo ? 'video' : 'photos'} />}
+        {photo && media && picked && !broken && <Thumb box={box} thumb={thumb} srcSet={picked.srcSet} media={media} label={photo.name} />}
+        {state && (
+          <span className={`photo-tile-state timeline-state is-${broken ? 'broken' : status}`}>
+            {height >= 90 && (status === 'pending' && !broken ? <span className="spinner" aria-hidden="true" /> : <Icon name={broken ? 'warning' : isVideo ? 'video' : 'photos'} />)}
             <span>{state}</span>
           </span>
-        ) : null}
+        )}
         {bento && (
           <span className="bento-caption" aria-hidden="true">
             {date}
@@ -187,6 +204,15 @@ export const TimelineTile = memo(function TimelineTile({
         >
           <Icon name="heart" />
         </button>
+      )}
+      {/* A space, as in PhotoCard: the tile's words sit in separate boxes. */}
+      {broken && ' '}
+      {broken && (
+        <span className="photo-actions timeline-actions">
+          <button type="button" className="text-btn" onClick={() => (photo ? thumb.retry() : actions.reload?.())}>
+            {t('error.retry')}
+          </button>
+        </span>
       )}
       {failed && (
         <span className="photo-actions timeline-actions">

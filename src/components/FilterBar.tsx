@@ -29,6 +29,7 @@ import { cx } from '../ui/cx'
 import { Dialog } from '../ui/Dialog'
 import { Menu } from '../ui/Menu'
 import { Popover } from '../ui/Popover'
+import { useDelayed } from '../ui/useDelayed'
 import { VisuallyHidden } from '../ui/VisuallyHidden'
 import { PlaceFacet } from '../places/PlaceFacet'
 import { namesById } from '../places/tree'
@@ -42,6 +43,8 @@ type Props = {
   facets: FacetsState
   /** How many items the filter matches, when known (the live result count). */
   count: number | null
+  /** Another list is on its way; the count says so in the meantime. */
+  pending?: boolean
   /** Offer "Added by" (an album shared with the user, where several people add photos). */
   uploaders: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
@@ -64,7 +67,7 @@ type Data = FacetsAnswer['facets'] | null
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false, hide, albumFacet = true, albumSort = false }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, views, map = false, hide, albumFacet = true, albumSort = false }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -74,6 +77,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
     setOptimistic({ base: urlState, value: next })
     commit(next)
   }
+  const updating = useDelayed(pending)
   const [open, setOpen] = useState<FacetId | null>(null)
   const [active, setActive] = useState(0)
   const [sheet, setSheet] = useState(false)
@@ -157,7 +161,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
       )}
       {/* Always in the page, so screen readers announce a change of its text. */}
       <p className={cx('filter-bar__count', filtered === 0 && 'is-idle')} role="status">
-        {filtered > 0 && count !== null ? t('filters.results', { count }) : ''}
+        {filtered > 0 && count !== null ? t('filters.results', { count }) : filtered > 0 && updating ? t('filters.updating') : ''}
       </p>
       <FilterSheet
         open={sheet}

@@ -70,8 +70,8 @@
     "backToAlbums": "← All albums",
     "photoCount": "{count, plural, one {# photo} other {# photos}}",
     "albumCount": "{count, plural, one {# album} other {# albums}}",
-    "loading": "Loading your library…",
-    "loadFailed": "Your library could not be loaded.",
+    "loading": "Loading photos…",
+    "loadFailed": "Your photos could not be loaded.",
     "loadMore": "Show more photos",
     "notice": {
       "favoriteFailed": "Couldn’t change the favorite. Try again.",
@@ -103,7 +103,9 @@
     "noPreview": "No preview for this file type yet",
     "video": "Video",
     "videoProcessing": "Preparing…",
-    "raw": "RAW"
+    "raw": "RAW",
+    "loading": "Loading",
+    "loadFailed": "Couldn’t load"
   },
   "timeline": {
     "group": "Group by",
@@ -238,7 +240,8 @@
     "album": {
       "shared": "{name} (shared)",
       "unknown": "Unknown album"
-    }
+    },
+    "updating": "Updating…"
   },
   "viewer": {
     "previous": "Previous photo",
@@ -249,7 +252,7 @@
     "processing": "This photo is still being processed. It will appear here by itself, usually within a minute or two.",
     "noPreview": "There is no preview of this file. You can download the original.",
     "videoLocation": "The location can’t be removed from this video’s file type, so the video isn’t shared. The person who added it can allow it.",
-    "videoProcessing": "This video is still being prepared for playback.",
+    "videoProcessing": "The server is still preparing this video. It can be played here once that is done.",
     "videoFailed": "This video could not be prepared for playback. You can download the original.",
     "downloadOriginal": "Download original",
     "downloadJpeg": "Download JPEG",
@@ -322,11 +325,20 @@
       "favorite": "Favorite",
       "yes": "Yes",
       "no": "No"
+    },
+    "loading": "Loading the photo…",
+    "loadFailed": "This photo could not be loaded. Check your connection and try again.",
+    "loadingDetail": "Loading full detail…",
+    "detailFailed": "Full detail could not be loaded.",
+    "videoLoadFailed": "This video could not be loaded.",
+    "wait": {
+      "title": "Photo",
+      "missing": "This photo is no longer here."
     }
   },
   "error": {
     "title": "Something went wrong",
-    "body": "This page hit an unexpected problem. Your photos are stored on this device and are not affected.",
+    "body": "This page hit an unexpected problem. Your photos are not affected.",
     "retry": "Try again",
     "reload": "Reload",
     "copy": "Copy error details",
@@ -382,7 +394,9 @@
       "too_many_files": "That is more files than this server allows in one download. Select fewer photos.",
       "location_not_removable": "The location can’t be removed from this file type, so the file isn’t shared. The person who added it can allow the download.",
       "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes."
-    }
+    },
+    "pageTitle": "This page did not load",
+    "pageBody": "Part of the app could not be fetched. Check your connection, then reload."
   },
   "notFound": {
     "title": "Page not found",
@@ -428,11 +442,14 @@
       "serviceAccountHint": "Paste the contents of the key file.",
       "jsonRequired": "Paste the service account key.",
       "test": "Test connection",
-      "testing": "Testing…",
+      "testing": "Testing the bucket…",
       "save": "Save bucket",
       "changed": "The settings changed since the last test. Test again to save.",
       "cannotSave": "At least one check failed, so this bucket cannot be saved. Fix it and test again.",
-      "warnings": "The bucket works, with warnings. You can save it or fix the warnings first."
+      "warnings": "The bucket works, with warnings. You can save it or fix the warnings first.",
+      "testingNote": "The server is writing, reading and deleting a small test file in the bucket. All results appear together when it is done.",
+      "saving": "Saving…",
+      "savingNote": "The server is testing the bucket once more, then saves the connection."
     },
     "report": {
       "label": "Bucket checks",
@@ -500,7 +517,8 @@
       "doneErrors": "Uploads finished with errors",
       "skipped": "Nothing to upload",
       "interrupted": "{count, plural, one {# upload interrupted} other {# uploads interrupted}}",
-      "offline": "You are offline. Uploads continue when you reconnect."
+      "offline": "You are offline. Uploads continue when you reconnect.",
+      "processing": "Uploaded. Getting {count, plural, one {# file} other {# files}} ready"
     },
     "counts": {
       "done": "{count, number} uploaded",
@@ -530,10 +548,10 @@
       "valueText": "{percent, number}%, {done} of {total}"
     },
     "status": {
-      "queued": "Queued",
-      "hashing": "Checking",
+      "queued": "Waiting",
+      "hashing": "Checking the file",
       "uploading": "Uploading",
-      "finishing": "Verifying…",
+      "finishing": "Saving…",
       "paused": "Paused",
       "done": "Uploaded",
       "duplicate": "Already in your library",
@@ -542,7 +560,10 @@
       "waitingNetwork": "Waiting for network",
       "waitingStorage": "Waiting for a bucket",
       "waitingServer": "Waiting for the server",
-      "retrying": "Retrying"
+      "retrying": "Retrying",
+      "processing": "Processing on the server",
+      "ready": "Ready",
+      "noPreview": "Stored, but no preview could be made"
     },
     "error": {
       "network": "The connection dropped. Check your network and retry.",
@@ -589,8 +610,10 @@
       "online": "Back online. Uploads resumed.",
       "noStorage": "Uploads are waiting: there is no bucket to store files in.",
       "storageBack": "The bucket is ready. Uploads resumed.",
-      "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed."
-    }
+      "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed.",
+      "ready": "The server is done preparing your uploaded files."
+    },
+    "processingNote": "Your files are safe on the server, which is now making previews. This can take a minute or two. You can close this tab."
   },
   "role": {
     "owner": "Owner",
@@ -672,13 +695,15 @@
     "emailRequired": "Enter your email address.",
     "passwordRequired": "Enter your password.",
     "noticeExpired": "Your session ended. Sign in again to continue.",
-    "noticeReauth": "For your security, sign in again to continue."
+    "noticeReauth": "For your security, sign in again to continue.",
+    "passkeyWaiting": "Waiting for your passkey…"
   },
   "link": {
     "invalidTitle": "This link does not work",
     "toSignIn": "Go to sign in",
     "copy": "Copy link",
-    "copied": "Copied"
+    "copied": "Copied",
+    "checking": "Checking the link…"
   },
   "invite": {
     "title": "Join OpenPhotos",
@@ -716,7 +741,8 @@
     "account": {
       "title": "Create the owner account",
       "lead": "The owner manages users, keys and the bucket.",
-      "submit": "Create owner account"
+      "submit": "Create owner account",
+      "submitting": "Creating the account…"
     },
     "kit": {
       "title": "Your recovery kit",
@@ -735,7 +761,8 @@
       "print": "Print kit",
       "noReload": "Do not reload or close this page until you have saved the kit: it cannot be shown again.",
       "saved": "I have saved my recovery kit in a safe place.",
-      "savedRequired": "Save the kit and tick this box to continue."
+      "savedRequired": "Save the kit and tick this box to continue.",
+      "creating": "Creating the kit…"
     },
     "confirm": {
       "title": "Confirm your recovery kit",
@@ -745,7 +772,9 @@
       "submit": "Confirm kit",
       "noKit": "This page was reloaded, so the kit cannot be shown again. If you kept it, enter the groups below. The kit is also in the key file on the server: {path}",
       "noKitPath": "the file set by OPENPHOTOS_MASTER_KEY_FILE",
-      "external": "Use the recovery kit printed by openphotos keys init, the one saved as the OPENPHOTOS_MASTER_KEY secret. OpenPhotos never saw it, so it cannot show it here."
+      "external": "Use the recovery kit printed by openphotos keys init, the one saved as the OPENPHOTOS_MASTER_KEY secret. OpenPhotos never saw it, so it cannot show it here.",
+      "submitting": "Checking the groups…",
+      "loading": "Asking the server which groups to check…"
     },
     "external": {
       "title": "Your master key is managed outside OpenPhotos",
@@ -753,7 +782,8 @@
       "point1": "The recovery kit is what openphotos keys init printed. That kit is the key: keep it offline, not on the server or in the bucket.",
       "point2": "Have it at hand: the next step asks for two of its groups, to make sure the kit you kept matches the key this server uses.",
       "point3": "Compare the key ID below with the one keys init printed. If it differs, the secret holds another key: stop and fix the secret first.",
-      "continue": "Use this key"
+      "continue": "Use this key",
+      "continuing": "Registering the key…"
     },
     "storage": {
       "title": "Connect your bucket",
@@ -762,7 +792,9 @@
       "skipNote": "Without a bucket you can look around and invite people, but nobody can add photos. You can connect one later under Storage.",
       "managed": "The bucket ({bucket}) is set by the server's configuration.",
       "connected": "A bucket ({bucket}) is already connected.",
-      "change": "Change bucket"
+      "change": "Change bucket",
+      "loading": "Checking whether a bucket is connected…",
+      "loadFailed": "The server did not say whether a bucket is connected."
     },
     "done": {
       "title": "Your server is ready",
@@ -804,11 +836,15 @@
       "revokeNamed": "Sign out {name}",
       "revokeOthers": "Sign out all other devices",
       "revoked": "That device was signed out.",
-      "revokedOthers": "All other devices were signed out."
+      "revokedOthers": "All other devices were signed out.",
+      "loading": "Loading your sessions…",
+      "loadFailed": "Your sessions could not be loaded. {reason}",
+      "revoking": "Signing out…"
     },
     "admin": {
       "title": "Administration"
-    }
+    },
+    "signingOut": "Signing out…"
   },
   "passkeys": {
     "title": "Passkeys",
@@ -830,7 +866,10 @@
     "added": "Passkey added.",
     "renamed": "Passkey renamed.",
     "removed": "Passkey removed.",
-    "unsupported": "This browser cannot create passkeys."
+    "unsupported": "This browser cannot create passkeys.",
+    "loading": "Loading your passkeys…",
+    "loadFailed": "Your passkeys could not be loaded. {reason}",
+    "adding": "Waiting for your device…"
   },
   "admin": {
     "eyebrow": "Administration",
@@ -862,7 +901,9 @@
       "enableNamed": "Enable {name}",
       "enabled": "{name} was enabled.",
       "reset": "Reset password",
-      "resetNamed": "Reset password for {name}"
+      "resetNamed": "Reset password for {name}",
+      "loading": "Loading users…",
+      "loadFailed": "The users could not be loaded. {reason}"
     },
     "storage": {
       "title": "Storage",
@@ -912,7 +953,9 @@
         "detail": "{date}: {detail}",
         "last": "Last good backup: {date}",
         "why": "It holds your albums, tags, accounts and photo details, encrypted. The photos themselves are already in the bucket."
-      }
+      },
+      "loading": "Loading the bucket’s settings…",
+      "loadFailed": "The bucket’s settings could not be loaded. {reason}"
     }
   },
   "albums": {
@@ -962,7 +1005,15 @@
       "moved": "Moved to position {position} of {total}.",
       "atEnd": "Already there.",
       "clearFilters": "Clear the filters to change the album order."
-    }
+    },
+    "loading": "Loading your albums…",
+    "loadFailed": "Your albums could not be loaded.",
+    "none": {
+      "title": "No albums yet",
+      "body": "Make an album to collect photos and share them with other people.",
+      "local": "Albums appear here once there are photos."
+    },
+    "adding": "Adding…"
   },
   "migration": {
     "title": "Photos saved in this browser",
@@ -1020,7 +1071,8 @@
     "tooManyServer": "That is more files than this server allows in one download (up to {limit, number}). Select fewer photos.",
     "failed": "Couldn’t start the download. Try again.",
     "leftOut": "{count, plural, one {# file is not in the ZIP: its location can’t be removed. The person who added it can allow it.} other {# files are not in the ZIP: their location can’t be removed. The people who added them can allow it.}}",
-    "notFound": "Some of these photos are no longer available. Refresh the page and try again."
+    "notFound": "Some of these photos are no longer available. Refresh the page and try again.",
+    "preparing": "Preparing…"
   },
   "albumUpload": {
     "button": "Upload to this album",
@@ -1093,7 +1145,8 @@
     "reauthBody": "Inviting someone new needs a recent sign-in. Sign in again and the invite is sent when you are back.",
     "done": "Done",
     "avatars": "Shared with {count, plural, one {# person} other {# people}}",
-    "more": "+{count, number}"
+    "more": "+{count, number}",
+    "loading": "Loading who can see this album…"
   },
   "shared": {
     "eyebrow": "From other people",
@@ -1131,7 +1184,8 @@
     "left": "You left {name}",
     "removeOwnOnly": "You can remove only photos you added. Select just your own.",
     "removeNoneOwn": "Only photos you added can be removed from this album.",
-    "removeSomeOwn": "Removed {count, plural, one {# photo} other {# photos}} you added from {name}. Photos other people added stay."
+    "removeSomeOwn": "Removed {count, plural, one {# photo} other {# photos}} you added from {name}. Photos other people added stay.",
+    "leaving": "Leaving…"
   },
   "dates": {
     "title": "{count, plural, one {Edit date and time} other {Edit date and time of # photos}}",
@@ -1246,7 +1300,9 @@
       "body": "Photos taken with location turned on appear here on a map.",
       "search": "No photos matching “{query}” have a location.",
       "others": "None of the photos here has a location, or the people who added them don’t share it."
-    }
+    },
+    "loadingPhotos": "Finding photos with a location…",
+    "loadingArea": "Loading photos in this area…"
   },
   "places": {
     "loading": "Loading places…",
@@ -1325,7 +1381,8 @@
       "name": "Enter a name.",
       "radius": "Enter a radius from {min, number} to {max, number} metres.",
       "tooMany": "You have as many places as this server allows. Delete one first."
-    }
+    },
+    "loadingOne": "Loading this place…"
   },
   "picker": {
     "map": "Map to choose a position on. Click to put the pin there, or move the map with the arrow keys and put the pin in the middle.",
@@ -1354,5 +1411,16 @@
     "notices": "Licenses of the software and data it uses",
     "map": "Map data:",
     "osm": "© OpenStreetMap contributors"
+  },
+  "loading": {
+    "slow": "This is taking longer than usual. The server may be waking up.",
+    "page": "Opening the page…",
+    "dialog": "Opening…"
+  },
+  "busy": {
+    "saving": "Saving…",
+    "creating": "Creating…",
+    "deleting": "Deleting…",
+    "removing": "Removing…"
   }
 }

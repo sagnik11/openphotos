@@ -17,6 +17,7 @@ import { FilterBar } from '../components/FilterBar'
 import { Icon } from '../components/Icon'
 import { NotFound } from '../components/NotFound'
 import { Viewer } from '../components/Viewer'
+import { ViewerWait } from '../components/ViewerWait'
 import { ViewSwitcher } from '../components/ViewSwitcher'
 import { VIEW_PARAM, writeViewMode, type ViewMode } from '../filters/viewMode'
 import { clickDownload } from '../download'
@@ -29,6 +30,7 @@ import type { LibraryContext } from '../pages/LibraryPage'
 import { sharePhoto } from '../share/sharePhoto'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
+import { Loading, LoadFailed } from '../ui/Loading'
 import { boundsOfPoints, containsPoint, formatPosition, padBBox, parsePosition, WORLD, type BBox } from './geo'
 import type { MapFailure, MapStart, Viewport } from './MapCanvas'
 import { fetchCountIn, fetchPoints, PointCache, scopeBody, type MapScope } from './points'
@@ -105,7 +107,8 @@ function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; 
     for (let i = Math.max(0, index - 2); i <= Math.min(list.length - 1, index + 2); i++) if (i >= 0) ids.push(list[i]!.id)
     void store.loadPhotos(ids)
   }, [store, openId, index, list])
-  if (!active) return null
+  if (!openId) return null
+  if (!active) return <ViewerWait state={store.photoState(openId)} onRetry={() => void store.loadPhotos([openId])} onClose={viewer.close} />
   const mine = active.server?.ownerName === null
   const step = (id: string | undefined) => id && viewer.step(id)
   return (
@@ -326,16 +329,16 @@ function MapView({ view, store, query, setToast }: Props) {
   let body: ReactNode
   if (seed.status === 'loading') {
     body = (
-      <p className="library-status" role="status">
-        {t('map.loading')}
-      </p>
+      <div className="map-layout">
+        <div className="map-stage">
+          <Loading shape="stage" label={t('map.loadingPhotos')} />
+        </div>
+        <div className="map-panel" aria-hidden="true" />
+      </div>
     )
   } else if (seed.status === 'error') {
     body = (
-      <div className="library-status" role="alert">
-        <p>{t('map.loadFailed')}</p>
-        <Button onClick={() => setAttempt((n) => n + 1)}>{t('error.retry')}</Button>
-      </div>
+      <LoadFailed message={t('map.loadFailed')} onRetry={() => setAttempt((n) => n + 1)} />
     )
   } else if (!seeding && seed.complete && points.length === 0 && activeFilterCount({ ...filterState, q: '' }) > 0) {
     body = (
@@ -368,11 +371,7 @@ function MapView({ view, store, query, setToast }: Props) {
           {mapOn ? (
             <div className="map-stage">
               <Suspense
-                fallback={
-                  <p className="map-stage__status" role="status">
-                    {t('map.loading')}
-                  </p>
-                }
+                fallback={<Loading shape="stage" label={t('map.loading')} />}
               >
                 <MapCanvas
                   styleUrl={mapStyleUrl(i18n.resolvedLanguage)}
@@ -383,6 +382,8 @@ function MapView({ view, store, query, setToast }: Props) {
                   onFail={setFailure}
                 />
               </Suspense>
+              {/* Not a live region: the count is announced once the map has settled. */}
+              {(fetching || seeding) && <Loading quiet className="map-stage__busy" label={t('map.loadingArea')} />}
             </div>
           ) : (
             <div className="map-fallback" role="note">
@@ -392,12 +393,9 @@ function MapView({ view, store, query, setToast }: Props) {
           )}
           <section ref={panel} className="map-panel" tabIndex={-1} aria-labelledby="map-panel-title">
             <h2 id="map-panel-title">{mapOn ? t('map.inViewTitle') : t('map.allTitle')}</h2>
-            <p className="map-panel__count">{t('map.inView', { count })}</p>
+            <p className="map-panel__count">{(seeding || fetching) && count === 0 ? t('map.loadingPhotos') : t('map.inView', { count })}</p>
             {areaFailed && (
-              <div role="alert">
-                <p>{t('map.areaFailed')}</p>
-                <Button onClick={() => setAreaAttempt((n) => n + 1)}>{t('error.retry')}</Button>
-              </div>
+              <LoadFailed inline message={t('map.areaFailed')} onRetry={() => setAreaAttempt((n) => n + 1)} />
             )}
             {shown.length > 0 && <PhotoStrip photos={shown} label={t('map.listLabel')} onOpen={(p) => viewer.open(p.id)} />}
             {more > 0 && <p className="map-panel__more">{mapOn ? t('map.more', { count: more }) : t('map.moreList', { count: more })}</p>}

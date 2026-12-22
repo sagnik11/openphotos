@@ -25,6 +25,12 @@ const paths: Record<string, ReactNode> = {
       <rect x="17" y="13" width="4" height="7" rx="1" />
     </>
   ),
+  warning: (
+    <>
+      <path d="M12 3.5 2.5 20h19L12 3.5Z" />
+      <path d="M12 10v4.5M12 17.2h.01" />
+    </>
+  ),
   'view-list': <path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01" />,
   'view-bento': (
     <>

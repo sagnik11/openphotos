@@ -281,3 +281,33 @@
     padding-inline-end: var(--space-1);
   }
 }
+
+/* Photos of the area in view are on their way, over a map that already works. */
+.map-stage__busy {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: var(--space-3);
+  inset-inline: 0;
+  width: fit-content;
+  margin-inline: auto;
+  pointer-events: none;
+}
+
+.map-stage__busy .loading__label:not(:empty) {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink);
+  background: var(--color-paper);
+  box-shadow: var(--shadow-soft);
+}
+
+.map-strip__thumb {
+  position: relative;
+  color: var(--color-muted);
+}
+
+.map-strip__thumb > .icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}

@@ -94,7 +94,7 @@ export function RenamePlaceDialog({ place, onDone, onClose }: { place: Place; on
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" busy={busy} busyText={t('busy.saving')}>
             {t('action.save')}
           </Button>
         </div>
@@ -165,7 +165,7 @@ export function PersonalPlaceDialog({ place, onDone, onClose }: { place: Place |
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" busy={busy} busyText={t('busy.saving')}>
             {t('action.save')}
           </Button>
         </div>
@@ -189,7 +189,8 @@ export function DeletePlaceDialog({ place, onDone, onClose }: { place: Place; on
         </Button>
         <Button
           variant="danger"
-          disabled={busy}
+          busy={busy}
+          busyText={t('busy.deleting')}
           onClick={() =>
             void run(async () => {
               await deletePersonalPlace(place.id)

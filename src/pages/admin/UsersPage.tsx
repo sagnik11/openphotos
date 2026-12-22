@@ -7,6 +7,7 @@ import { useUser } from '../../auth/session'
 import { useAction } from '../../auth/useAction'
 import { Button } from '../../ui/Button'
 import { SelectField } from '../../ui/Form'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { CopyLink, Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
 
@@ -60,8 +61,8 @@ export function UsersPage() {
     }
   }
 
-  const change = async (message: string, action: () => Promise<unknown>) => {
-    if (await act.run(async () => void (await action()))) {
+  const change = async (key: string, message: string, action: () => Promise<unknown>) => {
+    if (await act.run(async () => void (await action()), key)) {
       setStatus(message)
       await load()
     }
@@ -69,7 +70,7 @@ export function UsersPage() {
 
   const resetLink = async (user: UserRow) => {
     let link: CreatedLink | null = null
-    if (await act.run(async () => void (link = await createResetLink(user.id)))) {
+    if (await act.run(async () => void (link = await createResetLink(user.id)), `reset-${user.id}`)) {
       setCreated({ link: link!, label: t('admin.users.resetLink', { name: user.name }) })
     }
   }
@@ -85,7 +86,16 @@ export function UsersPage() {
         </div>
       </div>
       {(reauth || invite.reauth || act.reauth) && <ReauthPrompt />}
-      {loadError && <p className="field-error" role="alert">{loadError}</p>}
+      {loadError && (
+        <LoadFailed
+          inline
+          message={t('admin.users.loadFailed', { reason: loadError })}
+          onRetry={() => {
+            setLoadError(null)
+            void load()
+          }}
+        />
+      )}
 
       <Panel id="admin-invite" title={t('admin.users.inviteTitle')}>
         <p className="panel-lead">{t('admin.users.inviteLead')}</p>
@@ -95,7 +105,7 @@ export function UsersPage() {
           ) : (
             <p className="field-hint">{t('admin.users.membersOnly')}</p>
           )}
-          <Button variant="primary" onClick={() => void onInvite()} disabled={invite.pending}>
+          <Button variant="primary" onClick={() => void onInvite()} busy={invite.pending} busyText={t('busy.creating')}>
             {t('admin.users.createInvite')}
           </Button>
         </div>
@@ -116,7 +126,7 @@ export function UsersPage() {
                     <strong>{t(`role.${link.role}`)}</strong>
                     <span className="row-sub">{t('admin.users.expires', { date: formatDate(link.expiresAt) })}</span>
                   </div>
-                  <Button aria-label={t('admin.users.revokeNamed', { role: t(`role.${link.role}`) })} onClick={() => void change(t('admin.users.revoked'), () => revokeInvite(link.id))} disabled={act.pending}>
+                  <Button aria-label={t('admin.users.revokeNamed', { role: t(`role.${link.role}`) })} onClick={() => void change(link.id, t('admin.users.revoked'), () => revokeInvite(link.id))} {...act.button(link.id)}>
                     {t('admin.users.revoke')}
                   </Button>
                 </li>
@@ -128,6 +138,7 @@ export function UsersPage() {
 
       <Panel id="admin-users" title={t('admin.users.listTitle')}>
         {act.error && <p className="field-error" role="alert">{act.error}</p>}
+        {!users && !loadError && !reauth && <Loading shape="rows" label={t('admin.users.loading')} />}
         {users && (
           <ul className="row-list user-list">
             {users.map((user) => {
@@ -148,7 +159,7 @@ export function UsersPage() {
                         id={`role-${user.id}`}
                         label={t('admin.users.roleOf', { name: user.name })}
                         value={asRole(user.role)}
-                        onChange={(next) => void change(t('admin.users.roleChanged', { name: user.name }), () => callAuth<unknown>((fetchOptions) => authClient.admin.setRole({ userId: user.id, role: next as never, fetchOptions }) as never))}
+                        onChange={(next) => void change(`role-${user.id}`, t('admin.users.roleChanged', { name: user.name }), () => callAuth<unknown>((fetchOptions) => authClient.admin.setRole({ userId: user.id, role: next as never, fetchOptions }) as never))}
                         options={roleOptions}
                         hint={self ? t('admin.users.selfRole') : undefined}
                         disabled={self || act.pending}
@@ -158,18 +169,18 @@ export function UsersPage() {
                           <Button
                             aria-label={disabled ? t('admin.users.enableNamed', { name: user.name }) : t('admin.users.disableNamed', { name: user.name })}
                             onClick={() =>
-                              void change(disabled ? t('admin.users.enabled', { name: user.name }) : t('admin.users.disabledDone', { name: user.name }), () =>
+                              void change(`ban-${user.id}`, disabled ? t('admin.users.enabled', { name: user.name }) : t('admin.users.disabledDone', { name: user.name }), () =>
                                 callAuth<unknown>((fetchOptions) =>
                                   (disabled ? authClient.admin.unbanUser({ userId: user.id, fetchOptions }) : authClient.admin.banUser({ userId: user.id, fetchOptions })) as never,
                                 ),
                               )
                             }
-                            disabled={act.pending}
+                            {...act.button(`ban-${user.id}`)}
                           >
                             {disabled ? t('admin.users.enable') : t('admin.users.disable')}
                           </Button>
                           {!disabled && (
-                            <Button aria-label={t('admin.users.resetNamed', { name: user.name })} onClick={() => void resetLink(user)} disabled={act.pending}>
+                            <Button aria-label={t('admin.users.resetNamed', { name: user.name })} onClick={() => void resetLink(user)} {...act.button(`reset-${user.id}`)}>
                               {t('admin.users.reset')}
                             </Button>
                           )}

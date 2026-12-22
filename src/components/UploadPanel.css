@@ -254,3 +254,10 @@
 .drop-overlay__card strong {
   font-size: var(--text-xl);
 }
+
+.upload-status .spinner {
+  width: 0.8em;
+  height: 0.8em;
+  margin-inline-end: 0.4em;
+  vertical-align: -0.05em;
+}

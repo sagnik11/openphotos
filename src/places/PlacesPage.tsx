@@ -11,6 +11,8 @@ import { NotFound } from '../components/NotFound'
 import type { LibraryContext } from '../pages/LibraryPage'
 import { mediaUrl } from '../store/rows'
 import { Button } from '../ui/Button'
+import { cx } from '../ui/cx'
+import { Loading, LoadFailed } from '../ui/Loading'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { PLACE_SORTS, usePlaces, type PlaceEntry, type PlaceSort, type PlacesAnswer } from './api'
 import { PlaceCredit } from './PlaceCredit'
@@ -70,7 +72,7 @@ function PlacesView({ store, setToast }: LibraryContext) {
   const [params, setParams] = useSearchParams()
   const asked = params.get(ORDER_PARAM)
   const sort: PlaceSort = PLACE_SORTS.find((s) => s === asked) ?? 'count'
-  const { data, status, reload } = usePlaces(sort, store)
+  const { data, status, stale, reload } = usePlaces(sort, store)
   const [text, setText] = useState('')
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [adding, setAdding] = useState(false)
@@ -122,18 +124,9 @@ function PlacesView({ store, setToast }: LibraryContext) {
 
   let body: ReactNode
   if (status === 'loading') {
-    body = (
-      <p className="library-status" role="status">
-        {t('places.loading')}
-      </p>
-    )
+    body = <Loading shape="rows" count={5} label={t('places.loading')} />
   } else if (!data) {
-    body = (
-      <div className="library-status" role="alert">
-        <p>{t('places.loadFailed')}</p>
-        <Button onClick={reload}>{t('error.retry')}</Button>
-      </div>
-    )
+    body = <LoadFailed message={t('places.loadFailed')} onRetry={reload} />
   } else {
     const special = (id: 'none' | 'unnamed', count: number, search: string) => (
       <li>
@@ -191,7 +184,7 @@ function PlacesView({ store, setToast }: LibraryContext) {
             <p className="places-section__hint">{searching && data.personal.length > 0 ? t('places.noMatch', { text: text.trim() }) : t('places.personal.none')}</p>
           )}
         </section>
-        <section className="places-section" aria-labelledby="places-countries">
+        <section className={cx('places-section', stale && 'is-stale')} aria-busy={stale || undefined} aria-labelledby="places-countries">
           <h2 id="places-countries">{t('places.countries')}</h2>
           {found.length > 0 ? (
             branch(found, t('places.countries'))

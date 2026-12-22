@@ -153,6 +153,8 @@ type RowProps = {
   /** The index's date, shown until the row arrives. */
   date: string
   photo: Photo | undefined
+  /** The row could not be fetched. */
+  rowFailed?: boolean
   selected: boolean
   /** The cell of this row that is the grid's tab stop. */
   focused: ColumnKey | null
@@ -174,6 +176,7 @@ export const ListRow = memo(function ListRow({
   durationMs,
   date,
   photo,
+  rowFailed = false,
   selected,
   focused,
   canFavorite,
@@ -282,6 +285,16 @@ export const ListRow = memo(function ListRow({
                 {name}
               </button>
               {state && <span className={`list-state is-${status}`}>{state}</span>}
+              {rowFailed && !photo && (
+                <>
+                  <span className="list-state">{t('photo.loadFailed')}</span>
+                  <span className="list-actions" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" className="text-btn" onClick={() => actions.reload?.()}>
+                      {t('error.retry')}
+                    </button>
+                  </span>
+                </>
+              )}
               {status === 'failed' && (
                 <span className="list-actions" onClick={(e) => e.stopPropagation()}>
                   {actions.retry && own && (

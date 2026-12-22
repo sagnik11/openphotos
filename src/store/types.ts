@@ -31,6 +31,12 @@ export type LocationOutcome = DateOutcome
 
 export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed' | 'leaveFailed'
 
+/** How far one photo is: here, on its way, not fetched (`failed`: asking again may help), gone, or never asked for. */
+export type PhotoState = 'ready' | 'loading' | 'failed' | 'missing' | 'unknown'
+
+/** The counts and the user's albums: known, on their way, or not fetched. */
+export type MetaState = 'loading' | 'ready' | 'failed'
+
 /**
  * Whether files can be stored: a bucket is connected; the owner has not connected one; or one is saved but the server
  * cannot open it with its keys.
@@ -64,6 +70,8 @@ export interface LibraryStore {
   photo(id: string): Photo | undefined
   /** Fetches a photo that is not loaded (a deep link to the viewer). */
   requestPhoto(id: string): void
+  /** Whether a photo is here, on its way, gone, or could not be fetched. */
+  photoState(id: string): PhotoState
   /**
    * The timeline index of a list (OP-035), kept current with the live stream; null where a list has none (the Trash,
    * the Albums overview, the browser-only library).
@@ -90,6 +98,10 @@ export interface LibraryStore {
    */
   shareRevision(albumId: string): number
   counts(): { photos: number; favorites: number }
+  /** Whether `counts` and `albums` are known yet: until then they are empty, which says nothing about the library. */
+  metaState(): MetaState
+  /** Asks for the counts and albums again (`metaState` was `failed`). */
+  reloadMeta(): void
   /** Whether there is a bucket to upload to (server); null until known, and in the browser-only library. */
   storageState(): StorageState | null
   /** Asks again, and resolves with the answer (null when there was none). */

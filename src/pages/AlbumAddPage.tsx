@@ -8,7 +8,7 @@ import { SelectionBar } from '../components/SelectionBar'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import type { LibraryQuery } from '../store/types'
-import { Button } from '../ui/Button'
+import { Loading, LoadFailed } from '../ui/Loading'
 import type { LibraryContext } from './LibraryPage'
 
 /**
@@ -65,7 +65,7 @@ export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhoto
       <SelectionBar
         count={selection.count}
         onClear={selection.clear}
-        actions={[{ id: 'add', label: t('albums.addSelected', { count: selection.count }), icon: 'plus', primary: true, onSelect: () => void add() }]}
+        actions={[{ id: 'add', label: busy ? t('albums.adding') : t('albums.addSelected', { count: selection.count }), busy, icon: 'plus', primary: true, onSelect: () => void add() }]}
       />
       {list.photos.length > 0 ? (
         <PhotoGrid
@@ -77,14 +77,9 @@ export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhoto
           paging={{ hasMore: list.hasMore, onLoadMore: () => store.loadMore(listQuery) }}
         />
       ) : list.error ? (
-        <div className="library-status" role="alert">
-          <p>{t('library.loadFailed')}</p>
-          <Button onClick={() => store.open(listQuery)}>{t('error.retry')}</Button>
-        </div>
+        <LoadFailed message={t('library.loadFailed')} onRetry={() => store.open(listQuery)} />
       ) : list.loading ? (
-        <p className="library-status" role="status">
-          {t('library.loading')}
-        </p>
+        <Loading shape="grid" label={t('library.loading')} />
       ) : (
         <EmptyState query={query} onClearSearch={onClearSearch} onAddPhotos={onAddPhotos} />
       )}

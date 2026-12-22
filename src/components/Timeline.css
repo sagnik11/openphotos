@@ -10,6 +10,10 @@
   margin-block-end: var(--space-3);
 }
 
+.timeline-tools.is-waiting {
+  visibility: hidden;
+}
+
 .timeline-tools:empty {
   display: none;
 }
@@ -398,4 +402,14 @@
 
 .timeline--list [data-drop='after']::after {
   top: auto;
+}
+
+/* Another list (a filter, a search) is on its way: the old one stays, quieter, if it takes a moment. */
+.timeline {
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+
+.timeline.is-stale {
+  opacity: 0.55;
+  transition-delay: 250ms;
 }

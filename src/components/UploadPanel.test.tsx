@@ -123,10 +123,10 @@ describe('UploadPanel', () => {
     expect(a.retry).toHaveBeenCalledWith('f1')
   })
 
-  it('shows Resume for paused files and the finishing state as Verifying', () => {
+  it('shows Resume for paused files and the finishing state as Saving', () => {
     renderPanel(snapshot([item({ id: 'p', name: 'p.jpg', state: 'paused' }), item({ id: 'v', name: 'v.mov', state: 'finishing' })]))
     expect(screen.getByRole('button', { name: 'Resume p.jpg' })).toBeInTheDocument()
-    expect(screen.getByText('Verifying…')).toBeInTheDocument()
+    expect(screen.getByText('Saving…')).toBeInTheDocument()
   })
 
   it('offers Clear finished and calls it', async () => {
@@ -207,5 +207,33 @@ describe('UploadAnnouncer', () => {
     const notice = { id: 1, added: 2, resumed: 0, skipped: [{ name: 'x.txt', reason: 'unsupported' as const }] }
     render(<UploadAnnouncer snapshot={snapshot([])} notice={notice} />)
     expect(screen.getByRole('status')).toHaveTextContent('2 files added, 1 skipped')
+  })
+})
+
+describe('after the last byte', () => {
+  const done = (id: string) => item({ id, name: `${id}.jpg`, state: 'done', assetId: `asset-${id}`, percent: 100 })
+  const finished = snapshot([done('a'), done('b'), done('c'), done('d')], { busy: false, active: 0 })
+  const processing = new Map([['asset-a', 'processing'], ['asset-b', 'ready'], ['asset-c', 'failed']] as const)
+
+  it('tells stored, processing, ready and no preview apart', () => {
+    render(<UploadPanel snapshot={finished} notice={null} actions={actions()} onDismissNotice={() => {}} onSelectFiles={() => {}} processing={processing} />)
+    const chips = [...document.querySelectorAll('.upload-status')].map((e) => e.textContent)
+    expect(chips).toEqual(['Processing on the server', 'Ready', 'Stored, but no preview could be made', 'Uploaded'])
+    expect(screen.getByRole('heading', { name: 'Uploaded. Getting 1 file ready' })).toBeInTheDocument()
+    expect(screen.getByText(/You can close this tab/)).toBeInTheDocument()
+  })
+
+  it('says once that the server is done', () => {
+    const said = 'The server is done preparing your uploaded files.'
+    const { rerender } = render(<UploadAnnouncer snapshot={finished} notice={null} processing={processing} />)
+    expect(screen.getByTestId('upload-live')).not.toHaveTextContent(said)
+    rerender(<UploadAnnouncer snapshot={finished} notice={null} processing={new Map([['asset-a', 'ready']] as const)} />)
+    expect(screen.getByTestId('upload-live')).toHaveTextContent(said)
+  })
+
+  it('stays quiet when the files were cleared from the list meanwhile', () => {
+    const { rerender } = render(<UploadAnnouncer snapshot={finished} notice={null} processing={processing} />)
+    rerender(<UploadAnnouncer snapshot={snapshot([], { busy: false })} notice={null} processing={new Map()} />)
+    expect(screen.getByTestId('upload-live')).not.toHaveTextContent('The server is done')
   })
 })

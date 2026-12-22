@@ -112,14 +112,14 @@ export function SignInPage() {
           onChange={(e) => setPassword(e.target.value)}
           error={form.fieldErrors['signin-password']}
         />
-        <Button type="submit" variant="primary" size="lg" disabled={form.pending}>
-          {form.pending ? t('signIn.submitting') : t('signIn.submit')}
+        <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('signIn.submitting')} disabled={passkeyBusy}>
+          {t('signIn.submit')}
         </Button>
       </form>
       {webAuthnSupported() && (
         <div className="auth-alt">
           <p>{t('signIn.or')}</p>
-          <Button size="lg" onClick={() => void signInWithPasskey()} disabled={passkeyBusy || form.pending}>
+          <Button size="lg" onClick={() => void signInWithPasskey()} busy={passkeyBusy} busyText={t('signIn.passkeyWaiting')} disabled={form.pending}>
             {t('signIn.passkey')}
           </Button>
         </div>

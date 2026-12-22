@@ -14,6 +14,7 @@ import type { TimelineData } from '../timeline/useTimeline'
 import { groupAtY, rowsIn, tilesOfRows } from '../timeline/viewport'
 import { LIST_TWO_LINE_WIDTH, TWO_LINE_HEADER } from '../timeline/useTimeline'
 import { cx } from '../ui/cx'
+import { Loading } from '../ui/Loading'
 import { gridTemplate, nextSort, RESIZE_STEP, visibleColumns, widthOf, clampWidth, type ColumnKey, type DataColumn } from './listColumns'
 import { ListHeader, ListRow, type ListConfig } from './ListView'
 import { Scrubber } from './Scrubber'
@@ -330,9 +331,9 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
 
   // The handlers tiles call, through one stable object so a tile re-renders only when its own props change.
   const onFilterCamera = list?.onFilterCamera
-  const latest = useRef({ selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera })
+  const latest = useRef({ selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera, fetchRows })
   useEffect(() => {
-    latest.current = { selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera }
+    latest.current = { selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera, fetchRows }
   })
   const hasFavorite = !!onToggleFavorite
   const hasRetry = !!onRetry
@@ -353,6 +354,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       focus: (id: string) => setFocusId(id),
       favorite: hasFavorite ? (id: string) => latest.current.onToggleFavorite?.(id) : undefined,
       retry: hasRetry ? (id: string) => latest.current.onRetry?.(id) : undefined,
+      reload: () => latest.current.fetchRows(),
       filterCamera: (model: string) => latest.current.onFilterCamera?.(model),
     }),
     [hasFavorite, hasRetry],
@@ -568,12 +570,9 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const groups = layout ? layout.groupKey.length : 0
   return (
     <ThumbLoaderProvider value={loader}>
-      <div className="timeline-tools">{layout && toolbar}</div>
-      {!layout && (
-        <p className="library-status" role="status">
-          {t('library.loading')}
-        </p>
-      )}
+      {/* Its room is kept while the photos load, so they come in where the skeleton is. */}
+      <div className={cx('timeline-tools', !layout && 'is-waiting')}>{toolbar}</div>
+      {!layout && <Loading shape="timeline" label={t('library.loading')} />}
       <div className="timeline-frame">
         <div
           ref={root}
@@ -590,6 +589,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
             isList && narrow && 'timeline--narrow',
             isList && list.prefs.compact && !narrow && 'timeline--compact',
             selecting && 'is-selecting',
+            data.pending && 'is-stale',
           )}
           style={{
             height: layout ? layout.totalHeight : undefined,
@@ -643,6 +643,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                       durationMs={snapshot.durations[i]}
                       date={uploaded ? '' : tileDate(snapshot.keys[i])}
                       photo={store.photo(id)}
+                      rowFailed={store.photoState(id) === 'failed'}
                       selected={selection.has(id)}
                       focused={!listCell.header && id === tabStop ? focusColumn : null}
                       canFavorite={hasFavorite}
@@ -803,6 +804,7 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
               durationMs={snapshot.durations[i]}
               date={tileDate(snapshot.keys[i])}
               photo={store.photo(tileId)}
+              rowFailed={store.photoState(tileId) === 'failed'}
               selected={selection.has(tileId)}
               tabbable={tileId === tabStop}
               canFavorite={canFavorite}

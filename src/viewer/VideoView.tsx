@@ -1,8 +1,9 @@
-import { useState, type Ref } from 'react'
+import { useState, type Ref, type SyntheticEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isApiError } from '../api/http'
 import { checkFile } from '../download/foreign'
 import type { Photo, ServerMedia } from '../types'
+import { StageNote } from './StageNote'
 import { videoKey } from './videoKeys'
 
 /**
@@ -14,6 +15,7 @@ import { videoKey } from './videoKeys'
 export function VideoView({ photo, media, videoRef }: { photo: Photo; media: ServerMedia; videoRef: Ref<HTMLVideoElement> }) {
   const { t } = useTranslation()
   const [refused, setRefused] = useState<string | null>(null)
+  const [broken, setBroken] = useState<HTMLVideoElement | null>(null)
   const url = media.videoUrl
   const backdrop = media.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
   if (media.videoStatus === 'ready' && url && refused !== url) {
@@ -29,7 +31,9 @@ export function VideoView({ photo, media, videoRef }: { photo: Photo; media: Ser
           tabIndex={0}
           aria-label={photo.name}
           aria-keyshortcuts="Space K M ArrowLeft ArrowRight"
-          onError={() => {
+          onLoadedMetadata={() => setBroken(null)}
+          onError={(e: SyntheticEvent<HTMLVideoElement>) => {
+            setBroken(e.currentTarget)
             if (media.ownerName === null) return
             checkFile(url).catch((error: unknown) => {
               if (isApiError(error) && error.code === 'location_not_removable') setRefused(url)
@@ -42,13 +46,25 @@ export function VideoView({ photo, media, videoRef }: { photo: Photo; media: Ser
             }
           }}
         />
+        {broken && (
+          <StageNote
+            text={t('viewer.videoLoadFailed')}
+            onRetry={() => {
+              setBroken(null)
+              broken.load()
+            }}
+          />
+        )}
       </div>
     )
   }
   return (
     <div className="lightbox-media lightbox-state" style={backdrop}>
       {media.posterUrl && <img src={media.posterUrl} alt="" />}
-      <p role="status">{url && refused === url ? t('viewer.videoLocation') : media.videoStatus === 'failed' ? t('viewer.videoFailed') : t('viewer.videoProcessing')}</p>
+      <p className="lightbox-message" role="status">
+        {media.videoStatus !== 'failed' && refused !== url && <span className="spinner" aria-hidden="true" />}
+        {url && refused === url ? t('viewer.videoLocation') : media.videoStatus === 'failed' ? t('viewer.videoFailed') : t('viewer.videoProcessing')}
+      </p>
     </div>
   )
 }

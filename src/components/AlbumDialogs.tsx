@@ -53,7 +53,7 @@ function NewAlbumForm({
         <Button variant="ghost" onClick={onCancel}>
           {t('action.cancel')}
         </Button>
-        <Button type="submit" variant="primary" disabled={busy}>
+        <Button type="submit" variant="primary" busy={busy} busyText={t('busy.creating')}>
           {t('albums.create')}
         </Button>
       </div>
@@ -79,9 +79,13 @@ export function AlbumPicker({
   const { t } = useTranslation()
   const [creating, setCreating] = useState(albums.length === 0)
   const [busy, setBusy] = useState(false)
+  /** The album being added to. */
+  const [picked, setPicked] = useState<string | null>(null)
 
   async function pick(target: Target) {
+    if (busy) return
     setBusy(true)
+    setPicked('albumId' in target ? target.albumId : null)
     try {
       await onPick(target)
       onClose()
@@ -112,7 +116,7 @@ export function AlbumPicker({
             </li>
             {albums.map((album) => (
               <li key={album.id}>
-                <Button variant="ghost" disabled={busy} onClick={() => void pick({ albumId: album.id })}>
+                <Button variant="ghost" busy={picked === album.id && busy} busyText={t('albums.adding')} disabled={busy && picked !== album.id} onClick={() => void pick({ albumId: album.id })}>
                   <b>{album.name}</b>
                   <span>
                     {album.role === 'contributor' && album.ownerName ? `${t('albums.sharedBy', { name: album.ownerName })} · ` : ''}
@@ -229,7 +233,7 @@ export function RenameAlbum({
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={pending}>
+          <Button type="submit" variant="primary" busy={pending} busyText={t('busy.saving')}>
             {t('action.save')}
           </Button>
         </div>
@@ -248,6 +252,7 @@ export function DeleteAlbum({
   onClose: () => void
 }) {
   const { t } = useTranslation()
+  const [pending, setPending] = useState(false)
   return (
     <Dialog open onClose={onClose} labelledBy="album-delete-title" className="album-dialog">
       <h2 id="album-delete-title">{t('albums.deleteTitle', { name: album.name })}</h2>
@@ -258,12 +263,16 @@ export function DeleteAlbum({
         </Button>
         <Button
           variant="danger"
-          onClick={() =>
+          busy={pending}
+          busyText={t('busy.deleting')}
+          onClick={() => {
+            setPending(true)
             void onDelete().then(
               () => onClose(),
-              () => {},
+              // The store showed a notice; the dialog stays open to try again.
+              () => setPending(false),
             )
-          }
+          }}
         >
           {t('albums.delete')}
         </Button>
@@ -294,7 +303,8 @@ export function LeaveAlbum({
         </Button>
         <Button
           variant="danger"
-          disabled={pending}
+          busy={pending}
+          busyText={t('shared.leaving')}
           onClick={() => {
             setPending(true)
             void onLeave().then(

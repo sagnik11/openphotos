@@ -4,15 +4,20 @@
  * `want(list)` says which tiles are on screen now, most important first. Tiles no longer wanted are dropped from the
  * queue and their requests aborted (a fast pan or a zoom to another level never leaves a backlog); wanted ones not
  * yet cached are fetched, at most `concurrency` at a time. Decoded tiles are kept in a small LRU cache and released
- * (`dispose`, e.g. `ImageBitmap.close`) when evicted. A tile that fails is not asked for again in this viewer.
+ * (`dispose`, e.g. `ImageBitmap.close`) when evicted. A tile that fails is not asked for again until `retry`.
  */
 export type TileRequest = { key: string; url: string }
+
+/** The tiles wanted now: all here, some on their way, or some that did not load (and none on their way). */
+export type TilesState = 'ready' | 'loading' | 'failed'
 
 export type LoaderOptions<T> = {
   load: (url: string, signal: AbortSignal) => Promise<T>
   dispose?: (tile: T) => void
   /** Called after a tile is decoded and cached (the stage redraws). */
   onLoad?: (key: string) => void
+  /** Called when what is wanted starts, arrives or fails, with where it stands. */
+  onState?: (state: TilesState) => void
   concurrency?: number
   cacheSize?: number
 }
@@ -21,11 +26,12 @@ export const TILE_CONCURRENCY = 6
 export const TILE_CACHE = 160
 
 export class TileLoader<T> {
-  private readonly opts: Required<Omit<LoaderOptions<T>, 'dispose' | 'onLoad'>> & Pick<LoaderOptions<T>, 'dispose' | 'onLoad'>
+  private readonly opts: Required<Omit<LoaderOptions<T>, 'dispose' | 'onLoad' | 'onState'>> & Pick<LoaderOptions<T>, 'dispose' | 'onLoad' | 'onState'>
   private readonly cache = new Map<string, T>()
   private readonly inflight = new Map<string, AbortController>()
   private readonly failed = new Set<string>()
   private queue: TileRequest[] = []
+  private wanted: readonly TileRequest[] = []
   private destroyed = false
   /** For tests and the request-pattern check: what was asked of the network. */
   readonly stats = { started: 0, aborted: 0, loaded: 0, failed: 0, maxInflight: 0 }
@@ -37,6 +43,7 @@ export class TileLoader<T> {
   /** The tiles to show now, most important first; replaces the previous list. */
   want(requests: readonly TileRequest[]) {
     if (this.destroyed) return
+    this.wanted = requests
     const wanted = new Set(requests.map((r) => r.key))
     for (const [key, controller] of this.inflight) {
       if (wanted.has(key)) continue
@@ -46,6 +53,17 @@ export class TileLoader<T> {
     }
     this.queue = requests.filter((r) => !this.cache.has(r.key) && !this.inflight.has(r.key) && !this.failed.has(r.key))
     this.pump()
+  }
+
+  get state(): TilesState {
+    if (this.inflight.size > 0 || this.queue.length > 0) return 'loading'
+    return this.wanted.some((r) => this.failed.has(r.key)) ? 'failed' : 'ready'
+  }
+
+  /** Asks again for the wanted tiles that failed. */
+  retry() {
+    this.failed.clear()
+    this.want(this.wanted)
   }
 
   /** A cached tile (and marks it recently used). */
@@ -80,6 +98,7 @@ export class TileLoader<T> {
       const next = this.queue.shift()!
       this.start(next)
     }
+    if (!this.destroyed) this.opts.onState?.(this.state)
   }
 
   private start({ key, url }: TileRequest) {

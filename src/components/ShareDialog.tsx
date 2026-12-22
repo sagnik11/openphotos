@@ -23,6 +23,7 @@ import type { AlbumSummary } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { TextField } from '../ui/Form'
+import { Loading, LoadFailed } from '../ui/Loading'
 import { LocationChoice } from './LocationChoice'
 
 const ROLES: ShareRole[] = ['viewer', 'contributor']
@@ -292,8 +293,8 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
             explain="person"
             disabled={busy}
           />
-          <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? t('share.submitting') : t('share.submit')}
+          <Button type="submit" variant="primary" busy={busy} busyText={t('share.submitting')}>
+            {t('share.submit')}
           </Button>
         </form>
 
@@ -326,11 +327,16 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
         <section className="share-people" aria-labelledby={peopleId}>
           <h3 id={peopleId}>{t('share.people')}</h3>
           {listError && (
-            <div className="inline-alert" role="alert">
-              <p>{t('share.loadFailed')}</p>
-              <Button onClick={() => void load()}>{t('error.retry')}</Button>
-            </div>
+            <LoadFailed
+              inline
+              message={t('share.loadFailed')}
+              onRetry={() => {
+                setListError(false)
+                void load()
+              }}
+            />
           )}
+          {shares === null && !listError && <Loading shape="rows" count={1} label={t('share.loading')} />}
           {shares !== null && shares.length === 0 && <p className="share-people__empty">{t('share.nobody')}</p>}
           {shares !== null && shares.length > 0 && (
             <ul className="share-people__list">
@@ -374,7 +380,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
                       {share.status === 'pending' && (
                         <Button
                           variant="ghost"
-                          disabled={rowBusy === share.id}
+                          busy={rowBusy === share.id}
                           aria-label={t('share.copyAgainLabel', { who })}
                           onClick={() => void send({ email: share.email, role: share.role }, share)}
                         >

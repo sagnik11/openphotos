@@ -6,11 +6,13 @@ import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar, type BarAction } from '../components/SelectionBar'
 import { EmptyTrashConfirm, PurgeConfirm } from '../components/TrashDialogs'
 import { Viewer } from '../components/Viewer'
+import { ViewerWait } from '../components/ViewerWait'
 import { useViewerParam } from '../hooks/useViewerParam'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { useUsage } from '../storage/useUsage'
 import type { LibraryQuery } from '../store/types'
 import { Button } from '../ui/Button'
+import { Loading, LoadFailed } from '../ui/Loading'
 import { formatBytes } from '../upload/format'
 import type { LibraryContext } from './LibraryPage'
 
@@ -49,6 +51,7 @@ function TrashView({ store, setToast }: LibraryContext) {
   const visible = list.photos
   const info = store.trashInfo()
   const total = list.total ?? visible.length
+  const known = list.total !== null && !list.loading && !(list.error && visible.length === 0)
   const bytes = usage.usage?.library.trashBytes
 
   const active = viewer.openId ? store.photo(viewer.openId) : undefined
@@ -110,10 +113,7 @@ function TrashView({ store, setToast }: LibraryContext) {
     )
   } else if (list.error) {
     body = (
-      <div className="library-status" role="alert">
-        <p>{t('trash.loadFailed')}</p>
-        <Button onClick={() => store.open(TRASH)}>{t('error.retry')}</Button>
-      </div>
+      <LoadFailed message={t('trash.loadFailed')} onRetry={() => store.open(TRASH)} />
     )
   } else if (empty) {
     body = (
@@ -125,9 +125,7 @@ function TrashView({ store, setToast }: LibraryContext) {
     )
   } else {
     body = (
-      <p className="library-status" role="status">
-        {t('trash.loading')}
-      </p>
+      <Loading shape="grid" label={t('trash.loading')} />
     )
   }
 
@@ -142,14 +140,15 @@ function TrashView({ store, setToast }: LibraryContext) {
       <div className="trash-header">
         <div>
           <p className="trash-header__facts">
-            {t('trash.count', { count: total })}
-            {bytes !== undefined && ` · ${t('trash.size', { bytes: formatBytes(bytes) })}`}
+            {/* Not "0 items" before the answer is in; the line keeps its height. */}
+            {known ? t('trash.count', { count: total }) : '\u00a0'}
+            {known && bytes !== undefined && ` · ${t('trash.size', { bytes: formatBytes(bytes) })}`}
           </p>
           {info.retentionDays !== null && (
             <p className="trash-header__note">{t('trash.note', { retentionDays: info.retentionDays })}</p>
           )}
         </div>
-        {total > 0 && (
+        {known && total > 0 && (
           <Button variant="danger" onClick={() => setConfirm({ kind: 'empty' })}>
             <Icon name="trash" />
             {t('trash.emptyAction')}
@@ -172,6 +171,9 @@ function TrashView({ store, setToast }: LibraryContext) {
             )
           }
         />
+      )}
+      {viewer.openId && !active && (
+        <ViewerWait state={store.photoState(viewer.openId)} onRetry={() => store.requestPhoto(viewer.openId!)} onClose={viewer.close} />
       )}
       {active && (
         <Viewer

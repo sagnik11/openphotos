@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlbumPicker, TrashConfirm } from '../components/AlbumDialogs'
 import { EditDateDialog } from '../components/EditDateDialog'
@@ -13,6 +13,8 @@ import { LazyLocationDialog } from '../locations/LazyLocationDialog'
 import type { LibraryStore } from '../store/types'
 
 type Done = () => void
+/** Actions that show as busy where they were started. */
+type Waiting = 'favorite' | 'date' | 'location' | 'download' | 'remove' | 'cover'
 type Dialog =
   | { kind: 'album'; ids: string[]; done?: Done }
   | { kind: 'trash'; ids: string[]; done?: Done }
@@ -38,6 +40,20 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
   const { t } = useTranslation()
   const [dialog, setDialog] = useState<Dialog>(null)
   const server = store.mode === 'server'
+  // What waits for the server without a dialog of its own to say so. One of each kind at a time.
+  const [waiting, setWaiting] = useState<ReadonlySet<Waiting>>(new Set())
+  const underWay = useRef(new Set<Waiting>())
+  async function once(kind: Waiting, action: () => Promise<void>) {
+    if (underWay.current.has(kind)) return
+    underWay.current.add(kind)
+    setWaiting(new Set(underWay.current))
+    try {
+      await action()
+    } finally {
+      underWay.current.delete(kind)
+      setWaiting(new Set(underWay.current))
+    }
+  }
 
   /** Favorite all of them, or, when all already are, unfavorite them all. Rows not loaded yet are fetched first. */
   async function favorite(ids: string[]) {
@@ -125,11 +141,13 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
   }
 
   return {
-    favorite,
+    /** Whether this kind of action is waiting for the server. */
+    busy: (kind: Waiting) => waiting.has(kind),
+    favorite: (ids: string[]) => once('favorite', () => favorite(ids)),
     allFavorite,
     /** Opens the album picker (server library only). */
     addToAlbum: (ids: string[], done?: Done) => setDialog({ kind: 'album', ids, done }),
-    async removeFromAlbum(albumId: string, ids: string[], done?: Done) {
+    removeFromAlbum: (albumId: string, ids: string[], done?: Done) => once('remove', async () => {
       const shared = (store.album(albumId)?.role ?? 'owner') !== 'owner'
       try {
         const removed = await store.removeFromAlbum(albumId, ids)
@@ -142,8 +160,8 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       } catch {
         // The store showed a notice.
       }
-    },
-    async setCover(albumId: string, id: string, done?: Done) {
+    }),
+    setCover: (albumId: string, id: string, done?: Done) => once('cover', async () => {
       try {
         await store.setAlbumCover(albumId, id)
         done?.()
@@ -151,7 +169,7 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       } catch {
         // The store showed a notice.
       }
-    },
+    }),
     /** On a server: asks first, then moves to the trash. The browser-only library removes at once, as in 0.1.0. */
     moveToTrash(ids: string[], done?: Done) {
       if (!server) {
@@ -160,11 +178,11 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       }
       setDialog({ kind: 'trash', ids, done })
     },
-    download,
+    download: (target: DownloadTarget) => once('download', () => download(target)),
     /** Opens the "Edit date" dialog for photos (server library only). */
-    editDate: (ids: string[], done?: Done) => void edit('date', ids, done),
+    editDate: (ids: string[], done?: Done) => void once('date', () => edit('date', ids, done)),
     /** Opens the "Set location" dialog for photos (server library only). */
-    setLocation: (ids: string[], done?: Done) => void edit('location', ids, done),
+    setLocation: (ids: string[], done?: Done) => void once('location', () => edit('location', ids, done)),
     /** Gives photos without a location this one at once (a day's suggestion). Resolves with whether it worked. */
     async placeAt(ids: string[], at: { lat: number; lon: number }, place: string): Promise<boolean> {
       try {
