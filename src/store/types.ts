@@ -1,3 +1,4 @@
+import type { DateEdit } from '../dates/edit'
 import type { TimelineIndexLoader } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo, View } from '../types'
 
@@ -16,6 +17,9 @@ export type ListState = {
   /** How many photos the list has in all, when known (else the loaded count is the best there is). */
   total: number | null
 }
+
+/** What a date correction did: files changed, and photos that could not take it (no date yet, zone unknown...). */
+export type DateOutcome = { changed: number; skipped: number }
 
 export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed' | 'leaveFailed'
 
@@ -98,6 +102,14 @@ export interface LibraryStore {
    * OP-031), not in the browser-only library, which removes photos for good.
    */
   readonly canRestore: boolean
+  /** Correcting dates (OP-042) exists only on a server. */
+  readonly canEditDates: boolean
+  /**
+   * Applies a date edit to photos (one photo: `PATCH` with If-Match; several: the bulk route). The timeline moves
+   * them when the change arrives. Rejects with the server's `ApiError`; on a conflict (412) the store has already
+   * taken the current row.
+   */
+  editDates(ids: string[], edit: DateEdit): Promise<DateOutcome>
   restorePhotos(ids: string[]): Promise<void>
   /** The Trash (view `trash`): how many items it holds and how long they stay; null until its first page arrived. */
   trashInfo(): { total: number | null; retentionDays: number | null }

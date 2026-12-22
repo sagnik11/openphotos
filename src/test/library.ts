@@ -1,5 +1,6 @@
 import { vi } from 'vitest'
 import { ApiError } from '../api/http'
+import { previewEdit, type DateEdit } from '../dates/edit'
 import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery, TrashRow } from '../store/api'
 
 /** A valid ThumbHash (a flat orange 4x3 image), base64. */
@@ -65,6 +66,19 @@ export function fakeLibrary(initial: AssetRow[] = []) {
       .filter((r) => !q.q || r.fileName.toLowerCase().includes(q.q.toLowerCase()))
       .sort(order)
 
+  /** One photo's date after an edit, as the server would store it; null when it cannot take the edit. */
+  const redated = (r: AssetRow, edit: DateEdit): AssetRow | null => {
+    const result = previewEdit(r.takenAt, edit, r.takenAtOriginal)
+    if (!result.ok) return null
+    if (edit.mode === 'revert') {
+      if (r.takenAt.source !== 'user') return r
+      const original = r.takenAtOriginal!
+      return { ...r, takenAt: { local: original.local, tzOffsetMin: original.tzOffsetMin, source: original.source }, takenAtOriginal: null, sortKey: `${original.local}.000000`, rev: r.rev + 1 }
+    }
+    const original = r.takenAt.source === 'user' ? (r.takenAtOriginal ?? null) : r.takenAt
+    return { ...r, takenAt: { local: result.local, tzOffsetMin: result.tzOffsetMin, source: 'user' }, takenAtOriginal: original, sortKey: `${result.local}.000000`, rev: r.rev + 1 }
+  }
+
   const albumRow = (id: string): AlbumRow => {
     const a = albums.get(id)!
     return { ...a.row, count: [...a.members].filter((m) => rows.has(m)).length }
@@ -115,6 +129,32 @@ export function fakeLibrary(initial: AssetRow[] = []) {
       rows.set(id, next)
       touch('asset', id)
       return next
+    }),
+    setDate: vi.fn(async (id: string, edit: Extract<DateEdit, { mode: 'set' | 'revert' }>, rev?: number) => {
+      const r = rows.get(id)
+      if (!r) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })
+      if (rev !== undefined && rev !== r.rev) throw new ApiError({ status: 412, code: 'conflict', message: 'Changed.', detail: { asset: r } })
+      const next = redated(r, edit)
+      if (!next) throw new ApiError({ status: 409, code: 'no_original', message: 'No original.' })
+      rows.set(id, next)
+      touch('asset', id)
+      return next
+    }),
+    editDates: vi.fn(async (ids: string[], edit: DateEdit) => {
+      let count = 0
+      const skipped: Array<{ id: string; reason: string }> = []
+      for (const id of ids) {
+        const r = rows.get(id)
+        const next = r ? redated(r, edit) : null
+        if (!r || !next) {
+          skipped.push({ id, reason: r ? 'no_date' : 'not_found' })
+          continue
+        }
+        rows.set(id, next)
+        touch('asset', id)
+        count++
+      }
+      return { count, skipped, syncToken: String(seq) }
     }),
     trash: vi.fn(async (ids: string[]) => {
       for (const id of ids) {

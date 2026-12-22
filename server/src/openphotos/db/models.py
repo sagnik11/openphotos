@@ -579,6 +579,9 @@ class Asset(Base):
     taken_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     taken_at_source: Mapped[str | None] = mapped_column(Text)
     taken_at_confidence: Mapped[str | None] = mapped_column(Text)
+    # The date the metadata stage resolved, kept while ``taken_at_source`` is ``user`` (OP-042):
+    # {local, tzOffsetMin, utc, source, confidence}. "Revert to original" restores it.
+    taken_at_original: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

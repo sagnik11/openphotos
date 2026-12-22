@@ -3,6 +3,7 @@
  * server-backed store talks through, so tests can pass a fake.
  */
 import { apiRequest, getJson, postJson } from '../api/http'
+import { toRequest, type DateEdit } from '../dates/edit'
 import { fetchRows } from '../timeline/indexLoader'
 import type { AlbumRole } from '../types'
 
@@ -15,6 +16,8 @@ export type AssetRow = {
   /** The other file of a RAW+JPEG pair; the listing shows the pair once, as the JPEG. */
   pair: { id: string; fileName: string; mime: string; isRaw: boolean; original: string | null } | null
   takenAt: { local: string | null; tzOffsetMin: number | null; source: string | null }
+  /** Only on a row whose date was edited: what the file said, for "Revert to original date". */
+  takenAtOriginal?: { local: string | null; tzOffsetMin: number | null; source: string | null } | null
   sortKey: string
   uploadedAt: string
   width: number | null
@@ -68,6 +71,9 @@ export type Changes = {
   more: boolean
 }
 
+/** The answer of `POST /api/assets/dates`: files changed, and the photos that could not take the edit, with why. */
+export type DatesResult = { count: number; skipped: Array<{ id: string; reason: string }>; syncToken: string }
+
 export type LibrarySummary = { assets: number; favorites: number; albums: number; syncToken: string }
 
 export type PageQuery = { favorite?: boolean; albumId?: string | null; q?: string; cursor?: string | null; limit?: number }
@@ -81,6 +87,10 @@ export interface LibraryApi {
   rows(ids: string[]): Promise<{ items: AssetRow[]; missing: string[] }>
   /** Rejects with an `ApiError` (status 412, `detail.asset` the current row) when `rev` is stale. */
   setFavorite(id: string, favorite: boolean, rev?: number): Promise<AssetRow>
+  /** `PATCH /api/assets/{id}`: sets the capture date (`set`) or restores the extracted one (`revert`), with If-Match on `rev`. 412 carries the current row. */
+  setDate(id: string, edit: Extract<DateEdit, { mode: 'set' | 'revert' }>, rev?: number): Promise<AssetRow>
+  /** `POST /api/assets/dates`: up to 1000 photos at once. */
+  editDates(ids: string[], edit: DateEdit): Promise<DatesResult>
   trash(ids: string[]): Promise<number>
   /** Takes photos back out of the trash (OP-031), with the other file of each RAW+JPEG pair; files restored. */
   restore(ids: string[]): Promise<number>
@@ -133,6 +143,13 @@ export function createLibraryApi(): LibraryApi {
         method: favorite ? 'PUT' : 'DELETE',
         headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
       }).then((r) => r.data),
+    setDate: (id, edit, rev) =>
+      apiRequest<AssetRow>(`/api/assets/${enc(id)}`, {
+        method: 'PATCH',
+        json: { takenAt: edit.mode === 'revert' ? null : { local: edit.local, ...(edit.timeZone ? { timeZone: edit.timeZone } : {}) } },
+        headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
+      }).then((r) => r.data),
+    editDates: (ids, edit) => postJson<DatesResult>('/api/assets/dates', { assetIds: ids, ...toRequest(edit) }),
     trash: (ids) => postJson<{ count: number }>('/api/assets/trash', { assetIds: ids }).then((d) => d.count),
     restore: (ids) => postJson<{ count: number }>('/api/assets/restore', { assetIds: ids }).then((d) => d.count),
     trashPage({ cursor = null, limit = PAGE_SIZE }) {

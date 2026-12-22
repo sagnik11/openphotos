@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import type { Page, Route } from '@playwright/test'
 import type { AssetRow } from '../src/store/api'
+import { previewEdit, type DateEdit } from '../src/dates/edit'
 import { encodeIndex, MEDIA_TYPE } from '../src/timeline/format'
 import { entryFromRow } from '../src/timeline/indexStore'
 
 // A mocked OpenPhotos server library for the browser tests (OP-030, OP-031, OP-040, OP-041): pages, the change feed
-// and live updates, media, favorites, trash (list, restore, purge, empty), the storage meter and albums. The contract is server/README.md, "Library API" and "Live
+// and live updates, media, favorites, date corrections (OP-042), trash (list, restore, purge, empty), the storage meter and albums. The contract is server/README.md, "Library API" and "Live
 // updates"; the real stack is covered by the server's tests and the CI integration job.
 
 export const PNG = readFileSync(new URL('./fixtures/sunset.png', import.meta.url))
@@ -79,6 +80,22 @@ export type Mock = {
 
 const json = (route: Route, status: number, body: unknown) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {})
+
+type Taken = { local: string | null; tzOffsetMin: number | null; source: string | null }
+
+/** One row after a date edit, as the server stores it (`openphotos.library.dates`); null when it cannot take the edit. */
+function redate(r: Row, edit: DateEdit): Row | null {
+  const taken = r.takenAt as Taken
+  const original = (r.takenAtOriginal ?? null) as Taken | null
+  const result = previewEdit(taken, edit, original)
+  if (!result.ok) return null
+  if (edit.mode === 'revert') {
+    if (taken.source !== 'user') return r
+    return { ...r, takenAt: original!, takenAtOriginal: null, sortKey: `${original!.local}.${r.sortKey.split('.')[1] ?? '000000'}`, rev: r.rev + 1 }
+  }
+  const keep = taken.source === 'user' ? original : taken
+  return { ...r, takenAt: { local: result.local, tzOffsetMin: result.tzOffsetMin, source: 'user' }, takenAtOriginal: keep, sortKey: `${result.local}.${r.sortKey.split('.')[1] ?? '000000'}`, rev: r.rev + 1 }
+}
 
 const order = (a: Row, b: Row) => (a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : a.id < b.id ? 1 : -1)
 
@@ -226,6 +243,44 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
         next: String(m.seq),
         more: false,
       })
+    }
+    // Correct dates (OP-042): one photo with If-Match, or up to 1000 by mode.
+    const patchDate = /^\/api\/assets\/([^/]+)$/.exec(path)
+    if (patchDate && method === 'PATCH') {
+      const r = m.rows.find((x) => x.id === patchDate[1])
+      if (!r) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
+      const match = request.headers()['if-match']
+      if (match && match.replaceAll('"', '') !== String(r.rev)) {
+        return json(route, 412, { detail: { code: 'conflict', message: 'Changed.', asset: r } })
+      }
+      const takenAt = (body as { takenAt: { local: string; timeZone?: string } | null }).takenAt
+      const next = redate(r, takenAt ? { mode: 'set', local: takenAt.local, timeZone: takenAt.timeZone ?? null } : { mode: 'revert' })
+      if (!next) return json(route, 409, { detail: { code: 'no_original', message: 'No original.' } })
+      m.rows[m.rows.indexOf(r)] = next
+      touch(next.id)
+      return route.fulfill({ status: 200, contentType: 'application/json', headers: { etag: `"${next.rev}"` }, body: JSON.stringify(next) }).catch(() => {})
+    }
+    if (path === '/api/assets/dates' && method === 'POST') {
+      const b = body as { assetIds: string[]; mode: string; days?: number; hours?: number; minutes?: number; timeZone?: string; keep?: 'wall' | 'instant'; takenAt?: { local: string; timeZone?: string } }
+      const edit: DateEdit =
+        b.mode === 'set' ? { mode: 'set', local: b.takenAt!.local, timeZone: b.takenAt!.timeZone ?? null }
+        : b.mode === 'shift' ? { mode: 'shift', days: b.days ?? 0, hours: b.hours ?? 0, minutes: b.minutes ?? 0 }
+        : b.mode === 'zone' ? { mode: 'zone', timeZone: b.timeZone!, keep: b.keep! }
+        : { mode: 'revert' }
+      let count = 0
+      const skipped: Array<{ id: string; reason: string }> = []
+      for (const id of b.assetIds) {
+        const r = m.rows.find((x) => x.id === id)
+        const next = r ? redate(r, edit) : null
+        if (!r || !next) {
+          skipped.push({ id, reason: r ? 'no_date' : 'not_found' })
+          continue
+        }
+        m.rows[m.rows.indexOf(r)] = next
+        touch(id)
+        count++
+      }
+      return json(route, 200, { count, skipped, syncToken: String(m.seq) })
     }
     const media = /^\/api\/assets\/([^/]+)\/(thumb|thumb_s|thumb_m|preview|original)$/.exec(path)
     if (media) {

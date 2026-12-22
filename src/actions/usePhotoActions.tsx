@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlbumPicker, TrashConfirm } from '../components/AlbumDialogs'
+import { EditDateDialog } from '../components/EditDateDialog'
+import type { DateEdit } from '../dates/edit'
 import { isApiError } from '../api/http'
 import { errorText } from '../auth/errors'
 import { downloadSelection, TooManyFiles, type DownloadTarget } from '../download'
@@ -8,7 +10,11 @@ import type { ToastInput } from '../hooks/useToast'
 import type { LibraryStore } from '../store/types'
 
 type Done = () => void
-type Dialog = { kind: 'album'; ids: string[]; done?: Done } | { kind: 'trash'; ids: string[]; done?: Done } | null
+type Dialog =
+  | { kind: 'album'; ids: string[]; done?: Done }
+  | { kind: 'trash'; ids: string[]; done?: Done }
+  | { kind: 'date'; ids: string[]; done?: Done }
+  | null
 
 /**
  * What can be done to photos, for the selection bar and the viewer alike (one implementation, so both behave the
@@ -55,6 +61,20 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
         ? { label: t('action.undo'), onAction: () => void store.restorePhotos(ids).then(() => setToast(t('trash.restored', { count: ids.length })), () => {}) }
         : undefined,
     })
+  }
+
+  /** Opens the date dialog; rows not loaded yet are fetched first (the preview reads the first photo's date). */
+  async function editDate(ids: string[], done?: Done) {
+    if (ids.length <= LOAD_BEFORE_ACTION && ids.some((id) => !store.photo(id))) await store.loadPhotos(ids)
+    setDialog({ kind: 'date', ids, done })
+  }
+
+  async function applyDates(ids: string[], edit: DateEdit) {
+    const outcome = await store.editDates(ids, edit)
+    if (outcome.changed === 0) setToast(t('dates.none', { skipped: outcome.skipped }))
+    else if (outcome.skipped > 0) setToast(t('dates.doneSkipped', { count: outcome.changed, skipped: outcome.skipped }))
+    else if (edit.mode === 'revert') setToast(t('dates.reverted', { count: outcome.changed }))
+    else setToast(t('dates.done', { count: outcome.changed }))
   }
 
   async function download(target: DownloadTarget) {
@@ -118,6 +138,8 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       setDialog({ kind: 'trash', ids, done })
     },
     download,
+    /** Opens the "Edit date" dialog for photos (server library only). */
+    editDate: (ids: string[], done?: Done) => void editDate(ids, done),
     dialogs: (
       <>
         {dialog?.kind === 'album' && (
@@ -129,6 +151,17 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
               const added = await store.addToAlbum(target, dialog.ids)
               dialog.done?.()
               setToast(t('albums.added', { count: dialog.ids.length, name: added.name }))
+            }}
+          />
+        )}
+        {dialog?.kind === 'date' && (
+          <EditDateDialog
+            photos={dialog.ids.map((id) => store.photo(id)).filter((p) => p !== undefined)}
+            count={dialog.ids.length}
+            onClose={() => setDialog(null)}
+            onApply={async (edit) => {
+              await applyDates(dialog.ids, edit)
+              dialog.done?.()
             }}
           />
         )}

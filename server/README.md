@@ -990,7 +990,9 @@ time, mtime, Pixel file names) sets `taken_at_utc` and puts the UTC wall clock i
 known or inferred zone, Apple `creationdate`), `medium` (zone unknown, XMP, IPTC, container or
 GPS time, a file name with a time) or `low` (file name date only, mtime, upload time, pre-1990).
 
-A date edited by the user (`taken_at_source = 'user'`) is never overwritten when the stage reruns.
+A date edited by the user (`taken_at_source = 'user'`) is never overwritten when the stage reruns;
+the rerun only refreshes `assets.taken_at_original`, the extracted value that "Revert to original"
+restores ("Correcting dates" below).
 There is no bundled time zone database: `timezonefinder` is about 50 MB with numpy. The hook
 `openphotos.jobs.metadata.tz_lookup(lat, lon, local) -> offset minutes` is where one would plug in.
 
@@ -1875,6 +1877,8 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | `POST /api/facets` | Counts per facet value for a filter, and the year and month histogram: "Filters and facets" |
 | `GET /api/changes?since=<syncToken>&limit=` | Changes after a sync token: `{assets, removedAssets, albums, removedAlbums, next, more}`. 410 `sync_reset` when the token is ahead of the library (reload) |
 | `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
+| `PATCH /api/assets/{id}` | `{takenAt: {local, tzOffsetMin?, timeZone?}}` sets the capture date, `{takenAt: null}` restores the extracted one; optional `If-Match`; returns the row ("Correcting dates") |
+| `POST /api/assets/dates` | Bulk date correction for up to 1000 ids: `set`, `shift`, `zone` or `revert` ("Correcting dates") |
 | `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
 | `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. Listing the trash, restore and purge: "Trash, purge and storage" |
 | `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset and puts a failed preview and a failed video proxy back to `pending`; 409 `nothing_to_retry` |
@@ -1937,6 +1941,52 @@ first page and asks `GET /api/changes` from there, looping while `more` is true.
 `rev` is incremented by a trigger when a user-editable field changes (favorite, caption, dates,
 trash, file name, location). Processing results (dimensions, thumbnails, video facts) do not count,
 so a favorite toggle does not conflict with a thumbnail finishing. `updated_at` follows any change.
+
+### Correcting dates
+
+OP-042. Code: `api/dates.py` (routes), `library/dates.py` (arithmetic, pure and unit-tested). Both
+routes are owner only: they work on the caller's own library, so an asset that is not theirs (a
+shared album's included) is a 404 (`not_found` in a bulk answer's `skipped`). Unsafe methods need
+`X-OpenPhotos-CSRF: 1`. The original file is never touched; dates live in the database, and
+sidecar export is OP-064.
+
+**One photo.** `PATCH /api/assets/{id}` with `{takenAt}`:
+`{takenAt: {local: "2023-07-14T11:02:00", tzOffsetMin: 120}}` sets the wall clock and the zone.
+Instead of `tzOffsetMin` an IANA `timeZone` (`Europe/Berlin`) may be given; its offset is taken
+at that wall clock, so daylight saving is right (a wall clock in the spring-forward gap gets the
+offset before the change, one in the fall-back hour the first occurrence). Omit both to keep the
+photo's own offset; `tzOffsetMin: null` says the zone is unknown. `{takenAt: null}` restores the
+original. Optional `If-Match: "<rev>"`: a stale revision is 412 `conflict` with the current row in
+`detail.asset`. The answer is the row with `ETag`. 422 for a bad body, a zone-qualified `local`,
+an offset outside UTC-12 to UTC+14, an unknown zone, or a date outside 1900 to 2099
+(`invalid_date`); 409 `no_original` for a revert when the extracted date is not known (the photo
+was edited before the metadata stage ran). Reverting a photo that was never edited does nothing.
+
+**Many photos.** `POST /api/assets/dates` takes `{assetIds}` (1 to 1000) and a `mode`:
+
+| `mode` | Other fields | Does |
+|---|---|---|
+| `set` | `takenAt` as above | one wall clock for all |
+| `shift` | `days`, `hours`, `minutes` (signed, not all zero) | moves each wall clock; the zone stays. It is wall-clock arithmetic, as a camera clock error is, so 01:30 plus an hour is 02:30 across a daylight-saving change |
+| `zone` | `tzOffsetMin` or `timeZone`, and `keep`: `wall` or `instant` | `wall` keeps each photo's wall clock and assigns the zone; `instant` keeps the moment and moves the wall clock into the zone (a photo whose moment is unknown is skipped `unknown_instant`) |
+| `revert` | none | back to the extracted dates |
+
+The answer is `{count, skipped, syncToken}`: `count` is files changed (a pair counts two),
+`skipped` lists `{id, reason}` for the photos that could not take the edit (`not_found`,
+`no_date`, `unknown_instant`, `out_of_range`, `no_original`); the others are changed. The token
+is read after the commit, to start `GET /api/changes?since=` from.
+
+**Stored.** `taken_at_source` becomes `user` (confidence `high`) and `taken_at_utc` follows the
+offset. The first edit copies the extracted date to `assets.taken_at_original` (`local`,
+`tzOffsetMin`, `utc`, `source`, `confidence`); the metadata stage never overwrites a `user` date
+but refreshes the copy, and a revert restores it and clears it. A row whose `takenAt.source` is
+`user` carries `takenAtOriginal` (`{local, tzOffsetMin, source}`) when it is known.
+
+**Pairs, order and sync.** A RAW+JPEG pair is edited together whichever file is named (the same
+edit is applied to each file). The date columns bump `rev`, the timeline key follows them, and
+the ordinary triggers record the asset and the albums that hold it, so the feed, the event stream
+and the timeline index (new ETag) all show the move: a client patches the entry and re-sorts,
+or refetches the index after a bulk edit.
 
 ## Timeline index
 

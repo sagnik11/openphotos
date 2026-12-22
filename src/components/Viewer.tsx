@@ -21,6 +21,8 @@ type Props = {
   /** Absent for photos the user cannot favorite (someone else's, in an album shared with them). */
   onFavorite?: (id: string) => void
   onShare: (photo: Photo) => void
+  /** Server library, the user's own photos: opens the "Edit date" dialog (OP-042). */
+  onEditDate?: (photo: Photo) => void
   /** Absent for photos the user cannot remove (someone else's). */
   onRemove?: (ids: string[]) => void
   /** The server library: "Move to Trash" (it asks first) instead of the browser-only library's "Remove". */
@@ -101,6 +103,7 @@ export function Viewer({
   onClose,
   onFavorite,
   onShare,
+  onEditDate,
   onRemove,
   trash = false,
   onAddToAlbum,
@@ -150,7 +153,8 @@ export function Viewer({
             <h2>{photo.name}</h2>
             {photo.server ? (
               <p>
-                {formatDate(photo.createdAt)}
+                {formatDate(photo.createdAt, photo.server.takenAt.local ? { dateStyle: 'medium', timeStyle: 'short' } : undefined)}
+                {photo.server.takenAt.source === 'user' && ` · ${t('viewer.dateEdited')}`}
                 {photo.server.ownerName && ` · ${t('viewer.addedBy', { name: photo.server.ownerName })}`}
                 {photo.server.trash && ` · ${t('trash.daysLeft', { count: photo.server.trash.daysRemaining })}`}
               </p>
@@ -201,6 +205,12 @@ export function Viewer({
                       <DownloadLabel kind={d.kind} />
                     </a>
                   ))}
+                {onEditDate && (
+                  <Button onClick={() => onEditDate(photo)}>
+                    <Icon name="calendar" />
+                    {t('viewer.editDate')}
+                  </Button>
+                )}
                 {onAddToAlbum && (
                   <Button onClick={() => onAddToAlbum(photo)}>
                     <Icon name="album" />

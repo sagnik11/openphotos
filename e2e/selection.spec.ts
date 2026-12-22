@@ -110,7 +110,7 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await expect(cell(page, 'IMG_0005')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select IMG_0005' }).click()
   await page.getByRole('checkbox', { name: 'Select IMG_0004' }).click({ modifiers: ['Shift'] })
-  await expect(bar(page).getByRole('button')).toHaveText(['Favorite', 'Add to album', 'Download', 'Move to Trash', ''])
+  await expect(bar(page).getByRole('button')).toHaveText(['Favorite', 'Add to album', 'Edit date', 'Download', 'Move to Trash', ''])
 
   await bar(page).getByRole('button', { name: 'Favorite' }).click()
   await expect(bar(page).getByRole('button', { name: 'Unfavorite' })).toBeVisible()

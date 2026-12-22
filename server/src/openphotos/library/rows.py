@@ -4,7 +4,7 @@ import base64
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,6 +53,9 @@ class AssetRow(ApiModel):
     # out. With ``includeRawPairs`` a listed RAW names its JPEG here.
     pair: PairRef | None = None
     taken_at: TakenAt
+    # Only on a row whose date the user edited (``takenAt.source == "user"``): the value the
+    # metadata stage extracted, which "Revert to original" restores. Null when it is not known.
+    taken_at_original: TakenAt | None = None
     # The timeline key (``taken_at_sort``): rows are ordered by (sortKey desc, id desc). ISO
     # wall clock with microseconds, so strings compare in the same order.
     sort_key: str
@@ -80,6 +83,16 @@ class AssetRow(ApiModel):
     # ``mine: true`` and no name (smaller than a user object on every row).
     mine: bool = True
     owner_name: str | None = None
+
+
+def _original(value: dict[str, Any] | None) -> TakenAt | None:
+    if not value or not value.get("local"):
+        return None
+    return TakenAt(
+        local=str(value["local"])[:19],
+        tz_offset_min=value.get("tzOffsetMin"),
+        source=value.get("source"),
+    )
 
 
 def row_select() -> Select[Asset, str]:
@@ -150,6 +163,7 @@ def to_row(
         else:
             video_status = "pending"
     local = asset.taken_at_local
+    original = asset.taken_at_original if asset.taken_at_source == "user" else None
     return AssetRow(
         id=asset.id,
         kind=asset.kind,
@@ -162,6 +176,7 @@ def to_row(
             tz_offset_min=asset.tz_offset_min,
             source=asset.taken_at_source,
         ),
+        taken_at_original=_original(original),
         sort_key=sort_key_of(asset.taken_at_sort),
         uploaded_at=asset.uploaded_at,
         width=asset.width,
