@@ -2,7 +2,8 @@
 
 Reads the decrypted original with ranged reads (``EncryptedStore.get_range``), only the bytes the
 parser needs, never the whole file for the formats that keep metadata at the start or in a
-``moov``/``meta`` box. Writes, in the job's transaction:
+``moov``/``meta`` box. No connection to the database is held meanwhile. Writes, in the job's
+transaction:
 
 * ``asset_metadata``: the sanitized tag dump (binary dropped, size capped), the parser version and
   typed columns (lens, exposure, ISO, focal length, GPS direction, stored dimensions);
@@ -21,24 +22,25 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, AssetMetadata, Camera, StoredObject
+from openphotos.db.models import Asset, AssetMetadata, Camera
 from openphotos.ids import uuid7
 from openphotos.jobs.places import queue_place
 from openphotos.jobs.registry import JobContext, PermanentError, register
+from openphotos.jobs.source import Source, load_source
 from openphotos.jobs.stages import STAGE_METADATA
-from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.dates import Stamp
 from openphotos.library.locations import Position
 from openphotos.media.cameras import normalize_camera, normalize_lens
 from openphotos.media.dates import ResolvedDate, TzLookup, resolve_capture_date
 from openphotos.media.extract import (
+    HEAD_BYTES,
     PARSER_VERSION,
     Extracted,
+    Reader,
     extract_metadata,
     sanitize_raw,
 )
@@ -67,56 +69,21 @@ def _parse_hint(value: Any) -> datetime | None:
 async def metadata(ctx: JobContext) -> None:
     if ctx.job.asset_id is None:
         raise PermanentError("metadata job has no asset")
-    session = ctx.session
-    asset = (
-        await session.execute(select(Asset).where(Asset.id == ctx.job.asset_id).with_for_update())
-    ).scalar_one_or_none()
-    if asset is None:
-        raise PermanentError("asset no longer exists")
-    original = (
-        await session.execute(
-            select(StoredObject)
-            .where(StoredObject.asset_id == asset.id, StoredObject.role == "original")
-            .order_by(StoredObject.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if original is None:
-        raise PermanentError("asset has no stored original")
-
-    client_modified = _parse_hint(ctx.job.payload.get("client_modified_at"))
-    kek = await ctx.keyring.library_kek(
-        SqlKeyRepository(session), asset.library_id, original.library_key_version
-    )
     encrypted = EncryptedStore(await ctx.object_store())  # the bucket the API writes to
-    expect = Expect.for_kek(
-        kek,
-        role=Role.from_label(original.role),
-        object_id=uuid.UUID(original.key.rsplit("/", 1)[-1]),
+    async with ctx.reader() as db:
+        source = await load_source(ctx, db, ctx.job.asset_id)
+    if source is None:
+        raise PermanentError("asset no longer exists")
+
+    read = _reader(encrypted, source)
+    extracted = await asyncio.wait_for(
+        extract_metadata(read, source.original.plaintext_bytes), EXTRACT_TIMEOUT
     )
-    size = original.plaintext_bytes
-
-    async def read(offset: int, length: int) -> bytes:
-        length = min(length, MAX_READ, size - offset)
-        if offset < 0 or length <= 0:
-            return b""
-        stream = await encrypted.get_range(
-            original.key,
-            ByteRange(offset, offset + length - 1),
-            kek=kek,
-            expect=expect,
-            header=original.crypto_header,
-            plaintext_bytes=size,
-        )
-        return b"".join([chunk async for chunk in stream])
-
-    extracted = await asyncio.wait_for(extract_metadata(read, size), EXTRACT_TIMEOUT)
-
     resolved = resolve_capture_date(
         extracted.dates,
-        file_name=asset.file_name,
-        client_modified_at=client_modified,
-        uploaded_at=asset.uploaded_at or datetime.now(UTC),
+        file_name=source.asset.file_name,
+        client_modified_at=_parse_hint(ctx.job.payload.get("client_modified_at")),
+        uploaded_at=source.asset.uploaded_at or datetime.now(UTC),
         tz_lookup=tz_lookup,
     )
     ctx.log.info(
@@ -128,12 +95,50 @@ async def metadata(ctx: JobContext) -> None:
             "errors": len(extracted.errors),
         },
     )
+    # Read again, locked: the user may have edited it meanwhile.
+    asset = await ctx.session.scalar(
+        select(Asset).where(Asset.id == ctx.job.asset_id).with_for_update()
+    )
+    if asset is None:
+        raise PermanentError("asset no longer exists")
     await _store(ctx, asset, extracted, resolved)
     if not extracted.recognized:
         # Keep the fallback date, then fail for good: retrying cannot make the bytes parseable.
-        await session.commit()
+        await ctx.session.commit()
         reason = "; ".join(extracted.errors) or "unrecognized file"
         raise PermanentError(f"cannot read metadata: {reason}"[:500])
+
+
+def _reader(encrypted: EncryptedStore, source: Source) -> Reader:
+    """``read(offset, length)`` over the decrypted original. The first read fetches the head of the
+    file, which is all most formats need, and later ones inside it cost no request."""
+    original, expect = source.original, source.expect
+    size = original.plaintext_bytes
+    head = b""
+
+    async def fetch(offset: int, length: int) -> bytes:
+        stream = await encrypted.get_range(
+            original.key,
+            ByteRange(offset, offset + length - 1),
+            kek=source.original_kek,
+            expect=expect,
+            header=original.crypto_header,
+            plaintext_bytes=size,
+        )
+        return b"".join([chunk async for chunk in stream])
+
+    async def read(offset: int, length: int) -> bytes:
+        nonlocal head
+        length = min(length, MAX_READ, size - offset)
+        if offset < 0 or length <= 0:
+            return b""
+        if offset == 0 and not head:
+            head = await fetch(0, min(HEAD_BYTES, size))
+        if offset + length <= len(head):
+            return head[offset : offset + length]
+        return await fetch(offset, length)
+
+    return read
 
 
 async def _camera_id(ctx: JobContext, asset: Asset, x: Extracted) -> uuid.UUID | None:
@@ -141,22 +146,22 @@ async def _camera_id(ctx: JobContext, asset: Asset, x: Extracted) -> uuid.UUID |
     if not make and not model:
         return None
     lens = normalize_lens(x.lens)
-    insert = (
+    made = (
         pg_insert(Camera)
         .values(id=uuid7(), library_id=asset.library_id, make=make, model=model, lens=lens)
         .on_conflict_do_nothing(index_elements=["library_id", "make", "model", "lens"])
+        .returning(Camera.id)
+        .cte("made")
     )
-    await ctx.session.execute(insert)
-    return (
-        await ctx.session.execute(
-            select(Camera.id).where(
-                Camera.library_id == asset.library_id,
-                Camera.make == make,
-                Camera.model == model,
-                Camera.lens == lens,
-            )
-        )
-    ).scalar_one()
+    known = select(Camera.id).where(
+        Camera.library_id == asset.library_id,
+        Camera.make == make,
+        Camera.model == model,
+        Camera.lens == lens,
+    )
+    found = await ctx.session.scalar(union_all(select(made.c.id), known).limit(1))
+    # Neither: another job inserted it after this statement began. The next one sees it.
+    return found or (await ctx.session.scalars(known)).one()
 
 
 async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate) -> None:
@@ -183,6 +188,7 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
         asset_id=asset.id, library_id=asset.library_id, **values
     )
     await session.execute(upsert.on_conflict_do_update(index_elements=["asset_id"], set_=values))
+    camera = await _camera_id(ctx, asset, x)  # before the asset changes: one UPDATE for it all
 
     if asset.taken_at_source != "user":
         asset.taken_at_local = date.taken_at_local
@@ -209,7 +215,6 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
         asset.video_codec = x.video_codec
     if x.has_audio is not None:
         asset.has_audio = x.has_audio
-    camera = await _camera_id(ctx, asset, x)
     if camera is not None:
         asset.camera_id = camera
     await session.flush()

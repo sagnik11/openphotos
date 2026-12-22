@@ -504,10 +504,16 @@ def test_jobs_that_run_together_cannot_promise_the_same_space_twice(
     with scratch.job_directory(settings, need_bytes=8 * gib):
         # Nothing is written yet, so the disk still says 12 GiB free; 8 of them are taken.
         with (
-            pytest.raises(scratch.ScratchFull),
+            pytest.raises(scratch.ScratchBusy),  # wait for the other one
             scratch.job_directory(settings, need_bytes=4 * gib),
         ):
             pytest.fail("the two would fill the disk")
+        with (
+            pytest.raises(scratch.ScratchFull) as never,
+            scratch.job_directory(settings, need_bytes=20 * gib),
+        ):
+            pytest.fail("it does not fit even alone")
+        assert not isinstance(never.value, scratch.ScratchBusy)
         with scratch.job_directory(settings, need_bytes=2 * gib):
             pass
     with scratch.job_directory(settings, need_bytes=4 * gib):

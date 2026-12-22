@@ -2,6 +2,7 @@
 ffmpeg, ffprobe and decoder children. Needs Postgres and ffmpeg (skipped without either; CI
 requires both)."""
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, AssetVideo, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs.limits import Limits
 from openphotos.jobs.queue import PRIORITY_VIDEO, ClaimedJob
 from openphotos.jobs.registry import JobContext, PermanentError, load_handlers
 from openphotos.jobs.stages import STAGE_VIDEO
@@ -95,7 +97,12 @@ class World:
             await db.commit()
         return asset_id
 
-    async def run(self, asset_id: uuid.UUID, settings: Settings | None = None) -> None:
+    async def run(
+        self,
+        asset_id: uuid.UUID,
+        settings: Settings | None = None,
+        limits: Limits | None = None,
+    ) -> None:
         job = ClaimedJob(
             id=uuid7(),
             library_id=self.library_id,
@@ -117,6 +124,7 @@ class World:
                 keyring=cast(Keyring, FakeKeyring(self.kek)),
                 log=logging.LoggerAdapter(logging.getLogger("test"), {}),
                 _store=lambda: self.store,
+                limits=limits or Limits(),
             )
             await video(ctx)
             await db.commit()
@@ -377,6 +385,24 @@ async def test_a_video_that_fits_without_a_proxy_gets_its_poster_only(
     assert "poster" in await world.derivatives(asset_id)
     assert "video720" not in await world.derivatives(asset_id)
     assert world.leftovers() == []
+
+
+async def test_a_video_claims_no_scratch_space_while_it_waits_for_its_turn(
+    world: World, clips: dict[str, Path]
+) -> None:
+    asset_id = await world.add(clips["faststart"].read_bytes())
+    limits = Limits()
+    async with limits.decoders.slot(0):
+        running = asyncio.create_task(world.run(asset_id, limits=limits))
+        for _ in range(3000):
+            if limits.decoders.waiting(PRIORITY_VIDEO) or running.done():
+                break
+            await asyncio.sleep(0.01)
+        assert limits.decoders.waiting(PRIORITY_VIDEO) == 1
+        assert not running.done()
+        assert not list(world.scratch.glob("job-*"))  # large photos can use it meanwhile
+    await running
+    assert (await world.asset(asset_id)).preview_status == "ready"
 
 
 async def test_no_audio_matroska_and_variable_frame_rate(

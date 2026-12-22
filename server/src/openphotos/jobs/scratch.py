@@ -14,7 +14,9 @@ as safe as a directory can be:
   each other with all the space they asked for, not with what they have written so far, and
   ``RESERVE_BYTES`` always stay free for the rest of the machine, so no job can fill the disk.
   ``capacity`` says what a job could get with the directory to itself: a file that needs more will
-  never fit, and its job should do without rather than try again;
+  never fit, and its job should do without rather than try again. A job that only has to wait for
+  the others gets ``ScratchBusy``. Nothing waits here with a claim: whoever needs a decoder slot for
+  long takes the slot first;
 * the directory is logged as ``tmpfs`` or ``disk``. A tmpfs (RAM, never on a disk) is what the
   design wants; on a disk it must be the encrypted volume (the operator's duty, README "Video").
 """
@@ -42,6 +44,11 @@ _open: dict[Path, int] = {}
 
 class ScratchFull(RuntimeError):  # noqa: N818 - a RuntimeError: the job retries, nothing is marked
     """Not enough free space in the scratch directory."""
+
+
+class ScratchBusy(ScratchFull):
+    """The space is there, but jobs that run now have claimed it. The worker puts the job back
+    without counting the attempt: a transcode can hold its claim for hours."""
 
 
 def scratch_root(settings: Settings) -> Path:
@@ -117,7 +124,8 @@ def job_directory(settings: Settings, *, need_bytes: int) -> Iterator[Path]:
     )
     free = max(0, _usable(root) - promised)
     if free < need_bytes:
-        raise ScratchFull(
+        kind = ScratchBusy if need_bytes <= capacity(settings) else ScratchFull
+        raise kind(
             f"{root} has {free // 2**20} MiB free; this file needs {need_bytes // 2**20} MiB"
         )
     path = Path(tempfile.mkdtemp(prefix=PREFIX, dir=root))

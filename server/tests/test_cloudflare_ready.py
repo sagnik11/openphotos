@@ -5,10 +5,12 @@ backoff, scratch and cache on a fresh empty disk, and migrations as a role that 
 superuser (the last one needs a test database).
 """
 
+import asyncio
 import os
 import ssl
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 import pytest
@@ -17,6 +19,7 @@ from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from openphotos.backups.pg import connection_for
 from openphotos.config import Settings
@@ -29,6 +32,7 @@ from openphotos.db.session import (
     pooler_warning,
     system_ca_bundle,
     with_system_roots,
+    worker_engine,
 )
 from openphotos.jobs import scratch
 from openphotos.jobs.runner import Worker, listen_dsn
@@ -64,9 +68,59 @@ async def test_pool_settings_reach_the_engine(monkeypatch: pytest.MonkeyPatch) -
         assert pool._max_overflow == 1  # pyright: ignore[reportAttributeAccessIssue]
         assert pool._timeout == 7.5  # pyright: ignore[reportAttributeAccessIssue]
         assert pool._recycle == 600
-        assert pool._pre_ping is True
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_the_worker_keeps_the_connections_it_may_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("OPENPHOTOS_DB_POOL_SIZE", "OPENPHOTOS_DB_MAX_OVERFLOW"):
+        monkeypatch.delenv(name, raising=False)
+    engine = worker_engine(Settings(database_url=URL), slots=2)
+    try:
+        pool = engine.sync_engine.pool
+        assert pool.size() == 10  # pyright: ignore[reportAttributeAccessIssue]
+        assert pool._max_overflow == 0  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_a_connection_that_broke_while_idle_is_replaced(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first use after an idle time finds a dead connection and opens another; a connection
+    in constant use is not tried out again each time."""
+    admin = db_session.create_engine(database_url)
+    engine = create_async_engine(database_url, pool_size=1, max_overflow=0)
+    db_session.ping_idle_connections(engine, after=0.3)
+    pings = 0
+    dialect = engine.sync_engine.dialect
+    do_ping = dialect.do_ping
+
+    def counted(connection: Any) -> bool:
+        nonlocal pings
+        pings += 1
+        return do_ping(connection)
+
+    monkeypatch.setattr(dialect, "do_ping", counted)
+    try:
+        pids = []
+        for _ in range(3):
+            async with engine.connect() as db:
+                pids.append(await db.scalar(sa.text("SELECT pg_backend_pid()")))
+        assert len(set(pids)) == 1 and pings == 0
+        async with admin.connect() as db:
+            await db.execute(sa.text("SELECT pg_terminate_backend(:pid)"), {"pid": pids[0]})
+        await asyncio.sleep(0.5)
+        async with engine.connect() as db:
+            assert await db.scalar(sa.text("SELECT pg_backend_pid()")) != pids[0]
+        assert pings == 1
+    finally:
+        await engine.dispose()
+        await admin.dispose()
 
 
 @pytest.mark.parametrize(

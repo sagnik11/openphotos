@@ -364,7 +364,12 @@ async def _transcode(
 
 
 @register(
-    STAGE_VIDEO, version=VIDEO_VERSION, concurrency=1, timeout=86400, lease=timedelta(hours=2)
+    STAGE_VIDEO,
+    version=VIDEO_VERSION,
+    concurrency=1,
+    timeout=86400,
+    lease=timedelta(hours=2),
+    decodes=True,
 )
 async def video(ctx: JobContext) -> None:
     if ctx.job.asset_id is None:
@@ -401,19 +406,25 @@ async def video(ctx: JobContext) -> None:
         raise RuntimeError(exc.message) from None
 
     store = EncryptedStore(await ctx.object_store())
+    await session.commit()  # no transaction stays open while it waits its turn
     try:
-        with job_directory(settings, need_bytes=need_with_proxy if with_proxy else need) as workdir:
-            ctx.log.info(
-                "video started",
-                extra={
-                    "bytes": size,
-                    "room_for_proxy": with_proxy,
-                    "scratch": filesystem_kind(scratch_root(settings)),
-                },
-            )
-            await _process(
-                ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path, with_proxy
-            )
+        # The slot first, then the disk space: a video that waited with its claim would keep
+        # large photos out of the scratch directory for as long as the wait takes.
+        async with ctx.decoder(long=True):
+            with job_directory(
+                settings, need_bytes=need_with_proxy if with_proxy else need
+            ) as workdir:
+                ctx.log.info(
+                    "video started",
+                    extra={
+                        "bytes": size,
+                        "room_for_proxy": with_proxy,
+                        "scratch": filesystem_kind(scratch_root(settings)),
+                    },
+                )
+                await _process(
+                    ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path, with_proxy
+                )
     except _Failed as exc:
         await _fail_preview(ctx, asset, exc.code, exc.message)
 

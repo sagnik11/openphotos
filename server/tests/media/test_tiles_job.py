@@ -64,8 +64,14 @@ async def run_tiles(world: World, asset_id: uuid.UUID, settings: Settings = SETT
             log=logging.LoggerAdapter(logging.getLogger("test"), {}),
             _store=lambda: world.store,
         )
-        await tiles(ctx)
-        await db.commit()
+        try:
+            await tiles(ctx)
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            await ctx.settle(committed=False)
+            raise
+        await ctx.settle(committed=True)
 
 
 async def pack_of(world: World, asset_id: uuid.UUID) -> tuple[StoredObject, AssetTile] | None:

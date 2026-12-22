@@ -1,7 +1,12 @@
 """The worker loop: claim, run, heartbeat, finish; wake on NOTIFY, poll as a fallback.
 
-One ``Worker`` is one asyncio event loop. Per-stage concurrency comes from the registry and a
-global cap bounds the total. Each running job has
+One ``Worker`` is one asyncio event loop. Its size is ``max_concurrency``: how many decoders
+(and ffmpeg) run at once, which is what cores and memory limit. Jobs mostly wait, for the bucket
+and for a database that may be far away, so many more of them are in flight
+(``limits.jobs_at_once``), each stage up to its ``concurrency``. One statement claims for all
+stages (``queue.claim_due``): what is urgent first, but a stage that runs nothing always gets its
+turn, and stages that decode share their places by priority: deep-zoom tiles after thumbnails.
+Each running job has
 
 * its own database session (the handler's transaction, committed together with completion),
 * a heartbeat task that extends the lease every third of its length and cancels the handler if
@@ -21,7 +26,8 @@ leaves ``ready`` the worker stops claiming until it is back.
 
 Setup failures are not the job's fault: a job that fails because the keys are not ready, or
 because no bucket is connected yet (``StorageNotConfigured``), is put back after ``defer_delay``
-with its attempt refunded (``queue.defer``) instead of burning retries towards ``dead``. When
+with its attempt refunded (``queue.defer``) instead of burning retries towards ``dead``. So is one
+that finds the scratch space claimed by running jobs (``ScratchBusy``, ``SCRATCH_BUSY_DELAY``). When
 the keys become ready (and at start without ``key_checks``) the dead jobs that such failures
 killed before this existed are queued again (``queue.revive_setup_dead``).
 
@@ -42,7 +48,7 @@ import random
 import socket
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -51,10 +57,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.config import Settings
-from openphotos.db.session import with_system_roots
+from openphotos.db.session import autocommit_session, engine_of, with_system_roots
 from openphotos.jobs import periodic, queue
+from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
+from openphotos.jobs.scratch import ScratchBusy
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring, is_key_state_error
 from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
@@ -75,6 +83,7 @@ STAY_FOR = timedelta(minutes=5)
 # Before it sleeps the worker runs the recurring stages that are due, but not one that ran this
 # recently: with a very short interval it would never get to sleep.
 LAST_CALL = timedelta(minutes=10)
+SCRATCH_BUSY_DELAY = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -105,9 +114,10 @@ def _causes(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or current.__context__
 
 
-def setup_reason(exc: BaseException, keyring: Keyring) -> str | None:
-    """``queue.REASON_*`` when ``exc`` (or what caused it) is a setup failure: the keys are not
-    ready, or no bucket is connected yet. None for a failure of the job itself."""
+def waiting_reason(exc: BaseException, keyring: Keyring) -> str | None:
+    """``queue.REASON_*`` when ``exc`` (or what caused it) is not the job's fault: the keys are
+    not ready, no bucket is connected yet, or running jobs hold the scratch space. None for a
+    failure of the job itself."""
     for cause in _causes(exc):
         if isinstance(cause, KeyLifecycleError):
             if is_key_state_error(cause, keyring.status):
@@ -115,6 +125,8 @@ def setup_reason(exc: BaseException, keyring: Keyring) -> str | None:
             return None
         if isinstance(cause, StorageNotConfigured):
             return queue.REASON_STORAGE_NOT_CONFIGURED
+        if isinstance(cause, ScratchBusy):
+            return queue.REASON_SCRATCH_BUSY
     return None
 
 
@@ -164,7 +176,9 @@ class Worker:
         self._reclaim_interval = reclaim_interval
         self._schedule_interval = schedule_interval
         self._grace = grace
-        self._cap = max_concurrency or default_max_concurrency()
+        slots = max_concurrency or default_max_concurrency()
+        self._cap = jobs_at_once(slots)
+        self._limits = Limits(Decoders(slots), Buffers(settings.decode_max_original_bytes))
         self._clock = clock
         self._store_factory = store_factory
         self._storage = storage
@@ -174,7 +188,6 @@ class Worker:
         self._tasks: set[asyncio.Task[None]] = set()
         self._running: dict[str, int] = {}
         self._listening = False
-        self._rotation = 0
         self._key_checks = key_checks
         self._key_recheck_interval = key_recheck_interval
         self._key_wait_interval = key_wait_interval
@@ -275,7 +288,8 @@ class Worker:
             extra={
                 "worker": self.worker_id,
                 "stages": sorted(self._registry),
-                "max_concurrency": self._cap,
+                "max_concurrency": self._limits.decoders.slots,
+                "jobs_at_once": self._cap,
             },
         )
         try:
@@ -383,33 +397,45 @@ class Worker:
             self.wake()
 
     async def _claim_cycle(self) -> None:
-        specs = sorted(self._registry.values(), key=lambda s: s.stage)
-        if specs:  # rotate the start so a busy stage cannot starve the others under the cap
-            self._rotation = (self._rotation + 1) % len(specs)
-            specs = specs[self._rotation :] + specs[: self._rotation]
-        for spec in specs:
-            free = min(
-                spec.concurrency - self._running.get(spec.stage, 0),
-                self._cap - len(self._inflight),
+        free = self._cap - len(self._inflight)
+        wanted = [
+            queue.Wanted(
+                stage=spec.stage,
+                free=min(free, spec.concurrency - self._running.get(spec.stage, 0)),
+                lease=spec.lease,
+                idle=not self._running.get(spec.stage),
+                decodes=spec.decodes,
             )
-            if free <= 0:
-                continue
-            async with self._sessionmaker() as db:
-                jobs = await queue.claim(
-                    db,
-                    worker_id=self.worker_id,
-                    batch=free,
-                    lease=spec.lease,
-                    stages=[spec.stage],
-                    now=self._clock(),
-                )
-                await db.commit()
-            for job in jobs:
-                self._inflight[job.id] = job
-                self._running[job.stage] = self._running.get(job.stage, 0) + 1
-                task = asyncio.create_task(self._run_job(job, spec))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+            for spec in self._registry.values()
+            # With a single slot, a transcode that runs holds up every thumbnail claimed now.
+            if not (spec.decodes and self._limits.decoders.blocked)
+        ]
+        wanted = [w for w in wanted if w.free > 0]
+        if not wanted:
+            return
+        decoding = sum(self._running.get(s.stage, 0) for s in self._registry.values() if s.decodes)
+        places = max((s.concurrency for s in self._registry.values() if s.decodes), default=0)
+        async with self._autocommit() as db:
+            jobs = await queue.claim_due(
+                db,
+                worker_id=self.worker_id,
+                wanted=wanted,
+                batch=free,
+                decode_free=max(0, places - decoding),
+                now=self._clock(),
+            )
+        for job in jobs:
+            self._inflight[job.id] = job
+            self._running[job.stage] = self._running.get(job.stage, 0) + 1
+            task = asyncio.create_task(self._run_job(job, self._registry[job.stage]))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    @contextlib.asynccontextmanager
+    async def _autocommit(self) -> AsyncIterator[AsyncSession]:
+        """For the single statements of the queue: one round trip, and committed when it returns."""
+        async with autocommit_session(engine_of(self._sessionmaker())) as db:
+            yield db
 
     # --- one job --------------------------------------------------------------------------
 
@@ -439,9 +465,9 @@ class Worker:
         jlog.info("job started")
         outcome = "lost"
         finished = False
-        lost = asyncio.Event()
-        handler = asyncio.create_task(self._execute(job, spec, jlog))
-        beat = asyncio.create_task(self._heartbeat(job, spec, handler, lost, jlog))
+        lost, completing = asyncio.Event(), asyncio.Event()
+        handler = asyncio.create_task(self._execute(job, spec, completing, jlog))
+        beat = asyncio.create_task(self._heartbeat(job, spec, handler, lost, completing, jlog))
         try:
             outcome = await handler
             finished = True
@@ -475,9 +501,14 @@ class Worker:
             self._last_work = self._last_job
 
     async def _execute(
-        self, job: ClaimedJob, spec: StageSpec, jlog: logging.LoggerAdapter[logging.Logger]
+        self,
+        job: ClaimedJob,
+        spec: StageSpec,
+        completing: asyncio.Event,
+        jlog: logging.LoggerAdapter[logging.Logger],
     ) -> str:
-        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``."""
+        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``.
+        ``completing`` is set once the job's row says that it is done (not committed yet)."""
         error: str
         retryable = True
         waiting: str | None = None
@@ -490,12 +521,14 @@ class Worker:
                 log=jlog,
                 _store=self._get_store,
                 _storage=self._storage.get if self._storage is not None else None,
+                limits=self._limits,
             )
             try:
-                async with asyncio.timeout(spec.timeout):
+                async with asyncio.timeout(spec.timeout) as ctx.deadline:
                     await spec.handler(ctx)
             except asyncio.CancelledError:
                 await session.rollback()
+                await ctx.settle(committed=False)
                 raise
             except PermanentError as exc:
                 await session.rollback()
@@ -508,20 +541,29 @@ class Worker:
                 error = f"{type(exc).__name__}: {exc}"
                 if any(isinstance(c, KeyLifecycleError) for c in _causes(exc)):
                     self.keys_changed()  # the keys may have changed under us: check them now
-                waiting = setup_reason(exc, self._keyring)
+                waiting = waiting_reason(exc, self._keyring)
                 if waiting is None:
                     jlog.warning("job failed", exc_info=True)
             else:
-                ok = await queue.complete(
-                    session, job.id, job.worker_id, version=spec.version, now=self._clock()
-                )
+                try:
+                    ok = await queue.complete(
+                        session, job.id, job.worker_id, version=spec.version, now=self._clock()
+                    )
+                except BaseException:  # certainly not committed
+                    await session.rollback()
+                    await ctx.settle(committed=False)
+                    raise
                 if ok:
+                    completing.set()  # the row is ours until the commit: the lease cannot be lost
                     await session.commit()
                     if ctx.worked:
                         self._note_activity(job, worked=True)
+                    await ctx.settle(committed=True)
                     return "succeeded"
                 await session.rollback()
+                await ctx.settle(committed=False)
                 return "lost"
+            await ctx.settle(committed=False)
         if waiting is not None:
             async with self._sessionmaker() as db:
                 held = await queue.defer(
@@ -530,14 +572,18 @@ class Worker:
                     job.worker_id,
                     waiting,
                     error,
-                    delay=self._defer_delay,
+                    delay=(
+                        SCRATCH_BUSY_DELAY
+                        if waiting == queue.REASON_SCRATCH_BUSY
+                        else self._defer_delay
+                    ),
                     now=self._clock(),
                 )
                 await db.commit()
             if not held:
                 return "lost"
             jlog.info(
-                "job put back until setup is finished (%s); the attempt does not count",
+                "job put back, it cannot run yet (%s); the attempt does not count",
                 waiting,
                 extra={"reason": waiting, "error": error},
             )
@@ -560,21 +606,23 @@ class Worker:
         spec: StageSpec,
         handler: "asyncio.Task[str]",
         lost: asyncio.Event,
+        completing: asyncio.Event,
         jlog: logging.LoggerAdapter[logging.Logger],
     ) -> None:
         interval = max(spec.lease.total_seconds() / 3, 0.05)
         while True:
             await asyncio.sleep(interval)
+            if completing.is_set():
+                return
             try:
-                async with self._sessionmaker() as db:
+                async with self._autocommit() as db:
                     ok = await queue.heartbeat(
                         db, job.id, job.worker_id, lease=spec.lease, now=self._clock()
                     )
-                    await db.commit()
             except Exception:
                 jlog.warning("heartbeat failed; will retry", exc_info=True)
                 continue
-            if not ok:
+            if not ok and not completing.is_set():
                 jlog.warning("job lost its lease (reclaimed or cancelled); stopping the handler")
                 lost.set()
                 handler.cancel()

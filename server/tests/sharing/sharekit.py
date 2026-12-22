@@ -161,4 +161,5 @@ async def run_stage(app: FastAPI, stage: str) -> int:
             await spec.handler(ctx)
             await queue.complete(db, jobs[0].id, "test")
             await db.commit()
+            await ctx.settle(committed=True)
         ran += 1
