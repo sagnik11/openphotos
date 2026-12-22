@@ -40,11 +40,12 @@ BUCKET = {
 
 
 class Bucket(MemoryStore):
-    """Can refuse to store the key copies while everything else works."""
+    """Can refuse to store the key copies, or the backups, while everything else works."""
 
     def __init__(self) -> None:
         super().__init__()
         self.keys_down = False
+        self.backups_down = False
 
     async def put(
         self,
@@ -56,6 +57,8 @@ class Bucket(MemoryStore):
         if_absent: bool = False,
     ) -> ObjectInfo:
         if self.keys_down and key.startswith(("keys/", "meta/instance")):
+            raise StorageUnavailable("injected outage")
+        if self.backups_down and key.startswith("backups/"):
             raise StorageUnavailable("injected outage")
         return await super().put(
             key, body, size=size, content_type=content_type, if_absent=if_absent

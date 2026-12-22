@@ -128,7 +128,8 @@ async def test_a_scheduled_backup_brings_the_server_back(
 
 
 async def test_once_a_day_however_late_the_worker_wakes(site: Site, pg_tools: PgTools) -> None:
-    await site.run_periodic(STAGE_BACKUP, after=timedelta(0))  # no keys, no bucket: nothing to do
+    await site.library(site.owner)  # signed in, but no keys and no bucket yet: nothing to do
+    await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
     await site.wizard()
 
     async def backups_after(ago: timedelta | None) -> int:
@@ -163,13 +164,13 @@ async def test_a_failure_shows_and_does_not_stop_uploads(
     assert state["lastSuccessAt"] is None and state["failedAt"]
 
     site.settings = good
-    site.bucket.keys_down = True
+    site.bucket.backups_down = True
     with pytest.raises(StorageUnavailable):  # retried, then tried again every hour
         await site.run_periodic(STAGE_BACKUP, after=HOUR)
     assert (await health(site))["problem"] == "storage_unavailable"
     assert site.bucket.names("backups/") == []
-    site.bucket.keys_down = False
     await site.upload(site.owner, photo(24))
+    site.bucket.backups_down = False
 
     await site.run_periodic(STAGE_BACKUP, after=HOUR)
     state = await health(site)
