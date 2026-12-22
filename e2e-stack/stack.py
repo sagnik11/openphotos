@@ -81,7 +81,7 @@ def up(args: argparse.Namespace) -> int:
     if not args.no_build:
         log("building images")
         ds.run(stack.compose("build"), timeout=3600)
-    ds.run(stack.compose("up", "-d"), timeout=900)
+    ds.start(stack)
     ds.wait_healthy(stack)
     ds.create_bucket(stack)
     make_clip(stack, STATE_DIR / "clip.mp4")

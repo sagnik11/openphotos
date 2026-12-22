@@ -981,6 +981,9 @@ def write_env(work: Path) -> tuple[Path, dict[str, str]]:
         "OPENPHOTOS_KEY_DIR": str(work / "keys"),
         "OPENPHOTOS_SEAWEEDFS_S3_CONFIG": str(work / "seaweedfs-s3.json"),
         "OPENPHOTOS_PROXY_IP": PROXY_IP,
+        # Not on every address: some GitHub runners have a listener of their own on 127.0.0.2:443
+        # ("outbound-proxy"), and binding 0.0.0.0:443 then fails with "address already in use".
+        "OPENPHOTOS_PUBLISH_HTTPS": "127.0.0.1:443",
         "S3_KEY": "smoke" + secrets.token_hex(8),
         "S3_SECRET": secrets.token_urlsafe(32),
     }
@@ -1077,6 +1080,27 @@ def fetch_ca(stack: Stack, work: Path) -> Path:
         time.sleep(2)
 
 
+def start(stack: Stack) -> None:
+    """``docker compose up -d``. When it fails, says first who holds the host's ports: "address
+    already in use" does not name the process, and the runner is gone afterwards."""
+    try:
+        run(stack.compose("up", "-d"), timeout=900)
+    except SmokeFailure:
+        dump_port_holders()
+        raise
+
+
+def dump_port_holders() -> None:
+    """The listeners on 80 and 443 with their processes, and every container, stopped ones too."""
+    for cmd in (
+        sudo(["ss", "-Hltnup", "sport = :80 or sport = :443"]),
+        ["docker", "ps", "-a", "--no-trunc", "--format", "{{.Names}}\t{{.Status}}\t{{.Ports}}"],
+    ):
+        proc = run(cmd, check_rc=False)
+        said = (proc.stdout + proc.stderr).decode(errors="replace").strip()
+        log(f"$ {' '.join(cmd)}\n{said or '(nothing)'}")
+
+
 def dump_logs(stack: Stack) -> None:
     proc = run(stack.compose("logs", "--no-color", "--timestamps"), check_rc=False)
     sys.stdout.write(proc.stdout.decode(errors="replace"))
@@ -1114,7 +1138,7 @@ def main() -> int:
             stack.overlays.append(EXTERNAL_OVERLAY)
             run(stack.compose("config", "--quiet"))
             log("compose.yml with scripts/compose.external-key.yml is valid")
-        run(stack.compose("up", "-d"), timeout=900)
+        start(stack)
         wait_healthy(stack, worker_probe=external is not None)
         check_hardening(stack)
         check_ports_closed()
