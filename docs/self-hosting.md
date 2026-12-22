@@ -315,10 +315,11 @@ and never reaches a disk. Swap can still page it out: keep swap encrypted or off
 
 * **Size.** A transcode needs about twice the original's size (the original, room for the proxy
   up to 4 GiB, and 64 MiB). `OPENPHOTOS_SCRATCH_SIZE=2g` (the default) takes originals up to
-  about 1 GiB: some 8 minutes of 1080p or 2 minutes of 4K phone video. The space is checked
-  before anything is written, so a larger video gets no poster, thumbnail or proxy: its video job
-  is retried and ends in the dead-job list (`GET /api/admin/jobs/stats`) with the free and needed
-  sizes. The original is stored and can be downloaded. Raise the size and rerun the job.
+  about 900 MiB: some 8 minutes of 1080p or 2 minutes of 4K phone video (a sixteenth of the space
+  stays free). The space is checked before anything is written. A video up to about twice that
+  size gets its poster and thumbnails but no proxy, and a larger one gets neither; the original is
+  stored, can be downloaded, and plays where the browser can play it. Raise the size to have
+  larger videos converted.
 * **Memory.** tmpfs pages count against the worker's memory limit. Keep `OPENPHOTOS_WORKER_MEMORY`
   at least 3 GiB above the scratch size (defaults: 2g scratch, 5g worker), and make sure the host
   has that much memory to spare.

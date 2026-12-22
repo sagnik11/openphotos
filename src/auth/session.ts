@@ -1,7 +1,8 @@
 /**
  * Session bootstrap and state. On load the client finds out, in order:
  *
- *   1. Is there a server?                     GET /api/health            none -> local mode (no sign-in, as before)
+ *   1. Is there a server?                     GET /api/health            none -> local mode (no sign-in, as before),
+ *        unless this browser has used a server here before (serverSeen.ts): then it cannot be reached
  *   2. Is it in first-run setup?              GET /api/auth/setup/status needsSetup -> /setup
  *   3. Is someone signed in?                  GET /api/auth/get-session  null -> /sign-in
  *   4. Who, and is the library usable?        GET /api/me, then keys:
@@ -17,6 +18,7 @@
 import { createContext, useContext } from 'react'
 import { ApiError } from '../api/http'
 import { probeServer } from '../upload/api'
+import { rememberServer, serverSeen } from './serverSeen'
 import { fetchKeyStatus, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type Me } from './api'
 
 /** The steps of the bootstrap, in order: is there a server, who is signed in, may they open the library. */
@@ -37,7 +39,8 @@ export type AuthState =
   /** No server behind this page: the browser-only library, no sign-in. */
   | { status: 'local' }
   /** Gave up: at which step, and whether the server kept answering that it is not there yet (`starting`). */
-  | { status: 'unreachable'; message?: string; step?: StartStep; starting?: boolean }
+  /** `gone`: something answers here that is not the server this browser has used at this address. */
+  | { status: 'unreachable'; message?: string; step?: StartStep; starting?: boolean; gone?: boolean }
   | { status: 'key_error'; message?: string }
   | { status: 'setup'; tokenRequired: boolean }
   | { status: 'signed-out'; notice?: 'expired' | 'reauth' }
@@ -125,6 +128,7 @@ const SERVER_DOWN = (error: unknown) => error instanceof ApiError && (error.netw
 export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: BootstrapOptions = {}): Promise<AuthState> {
   const { onProgress, signal, sleep = pause } = options
   let step: StartStep = 'connect'
+  let gone = false
   /** Runs one request of a step, again and again while the server is starting. */
   const attempt = async <T,>(name: StartStep, run: () => Promise<T>): Promise<T> => {
     step = name
@@ -152,10 +156,12 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     const probe = await attempt('connect', async () => {
       const found = await deps.probe()
       if (found.kind === 'starting') throw new ApiError({ status: 503, retryAfterMs: found.retryAfterMs })
-      if (found.kind === 'unreachable') throw new ApiError({ status: 0 })
+      gone = found.kind === 'none' && serverSeen()
+      if (found.kind === 'unreachable' || gone) throw new ApiError({ status: 0 })
       return found
     })
     if (probe.kind === 'none') return { status: 'local' }
+    rememberServer()
     if (probe.kind === 'key_error') return { status: 'key_error', message: probe.message }
     const setup = await attempt('session', deps.setupStatus)
     if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }
@@ -202,7 +208,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     const starting = troubleOf(error) === 'starting'
     // The server's own words, when it sent any.
     const message = error instanceof ApiError && error.status >= 500 && error.code !== undefined ? error.message : undefined
-    return { status: 'unreachable', step, ...(starting ? { starting } : {}), ...(message ? { message } : {}) }
+    return { status: 'unreachable', step, ...(gone ? { gone } : {}), ...(starting ? { starting } : {}), ...(message ? { message } : {}) }
   }
 }
 

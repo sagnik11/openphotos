@@ -9,10 +9,11 @@ export type QueueRecord = {
   lastModified: number
   type: string
   relativePath: string | null
-  sessionId: string
+  /** Null until the server has opened a session: the file was waiting its turn, or was still being read. */
+  sessionId: string | null
   partSize: number
-  /** From `hashCore.fingerprintOf`: first and last 64 KiB plus the size. */
-  fingerprint: string
+  /** From `hashCore.fingerprintOf`: first and last 64 KiB plus the size. Null until the file was read. */
+  fingerprint: string | null
   /** Milliseconds since the epoch, or null when the server did not say. */
   expiresAt: number | null
   createdAt: number
@@ -22,7 +23,7 @@ export type QueueRecord = {
 
 export interface QueueStore {
   list(): Promise<QueueRecord[]>
-  put(record: QueueRecord): Promise<void>
+  put(...records: QueueRecord[]): Promise<void>
   remove(id: string): Promise<void>
 }
 
@@ -31,8 +32,8 @@ export class MemoryQueueStore implements QueueStore {
   async list() {
     return [...this.records.values()]
   }
-  async put(record: QueueRecord) {
-    this.records.set(record.id, { ...record })
+  async put(...records: QueueRecord[]) {
+    for (const record of records) this.records.set(record.id, { ...record })
   }
   async remove(id: string) {
     this.records.delete(id)
@@ -81,8 +82,10 @@ export class IndexedDbQueueStore implements QueueStore {
   list() {
     return this.run('readonly', (s) => s.getAll(), [] as QueueRecord[])
   }
-  async put(record: QueueRecord) {
-    await this.run('readwrite', (s) => s.put(record) as IDBRequest, undefined)
+  /** All in one transaction: a folder of thousands of files is saved in one go. */
+  async put(...records: QueueRecord[]) {
+    if (records.length === 0) return
+    await this.run('readwrite', (s) => records.map((record) => s.put(record) as IDBRequest)[records.length - 1], undefined)
   }
   async remove(id: string) {
     await this.run('readwrite', (s) => s.delete(id) as IDBRequest, undefined)

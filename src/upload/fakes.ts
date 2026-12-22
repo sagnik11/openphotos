@@ -166,3 +166,37 @@ export class FakeHasher implements Hasher {
 
 export const makeFile = (name: string, size: number, lastModified = 1_700_000_000_000) =>
   new File([new Uint8Array(size)], name, { type: 'image/jpeg', lastModified })
+
+/** A file of any size that holds no bytes in memory: what is read from it is zeros, a slice at a time. */
+export class HugeFile extends File {
+  /** The largest piece anyone asked the bytes of. */
+  largestRead = 0
+  /** Set it, and reading fails the way a browser fails for a file that is gone or changed. */
+  gone = false
+  private readonly total: number
+
+  constructor(name: string, bytes: number, lastModified = 1_700_000_000_000) {
+    super([], name, { type: 'video/quicktime', lastModified })
+    this.total = bytes
+  }
+
+  override get size() {
+    return this.total
+  }
+
+  override slice(start = 0, end = this.total): Blob {
+    const size = Math.max(0, Math.min(end, this.total) - start)
+    return {
+      size,
+      arrayBuffer: async () => {
+        this.largestRead = Math.max(this.largestRead, size)
+        if (this.gone) throw new DOMException('gone', 'NotReadableError')
+        return new ArrayBuffer(size)
+      },
+    } as Blob
+  }
+
+  override arrayBuffer(): Promise<ArrayBuffer> {
+    return this.slice().arrayBuffer()
+  }
+}

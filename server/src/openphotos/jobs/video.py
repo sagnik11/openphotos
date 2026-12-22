@@ -19,6 +19,13 @@ transcode ends:
    commit. Media delivery serves the proxy for the ``video`` variant, or the original for
    ``direct``, ``off`` and ``skipped``.
 
+Large videos are stored whatever their size, and processed as far as the scratch directory allows
+(``jobs/scratch.py``, ``capacity``). One that fits there, but not together with a proxy, gets its
+poster and thumbnails and no proxy. One that does not fit at all, or is over
+``OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES``, is not opened: ``preview_status = unsupported`` with
+``too_large``, and the job succeeds, because nothing went wrong and trying again would not help.
+Both are ``skipped`` with the reason ``size``, so the player gets the original.
+
 Everything is replaced, never edited: new objects are written first, the database switches in
 one commit, then the old objects are deleted (a crash leaves at worst an unreferenced object), so
 a rerun after a crash or after ``rerun_stale`` is safe. Failures name their reason: a poster that
@@ -45,6 +52,7 @@ from openphotos.db.models import Asset, AssetVideo, StoredObject
 from openphotos.ids import uuid7
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.scratch import (
+    capacity,
     filesystem_kind,
     job_directory,
     read_file,
@@ -55,6 +63,7 @@ from openphotos.jobs.stages import STAGE_VIDEO
 from openphotos.jobs.thumbs import (
     PREVIEW_STATUS_FAILED,
     PREVIEW_STATUS_READY,
+    PREVIEW_STATUS_UNSUPPORTED,
     derived_key,
 )
 from openphotos.keys.sql import SqlKeyRepository
@@ -221,6 +230,25 @@ async def _fail_preview(ctx: JobContext, asset: Asset, code: str, message: str) 
     raise PermanentError(f"{code}: {message}"[:500])
 
 
+async def _store_only(ctx: JobContext, asset: Asset, size: int, room: int) -> None:
+    """Too large to open here: say so on the asset. The original is stored and plays as it is
+    where the browser can."""
+    asset = await _lock(ctx, asset.id)
+    has_thumb = await ctx.session.scalar(
+        select(StoredObject.id)
+        .where(StoredObject.asset_id == asset.id, StoredObject.role == "thumb256")
+        .limit(1)
+    )
+    if has_thumb is None:  # a rerun on a smaller worker keeps what a larger one made
+        await _set_status(ctx, asset, "skipped", "size")
+        asset.preview_status = PREVIEW_STATUS_UNSUPPORTED
+        asset.preview_error = "too_large"
+    ctx.log.warning(
+        "video too large to process here; the original is stored",
+        extra={"bytes": size, "scratch_capacity": room},
+    )
+
+
 def _memory(settings: Settings) -> int:
     return _mib(settings.video_memory_mb)
 
@@ -358,14 +386,14 @@ async def video(ctx: JobContext) -> None:
     ).scalar_one_or_none()
     if original is None:
         raise PermanentError("asset has no stored original")
-    if original.plaintext_bytes > settings.video_max_original_bytes:
-        await _set_status(ctx, asset, "skipped", "size")
-        return await _fail_preview(
-            ctx,
-            asset,
-            "too_large",
-            f"the original is over {settings.video_max_original_bytes} bytes",
-        )
+    size = original.plaintext_bytes
+    room = capacity(settings)
+    # The poster and other small files, then the proxy: rarely more than the original.
+    need = size + _mib(64)
+    need_with_proxy = need + min(size, 4 * 1024**3)
+    if size > settings.video_max_original_bytes or need > room:
+        return await _store_only(ctx, asset, size, room)
+    with_proxy = need_with_proxy <= room
     try:
         ffmpeg_path = ff.find_tool(settings.ffmpeg_path)
         ffprobe_path = ff.find_tool(settings.ffprobe_path)
@@ -373,17 +401,19 @@ async def video(ctx: JobContext) -> None:
         raise RuntimeError(exc.message) from None
 
     store = EncryptedStore(await ctx.object_store())
-    need = original.plaintext_bytes + min(original.plaintext_bytes, 4 * 1024**3) + _mib(64)
     try:
-        with job_directory(settings, need_bytes=need) as workdir:
+        with job_directory(settings, need_bytes=need_with_proxy if with_proxy else need) as workdir:
             ctx.log.info(
                 "video started",
                 extra={
-                    "bytes": original.plaintext_bytes,
+                    "bytes": size,
+                    "room_for_proxy": with_proxy,
                     "scratch": filesystem_kind(scratch_root(settings)),
                 },
             )
-            await _process(ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path)
+            await _process(
+                ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path, with_proxy
+            )
     except _Failed as exc:
         await _fail_preview(ctx, asset, exc.code, exc.message)
 
@@ -396,6 +426,7 @@ async def _process(
     workdir: Path,
     ffmpeg_path: str,
     ffprobe_path: str,
+    with_proxy: bool,
 ) -> None:
     settings = ctx.settings
     session = ctx.session
@@ -438,6 +469,8 @@ async def _process(
         faststart=faststart,
         settings=settings,
     )
+    if plan.status == "transcode" and not with_proxy:
+        plan = ff.ProxyPlan("skipped", "size")
     ctx.log.info(
         "video probed",
         extra={

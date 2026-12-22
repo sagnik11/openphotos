@@ -118,7 +118,7 @@ export const TimelineTile = memo(function TimelineTile({
         ? t('photo.processing')
         : status === 'failed'
           ? t('photo.failed')
-          : t('photo.noPreview')
+          : media?.error === 'too_large' ? t('photo.tooLarge') : t('photo.noPreview')
       : null
   const isVideo = media ? media.kind === 'video' : (flags & FLAG_VIDEO) !== 0
   const length = media?.durationMs ?? durationMs

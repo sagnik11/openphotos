@@ -188,7 +188,7 @@ export const ListRow = memo(function ListRow({
   const longPress = useLongPress(() => actions.longPress(id))
   const media = photo?.server
   const status = media?.status ?? previewOf(flags)
-  const state = status === 'pending' ? t('photo.processing') : status === 'failed' ? t('photo.failed') : status === 'unsupported' ? t('photo.noPreview') : null
+  const state = status === 'pending' ? t('photo.processing') : status === 'failed' ? t('photo.failed') : status === 'unsupported' ? media?.error === 'too_large' ? t('photo.tooLarge') : t('photo.noPreview') : null
   const isVideo = media ? media.kind === 'video' : (flags & FLAG_VIDEO) !== 0
   const length = media?.durationMs ?? durationMs
   const name = media?.fileName ?? photo?.name ?? date

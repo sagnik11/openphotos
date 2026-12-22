@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatList } from '../i18n/format'
 import { createAnnouncer, type UploadNotice } from '../upload/announce'
+import type { SkippedFile } from '../upload/files'
 import type { UploadError, UploadItemView, UploadSnapshot } from '../upload/engine'
 import { useStorageText } from '../storage/storageText'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
@@ -81,12 +82,68 @@ function useErrorText() {
         return t('upload.error.changed')
       case 'expired':
         return t('upload.error.expired')
+      case 'unreadable':
+        return t('upload.error.unreadable')
       case 'rejected':
         return t('upload.error.rejected')
       default:
         return t('upload.error.unknown')
     }
   }
+}
+
+/** Files named at once; the rest of a long list is a click away. */
+const NAMED = 5
+const LISTED = 50
+
+function SkippedNames({ files }: { files: SkippedFile[] }) {
+  const { t } = useTranslation()
+  const why = (file: SkippedFile) => {
+    if (file.reason === 'empty') return t('upload.skip.empty')
+    if (file.reason === 'unreadable') return t('upload.skip.unreadable')
+    return file.type ? t('upload.skip.unsupported', { type: file.type }) : t('upload.skip.noType')
+  }
+  return (
+    <ul>
+      {files.map((file, i) => (
+        <li key={`${file.name}-${i}`}>
+          <strong>{file.name}</strong>: {why(file)}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** What of the last batch is not being uploaded: each file with its reason, and apart from them the camera's side files. */
+function SkippedNotice({ skipped, onDismiss }: { skipped: SkippedFile[]; onDismiss: () => void }) {
+  const { t } = useTranslation()
+  const problems = skipped.filter((s) => s.reason !== 'side-file')
+  const side = skipped.filter((s) => s.reason === 'side-file')
+  const listed = problems.slice(NAMED, LISTED)
+  return (
+    <div className="upload-notice">
+      {problems.length > 0 && (
+        <>
+          <p>{t('upload.notice.skipped', { count: problems.length })}</p>
+          <SkippedNames files={problems.slice(0, NAMED)} />
+          {listed.length > 0 && (
+            <details>
+              <summary>{t('upload.notice.more', { count: problems.length - NAMED })}</summary>
+              <SkippedNames files={listed} />
+              {problems.length > LISTED && <p>{t('upload.notice.andMore', { count: problems.length - LISTED })}</p>}
+            </details>
+          )}
+          {problems.some((s) => s.reason !== 'unsupported') && <p className="upload-notice__hint">{t('upload.notice.copyFirst')}</p>}
+        </>
+      )}
+      {side.length > 0 && (
+        <p>{t('upload.notice.sideFiles', { count: side.length, types: formatList([...new Set(side.map((s) => s.type))].sort()) })}</p>
+      )}
+      <Button variant="ghost" onClick={onDismiss}>
+        {t('upload.notice.dismiss')}
+      </Button>
+    </div>
+  )
 }
 
 function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; actions: UploadActions; thumbnail: boolean; stage: Processing | undefined }) {
@@ -97,7 +154,7 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
   const showBar = item.state !== 'failed' && item.state !== 'done' && item.state !== 'duplicate' && item.state !== 'interrupted'
   // Every byte is there and the server has not answered yet: it is putting the file away.
   const saving = item.state === 'finishing' || (item.state === 'uploading' && item.partsTotal > 0 && item.partsDone === item.partsTotal)
-  const indeterminate = (item.state === 'hashing' || saving) && item.waiting === null
+  const indeterminate = (item.state === 'hashing' || saving) && (item.waiting === null || item.waiting === 'file')
 
   let chip: string = t(`upload.status.${item.state}`)
   if (item.state === 'done' && stage) chip = t(`upload.status.${stage === 'failed' ? 'noPreview' : stage}`)
@@ -105,16 +162,17 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
   else if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
   else if (item.state === 'uploading' && item.waiting === 'server') chip = t('upload.status.waitingServer')
   else if (item.state === 'uploading' && item.waiting === 'retry') chip = t('upload.status.retrying')
+  else if (item.waiting === 'file') chip = t('upload.status.waitingFile')
   else if (saving) chip = t('upload.status.finishing')
 
   const detail: string[] = []
-  if (item.state === 'uploading' && !item.waiting && !saving) {
+  if (item.state === 'uploading' && !saving) {
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
     if (item.speed > 0) detail.push(formatSpeed(item.speed))
     if (item.etaSeconds !== null) detail.push(formatEta(item.etaSeconds))
-  } else if (item.state === 'paused' || item.state === 'queued') {
-    detail.push(formatBytes(item.size))
-  } else if (item.state === 'done' || item.state === 'duplicate' || item.state === 'interrupted') {
+  } else if (item.state === 'paused' && item.bytesDone > 0) {
+    detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
+  } else if (item.state !== 'failed') {
     detail.push(formatBytes(item.size))
   }
 
@@ -198,14 +256,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
   const [collapsed, setCollapsed] = useState(false)
   const { items, summary } = snapshot
   const skipped = useMemo(() => notice?.skipped ?? [], [notice])
-  const skippedText = useMemo(() => {
-    const unsupported = skipped.filter((s) => s.reason === 'unsupported').length
-    const empty = skipped.filter((s) => s.reason === 'empty').length
-    return formatList([
-      ...(unsupported ? [t('upload.skip.unsupported', { count: unsupported })] : []),
-      ...(empty ? [t('upload.skip.empty', { count: empty })] : []),
-    ])
-  }, [skipped, t])
+  const problems = skipped.filter((s) => s.reason !== 'side-file').length
 
   // A new batch opens the panel again, so a user who collapsed it still sees what was skipped.
   useEffect(() => {
@@ -227,7 +278,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
   else if (summary.failed > 0) title = t('upload.head.doneErrors')
   else if (preparing > 0) title = t('upload.head.processing', { count: preparing })
   else if (items.length > 0) title = t('upload.head.done')
-  else title = t('upload.head.skipped')
+  else title = problems > 0 ? t('upload.head.notUploaded', { count: problems }) : t('upload.head.skipped')
 
   const counts = [
     ...(summary.done ? [t('upload.counts.done', { count: summary.done })] : []),
@@ -282,25 +333,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
       )}
       {!collapsed && (
         <div className="upload-panel__body" id={bodyId}>
-          {skipped.length > 0 && (
-            <div className="upload-notice">
-              <p>
-                {t('upload.notice.skipped', { count: skipped.length, reasons: skippedText })}
-              </p>
-              <details>
-                <summary>{t('upload.notice.showNames')}</summary>
-                <ul>
-                  {skipped.slice(0, 50).map((s, i) => (
-                    <li key={`${s.name}-${i}`}>{s.name}</li>
-                  ))}
-                  {skipped.length > 50 && <li>{t('upload.notice.more', { count: skipped.length - 50 })}</li>}
-                </ul>
-              </details>
-              <Button variant="ghost" onClick={onDismissNotice}>
-                {t('upload.notice.dismiss')}
-              </Button>
-            </div>
-          )}
+          {skipped.length > 0 && <SkippedNotice skipped={skipped} onDismiss={onDismissNotice} />}
           {blocked && (
             <div className="upload-notice upload-notice--storage">
               <p>

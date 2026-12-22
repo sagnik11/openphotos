@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/http'
 import type { Me } from './api'
 import type { ServerProbe } from '../upload/api'
+import { forgetServer } from './serverSeen'
 import { bootstrap, type Bootstrap, type StartProgress } from './session'
 
 const me = (role: Me['role']): Me => ({ id: 'u', email: 'a@b.c', displayName: 'A', role, libraryId: 'l', createdAt: '' })
@@ -28,6 +29,15 @@ describe('bootstrap', () => {
     )
     expect(state).toEqual({ status: 'local' })
     expect(asked).toEqual([])
+  })
+
+  it('never opens the browser-only library where this browser has used a server', async () => {
+    const sleep = async () => {}
+    const page = fake({ probe: async () => ({ kind: 'none' }) }) // a web page or a 404 where the server was
+    await bootstrap(fake())
+    expect(await bootstrap(page, { sleep })).toEqual({ status: 'unreachable', step: 'connect', gone: true })
+    forgetServer()
+    expect(await bootstrap(page, { sleep })).toEqual({ status: 'local' })
   })
 
   it('a server refusing to run is its own state', async () => {

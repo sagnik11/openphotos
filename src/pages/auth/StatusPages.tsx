@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { forgetServer } from '../../auth/serverSeen'
 import { useAuth, type StartStep } from '../../auth/session'
 import { Button } from '../../ui/Button'
 import { useDelayed } from '../../ui/useDelayed'
@@ -20,22 +21,34 @@ export function Splash() {
   )
 }
 
-type UnreachableProps = { step?: StartStep; starting?: boolean; message?: string }
+type UnreachableProps = { step?: StartStep; starting?: boolean; gone?: boolean; message?: string }
 
 /** The start did not finish: which step failed, why as far as it is known, and a retry (which shows the steps again). */
-export function Unreachable({ step, starting, message }: UnreachableProps) {
+export function Unreachable({ step, starting, gone, message }: UnreachableProps) {
   const { t } = useTranslation()
   const { refresh } = useAuth()
   return (
     <AuthLayout
       title={starting ? t('status.notStarted.title') : t('status.unreachable.title')}
-      lead={starting ? t('status.notStarted.body') : t('status.unreachable.body')}
+      lead={starting ? t('status.notStarted.body') : gone ? t('status.unreachable.gone') : t('status.unreachable.body')}
     >
       {step && <StartSteps current={step} failed />}
       {message && <p className="auth-detail">{message}</p>}
-      <Button variant="primary" onClick={() => void refresh({ restart: true })}>
-        {t('status.retry')}
-      </Button>
+      <div className="auth-actions">
+        <Button variant="primary" onClick={() => void refresh({ restart: true })}>
+          {t('status.retry')}
+        </Button>
+        {gone && (
+          <Button
+            onClick={() => {
+              forgetServer()
+              void refresh({ restart: true })
+            }}
+          >
+            {t('status.unreachable.useLocal')}
+          </Button>
+        )}
+      </div>
     </AuthLayout>
   )
 }

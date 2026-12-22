@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createAnnouncer } from './announce'
 import type { UploadSummary } from './engine'
-import { ACCEPT, collectDropped, filterUploadable } from './files'
+import { ACCEPT, collectDropped, filterUploadable, recheckEmpty } from './files'
 
 const f = (name: string, size = 5) => new File([new Uint8Array(size)], name)
 
@@ -20,11 +20,26 @@ describe('filterUploadable', () => {
     ])
     expect(accepted).toHaveLength(5)
     expect(skipped).toEqual([
-      { name: 'notes.txt', reason: 'unsupported' },
-      { name: 'empty.jpg', reason: 'empty' },
-      { name: '.DS_Store', reason: 'unsupported' },
-      { name: 'noext', reason: 'unsupported' },
+      { name: 'notes.txt', reason: 'unsupported', type: 'TXT' },
+      { name: 'empty.jpg', reason: 'empty', type: 'JPG' },
+      { name: '.DS_Store', reason: 'side-file', type: 'DS_STORE' },
+      { name: 'noext', reason: 'unsupported', type: '' },
     ])
+  })
+
+  it('tells the files a camera writes next to a video from a file that is missing', () => {
+    const { accepted, skipped } = filterUploadable([
+      f('C0001.MOV'),
+      f('C0001M01.XML'),
+      f('C0001.THM', 0),
+      f('DJI_0001.LRF'),
+      f('DJI_0001.SRT'),
+      f('IMG_1.AAE'),
+      f('clip.xyz'),
+    ])
+    expect(accepted).toHaveLength(1)
+    expect(skipped.filter((s) => s.reason === 'side-file')).toHaveLength(5)
+    expect(skipped.filter((s) => s.reason !== 'side-file')).toEqual([{ name: 'clip.xyz', reason: 'unsupported', type: 'XYZ' }])
   })
 
   it('accepts the same extensions in the picker', () => {
@@ -34,7 +49,48 @@ describe('filterUploadable', () => {
   })
 })
 
+describe('a video the browser reports with 0 bytes', () => {
+  const quick = { tries: 3, delayMs: 1 }
+
+  it('is taken when the browser finds its bytes a moment later', async () => {
+    let asked = 0
+    const input = { file: f('C0001.MOV', 0), relativePath: 'DCIM/C0001.MOV', reread: async () => f('C0001.MOV', ++asked < 2 ? 0 : 9) }
+    const { accepted, skipped } = await recheckEmpty([input], quick)
+    expect(accepted).toMatchObject([{ relativePath: 'DCIM/C0001.MOV', file: { size: 9 } }])
+    expect(skipped).toEqual([])
+  })
+
+  it('is reported by name when it stays empty', async () => {
+    const { accepted, skipped } = await recheckEmpty([f('C0001.MOV', 0), { file: f('b.mov', 0), reread: async () => null }], quick)
+    expect(accepted).toEqual([])
+    expect(skipped).toEqual([
+      { name: 'C0001.MOV', reason: 'empty', type: 'MOV' },
+      { name: 'b.mov', reason: 'empty', type: 'MOV' },
+    ])
+  })
+})
+
 describe('collectDropped', () => {
+  const unreadable = (name: string) => ({
+    isFile: true,
+    isDirectory: false,
+    name,
+    fullPath: `/${name}`,
+    file: (_ok: unknown, fail: (e: unknown) => void) => fail(new DOMException('no', 'NotFoundError')),
+  })
+  const dropOf = (entry: unknown, file: File | null) =>
+    ({ items: [{ kind: 'file', webkitGetAsEntry: () => entry, getAsFile: () => file }], files: [] }) as unknown as DataTransfer
+
+  it('reports a file the browser will not hand over instead of losing it', async () => {
+    const inputs = await collectDropped(dropOf(unreadable('C0001.MOV'), null))
+    expect(filterUploadable(inputs)).toEqual({ accepted: [], skipped: [{ name: 'C0001.MOV', reason: 'unreadable', type: 'MOV' }] })
+  })
+
+  it('takes the file from the plain list when its entry cannot be read', async () => {
+    const inputs = await collectDropped(dropOf(unreadable('C0001.MOV'), f('C0001.MOV')))
+    expect(filterUploadable(inputs).accepted).toHaveLength(1)
+  })
+
   it('walks nested folders and keeps relative paths', async () => {
     const file = (name: string) => ({
       isFile: true,
@@ -98,7 +154,10 @@ describe('createAnnouncer', () => {
 
   it('announces a new batch once, and offline then online', () => {
     const next = createAnnouncer(t)
-    const notice = { id: 1, added: 3, resumed: 0, skipped: [{ name: 'x.txt', reason: 'unsupported' as const }] }
+    const notice = { id: 1, added: 3, resumed: 0, skipped: [
+      { name: 'x.txt', reason: 'unsupported' as const, type: 'TXT' },
+      { name: 'x.xml', reason: 'side-file' as const, type: 'XML' },
+    ] }
     expect(next(summary({}), notice)).toContain('"skipped":1')
     expect(next(summary({}), notice)).toBeNull()
     expect(next(summary({ offline: true }), notice)).toBe('upload.announce.offline')

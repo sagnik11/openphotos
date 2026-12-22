@@ -101,6 +101,7 @@
     "processing": "Processing…",
     "failed": "No preview could be made",
     "noPreview": "No preview for this file type yet",
+    "tooLarge": "Too large for a preview",
     "video": "Video",
     "videoProcessing": "Preparing…",
     "raw": "RAW",
@@ -331,6 +332,7 @@
     "loadingDetail": "Loading full detail…",
     "detailFailed": "Full detail could not be loaded.",
     "videoLoadFailed": "This video could not be loaded.",
+    "videoOriginalFailed": "Your browser could not play this video. It is stored as you uploaded it: download the original to watch it.",
     "wait": {
       "title": "Photo",
       "missing": "This photo is no longer here."
@@ -487,6 +489,7 @@
   "skip": {
     "reason": {
       "not-image": "{count, plural, one {not an image} other {not images}}",
+      "video": "{count, plural, one {a video} other {videos}}",
       "unreadable": "could not be read"
     },
     "reasonCount": "{count, number} {reason}"
@@ -495,6 +498,7 @@
     "imported": "{count, plural, =0 {No photos} one {# photo} other {# photos}} added{skipped, plural, =0 {} other {, # skipped ({reasons})}}",
     "removed": "Moved out of your library",
     "saved": "Saved {name} to your downloads",
+    "videosNeedServer": "This library is kept in this browser only and nothing is sent to a server. Videos need an OpenPhotos server",
     "shareFailed": "Couldn’t share this photo"
   },
   "upload": {
@@ -516,6 +520,7 @@
       "done": "Uploads finished",
       "doneErrors": "Uploads finished with errors",
       "skipped": "Nothing to upload",
+      "notUploaded": "{count, plural, one {# file is not being uploaded} other {# files are not being uploaded}}",
       "interrupted": "{count, plural, one {# upload interrupted} other {# uploads interrupted}}",
       "offline": "You are offline. Uploads continue when you reconnect.",
       "processing": "Uploaded. Getting {count, plural, one {# file} other {# files}} ready"
@@ -560,6 +565,7 @@
       "waitingNetwork": "Waiting for network",
       "waitingStorage": "Waiting for a bucket",
       "waitingServer": "Waiting for the server",
+      "waitingFile": "Waiting for the file (from the cloud or a slow device)",
       "retrying": "Retrying",
       "processing": "Processing on the server",
       "ready": "Ready",
@@ -578,18 +584,23 @@
       "unsupported": "The server does not accept this file type.",
       "changed": "The file changed while it was uploading. Retry to send it again.",
       "expired": "The upload expired on the server. Retry to start again.",
+      "unreadable": "The browser could not read this file. It may have been moved or changed, or be on a phone, camera or card, or only in the cloud. Copy it to a folder on this computer, then select it again.",
       "rejected": "The server refused this file.",
       "unknown": "Something went wrong. Retry."
     },
     "skip": {
-      "unsupported": "{count, plural, one {# is not a photo or video} other {# are not photos or videos}}",
-      "empty": "{count, plural, one {# file is empty} other {# files are empty}}"
+      "unsupported": "{type} files are not supported",
+      "noType": "the name has no ending that says what it is",
+      "empty": "the browser sees an empty file (0 bytes)",
+      "unreadable": "the browser could not read it"
     },
     "notice": {
       "summary": "{added, plural, =0 {No new files} one {# file added} other {# files added}}{resumed, plural, =0 {} other {, # resumed}}{skipped, plural, =0 {} other {, # skipped}}",
-      "skipped": "{count, plural, one {# file was skipped} other {# files were skipped}}: {reasons}.",
-      "showNames": "Show names",
-      "more": "and {count, number} more",
+      "skipped": "{count, plural, one {# file is not being uploaded} other {# files are not being uploaded}}:",
+      "more": "Show {count, number} more",
+      "andMore": "and {count, number} more",
+      "copyFirst": "Is it on a phone, a camera, a memory card or only in the cloud (OneDrive, iCloud), or still being copied? Copy it to a folder on this computer first, then upload it from there.",
+      "sideFiles": "{count, plural, one {# side file} other {# side files}} from the camera or computer ({types}) left out. Your photos and videos do not need {count, plural, one {it} other {them}}.",
       "dismiss": "Dismiss"
     },
     "interrupted": {
@@ -641,7 +652,9 @@
     "checkAgain": "Check again",
     "unreachable": {
       "title": "Cannot reach your server",
-      "body": "OpenPhotos could not get an answer from the server. Check that it is running and that you are online, then try again."
+      "body": "OpenPhotos could not get an answer from the server. Check that it is running and that you are online, then try again.",
+      "gone": "Something answers at this address, but it is not your OpenPhotos server. It may be starting or being updated, or your network shows a page of its own. Try again in a minute.",
+      "useLocal": "Use a library in this browser instead"
     },
     "notStarted": {
       "title": "Your server has not started",
