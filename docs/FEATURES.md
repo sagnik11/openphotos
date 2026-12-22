@@ -114,6 +114,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Colour placeholders while thumbnails load. Fast scrolling skips photos you fly past | Available |
 | Thumbnails cached permanently by the browser, and as encrypted copies on the server, so revisiting a screen is instant | Available |
 | Viewer with the full preview, video playback, and keyboard navigation | Available |
+| Keyboard shortcuts for browsing, selecting and acting on photos, listed by `?`; single-key ones can be turned off | Available |
+| Jump to a date from the keyboard | Available |
 | Search by file name or album with `/` or Ctrl+K | Available |
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
@@ -132,7 +134,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 
 | Feature | Status |
 |---|---|
-| Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A | Available |
+| Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A, confirmed with the number above 1,000 | Available |
 | Bulk actions: favorite, add to album, remove from album, set cover, move in album order, download, move to Trash | Available |
 | Albums: create, rename, set cover, delete (photos stay in the library), add photos | Available |
 | A photo can be in many albums | Available |

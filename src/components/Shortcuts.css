@@ -1,0 +1,72 @@
+.dialog.shortcuts {
+  width: min(40rem, calc(100vw - 2rem));
+}
+
+.shortcuts__list {
+  max-height: min(55vh, 32rem);
+  overflow-y: auto;
+  margin-block: var(--space-3);
+}
+
+.shortcuts h3 {
+  margin-block: var(--space-4) var(--space-2);
+  font-size: var(--text-base);
+}
+
+.shortcuts dl {
+  margin: 0;
+}
+
+.shortcuts__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--color-rule);
+  font-size: var(--text-md);
+}
+
+.shortcuts dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.shortcuts kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  margin-inline-start: 2px;
+  padding: 0 0.35em;
+  border: 1px solid var(--color-rule);
+  border-radius: 4px;
+  background: var(--color-paper-2);
+  font: inherit;
+  text-align: center;
+}
+
+/* Turned off by the single-key setting. */
+.shortcuts__combo.is-off {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+/* The way to the list without knowing "?": out of sight until it has focus, like a skip link. */
+.shortcuts-link {
+  position: fixed;
+  inset-block-start: var(--space-2);
+  inset-inline-start: var(--space-2);
+  z-index: var(--z-toast);
+}
+
+.btn.shortcuts-link:not(:focus-visible) {
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+}

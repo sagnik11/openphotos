@@ -7,6 +7,8 @@ import { isApiError } from '../api/http'
 import { errorText } from '../auth/errors'
 import { downloadSelection, TooManyFiles, type DownloadTarget } from '../download'
 import { downloadErrorText } from '../download/foreign'
+import { Button } from '../ui/Button'
+import { Dialog as Modal } from '../ui/Dialog'
 import type { ToastInput } from '../hooks/useToast'
 import type { LocationEdit } from '../locations/api'
 import { LazyLocationDialog } from '../locations/LazyLocationDialog'
@@ -18,6 +20,7 @@ type Waiting = 'favorite' | 'date' | 'location' | 'download' | 'remove' | 'cover
 type Dialog =
   | { kind: 'album'; ids: string[]; done?: Done }
   | { kind: 'trash'; ids: string[]; done?: Done }
+  | { kind: 'remove'; ids: string[]; done?: Done }
   | { kind: 'date'; ids: string[]; done?: Done }
   | { kind: 'location'; ids: string[]; done?: Done }
   | null
@@ -178,6 +181,13 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       }
       setDialog({ kind: 'trash', ids, done })
     },
+    /**
+     * The Delete key: as `moveToTrash`, except that the browser-only library asks first too, since a key is easy to
+     * press by mistake and it has no trash.
+     */
+    removeByKey(ids: string[], done?: Done) {
+      setDialog({ kind: server ? 'trash' : 'remove', ids, done })
+    },
     download: (target: DownloadTarget) => once('download', () => download(target)),
     /** Opens the "Edit date" dialog for photos (server library only). */
     editDate: (ids: string[], done?: Done) => void once('date', () => edit('date', ids, done)),
@@ -230,6 +240,27 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
               dialog.done?.()
             }}
           />
+        )}
+        {dialog?.kind === 'remove' && (
+          <Modal open onClose={() => setDialog(null)} labelledBy="remove-title" className="album-dialog">
+            <h2 id="remove-title">{t('selection.removeTitle', { count: dialog.ids.length })}</h2>
+            <p>{t('selection.removeBody')}</p>
+            <div className="dialog-actions">
+              <Button variant="ghost" onClick={() => setDialog(null)}>
+                {t('action.cancel')}
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDialog(null)
+                  trash(dialog.ids)
+                  dialog.done?.()
+                }}
+              >
+                {t('action.remove')}
+              </Button>
+            </div>
+          </Modal>
         )}
         {dialog?.kind === 'trash' && (
           <TrashConfirm

@@ -106,10 +106,10 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 - **Views:** next to **Sort**, choose **Timeline**, **List**, **Bento** or **Map** (on a phone, the **View** button). The filters, the order and what you selected stay, and the photo at the top stays in view. Each kind of page (Photos, Favorites, albums, shared albums) remembers your last choice in this browser, and the view is in the address too.
   - **List** is a table: name, date taken, type, size, dimensions, length, camera and, in shared albums, who added each photo. Click **Name**, **Date taken**, **Size** or **Uploaded** to sort, and again to reverse. **Columns** shows or hides columns and switches to compact rows; drag a column's edge to resize it. Click a camera to show only its photos. On a phone each photo takes two lines.
   - **Bento** is a mosaic of small and large tiles, month by month. Favorites and some videos and others are shown large; tiles crop photos to fit (panoramas wider than 3:1 are shown whole). The same photos are always arranged the same way at the same window width.
-  - With the keyboard, the arrow keys move between photos (in the list, between cells), Enter opens, Space selects and Shift extends. On a list column header, Enter sorts and Alt with the left or right arrow resizes.
+  - Everything works from the [keyboard](#keyboard) too. On a list column header, Enter sorts and Alt with the left or right arrow resizes.
 - **Favorites:** click the heart on a photo to add it. The **Favorites** page lists them.
 - **Open a photo** by clicking it, or by pressing Enter on a focused photo.
-  - Use the arrow keys to move between photos, and Escape to close.
+  - Use the arrow keys to move between photos, and Escape to close. `s` favorites, `a` adds to an album, Shift+S shares, `d` downloads and `i` shows the info.
   - Videos play in the viewer.
   - A photo still processing says so. One that failed shows the reason and a **Retry** button.
 - **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. The search and the filters work here too. A link above the map opens the photos without a location (the **Location** filter). An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows the photos you added, and other people's if they include the location.
@@ -129,10 +129,12 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 | To | Do this |
 |---|---|
 | Select one photo | Click its checkbox, or long-press it on a touch screen |
-| Select a range | Select one, then Shift-click another |
-| Select everything loaded | Ctrl+A (⌘A on a Mac) |
+| Select a range | Select one (or move to it with the keyboard), then Shift-click another |
+| Select everything that matches | Ctrl+A (⌘A on a Mac). Above 1,000 photos it first asks, with the number |
 | Clear the selection | Escape |
-| Use the keyboard | Arrow keys move, Space selects, Shift+arrow extends, Enter opens |
+| Use the keyboard | Arrow keys move, Space or X selects, Shift+arrow extends, Enter opens |
+
+In **Year** grouping on a touch screen the squares have no checkbox to tap: long-press to select, then tap others.
 
 While photos are selected, a bar at the top shows how many and offers:
 
@@ -143,6 +145,25 @@ While photos are selected, a bar at the top shows how many and offers:
 - **Export**: your own photos with their dates, places and favorites in files next to them. See [Exporting your library](#exporting-your-library).
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
 - Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.
+
+### Keyboard
+
+Press `?` (or Tab once from the top of a page and choose **Show keyboard shortcuts**) for the full list for your computer. The most used:
+
+| Keys | What they do |
+|---|---|
+| Arrows, Home, End, Page Up, Page Down | Move in the grid; Ctrl+Home and Ctrl+End go to the first and last photo; Alt with up or down jumps a day or month |
+| F6, Shift+F6 | Move between the top bar, the filters, the selection bar and the photos |
+| `/` or Ctrl+K, `f` | Search; open the filters |
+| `g` then `p`, `a`, `m`, `l` | Go to Photos, Albums, Map, Places |
+| `g` then `d` | Jump to a date |
+| `v` then `t`, `l`, `b` | Timeline, List, Bento |
+| `1`, `2`, `3` | Group by day, month, year |
+| `s`, `a`, `l`, `i` | Favorite; add to album; set location; open with the info panel |
+| Delete or Backspace | Move to Trash (it asks first); Ctrl+Z undoes |
+| `u` | Upload |
+
+These act on the selection, or on the focused photo when nothing is selected. Keys pressed on their own (letters, numbers, punctuation) do nothing while you type in a field, and you can turn them off in the shortcut list or on **Account**. The setting is kept on each device.
 
 ## 7. Albums
 
@@ -302,6 +323,7 @@ On **Account** you can:
 - See your storage use.
 - **Export everything**: see [Exporting your library](#exporting-your-library).
 - **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
+- Turn single-key [keyboard shortcuts](#keyboard) off, and see the list.
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
 
 ## 15. Troubleshooting

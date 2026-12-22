@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from 'react-i18next'
 import { endPhotoDrag, photoDrag, startPhotoDrag } from '../dnd/photoDrag'
 import { ThumbLoaderProvider, useThumbLoader } from '../grid/thumbLoader'
-import { GRID_KEYS, type ClickKind, type GridKey } from '../selection/selection'
+import { matchCommand } from '../keys/shortcuts'
+import type { ClickKind, GridKey } from '../selection/selection'
 import type { Selection } from '../selection/useSelection'
 import type { LibraryStore } from '../store/types'
 import { groupLabel, tileDate } from '../timeline/labels'
@@ -58,6 +59,8 @@ type Props = {
   onReorder?: (ids: string[], before: string | null) => void
   /** Buttons in each day's header (the "No location" view, OP-047). */
   groupAction?: (group: TimelineDay) => ReactNode
+  /** Move the focus to this item ("jump to date"); a new object asks again. */
+  focusRequest?: { id: string } | null
 }
 
 const MOVE_KEYS: Readonly<Record<string, MoveStep>> = {
@@ -129,7 +132,7 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction, focusRequest }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
@@ -153,6 +156,11 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const seen = useRef<Seen | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const pendingFocus = useRef<string | null>(null)
+  // The item focus was on last, and where: a Shift+click selects from it, and focus returns there (or next to it)
+  // when a new layout takes its element away. `el` is null once it left the page for another reason (scrolling).
+  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null } | null>(null)
+  const laidOut = useRef(layout)
+  const clickFrom = useRef<string | null>(null)
 
   // Back and Forward change the filter (it is in the URL) and the timeline places the new list itself (the anchor
   // below), so the browser must not also restore a scroll position it saved for that history entry.
@@ -341,13 +349,13 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     () => ({
       activate(id: string, kind: ClickKind) {
         const l = latest.current
-        if (kind === 'range') l.selection.extendTo(id)
+        if (kind === 'range') l.selection.extendTo(id, clickFrom.current)
         else if (kind === 'toggle' || l.selecting) l.selection.toggle(id)
         else l.onOpen(id)
       },
       check(id: string, kind: ClickKind) {
         const l = latest.current
-        if (kind === 'range') l.selection.extendTo(id)
+        if (kind === 'range') l.selection.extendTo(id, clickFrom.current)
         else l.selection.toggle(id)
       },
       longPress: (id: string) => latest.current.selection.add(id),
@@ -360,12 +368,12 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     [hasFavorite, hasRetry],
   )
 
-  function focusIndex(index: number, extend: boolean, column: ColumnKey = focusColumn) {
+  function focusIndex(index: number, extend: boolean, column: ColumnKey = focusColumn, from: string | null = null) {
     if (!layout || index < 0 || index >= snapshot.count) return
     const id = snapshot.idAt(index)
     setFocusId(id)
     if (isList) setListCell({ header: false, column })
-    if (extend) selection.extendTo(id)
+    if (extend) selection.extendTo(id, from)
     const el = cellOf(id, column)
     if (el) {
       el.focus({ preventScroll: true })
@@ -381,6 +389,30 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     const top = gridTop + layout.rowTop[row] - window.innerHeight / 2 + layout.rowHeight[row] / 2
     window.scrollTo({ top: Math.max(0, top), behavior: instant })
   }
+
+  useEffect(() => {
+    if (!focusRequest) return
+    const at = snapshot.find(focusRequest.id)
+    if (at >= 0) focusIndex(at, false)
+    // Once per request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest])
+
+  // The focused item was removed (moved to the Trash, unfavorited in Favorites) or laid out again in another row (a
+  // restore, a live insert): focus goes back to it, or to the one now in its place.
+  useEffect(() => {
+    const relaid = laidOut.current !== layout
+    laidOut.current = layout
+    const last = lastFocus.current
+    if (!last?.el || last.el.isConnected) return
+    last.el = null
+    if (!relaid || !layout?.count || !snapshot.count) return
+    if (document.activeElement && document.activeElement !== document.body) return
+    const at = snapshot.find(last.id)
+    const id = snapshot.idAt(at >= 0 ? at : Math.min(last.index, snapshot.count - 1, layout.count - 1))
+    // The page stays where it is: the user may have scrolled, and the layout keeps its own anchor.
+    cellOf(id, focusColumn)?.focus({ preventScroll: true })
+  })
 
   /** What a drag or a move key on this item takes: the selection when the item is in it, else the item. */
   const takes = (id: string) => (selection.has(id) ? [...selection.ids] : [id])
@@ -481,29 +513,27 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     const column = cell.dataset.col as ColumnKey
     const at = columns.indexOf(column)
     const row = cell.closest<HTMLElement>('.list-row')
-    const mod = e.ctrlKey || e.metaKey
     const onCell = target === cell
-    const activate = e.key === 'Enter' || e.key === ' '
     if (e.altKey) {
-      if (row || column === 'select' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+      if (row || column === 'select' || !matchCommand(e, ['listResize'])) return
       e.preventDefault()
       const measured = cell.getBoundingClientRect().width || widthOf(list.prefs, column as 'name')
       const width = clampWidth(measured + (e.key === 'ArrowRight' ? RESIZE_STEP : -RESIZE_STEP))
       return list.onPrefs((p) => ({ ...p, widths: { ...p.widths, [column]: width } }))
     }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || ((e.key === 'Home' || e.key === 'End') && !mod)) {
+    if (matchCommand(e, ['listCell'])) {
       e.preventDefault()
       const next =
         e.key === 'Home' ? columns[0]! : e.key === 'End' ? columns.at(-1)! : columns[Math.max(0, Math.min(columns.length - 1, at + (e.key === 'ArrowRight' ? 1 : -1)))]!
       return row ? focusIndex(Number(row.dataset.index), false, next) : focusHeader(next)
     }
     if (!row) {
-      if (activate && onCell) {
+      if (onCell && matchCommand(e, ['listSort'])) {
         e.preventDefault()
         if (column === 'select') return selectAll()
         const next = nextSort(column, list.sort)
         if (next) list.onSort(next)
-      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+      } else if (matchCommand(e, ['listRow', 'gridPage']) && (e.key === 'ArrowDown' || e.key === 'PageDown')) {
         e.preventDefault()
         const el = root.current!
         focusIndex(anchorAt(layout, snapshot, -el.getBoundingClientRect().top)?.index ?? 0, false, column)
@@ -512,11 +542,13 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     }
     const index = Number(row.dataset.index)
     const id = row.dataset.id!
-    if (activate) {
+    const command = matchCommand(e, ['listOpen', 'toggle', 'extend', 'listRow', 'gridEnds', 'gridPage'])
+    if (!command) return
+    if (command === 'listOpen' || command === 'toggle' || (command === 'extend' && e.key === ' ')) {
       // A control inside the cell that has focus keeps its own keys.
-      if (!onCell || mod) return
+      if (!onCell) return
       e.preventDefault()
-      if (e.key === ' ') return e.shiftKey ? selection.extendTo(id) : selection.toggle(id)
+      if (command !== 'listOpen') return command === 'extend' ? selection.extendTo(id) : selection.toggle(id)
       if (column === 'select' || selecting) return selection.toggle(id)
       const link = column === 'camera' ? cell.querySelector<HTMLElement>('.list-link') : null
       return link ? link.click() : onOpen(id)
@@ -534,7 +566,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     if (to === null) return
     e.preventDefault()
     if (to < 0) return focusHeader(column)
-    if (to !== index && to <= last) focusIndex(to, e.shiftKey, column)
+    if (to !== index && to <= last) focusIndex(to, command === 'extend', column, id)
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -547,23 +579,22 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     // The cell's position in the layout being shown.
     const index = Number(cell.dataset.index)
     const onTile = target === cell
-    if (onTile && e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+    const command = matchCommand(e, ['open', 'toggle', 'extend', 'gridMove', 'gridRowEnds', 'gridEnds', 'gridPage', 'gridGroup'])
+    if (!command) return
+    // Enter and Space on a button inside the tile are the button's.
+    if (command === 'open' || command === 'toggle' || (command === 'extend' && e.key === ' ')) {
+      if (!onTile) return
       e.preventDefault()
-      return selecting ? selection.toggle(id) : onOpen(id)
+      if (command === 'extend') return selection.extendTo(id)
+      return command === 'toggle' || selecting ? selection.toggle(id) : onOpen(id)
     }
-    if (onTile && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault()
-      return e.shiftKey ? selection.extendTo(id) : selection.toggle(id)
-    }
-    if (!GRID_KEYS.has(e.key)) return
-    if (e.altKey && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
     e.preventDefault()
     const to = moveInLayout(layout, index, e.key as GridKey, {
       toEnds: e.ctrlKey || e.metaKey,
-      byGroup: e.altKey,
+      byGroup: command === 'gridGroup',
       pageHeight: window.innerHeight - topInset(),
     })
-    if (to !== index) focusIndex(to, e.shiftKey)
+    if (to !== index) focusIndex(to, command === 'extend', focusColumn, id)
   }
 
   const rows = layout ? layout.rowTop.length : 0
@@ -598,6 +629,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
           data-count={snapshot.count}
           data-view={style}
           onKeyDown={onKeyDown}
+          onPointerDownCapture={() => (clickFrom.current = lastFocus.current?.id ?? null)}
           onDragStart={onDragStart}
           onDragOver={onDragOver}
           onDragLeave={(e) => {
@@ -609,6 +641,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
             endPhotoDrag()
           }}
           onFocus={(e) => {
+            const item = (e.target as HTMLElement).closest<HTMLElement>('[data-index]')
+            if (item?.dataset.id) lastFocus.current = { id: item.dataset.id, index: Number(item.dataset.index), el: e.target as HTMLElement }
             const cell = isList ? (e.target as HTMLElement).closest<HTMLElement>('[data-col]') : null
             if (cell) setListCell({ header: !cell.closest('.list-row'), column: cell.dataset.col as ColumnKey })
           }}

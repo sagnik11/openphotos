@@ -211,7 +211,7 @@ describe('video keys', () => {
   it('plays, pauses, mutes and seeks', () => {
     const video = { paused: true, ended: false, muted: false, currentTime: 20, duration: 22, play: vi.fn(() => Promise.resolve()), pause: vi.fn() }
     const v = video as unknown as HTMLVideoElement
-    const key = (k: string) => videoKey(v, { key: k, altKey: false, ctrlKey: false, metaKey: false })
+    const key = (k: string) => videoKey(v, { key: k, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
     expect(key(' ')).toBe(true)
     expect(video.play).toHaveBeenCalled()
     video.paused = false

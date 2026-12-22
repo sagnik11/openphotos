@@ -22,6 +22,7 @@ import {
   type SortKey,
 } from '../filters/model'
 import { formatDate, formatNumber } from '../i18n/format'
+import { matchCommand } from '../keys/shortcuts'
 import { monthLabel } from '../timeline/labels'
 import { Button, IconButton } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -88,7 +89,9 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
 
   function onToolbarKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement
-    if (!target.matches('[data-facet-trigger]') || e.altKey || e.ctrlKey || e.metaKey) return
+    if (!target.matches('[data-facet-trigger]')) return
+    // Enter is the button's own.
+    if (e.key === 'Enter' || !matchCommand(e, ['filterMove', 'filterOpen'])) return
     const triggers = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-facet-trigger]')]
     const at = triggers.indexOf(target)
     const n = triggers.length
