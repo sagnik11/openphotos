@@ -117,3 +117,21 @@ for (const [name, size] of [
     await expect(dialog).toHaveCount(0)
   })
 }
+
+test('the page keys work here: F6 goes round the regions, Ctrl+Z undoes', async ({ page }) => {
+  const m = await mockLibrary(page, rows())
+  await mockDuplicates(page, m, [[1, 2, 3]])
+  await page.goto('/duplicates')
+  await page.getByRole('button', { name: /^Keep 1, move/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash' }).click()
+  await expect(page.getByText('Moved 2 photos to Trash')).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.getByRole('heading', { name: /^3 similar photos/ })).toBeVisible()
+
+  const at = (region: string) => expect(page.locator(`${region} :focus`)).toHaveCount(1)
+  await page.locator('.topbar input').first().focus()
+  await page.keyboard.press('F6')
+  await at('.content')
+  await page.keyboard.press('F6')
+  await at('.topbar')
+})

@@ -51,6 +51,7 @@ const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.Map
 // Places (OP-046); their small maps load MapLibre on their own, when there is something to draw.
 const PlacesPage = lazy(() => import('./places/PlacesPage').then((m) => ({ default: m.PlacesPage })))
 const PlacePage = lazy(() => import('./places/PlacePage').then((m) => ({ default: m.PlacePage })))
+const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
 function AuthRoutes() {
@@ -250,6 +251,7 @@ function Shell() {
           <Route path="/places" element={lazyPage(<PlacesPage {...ctx} />)} />
           <Route path="/places/:placeId" element={lazyPage(<PlacePage {...ctx} />)} />
           <Route path="/albums" element={page('albums')} />
+          <Route path="/albums/smart/:smartId" element={lazyPage(<SmartAlbumPage {...ctx} />)} />
           <Route path="/albums/:albumId" element={page('albums')} />
           <Route path="/albums/:albumId/map" element={mapPage('albums')} />
           <Route

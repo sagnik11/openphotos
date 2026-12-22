@@ -182,6 +182,21 @@ These act on the selection, or on the focused photo when nothing is selected. Ke
 - **Rename** or **Delete** from the album page. Deleting an album never deletes photos; they stay in your library, and in the libraries of anyone who added to it.
 - A photo can be in as many albums as you like.
 
+### Smart albums
+
+A smart album is a filter with a name, such as "Videos from 2024" or "RAW files from the big camera". Photos that match show up in it on their own, new uploads too.
+
+1. In **Photos** or **Favorites**, choose filters, search text and a sort order.
+2. Click **Save as smart album**, next to the active filters, and give it a name.
+
+It is listed on the **Albums** page, under your albums. On its page you can change the filters: that changes only what you see, until you click **Save changes**. **Undo changes** goes back to the saved filters.
+
+- Only you can see it, and it cannot be shared, because every new photo that matches would be shared too. To share the photos, select them and choose **Add to album**.
+- You cannot add or remove single photos. A photo leaves when it no longer matches.
+- Deleting a smart album never deletes photos.
+- If it uses an album that was deleted or is no longer shared with you, its page says so and can show the photos without that album.
+- Smart albums are not part of an export.
+
 ## 8. Sharing an album
 
 You share **whole albums**, with people, **by email address**. Everyone needs an account to see anything; there are no public links.

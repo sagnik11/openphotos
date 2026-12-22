@@ -146,7 +146,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Automatic cleanup of leftover files in the bucket | Available |
 | Correct the date and time of one or many photos | Planned |
 | **Similar photos**: groups of shots of the same scene and copies of the same picture, with a side-by-side compare and a suggestion which to keep. You choose; the others go to the Trash only after you confirm | Available |
-| Smart albums | Planned |
+| **Smart albums**: save the current filter under a name. New photos that match show up on their own. Only you see them | Available |
 
 ## 8. Sharing
 

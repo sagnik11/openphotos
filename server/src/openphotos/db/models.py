@@ -1027,7 +1027,7 @@ ALBUM_KINDS = ("manual",)
 
 
 class Album(Base):
-    """A manual album (OP-030). Membership is ``album_assets``; smart albums are a later kind."""
+    """A manual album (OP-030). Membership is ``album_assets``; see ``SmartAlbum`` for filters."""
 
     __tablename__ = "albums"
     __table_args__ = (
@@ -1046,6 +1046,22 @@ class Album(Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SmartAlbum(Base):
+    """A filter with a name (OP-066, ``openphotos.api.smart_albums``). Not a kind of ``Album``:
+    what shares, exports or counts albums works on that table, and this is never shared."""
+
+    __tablename__ = "smart_albums"
+    __table_args__ = (CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    name: Mapped[str] = mapped_column(Text)
+    filter: Mapped[dict[str, Any]] = mapped_column(JSONB)  # the set fields of ``FilterBody``
+    sort: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

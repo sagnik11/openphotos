@@ -1,10 +1,14 @@
-import { useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
 import { DEFAULT_SORT, parseFilters, writeFilters } from '../filters/model'
 
-/** The `?q=` part of the URL on its own, so links keep the search while dropping `open`. */
+/**
+ * The `?q=` part of the URL on its own, so links keep the search while dropping `open`. On a smart album's page the
+ * search belongs to the album: leaving it must not search the rest of the library.
+ */
 export function useQuerySearch(): string {
   const [params] = useSearchParams()
-  const q = params.get('q')
+  const { pathname } = useLocation()
+  const q = pathname.startsWith('/albums/smart/') ? null : params.get('q')
   return q ? `?${new URLSearchParams({ q })}` : ''
 }
 

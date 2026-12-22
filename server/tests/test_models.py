@@ -44,6 +44,7 @@ def test_expected_tables_exist() -> None:
         "place_names",
         "personal_places",
         "similar_reviews",
+        "smart_albums",
     }
 
 

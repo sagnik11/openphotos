@@ -1,6 +1,6 @@
 import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { mockServer, newWorld } from './authMock'
-import { loaded, makeRow, mockLibrary } from './libraryMock'
+import { idOf, loaded, makeRow, mockLibrary } from './libraryMock'
 
 // Touch targets (OP-040, B19): on a touch screen every control answers over at least 44 by 44 pixels, whether it is
 // drawn that large or its hit area reaches past what is drawn (a `::after` with a negative inset).
@@ -110,6 +110,42 @@ test('every control has a 44px target: an album, its dialogs, a full Trash and t
   await page.goto('/trash')
   await expect.poll(() => loaded(page)).toBe(1)
   await check('trash')
+})
+
+test('every control has a 44px target: similar photos with their dialogs, and smart albums', async ({ page }) => {
+  await mockLibrary(
+    page,
+    Array.from({ length: 4 }, (_, i) => makeRow(i + 1)),
+  )
+  await page.route('**/api/duplicates', (route) =>
+    route.fulfill({ json: { groups: [[idOf(1), idOf(2), idOf(3)]], totalGroups: 1, totalPhotos: 3, compared: 4, waiting: 0 } }),
+  )
+  await page.route('**/api/smart-albums', (route) =>
+    route.fulfill({ json: [{ id: 's1', name: 'Clips', filter: { kinds: ['photo'] }, sort: 'taken-desc', missingAlbums: [] }] }),
+  )
+  const check = async (where: string) => expect.soft(await tooSmall(page), where).toEqual([])
+
+  await page.goto('/duplicates')
+  await expect(page.getByRole('checkbox').first()).toBeVisible()
+  await check('similar photos')
+  await page.getByRole('button', { name: /^Compare/ }).first().tap()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await check('compare')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Keep 1, move 2 to Trash' }).tap()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await check('confirmation')
+
+  await page.goto('/albums')
+  await expect(page.getByRole('link', { name: /Clips/ })).toBeVisible()
+  await check('smart albums')
+  await page.goto('/albums/smart/s1?type=photo&orient=landscape')
+  await expect.poll(() => loaded(page)).toBe(4)
+  await expect(page.getByRole('button', { name: 'Save changes' })).toBeVisible()
+  await check('a changed smart album')
+  await page.getByRole('button', { name: 'Save as smart album' }).tap()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await check('save dialog')
 })
 
 test('every control has a 44px target: the account page', async ({ page }) => {

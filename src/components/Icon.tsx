@@ -17,6 +17,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M7 5V3h10v2M3 10h18" />
     </>
   ),
+  smart: (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 5V3h10v2M7.5 11h9M9.5 14h5M11 17h2" />
+    </>
+  ),
   similar: (
     <>
       <rect x="3" y="3" width="13" height="13" rx="2" />
