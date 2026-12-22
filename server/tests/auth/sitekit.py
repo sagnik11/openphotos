@@ -178,10 +178,18 @@ class Site:
         saved = await self.save_bucket()
         assert saved.status_code == 200, saved.text
 
-    async def begin(self, who: str, data: bytes, **kw: Any) -> httpx.Response:
+    async def begin(
+        self,
+        who: str,
+        data: bytes,
+        *,
+        name: str = "IMG_1.jpg",
+        mime: str = "image/jpeg",
+        **kw: Any,
+    ) -> httpx.Response:
         body = {
-            "fileName": "IMG_1.jpg",
-            "mime": "image/jpeg",
+            "fileName": name,
+            "mime": mime,
             "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
         }
@@ -198,8 +206,16 @@ class Site:
             )
             assert part.status_code == 200, part.text
 
-    async def upload(self, who: str, data: bytes, **kw: Any) -> None:
-        begun = await self.begin(who, data, **kw)
+    async def upload(
+        self,
+        who: str,
+        data: bytes,
+        *,
+        name: str = "IMG_1.jpg",
+        mime: str = "image/jpeg",
+        **kw: Any,
+    ) -> None:
+        begun = await self.begin(who, data, name=name, mime=mime, **kw)
         assert begun.status_code == 201, begun.text
         upload_id = begun.json()["upload"]["id"]
         await self.send(who, upload_id, data, **kw)
@@ -229,9 +245,25 @@ class Site:
             assert await schedule_due(db, self.settings, [stage], now=later) == 0  # one is enough
             jobs = await queue.claim(db, worker_id="w", stages=[stage], now=later)
             await db.commit()
+        await self._run(jobs[0])
+
+    async def work(self, stage: str) -> int:
+        """Run every job of a stage that waits, as the worker would. Returns their number."""
+        done = 0
+        while True:
+            async with self.apps[0].state.sessionmaker() as db:
+                jobs = await queue.claim(db, worker_id="w", stages=[stage])
+                await db.commit()
+            if not jobs:
+                return done
+            await self._run(jobs[0])
+            done += 1
+
+    async def _run(self, job: queue.ClaimedJob) -> None:
+        app = self.apps[0]
         async with app.state.sessionmaker() as db:
             context = JobContext(
-                job=jobs[0],
+                job=job,
                 session=db,
                 settings=self.settings,
                 keyring=app.state.keyring,
@@ -240,10 +272,12 @@ class Site:
                 _storage=app.state.storage.get,
             )
             try:
-                await load_handlers()[stage].handler(context)
-            finally:
+                await load_handlers()[job.stage].handler(context)
+            except BaseException:
                 await db.rollback()
-                await queue.complete(db, jobs[0].id, "w")
+                raise
+            finally:  # with what the handler wrote, like the worker
+                await queue.complete(db, job.id, "w")
                 await db.commit()
 
 

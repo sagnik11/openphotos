@@ -17,6 +17,7 @@
     openphotos backup list [--bucket]
     openphotos backup prune
     openphotos backup restore [--backup ID] [--database-url-file PATH] [--key-file PATH]
+    openphotos recover --out DIR [--key-file PATH] [--jobs N]
     openphotos storage sweep-orphans [--dry-run | --no-dry-run] [--grace-hours N]
     openphotos maps add <url|file> [--name LABEL] [--attribution TEXT] [--no-activate]
     openphotos maps list
@@ -46,6 +47,12 @@ starts from an empty database, which has no saved connection, so it always takes
 the ``OPENPHOTOS_STORAGE_*`` settings. With those set, ``list --bucket`` needs no database at all,
 so both work on any computer. The database URL contains a password: it comes from
 ``OPENPHOTOS_DATABASE_URL`` or a file, never from the command line.
+
+``recover`` writes every original file to a folder, decrypted and checked, with only the bucket
+(``OPENPHOTOS_STORAGE_*``) and the recovery kit: no database (``openphotos.recovery``). It asks for
+the kit unless ``OPENPHOTOS_MASTER_KEY(_FILE)`` or ``--key-file`` has it. It exits with 0 when
+nothing is missing, 1 when something could not be recovered (``RECOVERY-REPORT.txt`` says what) and
+2 when it had to stop; the same command then goes on where it stopped.
 """
 
 import argparse
@@ -65,7 +72,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.backups import service as backups
-from openphotos.backups.pg import PgToolError, PgTools
+from openphotos.backups.pg import PgToolError, PgTools, newest_pg_restore
 from openphotos.config import Settings, get_settings
 from openphotos.crypto.errors import FormatError, MasterKeyError
 from openphotos.crypto.master import (
@@ -86,12 +93,22 @@ from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import orphans
 from openphotos.maps import registry as maps_registry
 from openphotos.maps.bundled import Bundled, load_bundled
+from openphotos.recovery.bucket import NoKeys
+from openphotos.recovery.output import OutputError
+from openphotos.recovery.service import (
+    DEFAULT_JOBS,
+    REPORT,
+    Recovery,
+    Stop,
+    summary_lines,
+)
 from openphotos.storage.errors import StorageError
 from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.runtime import StoreProvider, is_environment_managed
 
 EXIT_OK = 0
+EXIT_INCOMPLETE = 1  # recover: it is through, and something is missing
 EXIT_ERROR = 2
 _MAX_STDIN_BYTES = 64 * 1024
 
@@ -508,6 +525,47 @@ async def backup_restore(
     return EXIT_ERROR if result.status.refused else EXIT_OK
 
 
+def _ask_kit(secret_prompt: Prompt) -> MasterKey:
+    for _ in range(3):
+        try:
+            return parse_key_value(secret_prompt("Recovery kit (it stays hidden as you type): "))
+        except FormatError:
+            print("That is not a whole recovery kit. It starts with OPK1-. Try again.")
+    raise MasterKeyError("master_key_missing", "No valid recovery kit was given.")
+
+
+async def recover(
+    settings: Settings, *, out: Path, key_file: Path | None, jobs: int, secret_prompt: Prompt
+) -> int:
+    if not is_environment_managed(settings):
+        raise Stop(
+            "bucket_missing",
+            "No bucket is set. Put OPENPHOTOS_STORAGE_PROVIDER, the bucket and its credentials in "
+            "the environment (docs/deploy-cloudflare.md, section 23).",
+        )
+    if key_file is not None:
+        master = keyfile.read_master_key(key_file)
+    elif os.environ.get(ENV_KEY) or os.environ.get(ENV_KEY_FILE):
+        master = load_master_key()
+    else:
+        master = _ask_kit(secret_prompt)
+    async with _environment_store(settings) as store:
+        recovery = Recovery(
+            store,
+            master,
+            out,
+            pg_restore=lambda: newest_pg_restore(settings),
+            jobs=jobs,
+            say=lambda line: print(line, flush=True),
+        )
+        summary = await recovery.run()
+    print()
+    for line in summary_lines(summary):
+        print(line)
+    print(f"The details are in {REPORT} in that folder.")
+    return EXIT_OK if summary.complete else EXIT_INCOMPLETE
+
+
 SHOWN_ORPHANS = 50
 
 
@@ -683,6 +741,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="file with the URL of the target database (default: OPENPHOTOS_DATABASE_URL)",
     )
     restore.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
+    rescue = groups.add_parser(
+        "recover",
+        help="write every original to a folder, with only the bucket and the recovery kit",
+        allow_abbrev=False,
+    )
+    rescue.add_argument("--out", type=Path, required=True, help="an existing, empty folder")
+    rescue.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
+    rescue.add_argument(
+        "--jobs",
+        type=int,
+        choices=range(1, 17),
+        default=DEFAULT_JOBS,
+        metavar="1-16",
+        help=f"downloads at the same time (default: {DEFAULT_JOBS})",
+    )
     storage = groups.add_parser("storage", help="bucket housekeeping")
     st = storage.add_subparsers(dest="command", required=True)
     sweep = st.add_parser(
@@ -723,6 +796,14 @@ async def dispatch(
     prompt: Prompt = input,
     secret_prompt: Prompt = getpass.getpass,
 ) -> int:
+    if args.group == "recover":
+        return await recover(
+            settings,
+            out=args.out,
+            key_file=args.key_file,
+            jobs=args.jobs,
+            secret_prompt=secret_prompt,
+        )
     match (args.group, args.command):
         case ("keys", "status"):
             return await keys_status(settings)
@@ -795,6 +876,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_ERROR
     try:
         return asyncio.run(dispatch(args, get_settings()))
+    except KeyboardInterrupt:
+        if args.group != "recover":
+            raise
+        print("\nStopped. Run the same command again: it goes on where it stopped.")
+        return 130
+    except (NoKeys, OutputError, Stop) as exc:
+        print(f"error ({exc.code}): {exc}", file=sys.stderr)
     except (KeyLifecycleError, backups.BackupError, MasterKeyError) as exc:
         print(f"error ({exc.code}): {exc}", file=sys.stderr)
     except maps_registry.MapsError as exc:

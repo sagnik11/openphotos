@@ -26,6 +26,7 @@ server/
     crypto/                    envelope encryption, OPHE v1 objects, EncryptedStore (OP-018)
     keys/                      master key file, recovery kit, keyring, rotation (OP-019)
     backups/                   encrypted pg_dump backups and restore
+    recovery/                  `openphotos recover`: the originals from the bucket and the kit alone (OP-065)
     jobs/                      Postgres job queue, handler registry, worker loop (OP-022), metadata stage
     media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
     uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
@@ -35,7 +36,7 @@ server/
     api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
-    cli.py                     `openphotos keys ...`, `backup ...`, `storage sweep-orphans`, `worker`
+    cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
     worker.py                  worker entry point: key checks, signals, runs jobs/runner.py
@@ -606,6 +607,7 @@ openphotos keys publish            # confirm and repair the key copies in the bu
 openphotos backup create [--kind daily|weekly] [--no-prune]
 openphotos backup list [--bucket] | prune
 openphotos backup restore [--backup ID] [--database-url-file PATH] [--key-file PATH]
+openphotos recover --out DIR [--key-file PATH] [--jobs N]   # the files alone; no database
 ```
 
 ### Master-key rotation
@@ -634,6 +636,32 @@ active version `retiring`, sets `libraries.key_version` and publishes the envelo
 uploads wait until it worked). New writes use v+1 at once; objects under older versions still decrypt. The re-encryption job that moves old
 objects to the new version (design 5.6 step 2) is not implemented yet (`schedule_rekey` is a stub,
 `TODO(OP-067)`), so retiring versions are never retired for now.
+
+### Recovering the files without a server
+
+`openphotos recover --out DIR` (`openphotos/recovery/`) writes every original to a folder, decrypted and
+checked. It needs the bucket (`OPENPHOTOS_STORAGE_*`; read access is enough) and the recovery kit, and no
+database. Steps for users: [docs/deploy-cloudflare.md, section 23](../docs/deploy-cloudflare.md#23-get-your-files-back-without-the-site).
+
+* The kit comes from `OPENPHOTOS_MASTER_KEY(_FILE)`, `--key-file` or a prompt without echo; there is no
+  option for the value itself. It and the bucket credentials are not printed, logged or written.
+* Names, dates and albums come from the newest backup that is good. `pg_restore` turns it into text, and
+  the few columns needed go into a SQLite file in a temporary folder. Damaged backups are skipped and
+  named; a lost connection stops the run rather than using an older one. Without a backup, files are named
+  by the first 16 digits of their SHA-256, with an ending from their content and the month from their
+  metadata.
+* Each person has a folder with the layout of an export. Trashed files are in `trash/`; those deleted for
+  good are left out. Objects the backup does not know (uploaded later) are recovered as well, and one
+  whose content is that of a missing or damaged file takes its place.
+* A file gets its name only after all of it was authenticated and, with a backup, its SHA-256 matched.
+  `DIR/.openphotos-recover/` has the list of finished files and the partial ones, so a stopped run goes on
+  with the same command. Existing files are never overwritten.
+* The bucket is behind a wrapper that has no writes (`ReadOnlyStore`).
+* `DIR/RECOVERY-REPORT.txt` names each file that could not be recovered, with the reason.
+
+Exit codes: 0 nothing is missing; 1 finished, but something is missing, damaged, or no backup could be read
+although there are some; 2 it had to stop (`access_denied`, `connection_lost`, `disk_full`,
+`master_key_mismatch`, `no_keys_in_bucket`, `output_*`); 130 stopped with Ctrl+C.
 
 ### Encrypted database backups
 

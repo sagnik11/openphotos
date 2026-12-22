@@ -124,6 +124,18 @@ def _tool(path: str, major: int) -> tuple[str]:
     )
 
 
+def newest_pg_restore(settings: Settings) -> tuple[str]:
+    """The ``pg_restore`` that reads the most backups, for reading one without a server: it knows
+    the format of its own version and all older ones."""
+    path = settings.pg_restore_path
+    if MAJOR not in path:
+        return _tool(path, 0)
+    have = _installed(path)
+    if not have:
+        raise PgUnusable("pg_tools_missing", f"{path} was not found.")
+    return _tool(path, have[-1])
+
+
 @dataclass(frozen=True, slots=True)
 class PgTools:
     pg_dump: Sequence[str] = ("pg_dump",)

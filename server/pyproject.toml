@@ -58,10 +58,12 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 
 [tool.pyright]
 include = ["src", "tests", "migrations"]
+extraPaths = ["src", "tests/media"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
 pythonPlatform = "Linux"  # the server runs on Linux; Windows only for development
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/media"]  # its builders of media files are used elsewhere too
 addopts = "-ra"

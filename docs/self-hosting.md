@@ -398,6 +398,13 @@ for an earlier version, you can remove it; with both you only get a few more bac
 Photos uploaded after the backup was made are still in the bucket, but the restored server does not
 show them. It never deletes them.
 
+**Only the files, without a server.** `openphotos recover` writes every original to a folder, decrypted
+and checked, with nothing but the bucket and the recovery kit: no database and no running server. It takes
+names, dates and albums from the newest backup, and works without one too. The steps for Windows, macOS
+and Linux are in [deploy-cloudflare.md, section 23](./deploy-cloudflare.md#23-get-your-files-back-without-the-site);
+for another provider than R2, use the `OPENPHOTOS_STORAGE_*` values of your bucket in `recover.env`. It only
+reads from the bucket, so you can try it at any time.
+
 **Restore drill.** Do it now and then into a scratch database, so you know it works before you need
 it: put the scratch database's URL into a file, mount it, and add `--database-url-file <path>`.
 

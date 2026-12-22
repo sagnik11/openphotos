@@ -883,11 +883,11 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 **Labels:** `phase:8` `type:feature` `area:crypto` `area:export` `data-loss` · **Size:** M · **Depends on:** OP-019
 
 **Acceptance criteria**
-- [ ] `openphotos recover --out <dir>` needs only bucket credentials and the master key, reads `keys/` and each object header, and writes decrypted originals.
-- [ ] If a database backup is present it is used to restore file names and folder-by-date structure; otherwise files are named by hash with an extension from content sniffing.
-- [ ] It runs from the published image with no database container.
-- [ ] An automated test recovers a seeded bucket and compares hashes.
-- [ ] The object format is documented well enough that a third party could write the same tool.
+- [x] `openphotos recover --out <dir>` needs only bucket credentials and the master key, reads `keys/` and each object header, and writes decrypted originals.
+- [x] If a database backup is present it is used to restore file names and folder-by-date structure; otherwise files are named by hash with an extension from content sniffing.
+- [x] It runs from the published image with no database container.
+- [x] An automated test recovers a seeded bucket and compares hashes.
+- [x] The object format is documented well enough that a third party could write the same tool.
 
 ### Epic: Polish
 

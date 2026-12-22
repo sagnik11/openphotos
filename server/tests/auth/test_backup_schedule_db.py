@@ -6,7 +6,6 @@ losing the server: the bucket and the recovery kit.
 
 import asyncio
 import os
-import re
 import shlex
 import subprocess
 import uuid
@@ -14,12 +13,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
-import boto3
 import pytest
 import sqlalchemy as sa
-from botocore.config import Config as BotoConfig
+from guidekit import RealBucket, documented, s3_values, with_image
 from sitekit import Site, originals, photo
 
 from openphotos import cli
@@ -340,19 +337,6 @@ async def test_a_failure_shows_and_does_not_stop_uploads(
     assert (await health(site))["state"] == "overdue"
 
 
-GUIDE = Path(__file__).parents[3] / "docs/deploy-cloudflare.md"
-
-
-def documented_restore(values: dict[str, str]) -> tuple[str, list[list[str]]]:
-    """``restore.env`` and the commands of the guide, with ``values`` for the placeholders."""
-    section = GUIDE.read_text("utf-8").split("\n## 22. Backups and restore\n")[1]
-    blocks = re.findall(r"^ {3}```(?:sh)?\n(.*?)^ {3}```$", section, re.S | re.M)
-    lines = [line.strip().split("=", 1) for line in blocks[0].splitlines()]
-    assert {name for name, value in lines if "<" in value or "..." in value} == set(values)
-    env = "".join(f"{name}={values.get(name, value)}\n" for name, value in lines)
-    return env, [shlex.split(block) for block in blocks[1:]]
-
-
 @pytest.mark.skipif(
     "OPENPHOTOS_TEST_IMAGE" not in os.environ, reason="needs the server image and an S3 server"
 )
@@ -362,46 +346,20 @@ async def test_the_restore_in_the_guide(
     await site.wizard()
     await site.upload(site.owner, photo(30))
     await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
-    name, target = f"restore-{uuid.uuid4().hex[:12]}", databases.hosted()
-    values = {
-        "OPENPHOTOS_DATABASE_URL": target,
-        "OPENPHOTOS_MASTER_KEY": site.kit,
-        "OPENPHOTOS_STORAGE_S3_BUCKET": name,
-        "OPENPHOTOS_STORAGE_S3_ENDPOINT_URL": os.environ["OPENPHOTOS_TEST_S3_ENDPOINT"],
-        "OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID": os.environ["OPENPHOTOS_TEST_S3_ACCESS_KEY"],
-        "OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY": os.environ["OPENPHOTOS_TEST_S3_SECRET_KEY"],
-    }
-    env, commands = documented_restore(values)
+    bucket, target = RealBucket(site.bucket, f"restore-{uuid.uuid4().hex[:12]}"), databases.hosted()
+    values = {"OPENPHOTOS_DATABASE_URL": target, "OPENPHOTOS_MASTER_KEY": site.kit}
+    env, commands = documented("22. Backups and restore", values | s3_values(bucket.name))
     (tmp_path / "restore.env").write_text(env)
 
-    def fill_bucket() -> None:
-        s3: Any = boto3.client(
-            "s3",
-            endpoint_url=values["OPENPHOTOS_STORAGE_S3_ENDPOINT_URL"],
-            aws_access_key_id=values["OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID"],
-            aws_secret_access_key=values["OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY"],
-            region_name="us-east-1",
-            config=BotoConfig(s3={"addressing_style": "path"}),
-        )
-        s3.create_bucket(Bucket=name)
-        for key in site.bucket.names():
-            s3.put_object(Bucket=name, Key=key, Body=site.bucket.data(key))
-
-    def run(command: list[str]) -> str:
-        assert command[:2] == ["docker", "run"] and "openphotos-server" in command
-        image = os.environ["OPENPHOTOS_TEST_IMAGE"]
-        rest = [image if part == "openphotos-server" else part for part in command[2:]]
+    def run(command: str) -> str:
         done = subprocess.run(  # noqa: S603 - the guide's own commands
-            ["docker", "run", "--network", "host", *rest],  # noqa: S607
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
+            shlex.split(with_image(command)), cwd=tmp_path, capture_output=True, text=True
         )
         assert done.returncode == 0, done.stdout + done.stderr
         assert site.kit not in done.stdout + done.stderr
         return done.stdout
 
-    await asyncio.to_thread(fill_bucket)
+    await asyncio.to_thread(bucket.fill)
     listed, restored = [await asyncio.to_thread(run, command) for command in commands]
     (backup,) = site.bucket.names("backups/")
     assert backup.removeprefix("backups/") in listed
