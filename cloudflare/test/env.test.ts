@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { API_SPEC, AUTH_SPEC, configFingerprint, WORKER_SPEC } from '../src/containers';
+import { API_SPEC, AUTH_SPEC, buildStartOptions, configFingerprint, WORKER_SPEC } from '../src/containers';
 import { apiEnv, authEnv, missingSettings, workerEnv, type Env } from '../src/env';
 import { keepWorkerAlive } from '../src/index';
+import { assertStartable } from './startLimits';
 
 const settings = {
   OPENPHOTOS_PUBLIC_URL: 'https://photos.example.com',
@@ -87,6 +88,17 @@ describe('container specs', () => {
     // The worker never idles out between cron runs; the platform maximum is 6 hours.
     expect(WORKER_SPEC.idleMs).toBe(6 * 3_600_000);
     expect(API_SPEC.idleMs).toBeGreaterThanOrEqual(30 * 60_000);
+  });
+
+  it('start with options Cloudflare accepts', async () => {
+    const image = `registry.cloudflare.com/${'a'.repeat(32)}/openphotos@sha256:${'0'.repeat(64)}`;
+    for (const spec of [AUTH_SPEC, API_SPEC, WORKER_SPEC]) {
+      const options = await buildStartOptions(spec, image, settings);
+      expect(() => assertStartable(options)).not.toThrow();
+      expect(Object.values(options.labels ?? {})).toEqual([expect.stringMatching(/^[0-9a-f]{32}$/)]);
+    }
+    // The first live deploy failed on this: a 17-byte label name.
+    expect(() => assertStartable({ image, labels: { 'openphotos-config': 'x' } })).toThrow('1 to 16 bytes');
   });
 
   it('fingerprint the start options, so a changed secret or image restarts the container', async () => {

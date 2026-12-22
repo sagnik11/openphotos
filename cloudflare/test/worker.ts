@@ -3,6 +3,7 @@
 // through edge -> Durable Object stub -> ServiceContainer.fetch -> container port.
 
 import { ApiContainer } from '../src/containers';
+import { assertStartable } from './startLimits';
 
 export * from '../src/index';
 export { default } from '../src/index';
@@ -31,7 +32,8 @@ export class FakeApiContainer extends ApiContainer {
     return {
       running: this.fakeRunning,
       images: { server: 'registry.example/server@sha256:1' },
-      start: () => {
+      start: (options?: ContainerStartupOptions) => {
+        assertStartable(options); // as the platform does
         this.fakeRunning = true;
         this.seen.starts += 1;
       },
