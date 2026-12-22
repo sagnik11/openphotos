@@ -49,13 +49,17 @@ export type LibraryContext = {
   albumUploads?: AlbumUploads
 }
 
-type Props = LibraryContext & { view: View }
+/** The photos of one place (OP-046): the page is `PlacePage`, which brings its header; the place is part of every filter. */
+export type PlaceScope = { id: string; title: string; header: ReactNode }
+
+type Props = LibraryContext & { view: View; place?: PlaceScope }
 
 type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | null
 
 const NO_PHOTOS: Photo[] = []
+const PLACE_FACETS = ['place', 'location'] as const
 
-export function LibraryPage({ view, store, query, banner, albumUploads, ...actions }: Props) {
+export function LibraryPage({ view, store, query, banner, albumUploads, place, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -69,8 +73,10 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
 
   // The filter bar's fields and the order live in the URL (OP-037); the search text is `query` (the same `q`).
   const filters = useFilters()
-  const filterState = filters.state
-  const serverFilterKey = JSON.stringify(toServerFilter(filterState))
+  const placeId = place?.id ?? null
+  // On a place's page the place is not the user's to choose, and every photo has a location.
+  const filterState = useMemo(() => (placeId === null ? filters.state : { ...filters.state, places: [], location: null }), [filters.state, placeId])
+  const serverFilterKey = JSON.stringify({ ...toServerFilter(filterState), ...(placeId !== null && { placeIds: [placeId] }) })
   const sort = filterState.sort
   const listQuery = useMemo<LibraryQuery>(
     () => ({ view, album, query, filter: JSON.parse(serverFilterKey) as LibraryQuery['filter'], sort }),
@@ -128,7 +134,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   // what is loaded; another view or album starts a new one. A filter or a search keeps it: what the filter hides stays
   // selected (and counted as hidden) and comes back when the filter is removed.
   const order = useMemo(() => (timelineOn ? () => snapshot.order() : visible.map((p) => p.id)), [timelineOn, snapshot, visible])
-  const selection = useSelection(order, `${view}\u0000${album ?? ''}`)
+  const selection = useSelection(order, `${view}\u0000${album ?? placeId ?? ''}`)
 
   // Live counts for the filter bar, for the same filter as the timeline (without the order).
   const facetBody = useMemo(
@@ -191,7 +197,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     }
   }
 
-  const title = album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
+  const title = place ? place.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
   // Renaming, the cover, deleting and sharing are the owner's; a contributor adds and removes their own photos.
@@ -289,7 +295,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
       ? undefined
       : () => {
           const pathname = album === null ? '/map' : `${view === 'shared' ? '/shared' : '/albums'}/${encodeURIComponent(album)}/map`
-          void navigate({ pathname, search: writeFilters(new URLSearchParams(), filterState).toString() })
+          void navigate({ pathname, search: writeFilters(new URLSearchParams(), placeId === null ? filterState : { ...filterState, places: [placeId] }).toString() })
         }
   const sharedAlbum = view === 'shared' || (albumInfo?.sharedWith ?? 0) > 0
   const listConfig: ListConfig = {
@@ -350,6 +356,14 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           <Icon name="album" />
           <h2>{t('albums.empty.title')}</h2>
           <p>{addPhotos ? t('albums.empty.body') : t('shared.emptyViewer')}</p>
+        </div>
+      )
+    } else if (empty && place && !query) {
+      body = (
+        <div className="empty">
+          <Icon name="place" />
+          <h2>{t('places.noPhotos.title')}</h2>
+          <p>{t('places.noPhotos.body')}</p>
         </div>
       )
     } else if (empty) {
@@ -437,7 +451,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     <section className="content">
       {store.saveError() && <SaveError message={store.saveError()!} />}
       {banner}
-      <div className="section-heading">
+      {place?.header}
+      {!place && <div className="section-heading">
         <div>
           {album !== null && (
             <Link className="back-link" to={{ pathname: view === 'shared' ? '/shared' : '/albums', search }}>
@@ -454,7 +469,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
             ? t('library.albumCount', { count })
             : t('library.photoCount', { count })}
         </p>
-      </div>
+      </div>}
       {editAlbums && albumList && (
         <div className="album-tools">
           <Button onClick={() => setDialog('new')}>
@@ -519,6 +534,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           onChange={setFilters}
           facets={facets}
           count={timeline.layout && !timeline.pending ? snapshot.count : null}
+          hide={place && PLACE_FACETS}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
           views={<ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
         />

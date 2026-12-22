@@ -5,6 +5,7 @@ import { Icon } from '../components/Icon'
 import { formatWallClock } from '../dates/format'
 import { formatDate } from '../i18n/format'
 import { formatPosition } from '../map/geo'
+import { PlaceInfo } from '../places/PlaceInfo'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
 import { formatBytes } from '../upload/format'
@@ -140,6 +141,7 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
             )}
           </Row>
         )}
+        {detail && <PlaceInfo place={detail.place} personal={detail.personalPlaces} own={!foreign} />}
         {!media && photo.album && <Row label={t('viewer.info.albums')}>{photo.album}</Row>}
         {detail?.albums && detail.albums.length > 0 && (
           <Row label={t('viewer.info.albums')}>

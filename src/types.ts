@@ -1,8 +1,8 @@
 /**
- * `trash` lists the Trash and `shared` is an album someone else shared with the user (`/shared/:albumId`), both
- * server only; the other three are the library's views.
+ * `trash` lists the Trash, `shared` is an album someone else shared with the user (`/shared/:albumId`) and `places`
+ * the photos of one place (`/places/:placeId`, OP-046), all server only; the other three are the library's views.
  */
-export type View = 'photos' | 'favorites' | 'albums' | 'trash' | 'shared'
+export type View = 'photos' | 'favorites' | 'albums' | 'trash' | 'shared' | 'places'
 
 export type Photo = {
   id: string

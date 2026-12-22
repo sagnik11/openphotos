@@ -8,7 +8,8 @@
     display: inline-flex;
   }
 
-  .view-menu {
+  /* Both classes: which of this file and Popover.css loads last depends on how the build splits them. */
+  .view-menu.popover {
     display: none;
   }
 }

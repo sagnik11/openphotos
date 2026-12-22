@@ -41,6 +41,9 @@ const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ de
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
 // The map (OP-045) and MapLibre load only on the map routes.
 const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.MapPage })))
+// Places (OP-046); their small maps load MapLibre on their own, when there is something to draw.
+const PlacesPage = lazy(() => import('./places/PlacesPage').then((m) => ({ default: m.PlacesPage })))
+const PlacePage = lazy(() => import('./places/PlacePage').then((m) => ({ default: m.PlacePage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
 function AuthRoutes() {
@@ -169,6 +172,11 @@ function Shell() {
       </Suspense>
     </RouteBoundary>
   )
+  const lazyPage = (children: React.ReactNode) => (
+    <RouteBoundary>
+      <Suspense fallback={null}>{children}</Suspense>
+    </RouteBoundary>
+  )
   const page = (view: View) => (
     <RouteBoundary>
       <LibraryPage view={view} {...ctx} />
@@ -193,6 +201,8 @@ function Shell() {
           <Route path="/photos" element={<Navigate to={{ pathname: '/', search: params.toString() }} replace />} />
           <Route path="/favorites" element={page('favorites')} />
           <Route path="/map" element={mapPage('photos')} />
+          <Route path="/places" element={lazyPage(<PlacesPage {...ctx} />)} />
+          <Route path="/places/:placeId" element={lazyPage(<PlacePage {...ctx} />)} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/:albumId" element={page('albums')} />
           <Route path="/albums/:albumId/map" element={mapPage('albums')} />

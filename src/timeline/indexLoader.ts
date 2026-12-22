@@ -123,7 +123,7 @@ export async function fetchIndex(
   return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag'), keyKind }
 }
 
-const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'fileTypes', 'orientations', 'uploadedBy'] as const
+const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy'] as const
 
 /**
  * The filter as a request body: only the fields that are set (the server refuses unknown ones). The index takes the
@@ -353,6 +353,7 @@ export class TimelineIndexLoader {
       f.cameraMakes?.length ||
       f.cameraModels?.length ||
       f.lenses?.length ||
+      f.placeIds?.length ||
       typeof f.hasLocation === 'boolean' ||
       f.orientations?.length ||
       f.uploadedBy?.length

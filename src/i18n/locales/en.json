@@ -7,6 +7,7 @@
     "favorites": "Favorites",
     "albums": "Albums",
     "map": "Map",
+    "places": "Places",
     "account": "Account",
     "users": "Users",
     "storage": "Storage",
@@ -182,6 +183,7 @@
       "kind": "Type",
       "camera": "Camera",
       "lens": "Lens",
+      "place": "Place",
       "location": "Location",
       "orientation": "Orientation",
       "fileType": "File type",
@@ -300,6 +302,7 @@
       "typeRaw": "RAW ({ext})",
       "pairedWith": "With {name}",
       "location": "Location",
+      "place": "Place",
       "showOnMap": "Show on map",
       "albums": "Albums",
       "addedBy": "Added by",
@@ -1086,5 +1089,112 @@
       "search": "No photos matching “{query}” have a location.",
       "others": "The map shows only your own photos, not where other people’s photos were taken."
     }
+  },
+  "places": {
+    "loading": "Loading places…",
+    "loadFailed": "The places could not be loaded.",
+    "gone": "This place does not exist",
+    "backToPlaces": "Go to Places",
+    "breadcrumb": "Where this place is",
+    "openMap": "Open the map",
+    "find": "Find a place",
+    "noMatch": "No place matches “{text}”.",
+    "unknown": "Unknown place",
+    "yours": "Your places",
+    "countries": "Countries",
+    "withoutPlace": "Photos without a place",
+    "placesIn": "Places in {name}",
+    "nearby": "Nearby",
+    "empty": "Photos taken with location turned on are listed here by country, region and city.",
+    "originally": "Originally {name}",
+    "within": "Within {distance}",
+    "miniMap": "Small map of the photos taken here",
+    "openOnMap": "Open {name} on the map",
+    "visits": "{count, plural, one {# visit} other {# visits}}",
+    "showAllVisits": "Show all {count, number}",
+    "latestVisits": "These are the latest {count, number} visits.",
+    "special": {
+      "none": "No location",
+      "unnamed": "No place name"
+    },
+    "specialHint": {
+      "none": "Photos that do not say where they were taken",
+      "unnamed": "Photos taken far from any named place, or not looked up yet"
+    },
+    "kind": {
+      "country": "Country",
+      "region": "Region",
+      "city": "City or town"
+    },
+    "sort": {
+      "label": "Sort places",
+      "count": "Most photos",
+      "name": "Name",
+      "recent": "Most recent"
+    },
+    "noPhotos": {
+      "title": "No photos here yet",
+      "body": "Photos taken here will show up on this page."
+    },
+    "rename": {
+      "action": "Rename",
+      "title": "Rename {name}",
+      "label": "Your name for this place",
+      "hint": "Only you see this name.",
+      "reset": "Use “{name}”",
+      "done": "This place is now called {name} for you.",
+      "wasReset": "This place is called {name} again."
+    },
+    "personal": {
+      "new": "New place",
+      "newTitle": "New place",
+      "editTitle": "Edit place",
+      "edit": "Edit",
+      "delete": "Delete place",
+      "deleteTitle": "Delete “{name}”?",
+      "deleteBody": "Only the place goes. Your photos and their locations stay as they are.",
+      "hint": "Every photo taken within the radius belongs to the place, now and later. Only you see it.",
+      "none": "Name a spot of your own, such as home, to find the photos taken around it.",
+      "name": "Name",
+      "namePlaceholder": "Home",
+      "radius": "Radius in metres",
+      "radiusHint": "From 25 m to 50,000 m (50 km).",
+      "created": "Added {name} to your places.",
+      "saved": "Saved {name}.",
+      "deleted": "Deleted {name}."
+    },
+    "error": {
+      "name": "Enter a name.",
+      "radius": "Enter a radius from {min, number} to {max, number} metres.",
+      "tooMany": "You have as many places as this server allows. Delete one first."
+    }
+  },
+  "picker": {
+    "map": "Map to choose a position on. Click to put the pin there, or move the map with the arrow keys and put the pin in the middle.",
+    "pin": "Pin. Drag to move it",
+    "useCentre": "Put the pin in the middle of the map",
+    "noMap": "The map cannot be shown in this browser. Search for a place or enter coordinates instead.",
+    "coordinates": "Exact coordinates",
+    "coordinatesHint": "In decimal degrees. Pasting “15.0100, 74.0232” fills both.",
+    "latitude": "Latitude",
+    "longitude": "Longitude",
+    "search": {
+      "label": "Search for a place",
+      "hint": "A city, region or country, or one of your places.",
+      "found": "{count, plural, one {# place found} other {# places found}}",
+      "failed": "The search did not work. Try again.",
+      "unavailable": "This server has no place names to search. Enter coordinates instead."
+    },
+    "error": {
+      "position": "Choose a position: search for a place, set the pin or enter both coordinates."
+    }
+  },
+  "about": {
+    "title": "About OpenPhotos",
+    "body": "A private, open-source home for your photos, free to use and change under the AGPL-3.0 license.",
+    "source": "Source code",
+    "notices": "Licenses of the software and data it uses",
+    "map": "Map data:",
+    "osm": "© OpenStreetMap contributors"
   }
 }

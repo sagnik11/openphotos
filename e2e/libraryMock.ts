@@ -5,6 +5,7 @@ import type { AssetRow } from '../src/store/api'
 import { previewEdit, type DateEdit } from '../src/dates/edit'
 import { encodeIndex, MEDIA_TYPE } from '../src/timeline/format'
 import { entryFromRow } from '../src/timeline/indexStore'
+import { inPlaces, placeFacet } from './placesMock'
 
 // A mocked OpenPhotos server library for the browser tests (OP-030, OP-031, OP-040, OP-041): pages, the change feed
 // and live updates, media, favorites, date corrections (OP-042), trash (list, restore, purge, empty), the storage meter and albums. The contract is server/README.md, "Library API" and "Live
@@ -92,7 +93,7 @@ export type Mock = {
 
 // --- Filters, sorts and facets (OP-036, server/README.md "Filters and facets") ------------------------------------
 // Rows may carry mock-only facts the real rows do not list: `cameraMake`, `cameraModel`, `lens`, `hasLocation`,
-// `bytes` and `uploadedBy` ({id, name}). The rules follow the server's: AND across fields, OR within a list, and
+// `placeId` (placesMock.ts), `bytes` and `uploadedBy` ({id, name}). The rules follow the server's: AND across fields, OR within a list, and
 // counts per facet computed with that facet's own selection left out.
 
 export type FilterBody = {
@@ -109,13 +110,14 @@ export type FilterBody = {
   cameraModels?: string[]
   lenses?: string[]
   hasLocation?: boolean
+  placeIds?: string[]
   fileTypes?: string[]
   orientations?: string[]
   uploadedBy?: string[]
   sort?: string
 }
 
-const FACET_FIELDS = ['favorite', 'albumId', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'fileTypes', 'orientations', 'uploadedBy']
+const FACET_FIELDS = ['favorite', 'albumId', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy']
 const SORT_KEYS = ['taken-desc', 'taken-asc', 'uploaded-desc', 'uploaded-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc']
 
 /** The server's 422 codes for what the client must never send. */
@@ -148,7 +150,7 @@ function kindsOf(r: Row): string[] {
   return out
 }
 
-type Facet = 'date' | 'kind' | 'cameraMake' | 'cameraModel' | 'lens' | 'location' | 'fileType' | 'orientation' | 'favorite' | 'uploadedBy'
+type Facet = 'date' | 'kind' | 'cameraMake' | 'cameraModel' | 'lens' | 'location' | 'place' | 'fileType' | 'orientation' | 'favorite' | 'uploadedBy'
 
 /** Whether a row passes the filter, leaving out the selection of one facet (for its counts). */
 export function matchesFilter(r: Row, q: FilterBody, skip?: Facet): boolean {
@@ -166,6 +168,7 @@ export function matchesFilter(r: Row, q: FilterBody, skip?: Facet): boolean {
   if (skip !== 'cameraModel' && q.cameraModels?.length && !q.cameraModels.includes(String(r.cameraModel ?? ''))) return false
   if (skip !== 'lens' && q.lenses?.length && !q.lenses.includes(String(r.lens ?? ''))) return false
   if (skip !== 'location' && typeof q.hasLocation === 'boolean' && !!r.hasLocation !== q.hasLocation) return false
+  if (skip !== 'place' && q.placeIds?.length && !inPlaces(r, q.placeIds)) return false
   if (skip !== 'fileType' && q.fileTypes?.length && !q.fileTypes.includes(String(r.mime).toLowerCase())) return false
   if (skip !== 'orientation' && q.orientations?.length && !orientationOf(r).some((o) => q.orientations!.includes(o))) return false
   const by = r.uploadedBy as { id: string } | undefined
@@ -244,6 +247,7 @@ export function facetsOf(scope: Row[], q: FilterBody, seq: number) {
       cameraModel: [...models.values()],
       lens: listed(countBy(without('lens'), (r) => (r.cameraModel ? [String(r.lens ?? '')] : [])), q.lenses),
       location: { withLocation: located.filter((r) => r.hasLocation).length, withoutLocation: located.filter((r) => !r.hasLocation).length },
+      place: placeFacet(without('place')),
       fileType: listed(countBy(without('fileType'), (r) => [String(r.mime).toLowerCase()]), q.fileTypes),
       orientation: ['landscape', 'portrait', 'square', 'panorama'].map((value) => ({ value, count: orientations.get(value) ?? 0 })),
       favorite: without('favorite').filter((r) => r.favorite).length,

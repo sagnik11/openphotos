@@ -9,6 +9,18 @@ import { postJson } from '../api/http'
 
 export type ValueCount = { value: string; count: number }
 
+/** A place in the counts; show `customName` (what the viewer calls it) instead of `name` when there is one. */
+export type PlaceCount = { id: string; name: string; customName: string | null; count: number }
+export type RegionCount = PlaceCount & { cities: PlaceCount[] }
+export type CountryCount = PlaceCount & { countryCode: string; regions: RegionCount[]; cities: PlaceCount[] }
+export type PlaceFacetData = {
+  countries: CountryCount[]
+  personal: Array<{ id: string; name: string; count: number }>
+  /** Photos without a location, and with one but no named place there. */
+  none: number
+  unnamed: number
+}
+
 export type FacetsAnswer = {
   total: number
   syncToken?: string
@@ -18,6 +30,8 @@ export type FacetsAnswer = {
     cameraMake: ValueCount[]
     cameraModel: Array<ValueCount & { make: string }>
     lens: ValueCount[]
+    /** Only ever the viewer's own photos, in a shared album too. */
+    place?: PlaceFacetData
     location: { withLocation: number; withoutLocation: number }
     fileType: ValueCount[]
     orientation: ValueCount[]

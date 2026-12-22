@@ -30,6 +30,9 @@ import { Dialog } from '../ui/Dialog'
 import { Menu } from '../ui/Menu'
 import { Popover } from '../ui/Popover'
 import { VisuallyHidden } from '../ui/VisuallyHidden'
+import { PlaceFacet } from '../places/PlaceFacet'
+import { namesById } from '../places/tree'
+import { FacetOption as Option } from './FacetOption'
 import { Icon } from './Icon'
 
 type Props = {
@@ -43,6 +46,8 @@ type Props = {
   uploaders: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
   map?: boolean
+  /** Facets the page itself decides (the place, on a place's page). */
+  hide?: readonly FacetId[]
   /** The view switcher, next to the sort menu. */
   views?: ReactNode
 }
@@ -55,7 +60,7 @@ type Data = FacetsAnswer['facets'] | null
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false, hide }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -69,7 +74,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
   const [active, setActive] = useState(0)
   const [sheet, setSheet] = useState(false)
   const data = facets.data?.facets ?? null
-  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map))
+  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
 
@@ -289,6 +294,8 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
           onToggle={(v) => onChange({ ...state, lenses: toggleValue(state.lenses, v) })}
         />
       )
+    case 'place':
+      return <PlaceFacet selected={state.places} onChange={(places) => onChange({ ...state, places })} data={data?.place} loaded={!!data} />
     case 'location':
       return (
         <OptionList quiet legend={t('filters.facet.location')}>
@@ -392,28 +399,6 @@ function ValueList({ legend, values, label, selected, onToggle, quiet }: ValueLi
         <Option key={v.value} label={label(v.value)} count={v.count} checked={selected.includes(v.value)} onToggle={() => onToggle(v.value)} />
       ))}
     </OptionList>
-  )
-}
-
-type OptionProps = {
-  label: string
-  /** Items this value would give; a value with none is disabled unless it is chosen. Unknown while counts load. */
-  count?: number
-  checked: boolean
-  onToggle: () => void
-  type?: 'checkbox' | 'radio'
-  name?: string
-}
-
-/** One value: a native checkbox (or radio), so Space toggles it and its checked state is announced. */
-function Option({ label, count, checked, onToggle, type = 'checkbox', name }: OptionProps) {
-  const disabled = count === 0 && !checked
-  return (
-    <label className={cx('facet-option', disabled && 'is-disabled')}>
-      <input type={type} name={name} checked={checked} disabled={disabled} onChange={onToggle} />
-      <span className="facet-option__label">{label}</span>
-      {count !== undefined && <span className="facet-option__count">{formatNumber(count)}</span>}
-    </label>
   )
 }
 
@@ -627,6 +612,11 @@ function chipLabel(chip: ChipSpec, t: T, data: Data): string {
       return t('filters.chip.value', { facet: t('filters.facet.camera'), value: v })
     case 'lens':
       return t('filters.chip.value', { facet: t('filters.facet.lens'), value: v === '' ? t('filters.lens.none') : v })
+    case 'place':
+      return t('filters.chip.value', {
+        facet: t('filters.facet.place'),
+        value: v === 'none' || v === 'unnamed' ? t(`places.special.${v}`) : (namesById(data?.place).get(v) ?? (data ? t('places.unknown') : '…')),
+      })
     case 'location':
       return t('filters.chip.value', { facet: t('filters.facet.location'), value: t(`filters.location.${v as 'with' | 'without'}`) })
     case 'fileType':

@@ -34,6 +34,7 @@ const full: FilterState = {
   makes: ['Canon'],
   models: ['EOS R5', 'Model, with a comma'],
   lenses: ['', 'RF24-70mm F2.8'],
+  places: ['018f0000-0000-7000-8000-0000000000b1', '1271157', 'none'],
   location: 'without',
   fileTypes: ['image/heic', 'image/x-canon-cr2'],
   orientations: ['portrait', 'panorama'],
@@ -100,6 +101,8 @@ describe('URL encoding', () => {
     ['type=photo,live', { kinds: ['photo'] }],
     ['orient=diagonal', { orientations: [] }],
     ['loc=maybe', { location: null }],
+    ['place=1271157,Goa', { places: ['1271157'] }],
+    ['place=0123', { places: [] }],
     ['ft=not a mime', { fileTypes: [] }],
     ['by=alice', { uploadedBy: [] }],
     ['sort=random', { sort: 'taken-desc' }],
@@ -142,6 +145,7 @@ describe('the server filter', () => {
       cameraMakes: ['Canon'],
       cameraModels: ['EOS R5', 'Model, with a comma'],
       lenses: ['', 'RF24-70mm F2.8'],
+      placeIds: ['018f0000-0000-7000-8000-0000000000b1', '1271157', 'none'],
       hasLocation: false,
       fileTypes: ['image/heic', 'image/x-canon-cr2'],
       orientations: ['portrait', 'panorama'],
@@ -180,7 +184,7 @@ describe('the filter model', () => {
     expect(facetCount(full, 'date')).toBe(2 + 2 + 1 + 1)
     expect(facetCount(full, 'camera')).toBe(3)
     expect(facetCount(full, 'location')).toBe(1)
-    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 1 + 2 + 2 + 1 + 1)
+    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1)
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0)
   })
 
