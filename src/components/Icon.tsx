@@ -40,6 +40,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M9 4v14M15 6v14" />
     </>
   ),
+  place: (
+    <>
+      <path d="M12 21s7-6.2 7-11.5a7 7 0 1 0-14 0C5 14.8 12 21 12 21Z" />
+      <circle cx="12" cy="9.5" r="2.5" />
+    </>
+  ),
   'view-graph': (
     <>
       <circle cx="6" cy="6" r="2.5" />

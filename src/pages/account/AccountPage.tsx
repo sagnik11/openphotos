@@ -8,6 +8,7 @@ import { useAction } from '../../auth/useAction'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
+import { AboutSection } from './AboutSection'
 import { LocalLibrarySection } from './LocalLibrarySection'
 import { StorageSection } from './StorageSection'
 import { PasskeysSection } from './PasskeysSection'
@@ -225,6 +226,7 @@ export function AccountPage() {
           </ul>
         </Panel>
       )}
+      <AboutSection />
     </section>
   )
 }

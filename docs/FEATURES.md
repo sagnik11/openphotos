@@ -116,14 +116,14 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
 | Justified timeline with day, month and year groups and a date scrubber | Available |
-| Filter bar with live counts: date (years, months, a range, On this day), type, camera, lens, location (has or has not), orientation, file type, and who added it in shared albums | Available |
+| Filter bar with live counts: date (years, months, a range, On this day), type, camera, lens, place, location (has or has not), orientation, file type, and who added it in shared albums | Available |
 | Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
-| Filter by place, people and tags | Planned |
+| Filter by people and tags | Planned |
 | List view with sortable, resizable columns, and a bento grid of mixed tile sizes. Selection, filters, the viewer and live updates work the same in every view | Available |
 | Deep zoom for very large DSLR images, and an info panel | Planned |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
-| Place names for your photos (country, region, city), worked out on your server | Planned (server side ready) |
-| Place pages; setting a location by hand | Planned |
+| Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
+| Setting a location by hand | Planned |
 | Graph view connecting photos by date, place and people | Planned |
 
 ## 7. Organising

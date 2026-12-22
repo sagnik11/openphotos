@@ -5,6 +5,12 @@
   flex-wrap: wrap;
 }
 
+.map-aside {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .map-unlocated {
   display: inline-flex;
   align-items: center;

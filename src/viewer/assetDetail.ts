@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getJson } from '../api/http'
+import type { Place } from '../places/api'
 import type { AssetRow } from '../store/api'
 import { mediaUrl } from '../store/rows'
 
@@ -26,6 +27,9 @@ export type AssetDetail = {
   row: AssetRow
   metadata?: AssetMetadata | null
   albums?: Array<{ id: string; name: string }> | null
+  /** Where it was taken (OP-046), for the user's own photos; null without a location or a named place there. */
+  place?: Place | null
+  personalPlaces?: Array<{ id: string; name: string }>
 }
 
 export type AssetMetadata = {

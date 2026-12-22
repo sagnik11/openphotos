@@ -10,10 +10,7 @@
  * Markers are buttons, so they are focusable and named; the photos in view are also a plain list beside the map
  * (MapPage). Thumbnails load through the grid's `ThumbQueue`, a few at a time, only for markers on screen.
  */
-import { AttributionControl, Map as MapLibreMap, Marker, NavigationControl, addProtocol, setWorkerUrl } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
-import { Protocol } from 'pmtiles'
+import { Map as MapLibreMap, Marker, NavigationControl } from 'maplibre-gl'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -21,19 +18,11 @@ import { ThumbQueue, type Rank } from '../grid/thumbQueue'
 import { formatDate } from '../i18n/format'
 import type { Photo } from '../types'
 import { cx } from '../ui/cx'
-import { CLUSTER_MAX_ZOOM, PhotoClusters, type MapMarker } from './cluster'
+import { PhotoClusters, type MapMarker } from './cluster'
 import { normalizeBounds, padBBox, toLngLatBounds, type BBox, type Position } from './geo'
+import { addCredits, baseOptions, reducedMotion, register } from './maplibre'
 import type { Located } from './points'
 import './map.css'
-
-let registered = false
-/** Once per page: MapLibre's worker from this origin, and the `pmtiles://` protocol for the server's archives. */
-function register() {
-  if (registered) return
-  registered = true
-  setWorkerUrl(workerUrl)
-  addProtocol('pmtiles', new Protocol().tile)
-}
 
 export type Viewport = { bbox: BBox; zoom: number; center: { lat: number; lon: number } }
 export type MapStart = { position: Position } | { bounds: BBox }
@@ -52,8 +41,6 @@ type Props = {
   onOpen: (id: string) => void
   onFail: (reason: MapFailure) => void
 }
-
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /** A thumbnail whose turn comes from the queue: requested when the marker mounts, dropped if it goes first. */
 function useQueuedThumb(queue: ThumbQueue, id: string, url: string | null, rank: () => Rank) {
@@ -155,32 +142,14 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
     const el = container.current
     if (!el) return
     register()
-    const reduced = reducedMotion()
     const first = latest.current.start
     let map: MapLibreMap
     try {
       map = new MapLibreMap({
-        container: el,
-        style: styleUrl,
+        ...baseOptions(el, styleUrl, t('map.canvasLabel'), t),
         ...('position' in first
           ? { center: [first.position.lon, first.position.lat] as [number, number], zoom: first.position.zoom }
           : { bounds: toLngLatBounds(first.bounds), fitBoundsOptions: { padding: 48, maxZoom: 13 } }),
-        attributionControl: false,
-        maplibreLogo: false,
-        // A flat map: no rotation or tilt, which only get in the way of finding photos.
-        dragRotate: false,
-        pitchWithRotate: false,
-        touchPitch: false,
-        maxPitch: 0,
-        maxZoom: CLUSTER_MAX_ZOOM,
-        reduceMotion: reduced,
-        fadeDuration: reduced ? 0 : 300,
-        locale: {
-          'Map.Title': t('map.canvasLabel'),
-          'NavigationControl.ZoomIn': t('map.zoomIn'),
-          'NavigationControl.ZoomOut': t('map.zoomOut'),
-          'AttributionControl.ToggleAttribution': t('map.attribution'),
-        },
       })
     } catch {
       latest.current.onFail('webgl')
@@ -189,8 +158,7 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
     map.touchZoomRotate.disableRotation()
     map.keyboard.disableRotation()
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
-    // Always open: the ODbL asks for the OpenStreetMap credit to be visible (07 section 7).
-    map.addControl(new AttributionControl({ compact: false }), 'bottom-right')
+    addCredits(map)
     let loaded = false
     const report = () => {
       const b = map.getBounds()

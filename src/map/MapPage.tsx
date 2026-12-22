@@ -31,6 +31,7 @@ import { boundsOfPoints, containsPoint, formatPosition, padBBox, parsePosition, 
 import type { MapFailure, MapStart, Viewport } from './MapCanvas'
 import { fetchCountIn, fetchPoints, PointCache, scopeBody, type MapScope } from './points'
 import { PhotoStrip } from './PhotoStrip'
+import { hasWebGL, mapStyleUrl } from './support'
 import './map.css'
 
 const loadCanvas = () => import('./MapCanvas')
@@ -42,21 +43,6 @@ export const VIEWPORT_DEBOUNCE_MS = 300
 const FETCH_PADDING = 0.25
 /** The list beside the map shows at most this many photos; zooming in shows the rest. */
 export const LIST_LIMIT = 120
-
-function hasWebGL(): boolean {
-  try {
-    const canvas = document.createElement('canvas')
-    return !!(canvas.getContext('webgl2') ?? canvas.getContext('webgl'))
-  } catch {
-    return false
-  }
-}
-
-/** The style's language: the UI language's primary subtag when the server can take it, else English. */
-function styleLang(language: string | undefined): string {
-  const primary = (language ?? 'en').split('-')[0]!.toLowerCase()
-  return /^[a-z]{2,3}$/.test(primary) ? primary : 'en'
-}
 
 type Props = LibraryContext & { view: 'photos' | 'albums' | 'shared' }
 
@@ -162,8 +148,8 @@ function MapView({ view, store, query, setToast }: Props) {
   const { t, i18n } = useTranslation()
   const filters = useFilters()
   const { invalid, set: setFilters } = filters
-  // Every photo here has a location, so that filter is neither applied nor shown.
-  const filterState = useMemo(() => ({ ...filters.state, location: null }), [filters.state])
+  // Every photo here has a location, so that filter (and the place "No location") is neither applied nor shown.
+  const filterState = useMemo(() => ({ ...filters.state, places: filters.state.places.filter((p) => p !== 'none'), location: null }), [filters.state])
   const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))
   // One answer for the filter bar's counts and for how many photos have no location.
   const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))
@@ -382,7 +368,7 @@ function MapView({ view, store, query, setToast }: Props) {
                 }
               >
                 <MapCanvas
-                  styleUrl={`/api/maps/style.json?lang=${styleLang(i18n.resolvedLanguage)}`}
+                  styleUrl={mapStyleUrl(i18n.resolvedLanguage)}
                   start={seed.start ?? { bounds: WORLD }}
                   points={points}
                   onViewport={onViewport}
@@ -416,7 +402,17 @@ function MapView({ view, store, query, setToast }: Props) {
 
   return (
     <section className="content map-page">
-      <Heading view={view} albumId={albumId} title={title} aside={withoutLocation > 0 ? unlocatedLink : undefined} />
+      <Heading view={view} albumId={albumId} title={title} aside={
+          <div className="map-aside">
+            {albumId === null && (
+              <Link className="map-unlocated" to="/places">
+                <Icon name="place" />
+                {t('nav.places')}
+              </Link>
+            )}
+            {withoutLocation > 0 && unlocatedLink}
+          </div>
+        } />
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>

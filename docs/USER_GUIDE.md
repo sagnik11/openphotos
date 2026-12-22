@@ -84,9 +84,10 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 
 - **Photos** shows your whole library, newest first. Thumbnails load as you scroll, so even very large libraries stay quick and light on data.
 - **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name.
-- **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Location**, **Orientation**, **File type**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
+- **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Place**, **Location**, **Orientation**, **File type**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
   - Choices in one filter widen it (Video or RAW); different filters narrow each other (Video, and 2024).
   - **Date** opens years and their months, a range from one day to another, and **On this day**.
+  - **Place** lists countries; open one for its regions and cities, or type to find a place. Choosing a country or region takes everything in it. **No location** and your own places are there too.
   - What is on shows as chips below the buttons. Click a chip's cross to remove it, or **Clear all**.
   - On a phone, one **Filters** button opens them all, with the sort order.
 - **Sort** by date taken, date uploaded, name or size. By name or size, photos are one run without date headings.
@@ -101,6 +102,11 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - Videos play in the viewer.
   - A photo still processing says so. One that failed shows the reason and a **Retry** button.
 - **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. The search and the filters work here too. A link above the map opens the photos without a location (the **Location** filter). An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows only the photos you added yourself.
+- **Places** lists where your photos were taken: how many have no location first, then your own places, then each country with its regions and cities, with the dates and the number of photos. Sort by most photos, name or most recent, or type to find a place. On a phone, open it from the **Places** link on the map.
+  - **Open a place** for its photos, with the usual views and filters, a small map, your visits (click one to see only those days) and the places in it or near it. In the viewer, the info panel (press `i`) names the place of a photo and links to it.
+  - **Rename** gives a place a name of your own, such as "Grandma's town". Only you see it, and you can go back to the original name.
+  - **New place** adds a spot of your own, such as home: give it a name, find it by name, with a pin on the map or by its coordinates, and set a radius. Every photo taken within the radius belongs to it. Deleting it leaves the photos and their locations as they are.
+  - Places come from the location your camera or phone saved in the photo. They are looked up on your own server, and only your own photos are counted: nobody you share an album with sees them.
 - **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
 
 ## 6. Selecting photos

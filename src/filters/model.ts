@@ -17,6 +17,7 @@
  * | `otd` | On this day, `MM-DD` in any year | `otd=12-20` |
  * | `type` | `photo`, `video`, `raw`, `screenshot` | `type=video,raw` |
  * | `make`, `cam`, `lens` | Camera make, model, lens (repeated; `lens=` alone is "no lens recorded") | `cam=EOS%20R5` |
+ * | `place` | Place ids (GeoNames numbers or personal places' UUIDs), `none` or `unnamed` | `place=1271157,none` |
  * | `loc` | `yes` (has a location) or `no` | `loc=no` |
  * | `ft` | File types as MIME types (repeated) | `ft=image/heic` |
  * | `orient` | `landscape`, `portrait`, `square`, `panorama` | `orient=portrait` |
@@ -49,6 +50,8 @@ export type FilterState = {
   models: string[]
   /** `''` is a camera with no lens recorded. */
   lenses: string[]
+  /** Ids of `GET /api/places`, plus `none` (no location) and `unnamed` (a location without a named place). */
+  places: string[]
   location: 'with' | 'without' | null
   fileTypes: string[]
   orientations: Orientation[]
@@ -67,6 +70,7 @@ export const EMPTY_FILTERS: FilterState = {
   makes: [],
   models: [],
   lenses: [],
+  places: [],
   location: null,
   fileTypes: [],
   orientations: [],
@@ -75,7 +79,7 @@ export const EMPTY_FILTERS: FilterState = {
 }
 
 /** The URL parameters this model owns (everything else in the query, such as `open`, is kept as it is). */
-export const FILTER_PARAMS = ['q', 'y', 'm', 'from', 'to', 'otd', 'type', 'make', 'cam', 'lens', 'loc', 'ft', 'orient', 'by', 'sort'] as const
+export const FILTER_PARAMS = ['q', 'y', 'm', 'from', 'to', 'otd', 'type', 'make', 'cam', 'lens', 'place', 'loc', 'ft', 'orient', 'by', 'sort'] as const
 
 /** The server's limits (server/README.md, "Validation"). */
 export const MAX_VALUES = 100
@@ -86,6 +90,9 @@ const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 const DAY_OF_YEAR = /^(\d{2})-(\d{2})$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** What `placeIds` takes: a GeoNames number, a personal place's UUID, or one of the two words. */
+export const isPlaceId = (value: string) => value === 'none' || value === 'unnamed' || /^[1-9]\d{0,9}$/.test(value) || UUID.test(value)
 
 const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
@@ -188,6 +195,8 @@ export function parseFilters(params: URLSearchParams): ParseResult {
   )
   state.uploadedBy = keep(params.getAll('by'), (v) => UUID.test(v))
 
+  state.places = keep(commaList('place'), isPlaceId)
+
   const loc = params.get('loc')
   if (loc === 'yes') state.location = 'with'
   else if (loc === 'no') state.location = 'without'
@@ -218,6 +227,7 @@ export function writeFilters(base: URLSearchParams, state: FilterState): URLSear
   for (const v of [...state.makes].sort()) next.append('make', v)
   for (const v of [...state.models].sort()) next.append('cam', v)
   for (const v of [...state.lenses].sort()) next.append('lens', v)
+  if (state.places.length) next.set('place', [...state.places].sort().join(','))
   if (state.location) next.set('loc', state.location === 'with' ? 'yes' : 'no')
   for (const v of [...state.fileTypes].sort()) next.append('ft', v)
   if (state.orientations.length) next.set('orient', ORIENTATIONS.filter((o) => state.orientations.includes(o)).join(','))
@@ -237,6 +247,7 @@ export type ServerFilter = {
   cameraMakes?: string[]
   cameraModels?: string[]
   lenses?: string[]
+  placeIds?: string[]
   hasLocation?: boolean
   fileTypes?: string[]
   orientations?: Orientation[]
@@ -255,6 +266,7 @@ export function toServerFilter(state: FilterState): ServerFilter {
   if (state.makes.length) out.cameraMakes = [...state.makes].sort()
   if (state.models.length) out.cameraModels = [...state.models].sort()
   if (state.lenses.length) out.lenses = [...state.lenses].sort()
+  if (state.places.length) out.placeIds = [...state.places].sort()
   if (state.location) out.hasLocation = state.location === 'with'
   if (state.fileTypes.length) out.fileTypes = [...state.fileTypes].sort()
   if (state.orientations.length) out.orientations = ORIENTATIONS.filter((o) => state.orientations.includes(o))
@@ -263,7 +275,7 @@ export function toServerFilter(state: FilterState): ServerFilter {
 }
 
 /** The facets of the bar. `date` covers years, months, the range and On this day. */
-export type FacetId = 'date' | 'kind' | 'camera' | 'lens' | 'location' | 'orientation' | 'fileType' | 'uploadedBy'
+export type FacetId = 'date' | 'kind' | 'camera' | 'lens' | 'place' | 'location' | 'orientation' | 'fileType' | 'uploadedBy'
 
 /** How many values are chosen in a facet (the badge on its button). */
 export function facetCount(state: FilterState, facet: FacetId): number {
@@ -276,6 +288,8 @@ export function facetCount(state: FilterState, facet: FacetId): number {
       return state.makes.length + state.models.length
     case 'lens':
       return state.lenses.length
+    case 'place':
+      return state.places.length
     case 'location':
       return state.location ? 1 : 0
     case 'orientation':
@@ -298,6 +312,8 @@ export function clearFacet(state: FilterState, facet: FacetId): FilterState {
       return { ...state, makes: [], models: [] }
     case 'lens':
       return { ...state, lenses: [] }
+    case 'place':
+      return { ...state, places: [] }
     case 'location':
       return { ...state, location: null }
     case 'orientation':
@@ -309,7 +325,7 @@ export function clearFacet(state: FilterState, facet: FacetId): FilterState {
   }
 }
 
-export const FACETS: readonly FacetId[] = ['date', 'kind', 'camera', 'lens', 'location', 'orientation', 'fileType', 'uploadedBy']
+export const FACETS: readonly FacetId[] = ['date', 'kind', 'camera', 'lens', 'place', 'location', 'orientation', 'fileType', 'uploadedBy']
 
 /** Filters in use, the search text included (not the sort). */
 export function activeFilterCount(state: FilterState): number {
@@ -337,7 +353,7 @@ export type ChipSpec =
   | { kind: 'many'; key: string; facet: FacetId; count: number; remove: (s: FilterState) => FilterState }
 
 /** What a chip's value is, so the bar can label it ("Year: 2024", "Make: Canon"). */
-export type ChipField = 'year' | 'month' | 'range' | 'onThisDay' | 'kind' | 'make' | 'model' | 'lens' | 'location' | 'fileType' | 'orientation' | 'uploadedBy'
+export type ChipField = 'year' | 'month' | 'range' | 'onThisDay' | 'kind' | 'make' | 'model' | 'lens' | 'place' | 'location' | 'fileType' | 'orientation' | 'uploadedBy'
 
 export const COLLAPSE_AFTER = 3
 
@@ -370,6 +386,7 @@ export function chipsOf(state: FilterState): ChipSpec[] {
     ...state.models.map((v) => value('camera', 'model', v, (s) => ({ ...s, models: s.models.filter((x) => x !== v) }))),
   ])
   group('lens', state.lenses.map((v) => value('lens', 'lens', v, (s) => ({ ...s, lenses: s.lenses.filter((x) => x !== v) }))))
+  group('place', state.places.map((v) => value('place', 'place', v, (s) => ({ ...s, places: s.places.filter((x) => x !== v) }))))
   if (state.location) group('location', [value('location', 'location', state.location, (s) => ({ ...s, location: null }))])
   group(
     'orientation',

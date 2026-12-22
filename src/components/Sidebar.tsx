@@ -50,6 +50,12 @@ export function Sidebar({ counts, mode, shared = false }: Props) {
             <span>{t('nav.map')}</span>
           </NavLink>
         )}
+        {mode === 'server' && (
+          <NavLink to="/places" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="place" />
+            <span>{t('nav.places')}</span>
+          </NavLink>
+        )}
         {shared && (
           <NavLink to={{ pathname: '/shared', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="shared" />
