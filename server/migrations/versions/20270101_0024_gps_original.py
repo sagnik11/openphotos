@@ -1,7 +1,7 @@
 """Keep the position the file says next to one the user set (OP-047).
 
-Revision ID: 0022
-Revises: 0021
+Revision ID: 0024
+Revises: 0023
 Create Date: 2027-01-01
 
 ``asset_metadata.gps_original`` (JSONB: ``lat``, ``lon``, ``alt``) is the GPS position read from
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0022"
-down_revision: str | None = "0021"
+revision: str = "0024"
+down_revision: str | None = "0023"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

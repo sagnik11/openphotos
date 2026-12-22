@@ -718,7 +718,7 @@ class AssetMetadata(Base):
     gps_direction: Mapped[float | None] = mapped_column()
     # The position the file says, {lat, lon, alt}: "Reset to original" for one the user set
     # (OP-047, ``openphotos.library.locations``). Null without one, and for a photo read before
-    # 0022 until its position is first edited.
+    # 0024 until its position is first edited.
     gps_original: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     width: Mapped[int | None] = mapped_column(Integer)
     height: Mapped[int | None] = mapped_column(Integer)

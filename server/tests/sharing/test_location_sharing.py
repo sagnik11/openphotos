@@ -14,7 +14,14 @@ from fastapi import FastAPI
 from sharekit import Who, add_asset, code, make_album, run_stage, share
 from sqlalchemy import select, update
 
-from openphotos.db.models import AlbumShare, Asset, AssetLocationPlan, AssetVideo, Job
+from openphotos.db.models import (
+    AlbumShare,
+    Asset,
+    AssetLocationPlan,
+    AssetMetadata,
+    AssetVideo,
+    Job,
+)
 from openphotos.media.extract import extract_metadata
 from openphotos.media.scrub import SCRUB_VERSION
 from openphotos.sharing import cleaning
@@ -405,3 +412,108 @@ async def test_existing_shares_do_not_include_locations(
         row = (await db.scalars(select(AlbumShare))).one()
         assert not (row.include_location or row.send_uncleaned)
         assert not (row.own_location or row.own_uncleaned)
+
+
+async def test_an_owners_edit_shows_only_where_the_location_is_included(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """Setting, removing and resetting a location (OP-047): Bob's share includes locations,
+    Carol's of the same album does not."""
+    data = picture(7)
+    photo = await add_asset(
+        app, who.library("alice"), file_name="IMG.jpg", data=data, checked=False, taken=T0, **GPS
+    )
+    album, bobs = await shared_album(api, [photo])
+    await share(api, album, CAROL, "contributor")
+    await choose(api, album, bobs, includeLocation=True)
+
+    async def edit(**body: Any) -> None:
+        who.be("alice")
+        r = await api.patch(f"/api/assets/{photo}/location", json=body)
+        assert r.status_code == 200, r.text
+
+    async def seen_by(name: str) -> tuple[Any, dict[str, Any], bytes]:
+        who.be(name)
+        rows = await api.post("/api/assets/query", json={"albumId": album})
+        (row,) = rows.json()["items"]
+        detail = (await api.get(f"/api/assets/{photo}")).json()
+        assert detail["locationEdit"] is None  # that it was edited is the owner's to know
+        assert detail["row"] == row
+        assert (detail["metadata"]["latitude"] is None) == (row["location"] is None)
+        r = await get(api, photo)
+        assert r.status_code == 200, r.text
+        # The revision counts every edit, a favorite too, and does not say of what.
+        kept = {k: v for k, v in detail.items() if k != "row"}
+        kept["row"] = {k: v for k, v in row.items() if k != "rev"}
+        return row["location"], kept, r.content
+
+    before = await seen_by("carol")
+    assert before[0] is None and not await has_position(before[2])
+    assert (await seen_by("bob"))[::2] == ({"lat": 48.5, "lon": 2.25}, data)
+    await edit(mode="set", lat=15.01, lon=74.02)
+    assert await seen_by("carol") == before
+    where, _, file = await seen_by("bob")
+    assert where == {"lat": 15.01, "lon": 74.02}
+    # The file has the place the owner replaced, which is not what they included.
+    assert not await has_position(file) and file == before[2]
+    await edit(mode="remove")
+    assert await seen_by("carol") == before
+    where, _, file = await seen_by("bob")
+    assert where is None and file == before[2]
+    await edit(mode="reset")
+    assert await seen_by("carol") == before
+    assert (await seen_by("bob"))[::2] == ({"lat": 48.5, "lon": 2.25}, data)
+    who.be("alice")
+    assert (await get(api, photo)).content == data
+
+
+async def test_a_file_without_a_location_is_sent_as_it_is_after_one_was_set(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """Nobody can say what is in this file, but nothing in it was taken back either."""
+    alice = who.library("alice")
+    video = await add_asset(
+        app, alice, file_name="c.mkv", mime="video/x-matroska", data=MKV, checked=False, taken=T0
+    )
+    album, bobs = await shared_album(api, [video])
+    await choose(api, album, bobs, includeLocation=True)
+    r = await api.patch(
+        f"/api/assets/{video}/location", json={"mode": "set", "lat": 15.01, "lon": 74.02}
+    )
+    assert r.status_code == 200, r.text
+    who.be("bob")
+    r = await get(api, video)  # its metadata was not read yet, so it may say something else
+    assert (r.status_code, code(r)) == (403, "location_not_removable")
+    async with app.state.sessionmaker() as db:
+        db.add(AssetMetadata(asset_id=video, library_id=alice, raw={}, parser_version="1"))
+        await db.commit()
+    assert (await get(api, video)).content == MKV
+
+
+async def test_a_location_set_by_hand_is_in_no_download(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """It is in the library only: not in the file, a header or the ZIP, for anyone."""
+    data = b"\xff\xd8" + picture(9)[picture(9).index(b"\xff\xc0") :]  # without EXIF
+    assert not await has_position(data)
+    photo = await add_asset(
+        app, who.library("alice"), file_name="IMG.jpg", data=data, checked=False, taken=T0
+    )
+    album, bobs = await shared_album(api, [photo])
+    await share(api, album, CAROL)
+    await choose(api, album, bobs, includeLocation=True)
+    r = await api.patch(
+        f"/api/assets/{photo}/location", json={"mode": "set", "lat": 15.0123, "lon": 74.0234}
+    )
+    assert r.status_code == 200, r.text
+    for name in ("alice", "bob", "carol"):
+        who.be(name)
+        file = await get(api, photo, params={"download": "1"})
+        archive = await api.post("/api/downloads", json={"albumId": album})
+        assert (file.status_code, archive.status_code) == (200, 200)
+        assert file.content == data
+        packed = zipfile.ZipFile(io.BytesIO(archive.content))
+        assert packed.namelist() == ["IMG.jpg"] and packed.read("IMG.jpg") == data
+        for said in (str(file.headers), str(archive.headers)):
+            assert "15.01" not in said and "74.02" not in said
+        assert b"15.01" not in archive.content and packed.comment == b""

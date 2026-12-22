@@ -2064,8 +2064,11 @@ the file's modification time). Nothing is ever assigned from one without an edit
   photos with a location were all taken within 50 km, `{day, count, lat, lon, place, personalPlaces, assetId}`.
   Other days are left out.
 
-**Shared albums.** Nobody else learns that a location was set, changed or removed: a change of nothing but the
-location sends them no event ("Live updates (shared albums)"), and rows and details say nothing about it.
+**Shared albums.** A set, changed or removed location is known to exactly those who may know the photo's
+location ("Location in shared albums"): the others get no event for it, and rows, details, filters and counts
+stay as they were. Whose the position is (`locationEdit`) is for the owner alone. The file of a photo whose own
+location was replaced or removed (or not read yet) goes to everyone else without it, also where the location is included, so that
+a download does not say what its owner took back.
 
 ## Timeline index
 

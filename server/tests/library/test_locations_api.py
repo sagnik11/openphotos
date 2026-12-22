@@ -396,7 +396,7 @@ async def test_removing_keeps_the_position_of_the_file_out() -> None:
     here, there = Position(1.0, 2.0, 3.0), Position(4.0, 5.0)
     remove = LocationEdit("remove")
     for source, original, after in (
-        ("exif", None, "user"),  # read before 0022: the position in the row is the file's
+        ("exif", None, "user"),  # read before 0024: the position in the row is the file's
         ("exif", here, "user"),
         ("user", here, "user"),
         ("user", None, None),  # the file has none
@@ -413,7 +413,7 @@ def spot(minutes: float, position: tuple[float, float], place: int | None = None
 
 async def test_the_closest_photo_of_each_spot_is_suggested() -> None:
     target = Target(uuid7(), None, T0)
-    later = Target(uuid7(), None, T0 + timedelta(minutes=100))
+    later = Target(uuid7(), None, T0 + timedelta(minutes=101))
     a, b = spot(-30, PARIS, 1), spot(-10, PARIS, 1)
     c, d = spot(60, VERSAILLES, 2), spot(90, OPEN_SEA)
     candidates = [a, b, c, d]

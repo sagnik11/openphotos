@@ -8,7 +8,8 @@ original is decrypted and streamed. No second copy is stored and the original is
 
 ``decide`` says what to do with each file of a request:
 
-* the reader's own file, or one whose location they may know: as it is;
+* the reader's own file, or one whose location they may know: as it is, unless its owner removed
+  or replaced the location the file has (OP-047), which then stays theirs;
 * ``clean`` or ``patched``: sent, with the patches;
 * ``unsafe`` (the location cannot be taken out with certainty): refused, unless its owner chose
   to send such files as they are;
@@ -36,6 +37,7 @@ from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import AlbumAsset, AlbumShare, Asset, AssetLocationPlan, Job
 from openphotos.jobs import queue
 from openphotos.jobs.stages import STAGE_LOCATION_CHECK
+from openphotos.library.locations import withdrawn
 from openphotos.library.pairs import album_scope
 from openphotos.media import scrub
 from openphotos.media.delivery import Target
@@ -147,7 +149,9 @@ async def decide(
     if not foreign:
         return out
     if viewer_library is not None:
-        for known in await granted_among(db, viewer_library, foreign):
+        granted = await granted_among(db, viewer_library, foreign)
+        # Including the location gives the one its owner set, not the one they took back.
+        for known in granted - await withdrawn(db, granted):
             del foreign[known]
     plans = await _stored(db, list(foreign))
     missing = [t for i, t in foreign.items() if i not in plans]

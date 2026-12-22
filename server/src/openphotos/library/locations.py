@@ -115,6 +115,32 @@ async def originals(
     return {i: Position.of(value) for i, value in rows.tuples()}
 
 
+async def withdrawn(db: AsyncSession, asset_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """Those whose file says a position the user removed or replaced, so nobody else may get it as
+    it is (``sharing.cleaning``). An edited photo whose file was not read yet counts too: nobody
+    knows what it says."""
+    rows = await db.execute(
+        select(
+            Asset.id,
+            Asset.gps_lat,
+            Asset.gps_lon,
+            AssetMetadata.gps_original,
+            AssetMetadata.parser_version,
+        )
+        .outerjoin(AssetMetadata, AssetMetadata.asset_id == Asset.id)
+        .where(Asset.id.in_(list(asset_ids)), Asset.gps_source == "user")
+    )
+    out: set[uuid.UUID] = set()
+    for i, lat, lon, value, read_by in rows.tuples():
+        original = Position.of(value)
+        if original is None:
+            if not read_by:
+                out.add(i)
+        elif (original.lat, original.lon) != (lat, lon):
+            out.add(i)
+    return out
+
+
 async def edit_locked(
     db: AsyncSession, assets: dict[uuid.UUID, Asset], edit: LocationEdit
 ) -> list[uuid.UUID]:
