@@ -150,13 +150,13 @@ def lon_reach(lat: float, km: float) -> float:
 
 def lon_ranges(lon: float, reach: float) -> tuple[tuple[float, float], ...]:
     """``lon`` plus and minus ``reach`` as ranges within -180..180 (two across the
-    antimeridian)."""
+    antimeridian). -180 and 180 are the same meridian: a range that ends on one has the other."""
     if reach >= 180:
         return ((-180.0, 180.0),)
     west, east = lon - reach, lon + reach
-    if west < -180:
+    if west <= -180:
         return ((-180.0, east), (west + 360, 180.0))
-    if east > 180:
+    if east >= 180:
         return ((west, 180.0), (-180.0, east - 360))
     return ((west, east),)
 

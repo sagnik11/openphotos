@@ -42,10 +42,17 @@ async def assign_places(
 ) -> int:
     """Sets the place of these assets, and of their RAW+JPEG partners, from their positions.
     Returns how many assets were looked at. ``skip_locked`` leaves out rows another transaction
-    holds (the backfill, which comes back later). Does not commit."""
+    holds, and the other file of such a row (for the backfill, which comes back later). Does not
+    commit."""
     if not asset_ids:
         return 0
-    ids = list(asset_ids)
+    # Read first, not as a subquery of the next statement: that would scan the whole table.
+    partners = await db.scalars(
+        select(Asset.paired_with).where(
+            Asset.id.in_(list(asset_ids)), Asset.paired_with.is_not(None)
+        )
+    )
+    ids = list({*asset_ids, *(p for p in partners if p is not None)})
     rows = (
         await db.execute(
             select(Asset.id, Asset.paired_with, Asset.is_raw, Asset.gps_lat, Asset.gps_lon)
@@ -53,10 +60,13 @@ async def assign_places(
             .order_by(Asset.id)
             .with_for_update(skip_locked=skip_locked)
         )
-    ).tuples()
+    ).all()
+    locked = {row[0] for row in rows}
     where: dict[uuid.UUID, tuple[float, float]] = {}
     jpeg_of: dict[uuid.UUID, uuid.UUID] = {}
     for asset_id, partner, is_raw, lat, lon in rows:
+        if partner is not None and partner not in locked:
+            continue  # someone holds the other file: its position is not known, so both wait
         if lat is not None and lon is not None:
             where[asset_id] = (lat, lon)
             if is_raw and partner is not None:

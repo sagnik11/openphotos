@@ -414,6 +414,8 @@ async def place_photos(db: AsyncSession, library_id: uuid.UUID, place: int | Cir
             .limit(MAX_VISITS)
         )
     ).all()
+    if not rows:  # the last photo went between the two statements
+        return PlacePhotos(Stats(), None, [], 0)
     visits = [Visit(r[0], r[1], int(r[2]), r[3]) for r in rows]
     total, visit_count, first = rows[0][4], rows[0][5], rows[0][6]
     return PlacePhotos(

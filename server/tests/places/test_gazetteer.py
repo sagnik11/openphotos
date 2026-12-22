@@ -184,6 +184,8 @@ def test_longitude_ranges() -> None:
     assert lon_ranges(10, 5) == ((5, 15),)
     assert lon_ranges(178, 5) == ((173, 180.0), (-180.0, -177))
     assert lon_ranges(-178, 5) == ((-180.0, -173), (177, 180.0))
+    assert lon_ranges(175, 5) == ((170, 180.0), (-180.0, -180))  # the same meridian, twice
+    assert lon_ranges(-175, 5) == ((-180.0, -170), (180, 180.0))
     assert lon_ranges(20, 180) == ((-180.0, 180.0),)
     assert lon_reach(0, gz.KM_PER_DEGREE) == pytest.approx(1, rel=1e-3)
     assert lon_reach(60, gz.KM_PER_DEGREE) == pytest.approx(2, rel=1e-2)

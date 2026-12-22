@@ -152,6 +152,21 @@ async def test_the_files_of_a_pair_agree(app: FastAPI, who: Who) -> None:
     assert [(await place_of(app, i))[0] for i in only_raw] == [None, "Kānkon"]
 
 
+async def test_a_pair_waits_when_one_of_its_files_is_locked(app: FastAPI, who: Who) -> None:
+    """The backfill must not give the RAW a place of its own because it cannot see the JPEG."""
+    alice = who.library("alice")
+    jpeg = await add_asset(app, alice, **at(PARIS))
+    raw = await add_asset(app, alice, is_raw=True, paired_with=jpeg, **at(VERSAILLES))
+    await set_columns(app, jpeg, paired_with=raw)
+    async with app.state.sessionmaker() as other:
+        await other.execute(select(Asset.id).where(Asset.id == jpeg).with_for_update())
+        assert await place_all(app, alice) == 0
+        await other.rollback()
+    assert await place_of(app, raw) == (None, None)
+    assert await place_all(app, alice) > 0
+    assert [(await place_of(app, i))[0] for i in (jpeg, raw)] == ["Paris", "Paris"]
+
+
 async def test_the_backfill_is_bounded_and_goes_on(app: FastAPI, who: Who) -> None:
     alice, bob = who.library("alice"), who.library("bob")
     photos = [await add_asset(app, alice, **at(PARIS)) for _ in range(7)]

@@ -38,7 +38,7 @@ from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, Db
-from openphotos.db.models import Asset, PersonalPlace, PlaceName
+from openphotos.db.models import Asset, Library, PersonalPlace, PlaceName
 from openphotos.library import places as service
 from openphotos.library.albums import AlbumCover
 from openphotos.library.filters import no_jit
@@ -445,6 +445,10 @@ async def list_personal(lib: Lib, db: Db) -> list[PlaceOut]:
 async def create_personal(body: PersonalPlaceIn, lib: Lib, db: Db) -> PlaceOut:
     """Names a point: every photo of the viewer within ``radiusM`` of it is in the place, now and
     later."""
+    # One at a time per library, so two requests cannot both take the last place.
+    await db.execute(
+        select(Library.id).where(Library.id == lib.library_id).with_for_update(key_share=True)
+    )
     count = await db.scalar(
         select(func.count())
         .select_from(PersonalPlace)
