@@ -692,8 +692,9 @@ You need Docker, your recovery kit, and access to the Cloudflare dashboard. Noth
 Cloudflare, so it also works when the site is down.
 
 1. Build the image from your copy of the fork, as in step 6: `docker build -t openphotos-server server`.
-2. Create a **new, empty** database (step 3), with the same PostgreSQL version as before or a newer
-   one. Do not empty the old one while you may still need it.
+2. Create a **new, empty** database (step 3), with the same PostgreSQL version as before (18 unless you
+   chose another) or a newer one that OpenPhotos supports (16, 17 and 18). A backup cannot go back to an
+   older version. Do not empty the old database while you may still need it.
 3. Create a new R2 API token (step 5) if you did not keep the old one's secret.
 4. Write a file `restore.env` with a text editor, one value per line and without quotes:
 

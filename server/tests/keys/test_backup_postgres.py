@@ -5,6 +5,8 @@ has both and sets ``OPENPHOTOS_REQUIRE_PG_DUMP=1`` so a missing ``pg_dump`` fail
 skipping.
 """
 
+import asyncio
+import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -18,9 +20,11 @@ from openphotos.backups.pg import PgTools
 from openphotos.config import Settings
 from openphotos.crypto.keks import KekKind
 from openphotos.crypto.master import MasterKey
+from openphotos.crypto.ophe import Expect, Role, decrypt_object
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys import lifecycle
 from openphotos.keys.keyring import Keyring
+from openphotos.keys.repo import BackupRow
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.file import FileStore
 from pgkit import Databases
@@ -47,6 +51,22 @@ async def _scalar(url: str, sql: str) -> object:
             return await conn.scalar(sa.text(sql))
     finally:
         await engine.dispose()
+
+
+async def _contents(
+    store: FileStore, row: BackupRow, keyring: Keyring, source: SqlHarness, tools: PgTools
+) -> str:
+    """What ``pg_restore --list`` says about a stored backup."""
+    system_key = await keyring.system_kek(source.repo)
+    dump = decrypt_object(
+        b"".join([p async for p in await store.get(row.key)]),
+        system_key,
+        Expect.for_kek(system_key, role=Role.DB_BACKUP, object_id=row.id),
+    )
+    done = await asyncio.to_thread(
+        subprocess.run, [*tools.pg_restore, "--list"], input=dump, capture_output=True, check=True
+    )
+    return done.stdout.decode()
 
 
 async def test_pg_dump_round_trip_into_a_fresh_database(
@@ -80,6 +100,14 @@ async def test_pg_dump_round_trip_into_a_fresh_database(
             assert issued.kit.encode() not in data
     stored = b"".join([p async for p in await store.get(row.key)])
     assert stored[:4] == b"OPHE"
+
+    # The version was read from the live server: its own pg_dump made this, its pg_restore reads it.
+    major = await _scalar(migrated_url, "SELECT current_setting('server_version_num')::int / 10000")
+    for tool in (pg_tools.pg_dump, pg_tools.pg_restore):
+        assert Path(tool[0]).parts[-3:-1] == (str(major), "bin")
+    contents = await _contents(store, row, keyring, source, pg_tools)
+    assert f"Dumped from database version: {major}." in contents
+    assert f"Dumped by pg_dump version: {major}." in contents
 
     # Restore into a new, empty database.
     target_url = databases.empty()

@@ -183,7 +183,8 @@ jobs:
 
   backups:
     # The backup round trip on the other versions a hosted database may run (PlanetScale); the
-    # verify job runs it on 16.
+    # verify job runs it on 16. The tools are those of our image, which has all versions side by
+    # side, and the restore from docs/deploy-cloudflare.md, section 22, runs as it is written there.
     name: backups (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     strategy:
@@ -214,27 +215,39 @@ jobs:
     env:
       OPENPHOTOS_REQUIRE_DB: "1"
       OPENPHOTOS_REQUIRE_PG_DUMP: "1"
+      OPENPHOTOS_TEST_IMAGE: openphotos-server:ci
+      OPENPHOTOS_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+      OPENPHOTOS_TEST_S3_ACCESS_KEY: seaweedci
+      OPENPHOTOS_TEST_S3_SECRET_KEY: ci-secret-not-a-real-credential
       OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test
     steps:
       - uses: actions/checkout@v4
-      - name: pg_dump/pg_restore from the Postgres service container
-        # The tools must match the server's major version (openphotos/backups/pg.py), and the
-        # runner's apt does not have them all. The wrappers run the container's own tools; stdin
-        # and stdout are streamed and only the PG* connection variables are passed (localhost is
-        # the server inside the container too).
-        env:
-          PG_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Build server image
+        run: docker build -t "$OPENPHOTOS_TEST_IMAGE" .
+      - name: pg_dump/pg_restore of the image, every version it has
         run: |
-          bin="$RUNNER_TEMP/pg/${{ matrix.postgres }}/bin"
-          mkdir -p "$bin"
-          for tool in pg_dump pg_restore; do
-            printf '#!/bin/sh\nexec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGAPPNAME -e PGSSLMODE -e PGTARGETSESSIONATTRS %s %s "$@"\n' \
-              "$PG_CONTAINER" "$tool" > "$bin/$tool"
-            chmod +x "$bin/$tool"
-            "$bin/$tool" --version | grep -F " ${{ matrix.postgres }}."
+          for version in $(docker run --rm "$OPENPHOTOS_TEST_IMAGE" ls /usr/lib/postgresql); do
+            bin="$RUNNER_TEMP/pg/$version/bin"
+            mkdir -p "$bin"
+            for tool in pg_dump pg_restore; do
+              printf '#!/bin/sh\nexec docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGAPPNAME --entrypoint /usr/lib/postgresql/%s/bin/%s %s "$@"\n' \
+                "$version" "$tool" "$OPENPHOTOS_TEST_IMAGE" > "$bin/$tool"
+              chmod +x "$bin/$tool"
+            done
           done
+          ls "$RUNNER_TEMP/pg" | tr '\n' ' ' | grep -Fx "16 17 18 "
           echo "OPENPHOTOS_PG_DUMP_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_dump" >> "$GITHUB_ENV"
           echo "OPENPHOTOS_PG_RESTORE_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_restore" >> "$GITHUB_ENV"
+      - name: Start SeaweedFS (S3 mode)
+        # The same image as in the verify job.
+        run: |
+          cat > "$RUNNER_TEMP/s3.json" <<JSON
+          {"identities":[{"name":"ci","credentials":[{"accessKey":"$OPENPHOTOS_TEST_S3_ACCESS_KEY","secretKey":"$OPENPHOTOS_TEST_S3_SECRET_KEY"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+          JSON
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -v "$RUNNER_TEMP/s3.json:/etc/seaweedfs/s3.json:ro" \
+            chrislusf/seaweedfs:4.58@sha256:58259df0b7271a0143c8e98f0faf0326a6049d8791cb26bb93457d13fab8c485 \
+            server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips42t64
       - uses: astral-sh/setup-uv@v5
         with:
