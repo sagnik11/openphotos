@@ -897,8 +897,8 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 
 **Acceptance criteria**
 - [ ] "Save as smart album" stores the current filter; the album updates as matching photos arrive.
-- [ ] `/duplicates` groups near-duplicates by pHash distance (and embedding similarity when smart search is on) with a side-by-side compare.
-- [ ] Nothing is removed automatically; "Keep best, trash others" is an explicit action that goes to Trash.
+- [ ] `/duplicates` groups near-duplicates by pHash distance (and embedding similarity when smart search is on) with a side-by-side compare. Done for pHash (server/README.md, "Similar photos"); embeddings follow with smart search.
+- [x] Nothing is removed automatically; "Keep best, trash others" is an explicit action that goes to Trash.
 
 #### OP-067 · Re-key library and key rotation UI
 

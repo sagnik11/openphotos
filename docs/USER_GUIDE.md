@@ -263,6 +263,19 @@ If the import is interrupted, choose the same files again: it goes on where it s
 - **Delete forever** or **Empty trash** removes photos permanently from the server and your bucket. This cannot be undone, and the app asks you to confirm.
 - Trashed photos disappear from albums and from everyone you shared them with.
 
+### Similar photos
+
+**Similar photos** in the sidebar (on a phone: **Account → Review similar photos**) shows groups of your own photos that look alike: several shots of the same scene, or copies of the same picture in other sizes.
+
+1. In each group, one photo is marked **Suggested**: a favorite, or else the one with the most detail. It is only a suggestion. OpenPhotos does not look at faces or closed eyes.
+2. Click a photo to compare it side by side with the one you keep. **Zoom in**, or a click on a picture, enlarges the same spot of both.
+3. Tick **Keep** on every photo you want to keep.
+4. Click **Keep 1, move 4 to Trash** and confirm. **Undo** brings them back, and so does the Trash.
+
+**Keep all** leaves every photo where it is and hides the group until another similar photo is added. A RAW+JPEG pair counts as one photo, and both files go to the Trash together. Videos are not compared.
+
+Nothing is ever removed without your confirmation.
+
 ## 12. Storage used
 
 - **Account → Storage** shows how much space your library uses:

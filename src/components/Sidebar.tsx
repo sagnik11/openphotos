@@ -98,6 +98,12 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
           </NavLink>
         )}
         {mode === 'server' && (
+          <NavLink to="/duplicates" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="similar" />
+            <span>{t('nav.duplicates')}</span>
+          </NavLink>
+        )}
+        {mode === 'server' && (
           <NavLink to={{ pathname: '/trash', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="trash" />
             <span>{t('nav.trash')}</span>

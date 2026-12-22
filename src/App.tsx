@@ -45,6 +45,7 @@ const ExportPage = lazy(() => import('./export/ExportPage').then((m) => ({ defau
 const ImportPage = lazy(() => import('./import/ImportPage').then((m) => ({ default: m.ImportPage })))
 const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
+const DuplicatesPage = lazy(() => import('./duplicates/DuplicatesPage').then((m) => ({ default: m.DuplicatesPage })))
 // The map (OP-045) and MapLibre load only on the map routes.
 const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.MapPage })))
 // Places (OP-046); their small maps load MapLibre on their own, when there is something to draw.
@@ -267,6 +268,7 @@ function Shell() {
               </RouteBoundary>
             }
           />
+          <Route path="/duplicates" element={lazyPage(<DuplicatesPage {...ctx} />)} />
           <Route path="/shared" element={<RouteBoundary><SharedPage {...ctx} /></RouteBoundary>} />
           <Route path="/shared/:albumId" element={page('shared')} />
           <Route path="/shared/:albumId/map" element={mapPage('shared')} />

@@ -17,6 +17,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M7 5V3h10v2M3 10h18" />
     </>
   ),
+  similar: (
+    <>
+      <rect x="3" y="3" width="13" height="13" rx="2" />
+      <path d="M8 20a1 1 0 0 0 1 1h10a2 2 0 0 0 2-2V9a1 1 0 0 0-1-1" />
+    </>
+  ),
   'view-timeline': (
     <>
       <rect x="3" y="4" width="8" height="7" rx="1" />
