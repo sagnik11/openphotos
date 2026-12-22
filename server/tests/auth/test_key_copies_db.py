@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 from sessionkit import SECRET, Seeder, cookie
 
+from openphotos.api.keygate import run_key_checks
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.config import Settings
@@ -53,7 +54,7 @@ BUCKET = {
 
 
 class Bucket(MemoryStore):
-    """Can refuse every write below ``keys/`` and ``meta/`` while everything else works."""
+    """Can refuse to store the key copies while everything else works."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -68,7 +69,7 @@ class Bucket(MemoryStore):
         content_type: str | None = None,
         if_absent: bool = False,
     ) -> ObjectInfo:
-        if self.keys_down and key.startswith(("keys/", "meta/")):
+        if self.keys_down and key.startswith(("keys/", "meta/instance")):
             raise StorageUnavailable("injected outage")
         return await super().put(
             key, body, size=size, content_type=content_type, if_absent=if_absent
@@ -401,8 +402,8 @@ async def test_a_session_from_before_does_not_complete_without_the_copy(site: Si
 
 async def test_two_processes_at_once(site: Site) -> None:
     await site.wizard()
-    other = site.process()
-    assert (await site.call("GET", "/api/me", api=other)).status_code == 200
+    site.process()
+    await run_key_checks(site.apps[1])  # as at its start
     members = [site.seed.session(site.seed.user("member")) for _ in range(4)]
     files = [photo(10 + n) for n in range(8)]
     await asyncio.gather(

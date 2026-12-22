@@ -62,6 +62,11 @@ async def run_purge_jobs(app: FastAPI, store: TestStore) -> int:
         ran += 1
 
 
+async def photo_objects(store: TestStore) -> list[str]:
+    """Everything but the copies of the keys, which stay."""
+    return [o.key async for o in store.list() if not o.key.startswith(("keys/", "meta/"))]
+
+
 async def usage(api: httpx.AsyncClient) -> dict[str, Any]:
     r = await api.get("/api/storage/usage")
     assert r.status_code == 200, r.text
@@ -97,7 +102,7 @@ async def test_usage_after_upload_trash_and_purge(
     final = await usage(api)
     assert final["totalBytes"] == 0 and final["trashBytes"] == 0 and final["trashItems"] == 0
     assert final["objects"] == 0
-    assert [o.key async for o in store.list()] == []  # the bucket really is empty
+    assert await photo_objects(store) == []  # the bucket really is empty
     async with app.state.sessionmaker() as db:
         assert await db.scalar(select(func.count()).select_from(Asset)) == 0
 
@@ -118,7 +123,7 @@ async def test_a_duplicate_upload_leaves_one_set_of_objects_to_purge(
     await api.post("/api/assets/trash", json={"assetIds": [asset_id]})
     await api.post("/api/trash/empty")
     await run_purge_jobs(app, store)
-    assert [o.key async for o in store.list()] == []
+    assert await photo_objects(store) == []
 
 
 async def test_the_orphan_sweep_leaves_an_open_upload_sessions_object_alone(

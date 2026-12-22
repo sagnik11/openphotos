@@ -25,7 +25,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.keys import get_store
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.audit import audit
 from openphotos.auth.deps import AppSettings, Db, Owner, client_address
@@ -319,12 +318,18 @@ async def _publish_keys(
         await connection.aclose()
 
 
-async def _recheck_keys(request: Request, db: AsyncSession) -> None:
+async def _recheck_keys(
+    request: Request, db: AsyncSession, settings: StorageSettings, credentials: Credentials | None
+) -> None:
     """Recheck also confirms the key copies; the key status shows the outcome."""
     keyring: Keyring = request.app.state.keyring
-    store = await get_store(request)
-    if store is not None and keyring.status.usable:
-        await try_publish(keyring, SqlKeyRepository(db), store)
+    if not keyring.status.usable:
+        return
+    connection: Connection = getattr(request.app.state, "connect", connect)(settings, credentials)
+    try:
+        await try_publish(keyring, SqlKeyRepository(db), connection.store)
+    finally:
+        await connection.aclose()
 
 
 def _config_out(row: StorageConfig, *, locked: bool) -> StorageConfigOut:
@@ -579,7 +584,7 @@ async def recheck(
     if is_environment_managed(app_settings):
         env_settings, env_credentials = _environment_settings(app_settings)
         report = await _run(request, env_settings, env_credentials)
-        await _recheck_keys(request, db)
+        await _recheck_keys(request, db, env_settings, env_credentials)
         return report_out(report)
     await _check_keys(request, db)
     row = await load_row(db, lock=True)
@@ -592,7 +597,8 @@ async def recheck(
             credentials = open_credentials(master, row, instance_id=instance_id)
         except CredentialsUnreadable:
             raise _unreadable() from None
-    report = await _run(request, row_settings(row), credentials)
+    settings = row_settings(row)
+    report = await _run(request, settings, credentials)
     row.last_check_at = report.checked_at
     row.last_check_report = report.to_json()
     audit(
@@ -607,5 +613,5 @@ async def recheck(
         ip=client_address(request),
     )
     await db.commit()
-    await _recheck_keys(request, db)
+    await _recheck_keys(request, db, settings, credentials)
     return report_out(report)

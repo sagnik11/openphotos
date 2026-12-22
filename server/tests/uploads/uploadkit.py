@@ -63,6 +63,9 @@ class TestStore(MemoryStore):
             out += [data for _, data in upload.parts.values()]
         return out
 
+    def get_bytes(self, key: str) -> bytes:
+        return self._objects[key][0]
+
     def open_multiparts(self) -> int:
         return len(self._uploads)
 
