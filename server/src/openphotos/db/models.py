@@ -873,6 +873,8 @@ class Upload(Base):
     ``crypto_header`` is the OPHE header of the object being written: it holds the session's data
     key wrapped under the library key (``library_key_version``). The data key is never stored
     unwrapped. ``part_size`` and ``bytes`` fix the chunk grid and never change.
+    ``bucket_layout`` says how the ciphertext is cut into the bucket's parts: 1, as the client's
+    parts are (the first is 108 bytes longer); 2, into equal parts (``PartPlan.equal_parts``).
     """
 
     __tablename__ = "uploads"
@@ -924,6 +926,7 @@ class Upload(Base):
     library_key_version: Mapped[int] = mapped_column(Integer)
     part_size: Mapped[int] = mapped_column(Integer)
     part_count: Mapped[int] = mapped_column(Integer)
+    bucket_layout: Mapped[int] = mapped_column(SmallInteger, default=1, server_default=text("1"))
     declared_sha256: Mapped[str | None] = mapped_column(String(64))  # from the client, optional
     sha256: Mapped[str | None] = mapped_column(String(64))  # computed by the server
     capture_hints: Mapped[Any] = mapped_column(
@@ -948,7 +951,8 @@ class UploadPart(Base):
     ``sha256`` and ``plaintext_bytes`` are inserted, first writer wins, and committed **before**
     the part is encrypted; they never change. A part whose bytes differ from its record is never
     encrypted, which is what keeps a chunk nonce from being used with two plaintexts. ``etag`` is
-    set once the encrypted part is in the bucket.
+    set once the encrypted part is in the bucket, and with it ``carry``: the end of the part's
+    ciphertext (at most 108 bytes) that belongs to the next part in the bucket.
     """
 
     __tablename__ = "upload_parts"
@@ -966,7 +970,8 @@ class UploadPart(Base):
     sha256: Mapped[Blob] = mapped_column(LargeBinary)  # plaintext SHA-256, 32 bytes
     plaintext_bytes: Mapped[int] = mapped_column(Integer)
     etag: Mapped[str | None] = mapped_column(Text)
-    ciphertext_bytes: Mapped[int | None] = mapped_column(Integer)
+    ciphertext_bytes: Mapped[int | None] = mapped_column(Integer)  # of the part in the bucket
+    carry: Mapped[Blob | None] = mapped_column(LargeBinary)
     hashed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     stored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

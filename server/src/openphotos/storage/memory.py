@@ -1,4 +1,6 @@
-"""In-memory ``ObjectStore`` for unit tests that need a store but not a disk."""
+"""In-memory ``ObjectStore`` for unit tests that need a store but not a disk.
+
+It is as strict as the strictest provider about multipart uploads (``check_equal_parts``)."""
 
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -127,6 +129,7 @@ class MemoryStore:
     ) -> ObjectInfo:
         upload = self._upload(key, upload_id)
         c.check_parts(parts, {n: etag for n, (etag, _) in upload.parts.items()})
+        c.check_equal_parts([len(upload.parts[p.part_number][1]) for p in parts])
         data = b"".join(upload.parts[p.part_number][1] for p in parts)
         etag = c.multipart_etag([p.etag for p in parts])
         info = self._store(key, data, etag, upload.content_type)

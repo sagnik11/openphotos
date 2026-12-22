@@ -13,6 +13,9 @@ Every part goes through ``openphotos.crypto.upload``: its plaintext SHA-256 is r
 bytes differ from its record is never encrypted; the session is invalidated instead. Parts are
 encrypted in memory (at most about two parts per request, and ``upload_max_parallel_parts``
 requests per process) and sent to the bucket as multipart parts. Plaintext never touches disk.
+From three parts on, the bucket's parts all have one size, as Cloudflare R2 requires: each begins
+with the last 108 bytes of the ciphertext before it (``PartPlan.equal_parts``), so a part waits
+until the one before it has been encrypted, here or in another process.
 
 Completion assembles the object, takes the whole-file SHA-256 (from the running hash when this
 process saw every part in order, otherwise by reading the object back and decrypting it),
@@ -32,6 +35,7 @@ step (the write-ahead record above all). They raise ``UploadError`` with the HTT
 
 import hashlib
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
@@ -72,11 +76,11 @@ from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import trash
-from openphotos.storage.errors import StorageError
+from openphotos.storage.errors import InvalidPart, NotFound, StorageError
 from openphotos.storage.protocol import ObjectStore
-from openphotos.storage.types import PartRef
+from openphotos.storage.types import ObjectInfo, PartRef
 from openphotos.uploads.media import MediaType
-from openphotos.uploads.runtime import UploadRuntime
+from openphotos.uploads.runtime import PartSlot, UploadRuntime
 
 log = logging.getLogger("openphotos.uploads")
 
@@ -90,6 +94,9 @@ OPEN_STATES = ("created", "uploading", "completing", "verifying")
 EXPIRABLE_STATES = ("created", "uploading", "completing")
 CLEANABLE_STATES = ("aborted", "expired", "failed")
 CLEANUP_RETRY = timedelta(minutes=5)
+# ``uploads.bucket_layout``
+LAYOUT_AS_SENT, LAYOUT_EQUAL = 1, 2
+CARRY_POLL_S = 1.0  # how often a waiting part looks for what another process stored
 EXPIRY_GRACE = timedelta(minutes=1)
 
 # Advisory lock namespace for one user's session count ("OPUPLD").
@@ -128,6 +135,13 @@ def _storage_error(exc: StorageError) -> UploadError:
     # A StorageError's text holds the operation, the HTTP status and the provider's error code
     # (``map_s3_error``), never credentials.
     log.warning("upload storage operation failed: %s: %s", type(exc).__name__, exc)
+    if not exc.retryable:
+        return UploadError(
+            409,
+            "bucket_refused",
+            "The storage bucket refused this file, and trying again does not change that. The "
+            "server log has the provider's error code.",
+        )
     return UploadError(
         503,
         "storage_unavailable",
@@ -142,7 +156,8 @@ def object_key(object_id: uuid.UUID) -> str:
 
 
 def plan_of(upload: Upload) -> PartPlan:
-    return PartPlan(upload.bytes, upload.part_size)
+    equal = upload.bucket_layout == LAYOUT_EQUAL
+    return PartPlan(upload.bytes, upload.part_size, equal_parts=equal)
 
 
 def expect_of(upload: Upload) -> Expect:
@@ -425,6 +440,8 @@ async def create_upload(
         library_key_version=kek.version,
         part_size=plan.part_size,
         part_count=plan.part_count,
+        # One or two parts satisfy every provider as they are, and need not wait for each other.
+        bucket_layout=LAYOUT_EQUAL if plan.part_count > 2 else LAYOUT_AS_SENT,
         declared_sha256=request.sha256,
         capture_hints=request.hints,
     )
@@ -554,6 +571,85 @@ async def read_body(body: AsyncIterator[bytes], expected: int) -> bytes:
     return data
 
 
+class MixedCut(Exception):  # noqa: N818
+    """A server from before the equal cut took one of this session's parts, during an update."""
+
+
+async def _stored_carry(db: AsyncSession, upload_id: uuid.UUID, part_number: int) -> bytes | None:
+    row = (
+        await db.execute(
+            select(UploadPart.etag, UploadPart.carry).where(
+                UploadPart.upload_id == upload_id, UploadPart.part_number == part_number
+            )
+        )
+    ).one_or_none()
+    await db.commit()  # give the connection back
+    if row is None or row.etag is None:
+        return None
+    if row.carry is None:
+        raise MixedCut(f"part {part_number} was not cut to the common size")
+    return bytes(row.carry)
+
+
+async def _previous_carry(
+    db: AsyncSession, runtime: UploadRuntime, slot: PartSlot, upload_id: uuid.UUID, number: int
+) -> bytes:
+    """What bucket part ``number`` starts with: the carry of the part before it. That part is
+    usually being sent at the same time, so wait for it a little, without the slot: the part this
+    one waits for may need it. No part waits before it has published its own carry, so waiting
+    parts never wait for each other."""
+    carries, before = runtime.carries, number - 1
+    carry = carries.get(upload_id, before) or await _stored_carry(db, upload_id, before)
+    if carry is None and carries.waiting < runtime.max_waiting:
+        slot.release()
+        carries.waiting += 1
+        try:
+            deadline = time.monotonic() + runtime.carry_wait_s
+            while carry is None and (left := deadline - time.monotonic()) > 0:
+                carry = await carries.wait(upload_id, before, min(left, CARRY_POLL_S))
+                carry = carry or await _stored_carry(db, upload_id, before)
+            if carry is not None:
+                await slot.acquire()
+        finally:
+            carries.waiting -= 1
+    if carry is None:
+        raise UploadError(
+            503,
+            "previous_part_missing",
+            f"Part {before} has not arrived yet; send part {number} again after it.",
+            headers={"Retry-After": "2"},
+            extra={"partNumber": before},
+        )
+    return carry
+
+
+async def _lost(
+    db: AsyncSession,
+    store: ObjectStore,
+    runtime: UploadRuntime,
+    upload_id: uuid.UUID,
+    reason: Exception,
+    now: datetime,
+) -> UploadError:
+    """The bucket can never assemble what this session has sent: cancel it, so that the client
+    starts again with a new one. Ends the transaction."""
+    log.warning(
+        "upload cannot be finished: %s: %s",
+        type(reason).__name__,
+        reason,
+        extra={"upload_id": str(upload_id)},
+    )
+    await invalidate(db, store, upload_id, "bucket_parts", runtime=runtime)
+    upload = await db.get(Upload, upload_id, populate_existing=True)
+    if upload is None:
+        return UploadError(404, "upload_not_found", "No such upload.")
+    try:
+        require_uploading(upload, now)
+    except UploadError as exc:
+        return exc
+    return UploadError(409, "upload_not_active", "This upload is no longer active.")
+
+
 async def put_part(
     db: AsyncSession,
     *,
@@ -601,7 +697,7 @@ async def put_part(
     # Release the pooled connection while the body streams in (slow clients, large parts).
     await db.commit()
 
-    async with runtime.parts:
+    async with PartSlot(runtime.parts) as slot:
         data = await read_body(body, expected)
         claim = await anyio.to_thread.run_sync(sealer.claim, part_number, data)
         del data
@@ -626,14 +722,26 @@ async def put_part(
             return PartResult(part_number, record.size, record.sha256.hex(), True)
         ciphertext = await anyio.to_thread.run_sync(sealer.seal, commitment)
         del commitment
+        carry, previous = plan.carry(part_number, ciphertext), b""
+        if plan.equal_parts:
+            runtime.carries.put(upload_id, part_number, carry)
+        if plan.equal_parts and part_number > 1:
+            try:
+                previous = await _previous_carry(db, runtime, slot, upload_id, part_number)
+            except MixedCut as exc:
+                raise await _lost(db, store, runtime, upload_id, exc, now) from None
+        content = plan.bucket_part(part_number, previous, ciphertext)
+        del ciphertext
         try:
-            ref = await store.upload_part(key, multipart_id, part_number, ciphertext)
+            ref = await store.upload_part(key, multipart_id, part_number, content)
+        except NotFound as exc:  # the multipart upload is gone (a lifecycle rule, or an abort)
+            raise await _lost(db, store, runtime, upload_id, exc, now) from None
         except StorageError as exc:
             raise _storage_error(exc) from None
-        ciphertext_bytes = len(ciphertext)
-        del ciphertext
+        size = len(content)
+        del content
 
-    await _record_stored(db, upload_id, part_number, ref.etag, ciphertext_bytes, now)
+    await _record_stored(db, upload_id, part_number, ref.etag, size, carry, now)
     return PartResult(part_number, record.size, record.sha256.hex(), False)
 
 
@@ -643,6 +751,7 @@ async def _record_stored(
     part_number: int,
     etag: str,
     ciphertext_bytes: int,
+    carry: bytes,
     now: datetime,
 ) -> None:
     try:
@@ -663,7 +772,7 @@ async def _record_stored(
         await db.execute(
             update(UploadPart)
             .where(UploadPart.upload_id == upload_id, UploadPart.part_number == part_number)
-            .values(etag=etag, ciphertext_bytes=ciphertext_bytes, stored_at=now)
+            .values(etag=etag, ciphertext_bytes=ciphertext_bytes, carry=carry, stored_at=now)
         )
         received = (
             select(func.coalesce(func.sum(UploadPart.plaintext_bytes), 0))
@@ -739,12 +848,27 @@ async def plaintext_sha256(store: ObjectStore, upload: Upload, kek: Kek) -> str:
     return digest.hexdigest()
 
 
-async def _assemble(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
+async def _head(store: ObjectStore, key: str) -> ObjectInfo | None:
+    try:
+        return await store.head(key)
+    except StorageError as exc:
+        raise _storage_error(exc) from None
+
+
+async def _assemble(
+    db: AsyncSession, store: ObjectStore, runtime: UploadRuntime, upload: Upload, now: datetime
+) -> None:
     """Complete the multipart upload (unless an earlier, interrupted completion did)."""
     plan = plan_of(upload)
     rows = (
         await db.execute(
-            select(UploadPart.part_number, UploadPart.etag, UploadPart.plaintext_bytes)
+            select(
+                UploadPart.part_number,
+                UploadPart.etag,
+                UploadPart.plaintext_bytes,
+                UploadPart.ciphertext_bytes,
+                UploadPart.carry,
+            )
             .where(UploadPart.upload_id == upload.id)
             .order_by(UploadPart.part_number)
         )
@@ -760,13 +884,31 @@ async def _assemble(db: AsyncSession, store: ObjectStore, upload: Upload) -> Non
         )
     if sum(r.plaintext_bytes for r in stored.values()) != upload.bytes:  # pragma: no cover
         raise UploadError(409, "size_mismatch", "The parts do not add up to the declared size.")
+    if any(r.ciphertext_bytes != plan.bucket_part_length(n) for n, r in stored.items()):
+        raise await _lost(db, store, runtime, upload.id, MixedCut("sizes differ"), now)
     try:
         info = await store.head(upload.object_key)
         if info is None:
             if upload.multipart_id is None:  # pragma: no cover
                 raise UploadError(500, "upload_damaged", "This upload has no multipart upload.")
             refs = [PartRef(n, str(stored[n].etag)) for n in range(1, plan.part_count + 1)]
+            rest = stored[plan.part_count].carry
+            if rest:  # the last part sticks out of its bucket part: it gets one more
+                refs.append(
+                    await store.upload_part(
+                        upload.object_key, upload.multipart_id, plan.bucket_part_count, bytes(rest)
+                    )
+                )
             info = await store.complete_multipart(upload.object_key, upload.multipart_id, refs)
+    except NotFound as exc:
+        info = await _head(store, upload.object_key)  # assembled, but the answer was lost?
+        if info is None:
+            raise await _lost(db, store, runtime, upload.id, exc, now) from None
+    except InvalidPart as exc:
+        if plan.equal_parts or plan.part_count < 3:
+            raise _storage_error(exc) from None
+        # Sent by a server that did not cut equal parts, to a bucket that insists on them.
+        raise await _lost(db, store, runtime, upload.id, exc, now) from None
     except StorageError as exc:
         raise _storage_error(exc) from None
     if info.size != plan.ciphertext_bytes:
@@ -887,7 +1029,7 @@ async def complete_upload(
             await db.rollback()
             return outcome
         require_uploading(upload, now)
-        await _assemble(db, store, upload)
+        await _assemble(db, store, runtime, upload, now)
         kek = await library_kek(keyring, db, upload)
         digest = runtime.hashes.digest(upload_id, upload.part_count)
         if digest is None and upload.bytes <= settings.upload_inline_verify_max_bytes:

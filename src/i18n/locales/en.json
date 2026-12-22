@@ -570,6 +570,7 @@
       "server": "The server is busy or had a problem. Retry in a moment.",
       "starting": "The server did not answer. It may still be starting: wait a minute, then retry.",
       "bucket": "The bucket did not accept the file, or did not answer. If it happens again, the owner can check the bucket under Storage.",
+      "bucketRefused": "The bucket refused this file. The owner can run the check under Storage to see why, then try again.",
       "keys": "The server cannot open its encryption keys, so it cannot store files. The owner needs to look at the server.",
       "auth": "You are signed out. Sign in, then retry.",
       "setup": "Finish setting up your library keys, then retry.",

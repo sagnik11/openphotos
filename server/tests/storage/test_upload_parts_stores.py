@@ -6,12 +6,15 @@ Runs on MemoryStore, FileStore, moto and MiniGCS everywhere, and on SeaweedFS an
 when CI configures them. S3 needs 5 MiB for every part but the last, so the S3 and GCS cases use
 5 MiB parts (80 chunks): the ciphertext parts are then not multiples of 256 KiB, which is the case
 design 7.1 item 7 worried about for GCS. The compose-based GCS adapter accepts them as they are.
+
+Cloudflare R2 also wants all parts but the last to have one size. MemoryStore insists on that, and
+the S3 stores do here (``StrictS3``), because moto and SeaweedFS take any sizes.
 """
 
 import hashlib
 import os
 import random
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -28,12 +31,15 @@ from openphotos.storage import (
     FileStore,
     GCSConfig,
     GCSStore,
+    InvalidPart,
     MemoryStore,
     ObjectStore,
     PartRef,
     RetryPolicy,
     S3Store,
 )
+from openphotos.storage._common import check_equal_parts
+from openphotos.storage.types import ObjectInfo
 
 pytestmark = pytest.mark.anyio
 
@@ -41,6 +47,22 @@ FAST = RetryPolicy(attempts=2, base_delay_s=0.0, max_delay_s=0.0, jitter=0.0)
 SMALL_PART = 2 * 64 * 1024
 S3_PART = 5 * 1024 * 1024
 CANARY = b"OPENPHOTOS-UPLOAD-CANARY-7f3a9c"
+
+
+class StrictS3(S3Store):
+    """S3 with R2's rule for the sizes of the parts."""
+
+    sizes: dict[tuple[str, int], int]
+
+    async def upload_part(self, key: str, upload_id: str, part_number: int, body: bytes) -> PartRef:
+        self.__dict__.setdefault("sizes", {})[(upload_id, part_number)] = len(body)
+        return await super().upload_part(key, upload_id, part_number, body)
+
+    async def complete_multipart(
+        self, key: str, upload_id: str, parts: Sequence[PartRef]
+    ) -> ObjectInfo:
+        check_equal_parts([self.sizes[(upload_id, p.part_number)] for p in parts])
+        return await super().complete_multipart(key, upload_id, parts)
 
 
 class Ledger:
@@ -65,7 +87,7 @@ def _plaintext(size: int) -> bytes:
 
 
 async def upload_encrypted(
-    store: ObjectStore, data: bytes, part_size: int
+    store: ObjectStore, data: bytes, part_size: int, *, equal_parts: bool = True
 ) -> tuple[str, bytes, Kek, Expect]:
     """Send ``data`` as encrypted parts in shuffled order, one part twice, and complete."""
     library_id = uuid7()
@@ -74,23 +96,31 @@ async def upload_encrypted(
     key = f"o/{object_id.hex[-2:]}/{object_id}"
     header = new_upload_header(kek, object_id=object_id)
     expect = Expect.for_kek(kek, role=Role.ORIGINAL, object_id=object_id)
-    plan = PartPlan(len(data), part_size)
+    plan = PartPlan(len(data), part_size, equal_parts=equal_parts)
     ledger = Ledger()
     upload_id = await store.create_multipart(key, content_type=CONTENT_TYPE)
     order = list(range(1, plan.part_count + 1))
     random.Random(len(data)).shuffle(order)  # noqa: S311 - test data
     order.append(order[0])  # a re-send: identical bytes, identical ciphertext
     etags: dict[int, str] = {}
-    for n in order:
+
+    async def seal(n: int) -> bytes:
         # Every request builds its own sealer from the stored header, as the API does.
         sealer = PartSealer(header, kek, expect, plan)
         start = plan.part_offset(n)
         claim = sealer.claim(n, data[start : start + plan.part_length(n)])
-        ciphertext = sealer.seal(await sealer.commit(claim, ledger))
-        ref = await store.upload_part(key, upload_id, n, ciphertext)
+        return sealer.seal(await sealer.commit(claim, ledger))
+
+    carries = {n: plan.carry(n, await seal(n)) for n in range(1, plan.part_count + 1)}
+    for n in order:
+        content = plan.bucket_part(n, carries.get(n - 1, b""), await seal(n))
+        ref = await store.upload_part(key, upload_id, n, content)
         assert etags.setdefault(n, ref.etag) == ref.etag
+    if carries[plan.part_count]:
+        n = plan.bucket_part_count
+        etags[n] = (await store.upload_part(key, upload_id, n, carries[plan.part_count])).etag
     info = await store.complete_multipart(
-        key, upload_id, [PartRef(n, etags[n]) for n in range(1, plan.part_count + 1)]
+        key, upload_id, [PartRef(n, etags[n]) for n in sorted(etags)]
     )
     assert info.size == plan.ciphertext_bytes
     return key, header, kek, expect
@@ -136,8 +166,25 @@ async def check_roundtrip(store: ObjectStore, data: bytes, part_size: int) -> st
     return key
 
 
-async def test_memory_store() -> None:
-    await check_roundtrip(MemoryStore(), _plaintext(5 * SMALL_PART + 333), SMALL_PART)
+# Three parts, the 110 of the video that never finished, a whole number of parts, one byte more.
+SIZES = [2 * SMALL_PART + 1000, 109 * SMALL_PART + 333, 3 * SMALL_PART, 3 * SMALL_PART + 1]
+
+
+@pytest.mark.parametrize("size", SIZES)
+async def test_memory_store(size: int) -> None:
+    await check_roundtrip(MemoryStore(), _plaintext(size), SMALL_PART)
+
+
+@pytest.mark.parametrize("size", SIZES)
+async def test_parts_as_the_client_sends_them_are_refused(size: int) -> None:
+    """How uploads were cut before: the header makes part 1 longer than the others."""
+    with pytest.raises(InvalidPart, match="same size"):
+        await upload_encrypted(MemoryStore(), _plaintext(size), SMALL_PART, equal_parts=False)
+
+
+async def test_two_parts_need_no_other_cut() -> None:
+    for size in (1, SMALL_PART, SMALL_PART + 1, 2 * SMALL_PART):
+        await upload_encrypted(MemoryStore(), _plaintext(size), SMALL_PART, equal_parts=False)
 
 
 async def test_file_store_holds_no_plaintext(tmp_path: Path) -> None:
@@ -159,8 +206,9 @@ def assert_no_plaintext(root: Path, data: bytes) -> None:
 
 
 async def test_moto_s3(moto_endpoint: str) -> None:  # noqa: F811
-    async with S3Store(moto_config(moto_endpoint), retry_policy=FAST) as store:
+    async with StrictS3(moto_config(moto_endpoint), retry_policy=FAST) as store:
         await check_roundtrip(store, _plaintext(2 * S3_PART + 1000), S3_PART)
+        await check_roundtrip(store, _plaintext(3 * S3_PART), S3_PART)  # and a part of 108 bytes
 
 
 async def test_mini_gcs(mini_gcs: MiniGCS) -> None:
@@ -170,7 +218,7 @@ async def test_mini_gcs(mini_gcs: MiniGCS) -> None:
 
 
 async def test_external_s3() -> None:
-    async with S3Store(s3_external_config(), retry_policy=FAST) as store:
+    async with StrictS3(s3_external_config(), retry_policy=FAST) as store:
         key = await check_roundtrip(store, _plaintext(2 * S3_PART + 1000), S3_PART)
         await store.delete([key])
 

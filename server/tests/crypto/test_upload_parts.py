@@ -154,6 +154,44 @@ def test_part_size_grows_to_stay_within_the_part_limit() -> None:
         choose_part_size(10, preferred=C64 + 1)
 
 
+def test_equal_bucket_parts_have_the_design_numbers() -> None:
+    x = 8_390_656
+    plan = PartPlan(110 * DEFAULT_PART_SIZE - 5, DEFAULT_PART_SIZE, equal_parts=True)
+    assert plan.bucket_part_size == x
+    assert {plan.bucket_part_length(n) for n in range(1, 111)} == {x}
+    assert [plan.carry_length(n) for n in (1, 109, 110)] == [HEADER_LEN, HEADER_LEN, 103]
+    assert plan.bucket_part_count == 111
+    # One or two parts, and sessions from before the equal cut: the client's parts as they are.
+    old = PartPlan(3 * DEFAULT_PART_SIZE, DEFAULT_PART_SIZE)
+    assert [old.bucket_part_length(n) for n in (1, 2, 3)] == [x + HEADER_LEN, x, x]
+    assert old.bucket_part_count == 3 and old.carry_length(1) == 0
+
+
+@pytest.mark.parametrize(
+    "extra", [0, 1, C64 - 1, C64, PART - 125, PART - 124, PART - 109, PART - 1]
+)
+@pytest.mark.parametrize("full", [2, 3, 109])
+def test_the_equal_cut_follows_the_rule_and_loses_nothing(full: int, extra: int) -> None:
+    plan = PartPlan(full * PART + extra, PART, equal_parts=True)
+    n = plan.part_count
+    sizes = [plan.bucket_part_length(i) for i in range(1, n + 1)]
+    if plan.carry_length(n):
+        sizes.append(plan.carry_length(n))
+    assert len(sizes) == plan.bucket_part_count
+    assert sum(sizes) == plan.ciphertext_bytes
+    assert set(sizes[:-1]) == {plan.bucket_part_size}
+    assert 0 < sizes[-1] <= plan.bucket_part_size
+
+
+def test_the_added_part_stays_within_the_part_limit() -> None:
+    size = 9_999 * C64
+    assert choose_part_size(size, C64) == C64
+    assert PartPlan(size, C64, equal_parts=True).bucket_part_count == MAX_PARTS
+    assert choose_part_size(size + 1, C64) == 2 * C64
+    with pytest.raises(ValueError):
+        PartPlan(MAX_PARTS * C64, C64, equal_parts=True)
+
+
 def test_plan_validation() -> None:
     with pytest.raises(ValueError):
         PartPlan(10, C64 + 1)  # not a whole number of chunks
@@ -205,6 +243,31 @@ async def test_parts_out_of_order_assemble_to_the_one_pass_object(size: int) -> 
         )
     )
     assert got == data[a : b + 1]
+
+
+@pytest.mark.parametrize("size", [2 * PART + 1, 3 * PART, 3 * PART + 17, 4 * PART - 100])
+async def test_equal_bucket_parts_join_to_the_same_object(size: int, gcm_spy: GcmSpy) -> None:
+    data = payload(size, seed=size)
+    plan = PartPlan(size, PART, equal_parts=True)
+    ledger = MemoryLedger()
+    count = plan.part_count
+    # Every part from its own sealer, twice, last part first: a carry needs no other part.
+    sealed: dict[int, bytes] = {}
+    for n in [*range(count, 0, -1), *range(1, count + 1)]:
+        ct = await send(sealer_for(7, plan), ledger, n, part_bytes(plan, data, n))
+        assert sealed.setdefault(n, ct) == ct
+    assert not gcm_spy.reused_nonces()
+    carries = {0: b""} | {n: plan.carry(n, ct) for n, ct in sealed.items()}
+    bucket = [plan.bucket_part(n, carries[n - 1], sealed[n]) for n in range(1, count + 1)]
+    assert [len(b) for b in bucket] == [plan.bucket_part_length(n) for n in range(1, count + 1)]
+
+    with fixed_random({32: dek_for(7), 12: wrap_nonce_for(7)}):
+        one_pass = ObjectEncryptor(lk(), role=Role.ORIGINAL, object_id=obj_id(7))
+    assert b"".join([*bucket, carries[count]]) == one_pass.encrypt_bytes(data)
+
+    for wrong in (b"", carries[1][:-1]):
+        with pytest.raises(ValueError):
+            plan.bucket_part(2, wrong, sealed[2])
 
 
 async def test_empty_object_is_one_empty_part() -> None:

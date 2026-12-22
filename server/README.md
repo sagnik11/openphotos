@@ -969,7 +969,7 @@ says what to grant or where to look) or `skipped`. Only `fail` blocks saving. Pr
 | `write`, `read`, `range_read` | The object exists, reads back byte for byte, and a range read returns the right slice | fail |
 | `list` | Listing finds the probe object | fail |
 | `conditional_write` | A create-only write refuses to overwrite | warn (a single server is safe without it) |
-| `multipart` | A one-part multipart upload completes and is cleaned up | fail (warn if unsupported) |
+| `multipart` | A multipart upload of three parts (5 MiB, 5 MiB, 64 bytes), cut the way uploads are, completes and is cleaned up | fail (warn if unsupported, or if 10 MiB take over 40 seconds) |
 | `delete` | Delete removes the object | fail |
 | `public_access` | S3: public access block, policy status, ACLs. GCS: IAM `allUsers` and `allAuthenticatedUsers`, public access prevention. Both: an unauthenticated read of the probe object | **fail, blocks saving**; unknown if not inspectable |
 | `versioning` | Versioning status | warn when on: deleted data persists and is billed, including face data |
@@ -1735,8 +1735,9 @@ unknown until that stage has read the file.
 
 **Parts.** Part `n` (1-based) is bytes `[(n-1) * partSize, n * partSize)` of the file; every part but the
 last is exactly `partSize` bytes (8 MiB by default, larger for files that would need more than 10,000
-parts: always use the `partSize` the session returns). Parts can be sent in any order and several at
-once. A part counts as received when its `PUT` returns 200; `receivedParts` and `receivedBytes` include
+parts: always use the `partSize` the session returns). Send them in ascending order, several at once if
+you like. In a file of three or more parts, part `n` is stored once the server has seen part `n - 1`: one
+that arrives early waits up to 20 seconds for it and is then answered with 503 `previous_part_missing`. A part counts as received when its `PUT` returns 200; `receivedParts` and `receivedBytes` include
 only those.
 
 ### Error codes
@@ -1748,7 +1749,8 @@ Errors are `{"detail": {"code", "message", ...}}`.
 | 400 | `file_name_invalid`, `part_number_invalid`, `part_size_invalid` (`expectedBytes`), `part_incomplete`, `length_invalid` | Fix the request; `part_incomplete` (the connection dropped mid-part): send the part again |
 | 404 | `upload_not_found` | Not yours, or never existed |
 | 409 | `part_mismatch` (`partNumber`) | A part was re-sent with **different** bytes: the file changed while uploading. The session is cancelled; hash the file again and **start a new session** |
-| 409 | `upload_failed` (`failure`) | The session was cancelled earlier (`part_mismatch`, `hash_mismatch`, `integrity`): start a new session |
+| 409 | `upload_failed` (`failure`) | The session was cancelled earlier (`part_mismatch`, `hash_mismatch`, `integrity`, or `bucket_parts`: the bucket cannot assemble what was sent): start a new session |
+| 409 | `bucket_refused` | The bucket refused the request for good (its error code is in the server log). Trying again does not help until somebody has looked at the bucket; the session stays open |
 | 409 | `hash_mismatch` | On complete: the file's SHA-256 is not the one declared at create. Nothing was stored; re-hash and start again |
 | 409 | `parts_missing` (`missingParts`) | On complete: send these parts first |
 | 409 | `upload_not_active`, `upload_complete` | The session was aborted or already completed |
@@ -1761,7 +1763,8 @@ Errors are `{"detail": {"code", "message", ...}}`.
 | 502 | `storage_integrity`, `upload_damaged` | The bucket returned something wrong; start again |
 | 503 | `storage_not_configured` | No bucket is connected yet: retrying does not help until the owner connects one. `storage` in `GET /api/library` says the same before an upload is tried |
 | 503 | `credentials_unreadable` | A bucket is saved, but this server's master key does not open its credentials: the owner must restore the key or enter the credentials again |
-| 503 | `storage_unavailable` | The bucket refused the request or did not answer: retry after `Retry-After` |
+| 503 | `storage_unavailable` | The bucket did not answer or had a passing problem: retry after `Retry-After` |
+| 503 | `previous_part_missing` (`partNumber`) | The part before this one has not arrived: send this one again after it |
 
 ### Client algorithm
 
@@ -1806,7 +1809,8 @@ SR2, RAF, ORF, RW2, RWL, PEF, SRW, X3F, 3FR, IIQ, ERF, KDC, DCR, MRW, MOS. Video
 AVI, MTS/M2TS, 3GP/3G2. The content itself is checked by the pipeline stages, not here.
 
 Memory: a part request holds about two parts (plaintext and ciphertext), so the default needs about
-8 x 2 x 8 MiB per API process for part bodies.
+8 x 2 x 8 MiB per API process for part bodies, and at most 8 x 8 MiB more for parts that wait for the one
+before them.
 
 ### How a part is stored (encryption design 7.1)
 
@@ -1821,7 +1825,9 @@ For each part the server:
    session without encrypting anything. With the same hash, the part is either already stored (the answer
    says `alreadyStored: true` and nothing is written) or encrypted again to the identical ciphertext;
 4. encrypts the part's 64 KiB chunks with nonces fixed by their position in the file (only the file's last
-   chunk carries the final flag) and sends it as multipart part `n`; part 1 starts with the header.
+   chunk carries the final flag) and sends it as multipart part `n`; part 1 starts with the header. From
+   three parts on, the ciphertext is cut into bucket parts of one size, which Cloudflare R2 requires: the
+   last 108 bytes of each part (`upload_parts.carry`) go to the front of the next one.
 
 So the bucket only ever sees one ciphertext per (key, nonce): AES-GCM nonce reuse cannot happen, even when
 a client re-sends a part after a timeout or two requests race (the argument is in `crypto/upload.py`). The

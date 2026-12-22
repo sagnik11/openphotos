@@ -516,6 +516,8 @@ describe('classify', () => {
     expect(http(503, 'storage_not_configured')).toEqual({ action: 'wait-storage', problem: 'not_connected' })
     expect(http(503, 'credentials_unreadable')).toEqual({ action: 'wait-storage', problem: 'unreadable' })
     expect(http(503, 'storage_unavailable')).toMatchObject({ action: 'retry', error: { code: 'bucket' } })
+    expect(http(503, 'previous_part_missing')).toMatchObject({ action: 'retry' })
+    expect(http(409, 'bucket_refused')).toMatchObject({ action: 'fatal', error: { code: 'bucket-refused', retryable: true } })
     expect(http(503, 'key_missing')).toMatchObject({ action: 'fatal', error: { code: 'keys', retryable: true } })
     expect(http(503, 'keys_not_checked')).toMatchObject({ action: 'retry', error: { code: 'keys' } })
     expect(http(503)).toMatchObject({ action: 'retry', error: { code: 'starting' } })

@@ -5,18 +5,27 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from openphotos.storage import (
     FileStore,
+    InvalidPart,
     MemoryStore,
     ObjectStore,
     PermissionDenied,
     StorageUnavailable,
 )
-from openphotos.storage.checks import PROBE_PREFIX, CheckReport, CheckResult, Outcome, run_checks
+from openphotos.storage.checks import (
+    PROBE_PREFIX,
+    CheckReport,
+    CheckResult,
+    Outcome,
+    probes,
+    run_checks,
+)
 from openphotos.storage.checks.clock import skew_outcome
-from openphotos.storage.types import ByteRange, ObjectInfo
+from openphotos.storage.types import ByteRange, ObjectInfo, PartRef
 
 pytestmark = pytest.mark.anyio
 
@@ -195,6 +204,46 @@ class TestFailures:
         report = await probe(store)
         assert statuses(report)["multipart"] == "fail"
         assert BadPart.aborted == 1
+        assert not store._uploads  # noqa: SLF001
+
+    async def test_multipart_sends_three_parts_cut_like_an_upload(self) -> None:
+        sizes: list[int] = []
+
+        class Spy(MemoryStore):
+            async def upload_part(
+                self, key: str, upload_id: str, part_number: int, body: bytes
+            ) -> PartRef:
+                sizes.append(len(body))
+                return await super().upload_part(key, upload_id, part_number, body)
+
+        assert statuses(await probe(Spy()))["multipart"] == "ok"
+        assert sizes == [5 * 1024**2, 5 * 1024**2, 64]
+
+    async def test_a_provider_that_refuses_the_parts_fails_with_its_code(self) -> None:
+        class Refuses(MemoryStore):
+            async def complete_multipart(self, *a: Any, **kw: Any) -> ObjectInfo:
+                raise InvalidPart("S3 complete_multipart failed (HTTP 400, InvalidPart)")
+
+        store = Refuses()
+        report = await probe(store)
+        step = report.step("multipart")
+        assert step is not None
+        assert step.status == "fail" and "InvalidPart" in step.message
+        assert not report.can_save
+        assert not store._uploads  # noqa: SLF001
+
+    async def test_a_slow_connection_warns_and_is_cleaned_up(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Slow(MemoryStore):
+            async def upload_part(self, *a: Any, **kw: Any) -> Any:
+                await anyio.sleep(60)
+
+        monkeypatch.setattr(probes, "MULTIPART_TIMEOUT_S", 0.05)
+        store = Slow()
+        report = await probe(store)
+        assert statuses(report)["multipart"] == "warn"
+        assert report.can_save
         assert not store._uploads  # noqa: SLF001
 
 
