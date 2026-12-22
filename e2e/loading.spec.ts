@@ -154,12 +154,12 @@ test('a page whose code does not arrive says so and offers to reload', async ({ 
 test.describe('the viewer', () => {
   test('says that the photo is loading, then that it failed, and tries again', async ({ page }) => {
     await mockLibrary(page, [makeRow(1)])
+    // By link, with nothing of the photo loaded before: Firefox and WebKit keep a thumbnail the grid has shown and
+    // fall back to it without asking, which is a picture and not a failure.
     const media = new RegExp(`/api/assets/${idOf(1)}/(preview|thumb_m|thumb)\\b`)
-    await page.goto('/')
-    await expect(tile(page, 1).locator('img.is-loaded')).toBeVisible()
     const state = await breakable(page, media)
     const open = await hold(page, media)
-    await tile(page, 1).click()
+    await page.goto(`/?open=${idOf(1)}`)
     const viewer = page.getByRole('dialog')
     await expect(viewer.getByRole('status').getByText('Loading the photo…')).toBeVisible()
     open()
