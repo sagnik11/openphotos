@@ -195,6 +195,7 @@ class Member:
     position: Decimal | None
     added_at: datetime
     taken: datetime
+    own: bool = True  # the user's, and not in the trash
 
 
 @dataclass(slots=True)
@@ -210,7 +211,8 @@ class AlbumPart:
 def in_order(members: Iterable[Member]) -> list[Member]:
     """The album's order (``openphotos.library.order``). Photos added at the same moment come in
     the order they were taken, then by id; ids are not the same after an import, so each gets a
-    moment of its own, a microsecond after the one before."""
+    moment of its own, a microsecond after the one before. Takes every member, the trashed too:
+    then a part made after something was deleted still agrees with the parts made before."""
     ordered = sorted(
         members,
         key=lambda m: (
@@ -230,7 +232,7 @@ def in_order(members: Iterable[Member]) -> list[Member]:
             and member.added_at <= before.added_at
         ):
             added = before.added_at + timedelta(microseconds=1)
-            member = Member(member.asset_id, member.position, added, member.taken)
+            member = replace(member, added_at=added)
         out.append(member)
     return out
 
@@ -275,24 +277,21 @@ async def _albums(
             Asset.taken_at_sort,
             Asset.library_id,
             Asset.sha256,
+            Asset.trashed_at.is_(None) & Asset.purge_requested_at.is_(None),
         )
         .join(Asset, Asset.id == AlbumAsset.asset_id)
-        .where(
-            AlbumAsset.album_id.in_(list(albums)),
-            Asset.trashed_at.is_(None),
-            Asset.purge_requested_at.is_(None),
-        )
+        .where(AlbumAsset.album_id.in_(list(albums)))
     )
-    for album_id, asset_id, position, added_at, taken, owner, sha256 in rows.tuples():
+    for album_id, asset_id, position, added_at, taken, owner, sha256, live in rows.tuples():
         part = albums[album_id]
-        if owner != library_id:
+        own = live and owner == library_id
+        part.members.append(Member(asset_id, position, added_at, taken, own))
+        if live and not own:
             part.others += 1
-            continue
-        part.members.append(Member(asset_id, position, added_at, taken))
-        if part.album.cover_asset_id == asset_id:
+        if own and part.album.cover_asset_id == asset_id:
             part.cover = sha256
     for part in albums.values():
-        part.members = in_order(part.members)
+        part.members = [m for m in in_order(part.members) if m.own]
     return list(albums.values())
 
 
