@@ -270,6 +270,32 @@ describe('ServerLibraryStore: writes', () => {
     expect(store.albums()).toEqual([])
   })
 
+  it('sends moves in album order one at a time, in chunks, and says when one is refused', async () => {
+    const lib = fakeLibrary(rows(3))
+    const store = makeStore(lib)
+    await flush()
+    const notices: string[] = []
+    store.onNotice((n) => notices.push(n))
+    let release!: () => void
+    lib.api.reorderAlbum.mockImplementationOnce(() => new Promise<number>((resolve) => (release = () => resolve(1000))))
+    const many = Array.from({ length: 1500 }, (_, i) => `p${i}`)
+    const first = store.reorderAlbum('al1', many, 'z')
+    const second = store.reorderAlbum('al1', ['q'], null)
+    await flush()
+    expect(lib.api.reorderAlbum).toHaveBeenCalledTimes(1)
+    release()
+    await Promise.all([first, second])
+    expect(lib.api.reorderAlbum.mock.calls.map(([, ids, before]) => [ids.length, before])).toEqual([
+      [1000, 'z'],
+      [500, 'z'],
+      [1, null],
+    ])
+    lib.api.reorderAlbum.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.reorderAlbum('al1', ['q'], null)).rejects.toThrow('offline')
+    await flush()
+    expect(notices).toEqual(['albumFailed'])
+  })
+
   it('sets an album cover and goes back to the default with null', async () => {
     const lib = fakeLibrary(rows(3))
     const store = makeStore(lib)

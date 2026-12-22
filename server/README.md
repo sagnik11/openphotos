@@ -1888,6 +1888,7 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | `GET /api/albums` | Albums with `count`, `cover` (`{assetId, thumb}`: the chosen cover, else the newest photo) and `coverAssetId` (the chosen one) |
 | `POST /api/albums` | `{name, assetIds?}`, 201 |
 | `GET` / `PATCH` / `DELETE /api/albums/{id}` | Read; rename or set `coverAssetId` (null: back to the newest photo); delete (the photos stay). The cover must be a photo in the album, a contributor's included: 422 `cover_not_in_album` for one of the owner's photos that is not in it or is in the trash, 404 for a photo the owner cannot see |
+| `POST /api/albums/{id}/order` | `{assetIds, beforeId}`: move photos in the album's manual order ("Album order" below) |
 | `POST /api/albums/{id}/assets`, `POST /api/albums/{id}/assets/remove` | `{assetIds}`; `{count}` added or removed. An id that is not a live asset of the library makes the add answer 404 |
 
 A row is what a tile and the viewer need: `id`, `kind`, `mime`, `fileName`, `takenAt`
@@ -1901,6 +1902,35 @@ whose original plays as it is, `video` carries the original's version. `location
 when the file has GPS, else null (OP-045, for the map); a row of another person's file in a shared album
 never carries it. `bytes` is the original's size, and `cameraMake` and `cameraModel` the camera that took
 it (null when the file names none), for the list view (OP-038).
+
+### Album order
+
+The manual order of an album (OP-041, `library/order.py`, migration 0022):
+`album_assets.position`, a numeric that stays null until something is moved.
+
+* **The order** is `position` ascending with nulls last, then when the item was added, then capture
+  time, then id. So an album nobody has arranged is in the order photos were added (those added
+  together by capture time), and new photos go to the end.
+* **Reading it:** `POST /api/timeline/index` with `"sort": "album"` and exactly one album
+  (`albumId` or one `albumIds`); 422 `album_sort_needs_album` otherwise. Every other filter
+  applies. The `keys` column is still the capture time, so the items are not in key order. The
+  listing (`GET /api/assets`) has no such sort.
+* **Changing it:** `POST /api/albums/{id}/order` with `{assetIds, beforeId}` (1 to 1000 ids;
+  `beforeId` null or absent: to the end). The moved photos keep the order they had among
+  themselves. `{count}` says how many moved; ids not in the album are skipped. 409 `anchor_gone`
+  when `beforeId` is no longer in the album, 422 `anchor_moved` when it is one of `assetIds`.
+* **Who:** the owner and contributors, for any photo of the album. A viewer gets 403 `read_only`.
+* **Cost:** a move writes the moved rows only, except that rows in front of the target that never
+  had a position get one the first time. Positions are numerics, so there is always a value
+  between two others and nothing is renumbered (except two equal positions, which a RAW+JPEG pair
+  that came apart can leave: the album is then numbered again).
+* **Pairs:** one item. It takes the displayed file's position (else its partner's), and a move
+  writes both memberships.
+* **At the same moment:** moves lock the album row, so they apply one after the other, each
+  relative to the order it finds. Neither overwrites the other; for the same photo the later wins.
+* A trashed photo keeps its position and returns to it. A photo removed and added again is new.
+* Membership rows are not in the change log, so a move touches the album: the owner's feed, the
+  `album` event of shared albums and the index ETag all change.
 
 ### RAW+JPEG pairs
 
@@ -2515,8 +2545,9 @@ share's link still works.
 **Roles.** A viewer reads. A contributor also adds assets of their own library
 (`POST /api/albums/{id}/assets`) and removes their own (`.../assets/remove` skips the others'
 ids). Contributed assets stay in the contributor's library and count against it. The owner sees
-them in the album and may take them out. Everything else on the album (rename, cover, delete,
-shares) is the owner's: 403 `owner_only`. A viewer adding or removing gets 403 `read_only`.
+them in the album and may take them out. A contributor may also change the album's manual order
+("Album order"). Everything else on the album (rename, cover, delete, shares) is the owner's: 403
+`owner_only`. A viewer adding, removing or reordering gets 403 `read_only`.
 
 **What a recipient can read.**
 

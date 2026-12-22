@@ -163,6 +163,7 @@ export class LocalLibraryStore implements LibraryStore {
 
   addToAlbum = unsupported
   removeFromAlbum = unsupported
+  reorderAlbum = unsupported
   renameAlbum = unsupported
   deleteAlbum = unsupported
   setAlbumCover = unsupported

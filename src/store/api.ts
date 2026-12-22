@@ -115,6 +115,8 @@ export interface LibraryApi {
   deleteAlbum(id: string): Promise<void>
   addToAlbum(id: string, assetIds: string[]): Promise<number>
   removeFromAlbum(id: string, assetIds: string[]): Promise<number>
+  /** Moves photos of an album in front of `beforeId` (null: to the end); up to 1000 at a time. */
+  reorderAlbum(id: string, assetIds: string[], beforeId: string | null): Promise<number>
   /** One album, for its owner or a recipient (`role` says which). */
   album(id: string): Promise<AlbumRow>
   /** Albums other people shared with the signed-in user, newest share first (SHR-5). */
@@ -172,7 +174,14 @@ export function createLibraryApi(): LibraryApi {
     setAlbumCover: (id, assetId) =>
       apiRequest<AlbumRow>(`/api/albums/${enc(id)}`, { method: 'PATCH', json: { coverAssetId: assetId } }).then((r) => r.data),
     deleteAlbum: (id) => apiRequest(`/api/albums/${enc(id)}`, { method: 'DELETE' }).then(() => undefined),
-    addToAlbum: (id, assetIds) => postJson<{ count: number }>(`/api/albums/${enc(id)}/assets`, { assetIds }).then((d) => d.count),
+    addToAlbum: async (id, assetIds) => {
+      let count = 0
+      for (let at = 0; at < assetIds.length || at === 0; at += 1000) {
+        count += (await postJson<{ count: number }>(`/api/albums/${enc(id)}/assets`, { assetIds: assetIds.slice(at, at + 1000) })).count
+      }
+      return count
+    },
+    reorderAlbum: (id, assetIds, beforeId) => postJson<{ count: number }>(`/api/albums/${enc(id)}/order`, { assetIds, beforeId }).then((d) => d.count),
     removeFromAlbum: (id, assetIds) =>
       postJson<{ count: number }>(`/api/albums/${enc(id)}/assets/remove`, { assetIds }).then((d) => d.count),
     album: (id) => getJson<AlbumRow>(`/api/albums/${enc(id)}`),

@@ -3,6 +3,7 @@ import { deflateSync } from 'node:zlib'
 import type { Page, Route } from '@playwright/test'
 import type { AssetRow } from '../src/store/api'
 import { previewEdit, type DateEdit } from '../src/dates/edit'
+import { moveInOrder } from '../src/timeline/reorder'
 import { encodeIndex, MEDIA_TYPE } from '../src/timeline/format'
 import { entryFromRow } from '../src/timeline/indexStore'
 import { inPlaces, placeFacet } from './placesMock'
@@ -53,7 +54,8 @@ export function makeRow(n: number, over: Partial<Row> = {}): Row {
   }
 }
 
-export type Album = { id: string; name: string; members: Set<string>; coverAssetId?: string | null }
+/** `order`: the manual order (OP-041), once something was moved. */
+export type Album = { id: string; name: string; members: Set<string>; coverAssetId?: string | null; order?: string[] }
 
 export type Mock = {
   rows: Row[]
@@ -99,6 +101,7 @@ export type Mock = {
 export type FilterBody = {
   favorite?: boolean
   albumId?: string
+  albumIds?: string[]
   q?: string
   years?: number[]
   months?: string[]
@@ -117,13 +120,13 @@ export type FilterBody = {
   sort?: string
 }
 
-const FACET_FIELDS = ['favorite', 'albumId', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy']
+const FACET_FIELDS = ['favorite', 'albumId', 'albumIds', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy']
 const SORT_KEYS = ['taken-desc', 'taken-asc', 'uploaded-desc', 'uploaded-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc']
 
 /** The server's 422 codes for what the client must never send. */
 function invalidFilter(q: FilterBody, sortAllowed: boolean): string | null {
   for (const key of Object.keys(q)) if (!FACET_FIELDS.includes(key) && !(sortAllowed && key === 'sort')) return 'extra_forbidden'
-  if (q.sort && !SORT_KEYS.includes(q.sort)) return 'literal_error'
+  if (q.sort && !SORT_KEYS.includes(q.sort) && !(q.sort === 'album' && q.albumId)) return 'literal_error'
   if (q.months?.some((v) => !/^\d{4}-(0[1-9]|1[0-2])$/.test(v))) return 'invalid_month'
   if (q.takenFrom && q.takenTo && q.takenFrom >= q.takenTo) return 'date_range_inverted'
   if (q.kinds?.some((k) => !['photo', 'video', 'raw', 'screenshot'].includes(k))) return 'literal_error'
@@ -278,6 +281,13 @@ function redate(r: Row, edit: DateEdit): Row | null {
 
 const order = (a: Row, b: Row) => (a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : a.id < b.id ? 1 : -1)
 
+/** The album's items as the server orders them: what was arranged, then the rest by capture time. */
+export function albumOrder(m: Mock, a: Album): string[] {
+  const members = [...m.rows].filter((r) => a.members.has(r.id)).sort((x, y) => -order(x, y))
+  const arranged = (a.order ?? []).filter((id) => a.members.has(id))
+  return [...arranged, ...members.map((r) => r.id).filter((id) => !arranged.includes(id))]
+}
+
 export function albumOut(m: Mock, a: Album) {
   const chosen = a.coverAssetId ? m.rows.find((r) => r.id === a.coverAssetId) : undefined
   const cover = chosen ?? [...m.rows].sort(order).find((r) => a.members.has(r.id))
@@ -399,14 +409,21 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
       const shared = q.albumId ? m.sharedAlbumRows(q.albumId) : undefined
       const members = q.albumId && !shared ? m.albums.find((a) => a.id === q.albumId)?.members : undefined
       if (q.albumId && !shared && !members) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
-      const scope = [...(shared ?? m.rows)].filter((r) => !members || members.has(r.id))
+      const chosen = q.albumIds ? m.albums.filter((a) => q.albumIds!.includes(a.id)) : null
+      const scope = [...(shared ?? m.rows)].filter((r) => (!members || members.has(r.id)) && (!chosen || chosen.some((a) => a.members.has(r.id))))
       const problem = invalidFilter(q, path === '/api/timeline/index')
       if (problem) return json(route, 422, { detail: [{ type: problem, loc: ['body'], msg: problem }] })
       if (path === '/api/facets') {
         m.facetRequests.push(q)
-        return json(route, 200, facetsOf(scope, q, m.seq))
+        const counted = facetsOf(scope, q, m.seq)
+        const album = m.albums.map((a) => ({ id: a.id, name: a.name, own: true, count: m.rows.filter((r) => a.members.has(r.id) && matchesFilter(r, q)).length }))
+        return json(route, 200, { ...counted, facets: { ...counted.facets, album } })
       }
-      const list = sortRows(scope.filter((r) => matchesFilter(r, q)), q.sort ?? 'taken-desc')
+      const matching = scope.filter((r) => matchesFilter(r, q))
+      const inOrder = q.sort === 'album' ? albumOrder(m, m.albums.find((a) => a.id === q.albumId)!) : null
+      const list = inOrder
+        ? [...matching].sort((a, b) => inOrder.indexOf(a.id) - inOrder.indexOf(b.id))
+        : sortRows(matching, q.sort ?? 'taken-desc')
       const etag = `"tl1-${m.seq}-${list.length}-${JSON.stringify(q).length}"`
       const own = (r: Row) => m.rows.includes(r)
       const uploaded = (q.sort ?? '').startsWith('uploaded')
@@ -640,6 +657,14 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
       const ids = (body as { assetIds: string[] }).assetIds
       for (const id of ids) a.members.delete(id)
       return json(route, 200, { count: ids.length })
+    }
+    const move = /^\/api\/albums\/([^/]+)\/order$/.exec(path)
+    if (move) {
+      const a = m.albums.find((x) => x.id === move[1])!
+      const { assetIds, beforeId } = body as { assetIds: string[]; beforeId: string | null }
+      a.order = moveInOrder(albumOrder(m, a), new Set(assetIds), beforeId)
+      m.seq++
+      return json(route, 200, { count: assetIds.length })
     }
     const one = /^\/api\/albums\/([^/]+)$/.exec(path)
     if (one) {

@@ -176,7 +176,8 @@
       "name-asc": "Name, A to Z",
       "name-desc": "Name, Z to A",
       "size-desc": "Size, largest first",
-      "size-asc": "Size, smallest first"
+      "size-asc": "Size, smallest first",
+      "album": "Album order"
     },
     "facet": {
       "date": "Date",
@@ -187,7 +188,8 @@
       "location": "Location",
       "orientation": "Orientation",
       "fileType": "File type",
-      "uploadedBy": "Added by"
+      "uploadedBy": "Added by",
+      "album": "Album"
     },
     "kind": {
       "photo": "Photo",
@@ -231,6 +233,10 @@
       "onThisDay": "On this day: {date}",
       "value": "{facet}: {value}",
       "many": "{facet}: {count, plural, other {# selected}}"
+    },
+    "album": {
+      "shared": "{name} (shared)",
+      "unknown": "Unknown album"
     }
   },
   "viewer": {
@@ -840,7 +846,7 @@
     "renameTitle": "Rename album",
     "delete": "Delete album",
     "deleteTitle": "Delete “{name}”?",
-    "deleteBody": "The album goes away; its photos stay in your library.",
+    "deleteBody": "Only the album is deleted. Photos are never deleted: they stay in your library, and in the libraries of anyone who added to it.",
     "choices": "Albums",
     "new": "New album",
     "newTitle": "New album",
@@ -859,7 +865,24 @@
       "title": "This album is empty",
       "body": "Choose Add photos to pick photos from your library."
     },
-    "showOnMap": "Map"
+    "showOnMap": "Map",
+    "sharedBy": "Shared by {name}",
+    "sidebar": "Albums",
+    "dropOnlyOwn": "Only your own photos can be added to an album.",
+    "order": {
+      "move": "Move",
+      "title": "Move {count, plural, one {# photo} other {# photos}}",
+      "step": {
+        "start": "To the start",
+        "earlier": "Earlier",
+        "later": "Later",
+        "end": "To the end"
+      },
+      "keys": "Keys: Ctrl or ⌘ with Shift and an arrow moves a step; with Home or End, to the start or end.",
+      "moved": "Moved to position {position} of {total}.",
+      "atEnd": "Already there.",
+      "clearFilters": "Clear the filters to change the album order."
+    }
   },
   "migration": {
     "title": "Photos saved in this browser",

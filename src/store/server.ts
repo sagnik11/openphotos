@@ -141,6 +141,8 @@ export class ServerLibraryStore implements LibraryStore {
   private shared: SharedAlbumsState = { albums: [], loaded: false, loading: false, error: false }
   private sharedRequest = 0
   private shareRevisions = new Map<string, number>()
+  /** Moves in album order on their way, per album: they reach the server in the order they were made. */
+  private reorders = new Map<string, Promise<void>>()
   /** Albums whose open lists reload when the album-event timer fires (bursts of events coalesce). */
   private albumsToReload = new Set<string>()
   private albumTimer: ReturnType<typeof setTimeout> | undefined
@@ -988,6 +990,25 @@ export class ServerLibraryStore implements LibraryStore {
     this.shared = { ...this.shared, albums: this.shared.albums.filter((a) => a.id !== albumId) }
     this.forgetAlbum(albumId)
     this.emit()
+  }
+
+  reorderAlbum(albumId: string, ids: string[], beforeId: string | null): Promise<void> {
+    const shown = () => this.albumTimelines(albumId).filter((loader) => loader.filter.sort === 'album')
+    for (const loader of shown()) loader.moveIds(ids, beforeId)
+    const sent = (this.reorders.get(albumId) ?? Promise.resolve()).then(async () => {
+      // Chunks in front of the same photo, in order, land as one move.
+      for (let at = 0; at < ids.length; at += 1000) await this.api.reorderAlbum(albumId, ids.slice(at, at + 1000), beforeId)
+    })
+    const settled: Promise<void> = sent
+      .catch(() => this.notify('albumFailed'))
+      .then(() => {
+        if (this.reorders.get(albumId) !== settled) return
+        this.reorders.delete(albumId)
+        // The server's order, which also has what others moved meanwhile (or undoes a refused move).
+        for (const loader of shown()) loader.schedule('refetch')
+      })
+    this.reorders.set(albumId, settled)
+    return sent
   }
 
   async renameAlbum(albumId: string, name: string) {

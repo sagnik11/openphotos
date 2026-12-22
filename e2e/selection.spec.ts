@@ -183,7 +183,7 @@ test('download: one photo by its direct link, several as one ZIP through a downl
   await expect(page).toHaveURL(/\/$/)
 
   await nav(page, /Albums/).click()
-  await page.getByRole('link', { name: /Goa/ }).click()
+  await page.getByRole('main').getByRole('link', { name: /Goa/ }).click()
   await page.getByRole('button', { name: 'Download album' }).click()
   await expect.poll(() => sharing.zips.length).toBe(2)
   expect(sharing.links.at(-1)).toEqual({ albumId: 'al1' })
@@ -237,7 +237,7 @@ test('albums: create, add photos with the picker, cover from the selection and t
 
   await page.getByRole('button', { name: 'Delete album' }).click()
   const del = page.getByRole('dialog', { name: 'Delete “Porto 2024”?' })
-  await expect(del).toContainText('its photos stay in your library')
+  await expect(del).toContainText('Photos are never deleted')
   await del.getByRole('button', { name: 'Delete album' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Albums' })).toBeVisible()
   expect(m.albums).toEqual([])

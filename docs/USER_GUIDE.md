@@ -84,7 +84,7 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 
 - **Photos** shows your whole library, newest first. Thumbnails load as you scroll, so even very large libraries stay quick and light on data.
 - **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name.
-- **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Place**, **Location**, **Orientation**, **File type**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
+- **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Place**, **Location**, **Orientation**, **File type**, **Album**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
   - Choices in one filter widen it (Video or RAW); different filters narrow each other (Video, and 2024).
   - **Date** opens years and their months, a range from one day to another, and **On this day**.
   - **Place** lists countries; open one for its regions and cities, or type to find a place. Choosing a country or region takes everything in it. **No location** and your own places are there too.
@@ -125,16 +125,23 @@ While photos are selected, a bar at the top shows how many and offers:
 - **Add to album**: choose an album or **New album…**.
 - **Download**: one file, or a single ZIP for several.
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
-- Inside an album: **Remove from album** and **Use as album cover**.
+- Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.
 
 ## 7. Albums
 
 - **Create:** go to **Albums** and click **New album**, or select photos and choose **Add to album → New album…**.
 - **Add photos:**
   - Open the album and click **Add photos** to pick from your library, or
-  - Click **Upload to this album** to upload new files straight into it.
-- **Cover:** open a photo in the album and choose **Use as album cover**.
-- **Rename** or **Delete** from the album page. Deleting an album never deletes its photos; they stay in your library.
+  - Click **Upload to this album** to upload new files straight into it, or
+  - On a computer, drag photos from any grid onto the album's name under **Albums** in the sidebar. Drag one of the selected photos to add them all. Without a mouse, use **Add to album** in the selection bar or the viewer. Both also work for albums shared with you where you can add photos.
+- **Find an album's photos among all of yours:** the **Album** filter narrows Photos or Favorites to one or more albums, shared ones included. It combines with the other filters.
+- **Cover:** the newest photo, unless you open a photo in the album and choose **Use as album cover**. If that photo leaves the album or goes to the trash, the newest one is shown again.
+- **Arrange the photos:** open the album and choose **Sort → Album order**. Then drag photos to where you want them, or select them and click **Move** (to the start, earlier, later, to the end). From the keyboard, Ctrl or ⌘ with Shift and an arrow moves the focused photo (or the selection) one step, and with Home or End to the start or end.
+  - Everyone who opens the album can choose **Album order** and sees the same arrangement; the viewer's previous and next follow it.
+  - The owner of an album and people who **can add photos** may arrange it. People who **can view** cannot.
+  - New photos go to the end. A RAW+JPEG pair moves as one. If two people arrange at the same time, both moves are kept, one after the other.
+  - Clear the filters and the search before moving photos.
+- **Rename** or **Delete** from the album page. Deleting an album never deletes photos; they stay in your library, and in the libraries of anyone who added to it.
 - A photo can be in as many albums as you like.
 
 ## 8. Sharing an album
@@ -147,7 +154,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 2. Enter the person's email address.
 3. Choose what they can do:
    - **Can view**: see the photos and download them. This is the default.
-   - **Can add photos**: also upload into the album and add their own photos. Choose this for colleagues, family or anyone who was at the event.
+   - **Can add photos**: also upload into the album, add their own photos and arrange the album's order. Choose this for colleagues, family or anyone who was at the event.
 4. Click **Share**.
 
 **What the other person gets:**

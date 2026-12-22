@@ -8,6 +8,7 @@ import { AlbumShareSlot } from '../components/AlbumShareSlot'
 import { AlbumUploadButton, AlbumUploadProgress, type AlbumUploads } from '../components/AlbumUpload'
 import { EmptyState } from '../components/EmptyState'
 import { FilterBar } from '../components/FilterBar'
+import { MoveDialog } from '../components/MoveDialog'
 import { Icon } from '../components/Icon'
 import { DATA_COLUMNS, useListPrefs } from '../components/listColumns'
 import type { ListConfig } from '../components/ListView'
@@ -22,15 +23,17 @@ import type { ToastInput } from '../hooks/useToast'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
 import { useFacets } from '../filters/facets'
-import { activeFilterCount, clearAll, isDateSort, toServerFilter, writeFilters } from '../filters/model'
+import { activeFilterCount, clearAll, DEFAULT_SORT, isDateSort, toServerFilter, writeFilters } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import type { GroupMode } from '../timeline/groups'
 import { filterBody } from '../timeline/indexLoader'
+import { moveInOrder, stepAnchor, type MoveStep } from '../timeline/reorder'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
+import { VisuallyHidden } from '../ui/VisuallyHidden'
 import { Button } from '../ui/Button'
 import { Menu, type MenuItem } from '../ui/Menu'
 import { SegmentedControl } from '../ui/SegmentedControl'
@@ -54,10 +57,13 @@ export type PlaceScope = { id: string; title: string; header: ReactNode }
 
 type Props = LibraryContext & { view: View; place?: PlaceScope }
 
-type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | null
+type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | null
 
 const NO_PHOTOS: Photo[] = []
 const PLACE_FACETS = ['place', 'location'] as const
+
+/** Dragging is for a mouse or pen: on touch a press selects, and the dialogs do the rest. */
+const finePointer = () => typeof matchMedia !== 'function' || !matchMedia('(pointer: coarse)').matches
 
 export function LibraryPage({ view, store, query, banner, albumUploads, place, ...actions }: Props) {
   const { setToast } = actions
@@ -74,8 +80,18 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
   // The filter bar's fields and the order live in the URL (OP-037); the search text is `query` (the same `q`).
   const filters = useFilters()
   const placeId = place?.id ?? null
-  // On a place's page the place is not the user's to choose, and every photo has a location.
-  const filterState = useMemo(() => (placeId === null ? filters.state : { ...filters.state, places: [], location: null }), [filters.state, placeId])
+  // What the page itself decides. "Album order" and the Album filter: an album's own page has the order and not the
+  // filter. On a place's page the place is not the user's to choose, and every photo has a location.
+  const urlState = filters.state
+  const filterState = useMemo(
+    () => ({
+      ...urlState,
+      sort: album === null && urlState.sort === 'album' ? DEFAULT_SORT : urlState.sort,
+      albums: album === null ? urlState.albums : [],
+      ...(placeId !== null && { places: [], location: null }),
+    }),
+    [urlState, album, placeId],
+  )
   const serverFilterKey = JSON.stringify({ ...toServerFilter(filterState), ...(placeId !== null && { placeIds: [placeId] }) })
   const sort = filterState.sort
   const listQuery = useMemo<LibraryQuery>(
@@ -207,6 +223,29 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
 
   const selected = selection.ids
   const clear = selection.clear
+  // Album order is changed by the owner and contributors, on the whole album: with a filter on, what "before this
+  // one" means among the hidden photos would be a guess.
+  const inAlbumOrder = timelineOn && album !== null && sort === 'album' && (owned || contributor)
+  const canReorder = inAlbumOrder && !filtering && !query
+  const [moveSaid, setMoveSaid] = useState('')
+  /** Moves photos in front of `before` and says where they are now. */
+  const reorder = (ids: string[], before: string | null) => {
+    const wanted = new Set(ids)
+    const next = moveInOrder(snapshot.order(), wanted, before)
+    const said = t('albums.order.moved', { position: next.findIndex((id) => wanted.has(id)) + 1, total: next.length })
+    // A refusal shows the store's notice and puts the order back.
+    void store.reorderAlbum(album!, ids, before).catch(() => {})
+    setMoveSaid(said)
+    return said
+  }
+  const moveStep = (step: MoveStep) => {
+    const order = snapshot.order()
+    const before = stepAnchor(order, new Set(selected), step)
+    if (before === undefined) return t('albums.order.atEnd')
+    // In their order in the album, not the order they were selected in.
+    const wanted = new Set(selected)
+    return reorder(order.filter((id) => wanted.has(id)), before)
+  }
   const barActions: BarAction[] = []
   // A contributor's photo in the user's own album lives in their library: not the user's to favorite or trash.
   const foreignSelected =
@@ -252,6 +291,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
       if (selected.length === 1) {
         barActions.push({ id: 'cover', label: t('albums.setCover'), icon: 'star', onSelect: () => void photoActions.setCover(album, selected[0]!, clear) })
       }
+    }
+    if (canReorder) {
+      barActions.push({ id: 'move', label: t('albums.order.move'), icon: 'move', onSelect: () => setDialog('move') })
     }
     if (mine && store.canEditDates) {
       barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', onSelect: () => photoActions.editDate(selected, clear) })
@@ -382,6 +424,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
           onRetry={owned ? (id) => void store.retry(id) : undefined}
           toolbar={toolbar}
           list={listConfig}
+          draggable={(store.canEditAlbums || canReorder) && finePointer()}
+          onReorder={canReorder ? (ids, before) => void reorder(ids, before) : undefined}
           uploaded={loader?.keyKind === 'uploaded'}
         />
       )
@@ -532,6 +576,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
         <FilterBar
           state={filterState}
           onChange={setFilters}
+          albumFacet={album === null && server && (albums.length > 0 || shared.albums.length > 0 || filterState.albums.length > 0)}
+          albumSort={album !== null && server}
           facets={facets}
           count={timeline.layout && !timeline.pending ? snapshot.count : null}
           hide={place && PLACE_FACETS}
@@ -542,9 +588,14 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
       {!albumList && timelineOn && filtering && selection.hidden > 0 && (
         <p className="filter-bar__note">{t('filters.hiddenSelected', { count: selection.hidden })}</p>
       )}
+      {inAlbumOrder && !canReorder && <p className="filter-bar__note">{t('albums.order.clearFilters')}</p>}
+      {inAlbumOrder && <VisuallyHidden role="status">{moveSaid}</VisuallyHidden>}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
       {photoActions.dialogs}
+      {dialog === 'move' && canReorder && selected.length > 0 && (
+        <MoveDialog count={selected.length} onMove={moveStep} onClose={() => setDialog(null)} />
+      )}
       {dialog === 'new' && (
         <NewAlbum
           onClose={() => setDialog(null)}
@@ -594,7 +645,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
           onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}
-          onAddToAlbum={editAlbums ? (p) => photoActions.addToAlbum([p.id]) : undefined}
+          onAddToAlbum={editAlbums && !activeForeign ? (p) => photoActions.addToAlbum([p.id]) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />
       )}

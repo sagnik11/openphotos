@@ -48,6 +48,10 @@ type Props = {
   map?: boolean
   /** Facets the page itself decides (the place, on a place's page). */
   hide?: readonly FacetId[]
+  /** Offer the Album facet (not on an album's own page, where it would widen the page's scope). */
+  albumFacet?: boolean
+  /** Offer "Album order" in the sort menu (an album's page). */
+  albumSort?: boolean
   /** The view switcher, next to the sort menu. */
   views?: ReactNode
 }
@@ -60,7 +64,7 @@ type Data = FacetsAnswer['facets'] | null
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false, hide }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false, hide, albumFacet = true, albumSort = false }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -74,7 +78,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
   const [active, setActive] = useState(0)
   const [sheet, setSheet] = useState(false)
   const data = facets.data?.facets ?? null
-  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map) && !hide?.includes(f))
+  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
 
@@ -100,7 +104,8 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
     triggers[to].focus()
   }
 
-  const sortItems = SORTS.map((key) => ({
+  const sorts: readonly SortKey[] = albumSort ? ['album', ...SORTS] : SORTS
+  const sortItems = sorts.map((key) => ({
     id: key,
     label: t(`filters.sort.${key}`),
     checked: state.sort === key,
@@ -162,7 +167,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
         data={data}
         facets={shown}
         count={count}
-        sort={!map}
+        sorts={map ? [] : sorts}
       />
     </div>
   )
@@ -343,6 +348,20 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
           onToggle={(v) => onChange({ ...state, fileTypes: toggleValue(state.fileTypes, v) })}
         />
       )
+    case 'album': {
+      const albums = data?.album ?? []
+      const names = new Map(albums.map((a) => [a.id, a.own ? a.name : t('filters.album.shared', { name: a.name })]))
+      return (
+        <ValueList
+          quiet
+          legend={t('filters.facet.album')}
+          values={withSelected(albums.map((a) => ({ value: a.id, count: a.count })), state.albums, !!data)}
+          label={(v) => names.get(v) ?? t('filters.album.unknown')}
+          selected={state.albums}
+          onToggle={(v) => onChange({ ...state, albums: toggleValue(state.albums, v) })}
+        />
+      )
+    }
     case 'uploadedBy': {
       const people = (data?.uploadedBy ?? []).map((p) => ({ value: p.id, count: p.count }))
       const names = new Map((data?.uploadedBy ?? []).map((p) => [p.id, p.name]))
@@ -523,12 +542,12 @@ type SheetProps = {
   data: Data
   facets: readonly FacetId[]
   count: number | null
-  /** Offer the sort (not on the map). */
-  sort: boolean
+  /** The sorts offered (none on the map). */
+  sorts: readonly SortKey[]
 }
 
 /** Small screens: every facet and the sort in one bottom sheet (a modal dialog), with 44 px targets. */
-function FilterSheet({ open, onClose, state, onChange, data, facets, count, sort }: SheetProps) {
+function FilterSheet({ open, onClose, state, onChange, data, facets, count, sorts }: SheetProps) {
   const { t } = useTranslation()
   const id = useId()
   return (
@@ -540,11 +559,11 @@ function FilterSheet({ open, onClose, state, onChange, data, facets, count, sort
         </IconButton>
       </div>
       <div className="filter-sheet__body">
-        {sort && (
+        {sorts.length > 0 && (
           <section className="filter-sheet__section" aria-labelledby={`${id}sort`}>
             <h3 id={`${id}sort`}>{t('filters.sortTitle')}</h3>
             <OptionList quiet legend={t('filters.sortTitle')}>
-              {SORTS.map((key: SortKey) => (
+              {sorts.map((key) => (
                 <Option
                   key={key}
                   type="radio"
@@ -623,6 +642,11 @@ function chipLabel(chip: ChipSpec, t: T, data: Data): string {
       return t('filters.chip.value', { facet: t('filters.facet.fileType'), value: fileTypeLabel(v) })
     case 'orientation':
       return t('filters.chip.value', { facet: t('filters.facet.orientation'), value: t(`filters.orientation.${v as Orientation}`) })
+    case 'album':
+      return t('filters.chip.value', {
+        facet: t('filters.facet.album'),
+        value: data?.album.find((a) => a.id === v)?.name ?? t('filters.album.unknown'),
+      })
     case 'uploadedBy':
       return t('filters.chip.value', {
         facet: t('filters.facet.uploadedBy'),

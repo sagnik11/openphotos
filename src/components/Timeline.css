@@ -364,3 +364,38 @@
     inset-block-end: 1rem;
   }
 }
+
+/* Where dragged photos will land in album order. */
+.timeline [data-drop]::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+
+.timeline [data-drop='before']::after {
+  left: 0;
+}
+
+.timeline [data-drop='after']::after {
+  right: 0;
+}
+
+.timeline--list [data-drop]::after {
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 4px;
+}
+
+.timeline--list [data-drop='before']::after {
+  bottom: auto;
+}
+
+.timeline--list [data-drop='after']::after {
+  top: auto;
+}

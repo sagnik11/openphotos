@@ -96,6 +96,11 @@ export interface LibraryStore {
   addToAlbum(target: { albumId: string } | { name: string }, ids: string[]): Promise<AlbumSummary>
   /** Resolves with how many the server took out (a contributor's request skips other people's photos). */
   removeFromAlbum(albumId: string, ids: string[]): Promise<number>
+  /**
+   * Moves photos of an album in front of another (`null`: to the end) in its manual order (OP-041). Lists in album
+   * order show it at once.
+   */
+  reorderAlbum(albumId: string, ids: string[], beforeId: string | null): Promise<void>
   renameAlbum(albumId: string, name: string): Promise<void>
   /** Sets the album's cover to a photo, or back to the default (the newest photo) with null. */
   setAlbumCover(albumId: string, assetId: string | null): Promise<void>

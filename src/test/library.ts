@@ -250,6 +250,10 @@ export function fakeLibrary(initial: AssetRow[] = []) {
       touch('album', id)
       return assetIds.length
     }),
+    reorderAlbum: vi.fn(async (id: string, assetIds: string[], _beforeId: string | null) => {
+      touch('album', id)
+      return assetIds.length
+    }),
     album: vi.fn(async (id: string) => {
       const s = shared.get(id)
       if (s) return { ...s.row, count: s.rows.length }

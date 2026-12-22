@@ -186,7 +186,32 @@ function Shell() {
   return (
     <UsageProvider store={store}>
     <div className="app-shell">
-      <Sidebar counts={store.counts()} mode={store.mode} shared={store.canShare} />
+      <Sidebar
+        counts={store.counts()}
+        mode={store.mode}
+        shared={store.canShare}
+        albums={
+          store.canEditAlbums
+            ? [
+                ...store.albums().map((a) => ({ id: a.id, name: a.name, to: `/albums/${encodeURIComponent(a.id)}` })),
+                ...store
+                  .sharedAlbums()
+                  .albums.filter((a) => a.role === 'contributor')
+                  .map((a) => ({ id: a.id, name: a.name, to: `/shared/${encodeURIComponent(a.id)}` })),
+              ]
+            : []
+        }
+        onDropPhotos={(albumId, drag) => {
+          const foreign = new Set(drag.foreign)
+          const own = drag.ids.filter((id) => !foreign.has(id))
+          if (!own.length) return setToast(t('albums.dropOnlyOwn'))
+          // A failure shows the store's notice.
+          void store.addToAlbum({ albumId }, own).then(
+            (album) => setToast(t('albums.added', { count: own.length, name: album.name })),
+            () => {},
+          )
+        }}
+      />
       <main id="top">
         <TopBar
           query={query}

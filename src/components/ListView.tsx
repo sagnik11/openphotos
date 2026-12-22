@@ -157,6 +157,7 @@ type RowProps = {
   /** The cell of this row that is the grid's tab stop. */
   focused: ColumnKey | null
   canFavorite: boolean
+  draggable?: boolean
   actions: TileActions
   onFilterCamera: (model: string) => void
 }
@@ -176,6 +177,7 @@ export const ListRow = memo(function ListRow({
   selected,
   focused,
   canFavorite,
+  draggable,
   actions,
   onFilterCamera,
 }: RowProps) {
@@ -234,6 +236,7 @@ export const ListRow = memo(function ListRow({
   return (
     <div
       role="row"
+      draggable={draggable}
       aria-rowindex={index + 2}
       aria-selected={selected}
       aria-label={taken && media ? t('list.rowName', { name, date: taken }) : name}

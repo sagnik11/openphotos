@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { endPhotoDrag, photoDrag, startPhotoDrag } from '../dnd/photoDrag'
 import { ThumbLoaderProvider, useThumbLoader } from '../grid/thumbLoader'
 import { GRID_KEYS, type ClickKind, type GridKey } from '../selection/selection'
 import type { Selection } from '../selection/useSelection'
 import type { LibraryStore } from '../store/types'
 import { groupLabel, tileDate } from '../timeline/labels'
 import type { LayoutResult } from '../timeline/layout'
+import { dropAnchor, stepAnchor, type MoveStep } from '../timeline/reorder'
 import { moveInLayout } from '../timeline/navigation'
 import type { TimelineSnapshot } from '../timeline/snapshot'
 import type { TimelineData } from '../timeline/useTimeline'
@@ -46,6 +48,22 @@ type Props = {
   uploaded?: boolean
   /** The list view's columns and order; needed once the layout is a list's. */
   list?: ListConfig
+  /** Photos can be dragged out of the grid (onto an album in the sidebar). */
+  draggable?: boolean
+  /**
+   * The grid is in an album's manual order and the user may change it (OP-041): photos move by dragging within the
+   * grid, or with Ctrl/Cmd+Shift and an arrow, Home or End. `before` null is the end.
+   */
+  onReorder?: (ids: string[], before: string | null) => void
+}
+
+const MOVE_KEYS: Readonly<Record<string, MoveStep>> = {
+  ArrowLeft: 'earlier',
+  ArrowUp: 'earlier',
+  ArrowRight: 'later',
+  ArrowDown: 'later',
+  Home: 'start',
+  End: 'end',
 }
 
 /** The grid's focused cell in the list: a column of a row, or of the header. */
@@ -105,7 +123,7 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
@@ -357,6 +375,86 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     window.scrollTo({ top: Math.max(0, top), behavior: instant })
   }
 
+  /** What a drag or a move key on this item takes: the selection when the item is in it, else the item. */
+  const takes = (id: string) => (selection.has(id) ? [...selection.ids] : [id])
+
+  // A moved item keeps the focus where it lands (its tile is a new element in another row).
+  const moved = useRef<{ id: string; layout: LayoutResult } | null>(null)
+  useEffect(() => {
+    const last = moved.current
+    if (!last || !layout || layout === last.layout) return
+    moved.current = null
+    focusIndex(snapshot.find(last.id), false)
+  })
+
+  function reorder(ids: string[], before: string | null) {
+    // The page stays where it is: the anchor is not to follow a photo that was moved away.
+    if (seen.current) seen.current = { ...seen.current, anchor: null }
+    onReorder?.(ids, before)
+  }
+
+  /** The move keys; true when the event was one of them. */
+  function onMoveKey(e: KeyboardEvent<HTMLDivElement>): boolean {
+    const step = MOVE_KEYS[e.key]
+    if (!onReorder || !layout || !step || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return false
+    const id = (e.target as HTMLElement).closest<HTMLElement>('[data-index]')?.dataset.id
+    if (!id) return false
+    e.preventDefault()
+    const ids = takes(id)
+    const before = stepAnchor(snapshot.order(), new Set(ids), step)
+    if (before !== undefined) {
+      moved.current = { id, layout }
+      reorder(ids, before)
+    }
+    return true
+  }
+
+  const dropMark = useRef<HTMLElement | null>(null)
+  const clearDropMark = () => {
+    delete dropMark.current?.dataset.drop
+    dropMark.current = null
+  }
+
+  function onDragStart(e: DragEvent<HTMLDivElement>) {
+    const id = (e.target as HTMLElement).closest?.<HTMLElement>('[data-index]')?.dataset.id
+    if (!draggable || !id) return
+    const ids = takes(id)
+    const foreign = ids.filter((each) => {
+      const at = snapshot.positionOf(each)
+      return at >= 0 && snapshot.isForeign(at)
+    })
+    startPhotoDrag(e.target, e.dataTransfer, { ids, foreign })
+  }
+
+  /** The item under the pointer and which half of it, while photos are dragged over an ordered album. */
+  function dropTarget(e: DragEvent<HTMLDivElement>) {
+    const drag = onReorder ? photoDrag(e.dataTransfer) : null
+    const cell = drag && (e.target as HTMLElement).closest<HTMLElement>('[data-index]')
+    if (!drag || !cell) return null
+    const box = cell.getBoundingClientRect()
+    const after = isList ? e.clientY > box.top + box.height / 2 : e.clientX > box.left + box.width / 2
+    return { drag, cell, index: Number(cell.dataset.index), after }
+  }
+
+  function onDragOver(e: DragEvent<HTMLDivElement>) {
+    const target = dropTarget(e)
+    if (!target) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    if (dropMark.current !== target.cell) clearDropMark()
+    dropMark.current = target.cell
+    target.cell.dataset.drop = target.after ? 'after' : 'before'
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    const target = dropTarget(e)
+    clearDropMark()
+    if (!target) return
+    e.preventDefault()
+    const before = dropAnchor(snapshot.order(), new Set(target.drag.ids), target.index, target.after)
+    if (before !== undefined) reorder(target.drag.ids, before)
+  }
+
   const selectAll = () => (selection.count === snapshot.count && snapshot.count > 0 ? selection.clear() : selection.selectAll())
 
   function focusHeader(column: ColumnKey) {
@@ -433,6 +531,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (onMoveKey(e)) return
     if (isList) return onListKeyDown(e)
     const target = e.target as HTMLElement
     const cell = target.closest<HTMLElement>('[role="gridcell"][data-index]')
@@ -494,6 +593,16 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
           data-count={snapshot.count}
           data-view={style}
           onKeyDown={onKeyDown}
+          onDragStart={onDragStart}
+          onDragOver={onDragOver}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearDropMark()
+          }}
+          onDrop={onDrop}
+          onDragEnd={() => {
+            clearDropMark()
+            endPhotoDrag()
+          }}
           onFocus={(e) => {
             const cell = isList ? (e.target as HTMLElement).closest<HTMLElement>('[data-col]') : null
             if (cell) setListCell({ header: !cell.closest('.list-row'), column: cell.dataset.col as ColumnKey })
@@ -532,6 +641,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                       selected={selection.has(id)}
                       focused={!listCell.header && id === tabStop ? focusColumn : null}
                       canFavorite={hasFavorite}
+                      draggable={draggable}
                       actions={actions}
                       onFilterCamera={actions.filterCamera!}
                     />
@@ -555,6 +665,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                 actions={actions}
                 store={store}
                 canFavorite={hasFavorite}
+                draggable={draggable}
                 selectLabel={mode === 'month' ? t('timeline.selectMonth') : t('timeline.selectDay')}
                 label={label}
                 uploaded={uploaded}
@@ -600,6 +711,7 @@ type GroupProps = {
   actions: TileActions
   store: LibraryStore
   canFavorite: boolean
+  draggable: boolean
   selectLabel: string
   /** The grid's name: a flat layout (no headers) has one row group, named by it. */
   label: string
@@ -610,7 +722,7 @@ type GroupProps = {
  * One day, month or year: a `rowgroup` labelled by its sticky header (a row with the date as its `rowheader` and,
  * in day and month mode, a "Select day" checkbox that selects every item of the group, loaded or not), then its rows.
  */
-function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, selectLabel, label, uploaded }: GroupProps) {
+function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, draggable, selectLabel, label, uploaded }: GroupProps) {
   const { t } = useTranslation()
   const mode = layout.options.mode
   const key = layout.groupKey[group]
@@ -682,6 +794,7 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
               selected={selection.has(tileId)}
               tabbable={tileId === tabStop}
               canFavorite={canFavorite}
+              draggable={draggable}
               actions={actions}
             />,
           )

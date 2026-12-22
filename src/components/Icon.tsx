@@ -90,6 +90,7 @@ const paths: Record<string, ReactNode> = {
       <path d="M20 4v5h-5" />
     </>
   ),
+  move: <path d="M8 7l-4 5 4 5M16 7l4 5-4 5M4 12h16" />,
   'chevron-up': <path d="m6 15 6-6 6 6" />,
   'chevron-down': <path d="m6 9 6 6 6-6" />,
   video: (

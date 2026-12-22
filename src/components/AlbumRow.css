@@ -239,3 +239,9 @@
 .album-page-picker .section-heading {
   margin-block-end: var(--space-4);
 }
+
+.move-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
