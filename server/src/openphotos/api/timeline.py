@@ -10,13 +10,13 @@ is shared with them (an album nobody shared with them answers 404, as for one th
 """
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import Field
 
-from openphotos.api.errors import error_responses
+from openphotos.api.errors import api_error, error_responses
 from openphotos.api.filters import FilterBody, prepare_filter
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
@@ -26,6 +26,7 @@ from openphotos.db.models import Asset, Library
 from openphotos.library import timeline
 from openphotos.library.filters import DEFAULT_SORT, Sort
 from openphotos.library.listing import last_seq
+from openphotos.library.order import ALBUM_SORT
 from openphotos.library.rows import AssetRow, build_rows, row_select
 from openphotos.media.access import can_read_filter
 
@@ -43,7 +44,8 @@ GZIP_MIN_BYTES = 1024
 class IndexQuery(FilterBody):
     """The shared filter (``POST /api/assets/query``) without paging, plus the order."""
 
-    sort: Sort = DEFAULT_SORT
+    # "album": the manual order of the one album in the filter (openphotos.library.order).
+    sort: Sort | Literal["album"] = DEFAULT_SORT
 
 
 def _accepts_gzip(header: str | None) -> bool:
@@ -96,6 +98,8 @@ async def timeline_index(
     accept_encoding: Annotated[str | None, Header()] = None,
 ) -> Response:
     flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter())
+    if body.sort == ALBUM_SORT and flt.album_id is None:
+        raise api_error(422, "album_sort_needs_album", "Album order needs exactly one album.")
     # Read before the rows (as the listing does): a change after it may already be in the
     # payload, none before it is missing.
     libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
