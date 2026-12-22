@@ -6,18 +6,32 @@
   and ``PGDATABASE``, built from the SQLAlchemy URL.
 * The child gets no ``OPENPHOTOS_*`` variable (in particular never ``OPENPHOTOS_MASTER_KEY``) and
   no inherited ``PG*`` variable that could point it at another database.
+
+The tools must match the server they talk to: an older ``pg_dump`` refuses a newer server, and
+``pg_restore`` writes settings an older server rejects (``transaction_timeout``, from 17). A path
+with ``{major}`` in it, as in the image, is filled in with the major version of the server.
+
+Only the schema OpenPhotos lives in is dumped and restored. A hosted database (PlanetScale) can hold
+schemas, extensions and event triggers of the provider, which an ordinary role can neither read
+nor create again. OpenPhotos uses no extension; the migration that adds one (pgvector) has to make
+``restore_backup`` create it first, and the round-trip tests fail until it does.
 """
 
 import asyncio
 import contextlib
 import os
+import re
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
+import sqlalchemy as sa
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from openphotos.config import Settings
-from openphotos.db.session import with_system_roots
+from openphotos.db.session import create_engine, with_system_roots
 
 #: URL query parameters passed on to libpq, and the variable each becomes.
 _LIBPQ_QUERY = {
@@ -34,19 +48,122 @@ _STDERR_LIMIT = 8 * 1024
 READ_SIZE = 64 * 1024
 
 
+MAJOR = "{major}"
+
+
 class PgToolError(Exception):
     """``pg_dump`` or ``pg_restore`` failed. The message has the exit code and the tail of its
     stderr (which names databases and tables, never the password)."""
+
+    code = "pg_tool_failed"
+
+
+class PgUnusable(PgToolError):  # noqa: N818 - reads as a state
+    """There is no tool for this server; trying again does not help."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class PgUnreachable(PgToolError):  # noqa: N818 - reads as a state
+    code = "database_unreachable"
+
+
+@dataclass(frozen=True, slots=True)
+class Server:
+    major: int
+    schema: str | None  # where unqualified names go: OpenPhotos's tables
+
+
+async def server_facts(database_url: str) -> Server:
+    engine = create_engine(database_url, pool_size=1, max_overflow=0)
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT current_setting('server_version_num')::int / 10000 AS major, "
+                        "current_schema() AS schema"
+                    )
+                )
+            ).one()
+    except SQLAlchemyError as exc:
+        reason = str(getattr(exc, "orig", None) or type(exc).__name__).strip().splitlines()
+        raise PgUnreachable(f"the database did not answer: {reason[0] if reason else ''}") from None
+    finally:
+        await engine.dispose()
+    return Server(row.major, row.schema)
+
+
+def _installed(template: str) -> list[int]:
+    """The major versions there is a tool for."""
+    head, tail = template.split(MAJOR, 1)
+    folder = Path(head) if head.endswith(("/", os.sep)) else Path(head).parent
+    if not folder.is_dir():
+        return []
+    found = {int(m) for entry in folder.iterdir() for m in re.findall(r"\d+", entry.name)}
+    return sorted(m for m in found if Path(f"{head}{m}{tail}").is_file())
+
+
+def _tool(path: str, major: int) -> tuple[str]:
+    if MAJOR not in path:
+        if shutil.which(path) is None:
+            raise PgUnusable("pg_tools_missing", f"{path} was not found.")
+        return (path,)
+    chosen = path.replace(MAJOR, str(major), 1)
+    if Path(chosen).is_file():
+        return (chosen,)
+    have = _installed(path)
+    if not have:
+        raise PgUnusable("pg_tools_missing", f"{chosen} was not found.")
+    raise PgUnusable(
+        "postgres_version_unsupported",
+        f"The database runs PostgreSQL {major}. This version of OpenPhotos can back up and restore "
+        f"PostgreSQL {', '.join(map(str, have))}.",
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class PgTools:
     pg_dump: Sequence[str] = ("pg_dump",)
     pg_restore: Sequence[str] = ("pg_restore",)
+    schema: str | None = None  # None: everything in the database
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "PgTools":
-        return cls((settings.pg_dump_path,), (settings.pg_restore_path,))
+    def for_server(cls, settings: Settings, server: Server) -> "PgTools":
+        return cls(
+            _tool(settings.pg_dump_path, server.major),
+            _tool(settings.pg_restore_path, server.major),
+            server.schema,
+        )
+
+    @classmethod
+    async def for_database(cls, settings: Settings, database_url: str) -> "PgTools":
+        """The tools for the version this database runs. Raises ``PgToolError``."""
+        return cls.for_server(settings, await server_facts(database_url))
+
+    def dump_command(self) -> list[str]:
+        command = [*self.pg_dump, "--format=custom", "--no-password"]
+        if self.schema is not None:  # a pattern: quoted, it means exactly this name
+            quoted = self.schema.replace('"', '""')
+            command.append(f'--schema="{quoted}"')
+        return command
+
+    def restore_command(self, dbname: str) -> list[str]:
+        command = [
+            *self.pg_restore,
+            "--format=custom",
+            "--no-owner",
+            "--no-privileges",
+            "--exit-on-error",
+            "--single-transaction",
+            "--no-password",
+            f"--dbname={dbname}",
+        ]
+        if self.schema is not None:  # a plain name; also leaves out CREATE SCHEMA
+            command.append(f"--schema={self.schema}")
+        return command
 
 
 @dataclass(frozen=True, slots=True)

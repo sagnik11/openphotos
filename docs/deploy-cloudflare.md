@@ -54,6 +54,7 @@ it the first time you go through the step, and tell us if it differs. They are c
 19. [Verify on first deploy](#19-verify-on-first-deploy)
 20. [Troubleshooting](#20-troubleshooting)
 21. [What CI tests without a Cloudflare account](#21-what-ci-tests-without-a-cloudflare-account)
+22. [Backups and restore](#22-backups-and-restore)
 
 ## 1. How it fits together
 
@@ -113,8 +114,8 @@ Write the following down as you go; the steps say when to note each:
 2. **Engine**: **Postgres**. **Region**: the one closest to you; the containers run near the
    visitor, but the database stays where you put it, so close to you means faster pages for you.
    **Size**: the smallest one whose **connection limit** is at least **30**. OpenPhotos opens at
-   most 27 connections (api 11, worker 11 with its default three job slots, auth 5; each
-   with the default pool settings). A deploy
+   most 28 connections (api 11, worker 11 with its default three job slots, auth 5; each
+   with the default pool settings; and one for the daily backup). A deploy
    briefly adds one for the migrations, and so does the Worker's look at the job queue every 2
    minutes. You can resize later, and lower the pools instead
    ([section 15](#15-optional-settings)).
@@ -409,7 +410,7 @@ new version, and fails if one does not. Deploys never run at the same time, and 
 cancelled.
 
 * Read the release notes before upgrading. Migrations are not undone by deploying an older
-  version: going back means restoring the database (PlanetScale's backups) as well.
+  version: going back means restoring the database ([section 22](#22-backups-and-restore)) as well.
 * Deploy when nobody is uploading or downloading: requests in flight while a container restarts
   can fail. The browser retries uploads; a ZIP download that is cut off has to be started again.
 * `OPENPHOTOS_RESTART` ([section 15](#15-optional-settings)) restarts all containers without an
@@ -591,7 +592,10 @@ differs.
 13. **The `workers.dev` address** redirects to your domain (*smoke* checks `http://` redirects).
 14. **Logs**: the Worker's and the containers' logs show under **Workers & Pages > openphotos**
     (Logs, and the Containers page).
-15. The dashboard labels in steps 2 to 7 and 10.
+15. **The first database backup**: a few minutes after a deploy (or within about an hour of connecting
+    the bucket in the wizard), **Admin > Storage** shows a last good backup, and the bucket has an object under
+    `backups/`. Then try a restore once ([section 22](#22-backups-and-restore)).
+16. The dashboard labels in steps 2 to 7 and 10.
 
 **The smoke test's test account.** The smoke checks in items 7 and 9 need an account: invite a
 **member** made only for this (never the owner), sign up with it, then add the repository secrets
@@ -630,13 +634,14 @@ and worker containers (**verify on first deploy**).
 | The map stays empty, or tiles fail with range errors | A Compression Rule or other transform applies to `/api/maps/*`: remove it ([self-hosting.md, section 16.5](./self-hosting.md#165-cloudflare-settings-that-must-stay-off)) |
 | Live updates stop; the page catches up only every 15 seconds | The event stream was cut and the app fell back to polling. Nothing is lost; please report how long streams last (section 19, item 7) |
 | Thumbnails for large RAW files or videos never appear; the worker log shows out-of-memory or no space left | The worker's instance is too small for the file: `OPENPHOTOS_WORKER_INSTANCE=standard-4` ([section 15](#15-optional-settings)) |
-| PlanetScale reports too many connections | OpenPhotos needs up to 27 (step 3). Lower `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` and `OPENPHOTOS_AUTH_DB_POOL_MAX`, or choose a size with a higher connection limit |
+| PlanetScale reports too many connections | OpenPhotos needs up to 28 (step 3). Lower `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` and `OPENPHOTOS_AUTH_DB_POOL_MAX`, or choose a size with a higher connection limit |
 | The wizard says "Enter the account ID" | It must be the 32-character Account ID from the R2 overview page, not your email, the bucket name or a URL |
 | Test connection: `connectivity` **Failed**, access denied | The key pair is wrong, the token was deleted or rolled, or it is not scoped to this bucket. Create a new token (step 5) with **Object Read & Write** on this bucket |
 | `connectivity` **Failed**, bucket not found | Bucket name typo, or the wrong jurisdiction: a bucket created in the EU jurisdiction is only reachable at the `.eu.` endpoint. Choose **European Union (EU)** in the form |
 | Save bucket: "copies of your encryption keys could not be stored" | The bucket stopped answering or refused a write between the test and saving. Nothing was saved: press **Save bucket** again |
 | Save bucket: "Another OpenPhotos server already uses this bucket" | The bucket holds the `meta/instance.json` of another installation, or of an earlier try with another database. Use a new bucket or a **Key prefix**. Empty the old one only if you are sure no photo in it is needed |
 | **Admin > Storage** says keys have no confirmed copy in the bucket | Press **Recheck**. If it stays, the worker's or api's log names the reason. Uploads wait until the key they need is stored |
+| **Admin > Storage** says the last database backup failed | The line under it says why. The server tries again every hour. If your PostgreSQL version is not supported yet, update OpenPhotos; PlanetScale's own backups go on meanwhile ([section 22](#22-backups-and-restore)) |
 | `public_access` **Failed** | The bucket answered an unauthenticated read of the probe object through the S3 endpoint. Check the bucket's settings (step 4) and test again |
 | Uploads fail with `NotImplemented`, `InvalidRequest` or checksum errors | The checksum mode was set to `when_supported`: save the bucket again from the wizard |
 
@@ -664,3 +669,73 @@ runs on every change to `cloudflare/`, the Caddyfile or the web client:
 
 Everything with Cloudflare's network, the containers and PlanetScale is in
 [section 19](#19-verify-on-first-deploy).
+
+## 22. Backups and restore
+
+**What is backed up, and by whom:**
+
+| What | Where it is | Survives losing the database? |
+|---|---|---|
+| Photos, videos, thumbnails | R2, encrypted. There is one copy: R2 stores it redundantly, but nothing protects it if the bucket is emptied or deleted | Yes |
+| Library keys | R2 (`keys/`, `meta/`), locked with your recovery kit | Yes |
+| The database: accounts, albums, tags, dates, places | PlanetScale, and an encrypted copy in R2 (`backups/`) that the worker makes every day. 14 daily and 8 weekly copies are kept | Yes, as of the last backup |
+| The recovery kit | Only where you put it (step 6) | - |
+
+PlanetScale makes backups of its own as well, but they are short-lived and gone if the database or the
+account is deleted. The daily copy in R2 does not depend on PlanetScale.
+
+The worker looks once per wake-up whether a day has passed, so a sleeping worker makes the backup within
+about an hour of the time it is due, and does not go to sleep before it is done. One that a deploy cuts
+off does not count and is made again.
+
+**Admin > Storage** shows the last good backup, and why the last try failed if it did.
+
+### Restore from any computer
+
+You need Docker, your recovery kit, and access to the Cloudflare dashboard. Nothing here runs on
+Cloudflare, so it also works when the site is down.
+
+1. Build the image from your copy of the fork, as in step 6: `docker build -t openphotos-server server`.
+2. Create a **new, empty** database (step 3), with the same PostgreSQL version as before (18 unless you
+   chose another) or a newer one that OpenPhotos supports (16, 17 and 18). A backup cannot go back to an
+   older version. Do not empty the old database while you may still need it.
+3. Create a new R2 API token (step 5) if you did not keep the old one's secret.
+4. Write a file `restore.env` with a text editor, one value per line and without quotes:
+
+   ```
+   OPENPHOTOS_DATABASE_URL=postgresql+psycopg://<user>:<password>@<host>:5432/<database>?sslmode=verify-full
+   OPENPHOTOS_MASTER_KEY=OPK1-...
+   OPENPHOTOS_STORAGE_PROVIDER=s3
+   OPENPHOTOS_STORAGE_S3_BUCKET=<bucket>
+   OPENPHOTOS_STORAGE_S3_ENDPOINT_URL=https://<account id>.r2.cloudflarestorage.com
+   OPENPHOTOS_STORAGE_S3_REGION=auto
+   OPENPHOTOS_STORAGE_S3_PATH_STYLE=true
+   OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID=<access key id>
+   OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY=<secret access key>
+   ```
+
+   The database URL is the **new** database's. For a bucket in the EU jurisdiction the endpoint
+   is `https://<account id>.eu.r2.cloudflarestorage.com`. If you set a key prefix in the wizard, add
+   `OPENPHOTOS_STORAGE_S3_PREFIX=<prefix>`. This file can open everything: keep it to yourself.
+5. List the backups, newest first (id, size, time):
+
+   ```sh
+   docker run --rm --env-file restore.env openphotos-server openphotos backup list --bucket
+   ```
+
+6. Restore the newest one, or another with `--backup <id>`:
+
+   ```sh
+   docker run --rm --env-file restore.env openphotos-server openphotos backup restore
+   ```
+
+   It refuses a database that is not empty, and changes nothing if the backup is damaged. At the end
+   it prints `key status: ready`.
+7. Put the new database URL into the GitHub secret `OPENPHOTOS_DATABASE_URL` (step 8) and run the
+   deploy workflow. It applies newer migrations and moves the site to the new database.
+8. Delete `restore.env`.
+
+Everything is as it was when the backup was made. Photos uploaded after it are still in the bucket, but the
+site does not show them; it never deletes them. If you still have the original files, upload them again.
+
+To practise, do steps 1 to 6 with a scratch database and stop there: the live site is not touched.

@@ -16,10 +16,13 @@ from alembic.config import Config
 from fastapi import FastAPI
 from pydantic import SecretStr
 from sessionkit import SECRET, Seeder
+from sitekit import PART, Bucket, Site
 
 from openphotos.api.main import create_app
 from openphotos.config import Settings
 from openphotos.db.models import Base
+from openphotos.storage import runtime
+from openphotos.storage.factory import StorageConfigError
 
 
 @pytest.fixture
@@ -75,3 +78,29 @@ async def api(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
         transport=httpx.ASGITransport(app=app), base_url="https://testserver"
     ) as client:
         yield client
+
+
+@pytest.fixture
+async def site(
+    migrated_url: str, seed: Seeder, engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Site]:
+    settings = Settings(
+        database_url=migrated_url,
+        log_format="console",
+        environment="test",
+        auth_secret=SecretStr(SECRET),
+        upload_part_size_bytes=PART,
+    )
+    site = Site(settings, seed, Bucket())
+
+    def unusable(_settings: Settings) -> None:  # as in production: no bucket until one is saved
+        raise StorageConfigError("no bucket in the environment")
+
+    monkeypatch.setattr(runtime, "create_store", unusable)
+    monkeypatch.setattr(runtime, "build_store", lambda _settings, _credentials: site.bucket)
+    site.process()
+    yield site
+    await site.aclose()
+    # Migration 0003 refuses to downgrade while wrapped keys exist (tests/test_migrations.py).
+    with engine.begin() as conn:
+        conn.execute(sa.text("TRUNCATE library_keys, system_keys, settings CASCADE"))

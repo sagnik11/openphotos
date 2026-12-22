@@ -901,6 +901,17 @@
         "otherServer": "Another OpenPhotos server uses this bucket.",
         "why": "If the database is ever lost, your photos can still be opened with your recovery kit and these copies.",
         "checked": "Last checked {date}"
+      },
+      "backup": {
+        "title": "Database backup",
+        "ok": "The database is backed up to the bucket every day.",
+        "none": "There is no database backup yet. The server makes the first one within about an hour, then one every day.",
+        "failing": "The last database backup failed. The server tries again every hour.",
+        "overdue": "The last database backup is more than two days old. Make sure the worker is running.",
+        "version": "This version of OpenPhotos cannot back up the PostgreSQL version your database runs. Update OpenPhotos, or use your database provider's backups until then.",
+        "detail": "{date}: {detail}",
+        "last": "Last good backup: {date}",
+        "why": "It holds your albums, tags, accounts and photo details, encrypted. The photos themselves are already in the bucket."
       }
     }
   },

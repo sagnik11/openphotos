@@ -1,5 +1,6 @@
 """Encrypted database backups with fake pg_dump/pg_restore and in-memory or file stores."""
 
+import asyncio
 import copy
 import json
 import sys
@@ -14,8 +15,18 @@ from fake_pg import CANARY, dump_bytes
 from keyharness import MemoryHarness
 from keykit import Env, answers_for, setup_and_confirm
 
+from openphotos import cli
 from openphotos.backups import service as backups
-from openphotos.backups.pg import Connection, PgToolError, PgTools, connection_for
+from openphotos.backups.health import BackupHealth, backup_health
+from openphotos.backups.pg import (
+    Connection,
+    PgToolError,
+    PgTools,
+    PgUnusable,
+    Server,
+    connection_for,
+)
+from openphotos.config import Settings
 from openphotos.crypto.keks import KekKind
 from openphotos.crypto.master import MasterKey
 from openphotos.crypto.ophe import HEADER_LEN, Header, Role
@@ -342,6 +353,121 @@ async def test_choose_kind_and_prune(store: MemoryStore) -> None:
     assert len(deleted) == 30 - 5
     for backup_id in deleted:
         assert not await store.exists(f"backups/{backup_id}")
+
+
+# --- the daily run ------------------------------------------------------------------------
+
+
+SETTINGS = Settings(database_url=SOURCE_URL)
+
+
+async def _health(inst: Instance) -> BackupHealth:
+    return await backup_health(inst.h.repo, warn_hours=48)
+
+
+async def test_a_failed_run_is_recorded_and_a_good_one_clears_it(
+    inst: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def tools(_settings: Settings, _url: str) -> PgTools:
+        return TOOLS
+
+    monkeypatch.setattr(PgTools, "for_database", tools)
+    assert (await _health(inst)).state == "none"
+    monkeypatch.setenv("FAKE_PG_MODE", "fail")
+    with pytest.raises(PgToolError):
+        await backups.run_backup(inst.keyring, inst.h.repo, inst.store, SETTINGS)
+    health = await _health(inst)
+    assert (health.state, health.problem) == ("failing", "pg_tool_failed")
+    assert "connection to server lost" in str(health.detail)
+    assert "s3cret-db-password" not in str(health.detail)
+
+    monkeypatch.delenv("FAKE_PG_MODE")
+    await backups.run_backup(inst.keyring, inst.h.repo, inst.store, SETTINGS)
+    health = await _health(inst)
+    assert (health.state, health.problem) == ("ok", None)
+    assert health.last_success_at is not None
+
+
+async def test_a_run_that_hangs_is_given_up(
+    inst: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def tools(_settings: Settings, _url: str) -> PgTools:
+        await asyncio.sleep(60)
+        return TOOLS
+
+    monkeypatch.setattr(PgTools, "for_database", tools)
+    with pytest.raises(TimeoutError):
+        await backups.run_backup(inst.keyring, inst.h.repo, inst.store, SETTINGS, seconds=0.05)
+    assert (await _health(inst)).problem == "backup_timed_out"
+
+
+async def test_when_a_backup_is_due(inst: Instance) -> None:
+    repo, store, now = inst.h.repo, inst.store, utcnow()
+    assert await backups.backup_due(repo, store)
+    row = await inst.backup()
+    assert not await backups.backup_due(repo, store)
+    assert not await backups.backup_due(repo, store, now + timedelta(hours=22))
+    assert await backups.backup_due(repo, store, now + timedelta(hours=24))
+    assert await backups.backup_due(repo, store, now + timedelta(days=30))
+    # A clock that was wrong when the last one was made does not stop the backups.
+    assert await backups.backup_due(repo, store, now - timedelta(days=30))
+    await store.delete([row.key])
+    assert await backups.backup_due(repo, store)
+
+
+# --- tools and the command line -----------------------------------------------------------
+
+
+def test_the_tools_match_the_version_of_the_server(tmp_path: Path) -> None:
+    for major in (16, 17, 18):
+        folder = tmp_path / str(major) / "bin"
+        folder.mkdir(parents=True)
+        for tool in ("pg_dump", "pg_restore"):
+            (folder / tool).write_text("")
+    settings = Settings(
+        pg_dump_path=f"{tmp_path}/{{major}}/bin/pg_dump",
+        pg_restore_path=f"{tmp_path}/{{major}}/bin/pg_restore",
+    )
+    tools = PgTools.for_server(settings, Server(17, "public"))
+    assert tools.dump_command()[0] == f"{tmp_path}/17/bin/pg_dump"
+    assert tools.restore_command("db")[0] == f"{tmp_path}/17/bin/pg_restore"
+    for major in (15, 19):
+        with pytest.raises(PgUnusable) as caught:
+            PgTools.for_server(settings, Server(major, "public"))
+        assert caught.value.code == "postgres_version_unsupported"
+        assert f"PostgreSQL {major}." in str(caught.value)
+        assert "PostgreSQL 16, 17, 18." in str(caught.value)
+    missing = Settings(pg_dump_path=f"{tmp_path}/nowhere/{{major}}/pg_dump")
+    with pytest.raises(PgUnusable) as caught:
+        PgTools.for_server(missing, Server(17, "public"))
+    assert caught.value.code == "pg_tools_missing"
+
+
+def test_only_our_schema_is_dumped_and_restored() -> None:
+    tools = PgTools(schema='odd "name"*')
+    assert tools.dump_command()[-1] == '--schema="odd ""name""*"'
+    assert tools.restore_command("db")[-1] == '--schema=odd "name"*'
+    assert not [a for a in PgTools().dump_command() if a.startswith("--schema")]
+
+
+async def test_bucket_backups_are_listed_without_a_database(
+    inst: Instance, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = await inst.backup()
+    monkeypatch.setattr(cli, "create_store", lambda _settings: inst.store)
+    settings = Settings(
+        database_url="postgresql+psycopg://nobody@nowhere.invalid/none", storage_provider="s3"
+    )
+    assert await cli.backup_list(settings, bucket=True) == cli.EXIT_OK
+    assert str(row.id) in capsys.readouterr().out
+
+
+def test_the_database_url_is_not_taken_from_the_command_line() -> None:
+    parser = cli.build_parser()
+    parsed = parser.parse_args(["backup", "restore", "--database-url-file", "target"])
+    assert parsed.database_url_file == Path("target")
+    with pytest.raises(SystemExit):
+        parser.parse_args(["backup", "restore", "--database-url", SOURCE_URL])
 
 
 def test_connection_for_keeps_the_password_out_of_arguments() -> None:

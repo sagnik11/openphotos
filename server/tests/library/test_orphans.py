@@ -9,13 +9,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from librarykit import Who, add_asset, age, bucket, run_stage, stock
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos import cli
 from openphotos.config import Settings
-from openphotos.db.models import Job
+from openphotos.db.models import Job, Setting
 from openphotos.jobs import periodic, queue
+from openphotos.keys.repo import S_RESTORES
 from openphotos.library import orphans
 from openphotos.storage import MemoryStore
 
@@ -116,6 +117,32 @@ async def test_the_orphan_job_deletes_after_the_configured_grace(app: FastAPI, w
         await db.commit()
     assert await run_stage(app, "orphan-sweep") == 1
     assert await bucket(store) == [recent] and old not in await bucket(store)
+
+
+@pytest.mark.anyio
+async def test_objects_from_between_a_backup_and_its_restore_are_kept(
+    app: FastAPI, who: Who
+) -> None:
+    store: MemoryStore = app.state.store
+    now = datetime.now(UTC)
+    await put_old(store, key("o"), 30 * DAY)
+    between = await put_old(store, key("o"), 15 * DAY)
+    await put_old(store, key("o"), 5 * DAY)
+    noted = {
+        "backed_up_at": (now - timedelta(days=20)).isoformat(),
+        "restored_at": (now - timedelta(days=10)).isoformat(),
+    }
+    async with app.state.sessionmaker() as db:
+        await db.execute(insert(Setting).values(key=S_RESTORES, value=[noted]))
+        await db.commit()
+    try:
+        report = await sweep(app, grace_hours=48, dry_run=False)
+    finally:
+        async with app.state.sessionmaker() as db:
+            await db.execute(delete(Setting).where(Setting.key == S_RESTORES))
+            await db.commit()
+    assert (report.kept, report.deleted) == (1, 2)
+    assert await bucket(store) == [between]
 
 
 # --- Recurring jobs ---------------------------------------------------------------------------

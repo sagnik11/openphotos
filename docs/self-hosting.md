@@ -361,22 +361,20 @@ of milliseconds and, on a cloud bucket, a little money; a cache hit costs neithe
 
 | What | How |
 |---|---|
-| The database | `openphotos backup create`: `pg_dump` (version 16, in the image) streamed through the encryption into `backups/` in the bucket. Plaintext never touches the disk |
+| The database | Nothing to do: the worker backs it up every day, encrypted, into `backups/` in the bucket. Plaintext never touches the disk |
 | Photos and derivatives | They are in your bucket, encrypted. Use the provider's replication or a second bucket if you want a copy |
 | The encryption keys of the libraries | The server keeps wrapped copies in the bucket (`keys/`, `meta/`) and checks them every 15 minutes. **Do not delete them**, and include them if you copy the bucket: without the database, the photos can only be opened with them and the recovery kit. **Admin > Storage** shows whether they are complete |
 | The recovery kit | Offline, by you |
 | `.env` | Somewhere safe, separate from the kit |
 
-**Schedule it with host cron** (the worker has no scheduler yet). As the user that runs compose:
+**The worker makes a backup every day**, the first within about an hour of connecting the bucket.
+Retention is applied after each one (14 daily and 8 weekly by default,
+`OPENPHOTOS_BACKUP_KEEP_*`). **Admin > Storage** shows the last good backup, why the last one failed, and
+a warning when it is older than 48 hours. If you added a cron job for `openphotos backup create`
+for an earlier version, you can remove it; with both you only get a few more backups.
 
-```cron
-# m h dom mon dow
-17 3 * * * cd /opt/openphotos && docker compose exec -T worker openphotos backup create >> /var/log/openphotos-backup.log 2>&1
-```
-
-Retention is applied after each backup (14 daily and 8 weekly by default,
-`OPENPHOTOS_BACKUP_KEEP_*`). The key status warns when the last backup is older than 48 hours.
-`docker compose exec worker openphotos backup list` shows them.
+`docker compose exec worker openphotos backup list` shows them, and
+`docker compose exec worker openphotos backup create` makes one now, for example before an upgrade.
 
 **Restore** (needs only the bucket and the kit; details in
 [server/README.md, "Encrypted database backups"](../server/README.md#encrypted-database-backups)):
@@ -397,8 +395,11 @@ Retention is applied after each backup (14 daily and 8 weekly by default,
    ```
 5. `docker compose up -d` (migrations run first, see below).
 
-**Restore drill.** Do it now and then into a scratch database (`--database-url`), so you know it
-works before you need it.
+Photos uploaded after the backup was made are still in the bucket, but the restored server does not
+show them. It never deletes them.
+
+**Restore drill.** Do it now and then into a scratch database, so you know it works before you need
+it: put the scratch database's URL into a file, mount it, and add `--database-url-file <path>`.
 
 ## 9. Upgrades and migrations
 
@@ -517,7 +518,7 @@ What `compose.yml` and the images do, and how CI checks it (`.github/workflows/d
 | Memory, CPU and PID limits; restart policies; log rotation | `deploy.resources.limits`, `restart`, `logging` |
 | Base images pinned by digest, multi-stage builds, no compilers or package managers in the runtime images (pip, npm, corepack removed), code owned by root | Dockerfiles |
 | Auth image without Vitest, Vite and other dev-only packages | `auth/scripts/prune-production.mjs` |
-| `pg_dump`/`pg_restore` 16 from the PostgreSQL apt repository, signing key vendored | `server/Dockerfile`, `server/docker/apt.postgresql.org.asc` |
+| `pg_dump`/`pg_restore` 16, 17 and 18 from the PostgreSQL apt repository, signing key vendored | `server/Dockerfile`, `server/docker/apt.postgresql.org.asc` |
 | SBOM (SPDX) for every image; Grype scan, failing on critical vulnerabilities with a fix | `images` job |
 | Security headers (HSTS, CSP identical to the client's, nosniff, frame denial, Referrer-Policy, Permissions-Policy, COOP, CORP) | `deploy/Caddyfile`; `scripts/check-csp.mjs`; the smoke test checks them on `/`, `/api/health` and `/api/auth/*` |
 | Request bodies: 16 MiB for upload parts (8 MiB by default), 1 MiB for everything else | `deploy/Caddyfile` `request_body` |
@@ -546,7 +547,7 @@ covered; both policies apply and they agree. `scripts/check-csp.mjs` fails CI if
 | Everyone shares one rate limit; the audit log shows one address | Another proxy is in front of Caddy: see [3.3](#33-another-proxy-in-front) |
 | Uploads fail with 413 | A part larger than 16 MiB: raise `max_size` in the upload-part block of `deploy/Caddyfile` if you raised `OPENPHOTOS_UPLOAD_PART_SIZE_BYTES` |
 | The worker keeps restarting | `docker compose logs worker`: exit code 3 is a key error (as for `/api/health`); an out-of-memory kill means `OPENPHOTOS_WORKER_MEMORY` is too low for your largest images plus a full video scratch tmpfs ([Video scratch space](#video-scratch-space)) |
-| `backup create` fails with `pg_tool_failed` | `docker compose logs db`; the database must be Postgres 16 (the image's `pg_dump` is 16) |
+| **Admin > Storage** says the last database backup failed | The line under it says why. The image can back up PostgreSQL 16, 17 and 18. For `pg_tool_failed`, also see `docker compose logs db` |
 | The auth service restarted after the database was briefly unavailable | Known: a request that hits a database outage can crash it (Docker restarts it). Tracked as a follow-up |
 
 ## 14. Maps

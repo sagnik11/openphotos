@@ -58,7 +58,8 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Master key held by your server, with per-library keys derived from it | Available |
 | Recovery kit shown once at setup and confirmed by typing part of it back | Available |
 | A copy of every library key in the bucket, locked with the master key: checked before each upload and every 15 minutes, and shown on the storage page | Available |
-| Encrypted database backups with `openphotos backup create / list / prune / restore` | Available |
+| A daily encrypted database backup in the bucket, made by the server itself, with its state on the storage page | Available |
+| Restoring it on any computer from the bucket and the recovery kit (`openphotos backup list / restore`) | Available |
 | No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
 | Key rotation and re-keying a library from the UI | Planned |
 

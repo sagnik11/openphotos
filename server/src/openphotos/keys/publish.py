@@ -37,6 +37,7 @@ from openphotos.keys.repo import (
     S_MASTER_KEY_ID,
     KeyRepository,
     KeyRow,
+    parse_time,
     utcnow,
 )
 from openphotos.storage.errors import PreconditionFailed, StorageError, StorageUnavailable
@@ -359,7 +360,7 @@ async def bucket_keys(
         if row.state != KEY_RETIRED
     }
     missing = live - set(record.get("confirmed", ()))
-    checked_at = _time(record.get("checked_at"))
+    checked_at = parse_time(record.get("checked_at"))
     problem = next((c for n, c in record.get("problems", {}).items() if n in missing), None)
     if error := record.get("error"):
         return BucketKeys("error", len(missing), checked_at, problem or str(error))
@@ -370,10 +371,3 @@ async def bucket_keys(
     if (utcnow() - checked_at).total_seconds() > overdue_after:
         return BucketKeys("overdue", 0, checked_at)
     return BucketKeys("ok", 0, checked_at)
-
-
-def _time(value: object) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None

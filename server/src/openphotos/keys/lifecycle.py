@@ -15,8 +15,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 
+from openphotos.backups.health import BackupHealth, backup_health
 from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
 from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
 from openphotos.crypto.master import (
@@ -47,7 +47,6 @@ from openphotos.keys.repo import (
     KEY_ACTIVE,
     KEY_RETIRED,
     KEY_RETIRING,
-    S_BACKUP_LAST_SUCCESS,
     S_CREATED_AT,
     S_DISK_ENCRYPTION_ACK,
     S_INSTANCE_ID,
@@ -58,6 +57,7 @@ from openphotos.keys.repo import (
     S_ROTATION,
     KeyRepository,
     KeyRow,
+    parse_time,
     utcnow,
 )
 from openphotos.storage.errors import StorageError
@@ -120,15 +120,6 @@ async def _rollback(repo: KeyRepository) -> None:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
-
-
-def _parse_time(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 # --- first run (5.1) ----------------------------------------------------------------------
@@ -896,6 +887,8 @@ class KeyReport:
     disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
+    #: ``None`` until the keys are ready: there is nothing to back up yet.
+    backup: BackupHealth | None
     #: Whether the bucket holds a copy of every key. ``None`` before key setup.
     bucket_keys: BucketKeys | None
 
@@ -908,12 +901,12 @@ async def report(
     backup_warn_hours: int,
 ) -> KeyReport:
     status = keyring.status
-    confirmed = _parse_time(await repo.get_setting(S_KIT_CONFIRMED_AT))
-    reminded = _parse_time(await repo.get_setting(S_KIT_REMINDED_AT)) or confirmed
+    confirmed = parse_time(await repo.get_setting(S_KIT_CONFIRMED_AT))
+    reminded = parse_time(await repo.get_setting(S_KIT_REMINDED_AT)) or confirmed
     challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
     rotation = await repo.get_setting(S_ROTATION)
     ack = await repo.get_setting(S_DISK_ENCRYPTION_ACK)
-    last_backup = _parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
+    backup = await backup_health(repo, warn_hours=backup_warn_hours)
     copies = await bucket_keys(
         repo,
         status.instance_id,
@@ -924,6 +917,8 @@ async def report(
     now = utcnow()
     path = keyfile.configured_key_file(keyring.environ)
     source = key_source(keyring.environ)
+    last = backup.last_success_at
+    late = last is None or now - last > timedelta(hours=backup_warn_hours)
     return KeyReport(
         status=status.code,
         message=status.message,
@@ -941,11 +936,9 @@ async def report(
         previous_key_file_present=bool(path and keyfile.prev_path(path).exists()),
         disk_encryption_ack=bool(isinstance(ack, dict) and ack.get("value")),
         disk_encryption_ack_required=source != "environment",
-        backup_last_success_at=last_backup,
-        backup_overdue=bool(
-            status.code == READY
-            and (last_backup is None or now - last_backup > timedelta(hours=backup_warn_hours))
-        ),
+        backup_last_success_at=backup.last_success_at,
+        backup_overdue=status.code == READY and late,
+        backup=backup if status.code == READY else None,
         bucket_keys=copies,
     )
 

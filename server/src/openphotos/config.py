@@ -99,10 +99,11 @@ class Settings(BaseSettings):
     events_heartbeat_seconds: float = Field(default=15.0, gt=0, le=300)
     key_cache_ttl_seconds: int = Field(default=600, ge=1)  # unwrapped library and system keys
     kit_reminder_days: int = Field(default=182, ge=1)  # remind owners to check the kit
-    # Encrypted database backups (pg_dump -Fc through OPHE into backups/).
+    # Encrypted database backups (pg_dump -Fc through OPHE into backups/), daily, by the worker.
     backup_keep_daily: int = Field(default=14, ge=1)
     backup_keep_weekly: int = Field(default=8, ge=0)
     backup_warn_hours: int = Field(default=48, ge=1)
+    # "{major}" stands for the major version of the database server, whose tools must be used.
     pg_dump_path: str = "pg_dump"
     pg_restore_path: str = "pg_restore"
     # Job worker (OP-022). LISTEN/NOTIFY wakes the worker at once; polling is the fallback.

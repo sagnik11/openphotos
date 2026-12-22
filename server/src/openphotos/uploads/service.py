@@ -43,6 +43,7 @@ from sqlalchemy import exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openphotos.backups import restores
 from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, FormatError
 from openphotos.crypto.keks import Kek, KekKind
@@ -922,14 +923,16 @@ async def _referenced(db: AsyncSession, key: str) -> bool:
 async def clean_bucket(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
     """Abort the multipart upload and delete the assembled object, unless an asset uses it.
 
-    Both are idempotent, so this can run again after a crash or a failed attempt.
+    Both are idempotent, so this can run again after a crash or a failed attempt. After a restore
+    from a backup, a session that is open here may have been completed since: the object stays.
     """
     if upload.state == "complete" and upload.outcome != "duplicate":
         return
     if upload.multipart_id is not None:
         await store.abort_multipart(upload.object_key, upload.multipart_id)
-    if not await _referenced(db, upload.object_key):
-        await store.delete([upload.object_key])
+    key = upload.object_key
+    if not await _referenced(db, key) and not await restores.keeps(db, store, key):
+        await store.delete([key])
 
 
 async def clean_up_now(

@@ -241,8 +241,8 @@ services:
 
   db:
     <<: *hardening
-    # Postgres 16 with pgvector, Debian 13 (verified on Docker Hub 2026-12-21). The server image's
-    # pg_dump is 16 too; change both together.
+    # Postgres 16 with pgvector, Debian 13 (verified on Docker Hub 2026-12-21). The server image
+    # brings pg_dump for 16, 17 and 18.
     image: pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
     # The image's postgres user. Running as it from the start means the entrypoint needs no
     # capability to chown or switch users.

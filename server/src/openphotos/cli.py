@@ -16,7 +16,7 @@
     openphotos backup create [--kind daily|weekly] [--no-prune]
     openphotos backup list [--bucket]
     openphotos backup prune
-    openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+    openphotos backup restore [--backup ID] [--database-url-file PATH] [--key-file PATH]
     openphotos storage sweep-orphans [--dry-run | --no-dry-run] [--grace-hours N]
     openphotos maps add <url|file> [--name LABEL] [--attribution TEXT] [--no-activate]
     openphotos maps list
@@ -43,7 +43,9 @@ touches an object younger than 24 hours. ``maps`` manages optional PMTiles map e
 bucket under ``maps/`` (server/README.md "Maps"); like ``backup create`` it uses the bucket the
 owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings. ``backup restore``
 starts from an empty database, which has no saved connection, so it always takes the bucket from
-the ``OPENPHOTOS_STORAGE_*`` settings.
+the ``OPENPHOTOS_STORAGE_*`` settings. With those set, ``list --bucket`` needs no database at all,
+so both work on any computer. The database URL contains a password: it comes from
+``OPENPHOTOS_DATABASE_URL`` or a file, never from the command line.
 """
 
 import argparse
@@ -87,7 +89,7 @@ from openphotos.maps.bundled import Bundled, load_bundled
 from openphotos.storage.errors import StorageError
 from openphotos.storage.factory import create_store
 from openphotos.storage.protocol import ObjectStore
-from openphotos.storage.runtime import StoreProvider
+from openphotos.storage.runtime import StoreProvider, is_environment_managed
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -106,8 +108,24 @@ async def _repo(database_url: str) -> AsyncIterator[KeyRepository]:
         await engine.dispose()
 
 
-def _require_store(settings: Settings) -> ObjectStore:
-    return create_store(settings)
+@asynccontextmanager
+async def _environment_store(settings: Settings) -> AsyncIterator[ObjectStore]:
+    """The bucket of the ``OPENPHOTOS_STORAGE_*`` settings: no database involved."""
+    store = create_store(settings)
+    try:
+        yield store
+    finally:
+        if (closer := getattr(store, "aclose", None)) is not None:
+            await closer()
+
+
+def _read_database_url(path: Path) -> str:
+    try:
+        return path.read_text("utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise backups.BackupError(
+            "database_url_unreadable", f"{path} could not be read ({type(exc).__name__})."
+        ) from None
 
 
 @asynccontextmanager
@@ -301,6 +319,9 @@ async def keys_status(settings: Settings) -> int:
         print(f"keys checked:     {copies.checked_at or 'never'}")
     print(f"last backup:      {report.backup_last_success_at or 'never'}")
     print(f"backup overdue:   {'yes' if report.backup_overdue else 'no'}")
+    if report.backup is not None and report.backup.problem:
+        failure = report.backup
+        print(f"backup failed:    {failure.failed_at} ({failure.problem}): {failure.detail}")
     return (
         EXIT_ERROR if report.status not in (READY, "kit_unconfirmed", SETUP_REQUIRED) else EXIT_OK
     )
@@ -405,14 +426,7 @@ async def keys_publish(settings: Settings) -> int:
 
 async def backup_create(settings: Settings, *, kind: str | None, prune: bool) -> int:
     async with _keys_and_bucket(settings) as (repo, keyring, store):
-        row = await backups.create_backup(
-            keyring,
-            repo,
-            store,
-            database_url=settings.database_url,
-            tools=PgTools.from_settings(settings),
-            kind=kind,
-        )
+        row = await backups.run_backup(keyring, repo, store, settings, kind=kind)
         print(f"backup {row.id} ({row.kind}, {row.bytes} bytes) stored at {row.key}")
         if prune:
             deleted = await backups.prune_backups(
@@ -428,9 +442,14 @@ async def backup_create(settings: Settings, *, kind: str | None, prune: bool) ->
 
 async def backup_list(settings: Settings, *, bucket: bool) -> int:
     if bucket:
-        async with _keys_and_bucket(settings) as (_, _, store):
-            for item in await backups.list_bucket_backups(store):
-                print(f"{item.id}  {item.bytes:>14}  {item.last_modified.isoformat()}")
+        if is_environment_managed(settings):
+            async with _environment_store(settings) as store:
+                found = await backups.list_bucket_backups(store)
+        else:
+            async with _keys_and_bucket(settings) as (_, _, store):
+                found = await backups.list_bucket_backups(store)
+        for item in found:
+            print(f"{item.id}  {item.bytes:>14}  {item.last_modified.isoformat()}")
         return EXIT_OK
     async with _repo(settings.database_url) as repo:
         rows = await repo.list_backups()
@@ -456,25 +475,29 @@ async def backup_restore(
     settings: Settings,
     *,
     backup_id: uuid.UUID | None,
-    database_url: str | None,
+    database_url_file: Path | None,
     key_file: Path | None,
 ) -> int:
     environ = dict(os.environ)
+    database_url = settings.database_url
+    if database_url_file is not None:
+        database_url = _read_database_url(database_url_file)
     if key_file is not None:
         environ.pop(ENV_KEY, None)
         environ[ENV_KEY_FILE] = str(key_file)
         master = keyfile.read_master_key(key_file)
     else:
         master = load_master_key(environ)
-    store = _require_store(settings)
-    result = await backups.restore_backup(
-        store,
-        master,
-        backups.SqlRestoreTarget(database_url or settings.database_url),
-        tools=PgTools.from_settings(settings),
-        keyring_environ=environ,
-        backup_id=backup_id,
-    )
+    tools = await PgTools.for_database(settings, database_url)
+    async with _environment_store(settings) as store:
+        result = await backups.restore_backup(
+            store,
+            master,
+            backups.SqlRestoreTarget(database_url),
+            tools=tools,
+            keyring_environ=environ,
+            backup_id=backup_id,
+        )
     print(
         f"restored backup {result.backup_id} of instance {result.instance_id} "
         f"({result.plaintext_bytes} bytes)"
@@ -503,6 +526,11 @@ async def storage_sweep_orphans(
         f"scanned {report.scanned} objects: {report.referenced} in use, {report.young} newer than "
         f"{report.grace}, {report.orphans} orphaned ({report.orphan_bytes} bytes)"
     )
+    if report.kept:
+        print(
+            f"kept {report.kept} objects without a row: written between a backup and its restore, "
+            "they may be photos this database does not know"
+        )
     if dry_run:
         print("Dry run: nothing was deleted. Run with --no-dry-run to delete the orphans.")
     else:
@@ -643,9 +671,17 @@ def build_parser() -> argparse.ArgumentParser:
     listing = b.add_parser("list", help="list backups")
     listing.add_argument("--bucket", action="store_true", help="list the bucket, not the table")
     b.add_parser("prune", help="apply the retention policy")
-    restore = b.add_parser("restore", help="restore a backup into an empty database")
+    restore = b.add_parser(
+        "restore",
+        help="restore a backup into an empty database",
+        allow_abbrev=False,  # --database-url, which older versions had, is not --database-url-file
+    )
     restore.add_argument("--backup", type=uuid.UUID, dest="backup_id")
-    restore.add_argument("--database-url", help="target database (default: the configured one)")
+    restore.add_argument(
+        "--database-url-file",
+        type=Path,
+        help="file with the URL of the target database (default: OPENPHOTOS_DATABASE_URL)",
+    )
     restore.add_argument("--key-file", type=Path, help="kit file to use instead of the configured")
     storage = groups.add_parser("storage", help="bucket housekeeping")
     st = storage.add_subparsers(dest="command", required=True)
@@ -736,7 +772,7 @@ async def dispatch(
             return await backup_restore(
                 settings,
                 backup_id=args.backup_id,
-                database_url=args.database_url,
+                database_url_file=args.database_url_file,
                 key_file=args.key_file,
             )
     raise AssertionError("unreachable")
@@ -764,7 +800,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except maps_registry.MapsError as exc:
         print(f"error ({exc.code}): {exc}", file=sys.stderr)
     except PgToolError as exc:
-        print(f"error (pg_tool_failed): {exc}", file=sys.stderr)
+        print(f"error ({exc.code}): {exc}", file=sys.stderr)
     except StorageError as exc:
         print(f"error (storage): {exc}", file=sys.stderr)
     except SQLAlchemyError as exc:

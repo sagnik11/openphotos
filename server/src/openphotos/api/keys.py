@@ -25,6 +25,7 @@ from pydantic import Field, StringConstraints
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, Db, Principal, require_role
+from openphotos.backups.health import BackupState
 from openphotos.keys import lifecycle
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring
@@ -182,6 +183,20 @@ class BucketKeysOut(ApiModel):
     problem: str | None = Field(description="Error code of what went wrong, if known")
 
 
+class BackupHealthOut(ApiModel):
+    """The daily encrypted database backups in the bucket."""
+
+    state: BackupState = Field(
+        description="ok; failing (the last try failed; the worker tries again every hour); overdue "
+        "(no good backup for OPENPHOTOS_BACKUP_WARN_HOURS: is the worker running?); none (no "
+        "backup yet)"
+    )
+    last_success_at: datetime | None
+    problem: str | None = Field(description="Error code of the last failure")
+    detail: str | None = Field(description="What the server or the backup tool said about it")
+    failed_at: datetime | None
+
+
 class KeyStatusOut(ApiModel):
     status: str
     message: str
@@ -200,6 +215,7 @@ class KeyStatusOut(ApiModel):
     disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
+    backup: BackupHealthOut | None = Field(description="Null until the keys are ready")
     bucket_keys: BucketKeysOut | None = Field(description="Null before key setup")
 
 
@@ -257,6 +273,9 @@ async def _status(keyring: Keyring, repo: KeyRepository, settings: AppSettings) 
         disk_encryption_ack_required=report.disk_encryption_ack_required,
         backup_last_success_at=report.backup_last_success_at,
         backup_overdue=report.backup_overdue,
+        backup=BackupHealthOut.model_validate(report.backup, from_attributes=True)
+        if report.backup
+        else None,
         bucket_keys=BucketKeysOut.model_validate(report.bucket_keys, from_attributes=True)
         if report.bucket_keys
         else None,

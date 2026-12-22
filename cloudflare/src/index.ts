@@ -22,7 +22,7 @@ function containerUpstreams(env: Env, ctx: ExecutionContext): Upstreams {
  * The Cron Trigger (wrangler.jsonc, `triggers.crons`): starts the worker container if there is work for
  * it, checks its health port, and puts it to sleep when it has been idle (src/containers.ts,
  * WorkerContainer). The worker runs the periodic sweeps itself and says when they need it next
- * (trash purge, the check that the bucket holds a copy of every key). It does not back up the database yet.
+ * (trash purge, the check that the bucket holds a copy of every key, the daily database backup).
  */
 export async function tendWorker(env: Pick<Env, 'WORKER'> & Partial<Env>): Promise<boolean> {
   const missing = missingSettings(env as Env, 'worker');

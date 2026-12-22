@@ -604,7 +604,7 @@ openphotos keys restore-file       # rewrite a lost key file from the typed kit 
 openphotos keys publish            # confirm and repair the key copies in the bucket
 openphotos backup create [--kind daily|weekly] [--no-prune]
 openphotos backup list [--bucket] | prune
-openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
+openphotos backup restore [--backup ID] [--database-url-file PATH] [--key-file PATH]
 ```
 
 ### Master-key rotation
@@ -636,44 +636,78 @@ objects to the new version (design 5.6 step 2) is not implemented yet (`schedule
 
 ### Encrypted database backups
 
-`openphotos backup create` runs `pg_dump --format=custom --no-password` (no shell; the password and
-connection settings go to the child in `PG*` variables built from `OPENPHOTOS_DATABASE_URL`, and the
-child gets no `OPENPHOTOS_*` variables), streams its output through the OPHE encryptor (role
-`DB_BACKUP`, KEK = system key, owner = instance id, object id = backup id) and uploads it to
-`backups/<backup id>`. Plaintext never touches the disk. A row in `db_backups` (migration 0004)
-records the key, sizes, header and kind, and `backup.last_success_at` is set. A failed or non-zero
+The worker makes one every day (job `backup`, `openphotos/jobs/backup.py`), on every deployment and with
+nothing to set up. It looks once an hour, once per server however many workers run, and does nothing
+unless the last good backup is about a day old (`backup.last_success_at`) or is no longer in the
+bucket. So there is no fixed time to miss: a worker that was asleep, restarted or down makes the
+backup when it is next up, and one made by hand counts. The backup takes one job slot and one
+database connection; uploads do not wait for it. A failed one is retried after 30 s, 60 s and 120 s, then
+every hour.
+
+`backup create` (`openphotos backup create`, or the job) runs `pg_dump --format=custom --no-password`
+(no shell; the password and connection settings go to the child in `PG*` variables built from
+`OPENPHOTOS_DATABASE_URL`, and the child gets no `OPENPHOTOS_*` variables), streams its output through
+the OPHE encryptor (role `DB_BACKUP`, KEK = system key, owner = instance id, object id = backup id) and
+uploads it to `backups/<backup id>`. Plaintext never touches the disk. A row in `db_backups` (migration
+0004) records the key, sizes, header and kind, and `backup.last_success_at` is set. A failed or non-zero
 `pg_dump` aborts the upload and leaves no object and no row.
+
+**What is in it:** the database schema OpenPhotos lives in (`current_schema()`, normally `public`), with
+accounts, albums, tags, dates, places, wrapped keys and the sealed bucket connection. Other schemas,
+extensions and event triggers are left out: on a hosted database they belong to the provider, and
+an ordinary role can neither read nor recreate them. Photos are not in it; they are in the bucket.
+
+**Status:** `backup` in `GET /api/admin/keys` (`openphotos/backups/health.py`), shown on Admin > Storage
+and by `openphotos keys status`: `state` is `ok`, `none` (none yet), `failing` (with `problem`, `detail`
+and `failedAt`, kept in the setting `backup.failure` until the next success) or `overdue` (no good
+backup for `OPENPHOTOS_BACKUP_WARN_HOURS`, 48). `problem` is one of:
+
+| Code | Meaning |
+|---|---|
+| `postgres_version_unsupported` | There are no client tools for the database's major version; `detail` names both. Update OpenPhotos |
+| `pg_tools_missing` | `pg_dump` or `pg_restore` is not where the settings say |
+| `pg_tool_failed` | `pg_dump` failed; `detail` is the end of its output |
+| `database_unreachable`, `storage_unavailable` | The database or the bucket did not answer |
+| `backup_timed_out` | Not finished after two hours |
+| `envelope_missing`, `envelope_conflict`, ... | The key that protects backups has no good copy in the bucket ([Key copies](#key-copies-in-the-bucket)) |
 
 Retention after each backup (or `backup prune`): the newest backup, the newest
 `OPENPHOTOS_BACKUP_KEEP_DAILY` (14) daily and `OPENPHOTOS_BACKUP_KEEP_WEEKLY` (8) weekly copies are
-kept. A backup is weekly when no weekly one exists from the last 7 days. The status warns when the
-last success is older than `OPENPHOTOS_BACKUP_WARN_HOURS` (48). The worker has no scheduler yet:
-run `openphotos backup create` nightly from cron or a systemd timer (with compose:
-`docker compose exec -T worker openphotos backup create`, see docs/self-hosting.md). `backup
-create`, `list --bucket`, `prune` and `keys publish` use the bucket connection saved in the setup
-wizard (else the `OPENPHOTOS_STORAGE_*` settings), like the API and the worker.
+kept. A backup is weekly when no weekly one exists from the last 7 days. `backup create`,
+`list --bucket`, `prune` and `keys publish` use the bucket connection saved in the setup wizard (else the
+`OPENPHOTOS_STORAGE_*` settings), like the API and the worker.
 
-Restore into an empty database needs only the bucket settings and the kit:
+Restore into an empty database works on any computer with the image, the bucket settings and the kit
+(step by step: [docs/deploy-cloudflare.md, section 22](../docs/deploy-cloudflare.md#22-backups-and-restore)):
 
-1. Create an empty database and point `OPENPHOTOS_DATABASE_URL` (or `--database-url`) at it.
-2. Write the kit into a key file (one line, mode 0600, with a text editor rather than the shell
-   history) and set `OPENPHOTOS_MASTER_KEY_FILE`, or pass `--key-file`.
-3. `openphotos backup restore [--backup ID]`. It reads `meta/instance.json` and checks the kit's
-   MKID, unwraps the system key from its bucket envelope, refuses a database that is not empty,
+1. Create an empty database of the same major version of PostgreSQL or a newer one, and set
+   `OPENPHOTOS_DATABASE_URL` to it, or write its URL into a file for `--database-url-file`. It contains a
+   password, so it is not taken from the command line.
+2. Set `OPENPHOTOS_MASTER_KEY` to the kit, or write the kit into a key file (one line, mode 0600, with a
+   text editor rather than the shell history) and set `OPENPHOTOS_MASTER_KEY_FILE` or pass `--key-file`.
+3. Set the bucket (`OPENPHOTOS_STORAGE_*`). `openphotos backup list --bucket` now shows the backups; it
+   needs neither the database nor the kit.
+4. `openphotos backup restore [--backup ID]`. It reads `meta/instance.json` and checks the kit's
+   MKID, unwraps the system key from its bucket envelope, refuses a database that is not empty
+   (what belongs to the hosting provider does not count),
    and streams the decrypted dump into
    `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`. An
    authentication failure kills `pg_restore` before the end of input, so nothing is committed
    (`backup_auth_failed`). If the dump predates a master-key rotation, its key rows are replaced
    by the bucket envelopes for the current key; stored bucket credentials sealed under the old key
    are cleared and must be entered again.
-4. Run `alembic upgrade head` if the server is newer than the backup, then start it.
+5. Run `alembic upgrade head` if the server is newer than the backup, then start it.
 
-`OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries. Use the major version of
-the server (16; for example `/usr/lib/postgresql/16/bin/pg_dump`): older tools refuse a newer server,
-and a newer `pg_dump` writes settings (`transaction_timeout` from 17) that a 16 server rejects on
-restore. The image installs `postgresql-client-16` from the PostgreSQL apt repository (pinned
-version, signing key vendored in `docker/apt.postgresql.org.asc`) and sets both variables to
-`/usr/lib/postgresql/16/bin/`; the build fails if the tools are not version 16.
+Photos uploaded after the backup are in the bucket but unknown to the restored database. The restore
+notes the time in between (`backup.restores`), and neither the orphan sweep nor the upload clean-up ever
+deletes an unknown object written in it, or within a day of either end (`openphotos/backups/restores.py`).
+
+`OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries. They must have the major
+version of the server they talk to: older tools refuse a newer server, and a newer `pg_restore` writes
+settings (`transaction_timeout` from 17) that a 16 server rejects. `{major}` in the path is replaced by
+that version. The image installs `postgresql-client-16`, `-17` and `-18` from the PostgreSQL apt
+repository (pinned versions, signing key vendored in `docker/apt.postgresql.org.asc`) and sets both to
+`/usr/lib/postgresql/{major}/bin/...`; the build fails if one is missing.
 
 ### Compromise response
 
@@ -718,13 +752,15 @@ and the MKID or key version. Key material never is.
 | `OPENPHOTOS_BACKUP_KEEP_DAILY` | `14` | Daily backups kept |
 | `OPENPHOTOS_BACKUP_KEEP_WEEKLY` | `8` | Weekly backups kept |
 | `OPENPHOTOS_BACKUP_WARN_HOURS` | `48` | Warn when the last backup is older |
-| `OPENPHOTOS_PG_DUMP_PATH`, `OPENPHOTOS_PG_RESTORE_PATH` | `pg_dump`, `pg_restore` | Client tools |
+| `OPENPHOTOS_PG_DUMP_PATH`, `OPENPHOTOS_PG_RESTORE_PATH` | `pg_dump`, `pg_restore` | Client tools; `{major}` in the path is the server's major version |
 
 Tests: `tests/keys/` runs every lifecycle test against an in-memory repository and, with a test
 database, against Postgres; backups use a fake `pg_dump`/`pg_restore`.
 `tests/keys/test_backup_postgres.py` does a real `pg_dump` -> bucket -> `pg_restore` round trip
-into a fresh database (CI runs the Postgres service container's own 16 tools and sets
-`OPENPHOTOS_REQUIRE_PG_DUMP=1`).
+into a fresh database, also with an ordinary role on a database that holds a provider's own objects, and
+`tests/auth/test_backup_schedule_db.py` goes from the scheduled job to a working server on the restored
+database. CI runs both on PostgreSQL 16, 17 and 18, with the service container's own tools and
+`OPENPHOTOS_REQUIRE_PG_DUMP=1`.
 
 ## Jobs and the worker
 
@@ -2581,10 +2617,9 @@ cleanup job has not run). `keys/`, `backups/` and `meta/` are never listed.
   unless `--no-dry-run` is given**: it prints up to 50 orphans with size and age, and a summary
   (`scanned`, `in use`, `too young`, `orphaned`, bytes).
 
-After restoring an older database backup into a bucket that has newer objects, run the dry run
-first: those objects have no row in the restored database and the scheduled sweep will delete them
-once they pass the grace period. Set `OPENPHOTOS_ORPHAN_SWEEP_INTERVAL_HOURS=0` until you have
-checked.
+After a restore from a backup, objects without a row that were written between the backup and the
+restore are kept, whatever their age: they may be photos the restored database does not know
+([Encrypted database backups](#encrypted-database-backups)). The report counts them as kept.
 
 ### Storage meter
 
