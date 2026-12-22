@@ -62,25 +62,24 @@ jobs:
       OPENPHOTOS_REQUIRE_FFMPEG: "1"
     steps:
       - uses: actions/checkout@v4
-      - name: pg_dump/pg_restore 16 from the Postgres service container
-        # The tools must match the server's major version: a newer pg_dump writes settings
-        # (transaction_timeout) that a 16 server rejects on restore, and the runner's apt has no
-        # postgresql-client-16. The wrappers run the container's own tools; stdin and stdout are
-        # streamed and only the PG* connection variables are passed (localhost is the server
-        # inside the container too).
+      - name: pg_dump/pg_restore from the Postgres service container
+        # The tools must match the server's major version (openphotos/backups/pg.py), and the
+        # runner's apt does not have them all. The wrappers run the container's own tools; stdin
+        # and stdout are streamed and only the PG* connection variables are passed (localhost is
+        # the server inside the container too).
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          bin="$RUNNER_TEMP/pgbin"
+          bin="$RUNNER_TEMP/pg/16/bin"
           mkdir -p "$bin"
           for tool in pg_dump pg_restore; do
             printf '#!/bin/sh\nexec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGAPPNAME -e PGSSLMODE -e PGTARGETSESSIONATTRS %s %s "$@"\n' \
               "$PG_CONTAINER" "$tool" > "$bin/$tool"
             chmod +x "$bin/$tool"
-            "$bin/$tool" --version
+            "$bin/$tool" --version | grep -F " 16."
           done
-          echo "OPENPHOTOS_PG_DUMP_PATH=$bin/pg_dump" >> "$GITHUB_ENV"
-          echo "OPENPHOTOS_PG_RESTORE_PATH=$bin/pg_restore" >> "$GITHUB_ENV"
+          echo "OPENPHOTOS_PG_DUMP_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_dump" >> "$GITHUB_ENV"
+          echo "OPENPHOTOS_PG_RESTORE_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_restore" >> "$GITHUB_ENV"
       - name: Start SeaweedFS (S3 mode)
         # A service container cannot pass the "server -s3" command, so run it as a step.
         # Image: official chrislusf/seaweedfs (Apache-2.0), tag 4.58 pinned by its linux/amd64 digest.
@@ -181,6 +180,71 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run pyright
       - run: uv run pytest -rs
+
+  backups:
+    # The backup round trip on the other versions a hosted database may run (PlanetScale); the
+    # verify job runs it on 16.
+    name: backups (Postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: "17"
+            image: pgvector/pgvector:0.8.7-pg17
+          - postgres: "18"
+            image: pgvector/pgvector:0.8.7-pg18
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: openphotos
+          POSTGRES_PASSWORD: openphotos
+          POSTGRES_DB: openphotos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openphotos -d openphotos_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      OPENPHOTOS_REQUIRE_DB: "1"
+      OPENPHOTOS_REQUIRE_PG_DUMP: "1"
+      OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: pg_dump/pg_restore from the Postgres service container
+        # The tools must match the server's major version (openphotos/backups/pg.py), and the
+        # runner's apt does not have them all. The wrappers run the container's own tools; stdin
+        # and stdout are streamed and only the PG* connection variables are passed (localhost is
+        # the server inside the container too).
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bin="$RUNNER_TEMP/pg/${{ matrix.postgres }}/bin"
+          mkdir -p "$bin"
+          for tool in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGAPPNAME -e PGSSLMODE -e PGTARGETSESSIONATTRS %s %s "$@"\n' \
+              "$PG_CONTAINER" "$tool" > "$bin/$tool"
+            chmod +x "$bin/$tool"
+            "$bin/$tool" --version | grep -F " ${{ matrix.postgres }}."
+          done
+          echo "OPENPHOTOS_PG_DUMP_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_dump" >> "$GITHUB_ENV"
+          echo "OPENPHOTOS_PG_RESTORE_PATH=$RUNNER_TEMP/pg/{major}/bin/pg_restore" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips42t64
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest -rs tests/keys/test_backup_postgres.py tests/auth/test_backup_schedule_db.py
 
   docker:
     runs-on: ubuntu-latest

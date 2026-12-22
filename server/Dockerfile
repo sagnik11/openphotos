@@ -23,16 +23,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
 FROM ${PYTHON_IMAGE} AS runtime
-# pg_dump and pg_restore for the encrypted database backups. They must match the server's major
-# version (16): an older client refuses a newer server, and a newer pg_dump writes settings
-# (transaction_timeout, from 17) that a 16 server rejects on restore. Debian 13 ships only 17,
-# so the client comes from the PostgreSQL project's apt repository (PGDG). Its signing key is
-# vendored in docker/apt.postgresql.org.asc (fingerprint B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46
-# ACCC 4CF8, from https://www.postgresql.org/media/keys/ACCC4CF8.asc) instead of being fetched
-# at build time. PGDG keeps a few point releases; when this one is dropped the build fails: set
-# PG_CLIENT_VERSION to the current 16.x from
-# https://apt.postgresql.org/pub/repos/apt/dists/trixie-pgdg/main/binary-amd64/Packages.
-ARG PG_CLIENT_VERSION=16.16-1.pgdg13+1
+# pg_dump and pg_restore for the encrypted database backups, one set for each major version a
+# database may run: compose.yml has 16, PlanetScale 17 and 18. They must match the server: an older
+# client refuses a newer server, and a newer one writes settings (transaction_timeout, from 17)
+# that a 16 server rejects on restore. The server picks the set when it needs it
+# (openphotos/backups/pg.py). Debian 13 ships only 17, so they come from the PostgreSQL project's
+# apt repository (PGDG). Its signing key is vendored in docker/apt.postgresql.org.asc (fingerprint
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, from
+# https://www.postgresql.org/media/keys/ACCC4CF8.asc) instead of being fetched at build time. PGDG
+# keeps a few point releases; when one of these is dropped the build fails: set it to the current
+# one from https://apt.postgresql.org/pub/repos/apt/dists/trixie-pgdg/main/binary-amd64/Packages.
+ARG PG16_CLIENT_VERSION=16.16-1.pgdg13+1
+ARG PG17_CLIENT_VERSION=17.12-1.pgdg13+1
+ARG PG18_CLIENT_VERSION=18.7-1.pgdg13+5
 COPY docker/apt.postgresql.org.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 # Image decoding (OP-026, docs/design/codecs.md). libvips and libheif come from Debian and are
 # linked dynamically (LGPL). HEIC decoding is libde265 (LGPL-3.0), AVIF is dav1d (BSD-2-Clause) with
@@ -59,7 +62,9 @@ RUN set -eux; \
         libvips42t64 \
         libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec \
         'ffmpeg=7:7.1.*' \
-        "postgresql-client-16=${PG_CLIENT_VERSION}"; \
+        "postgresql-client-16=${PG16_CLIENT_VERSION}" \
+        "postgresql-client-17=${PG17_CLIENT_VERSION}" \
+        "postgresql-client-18=${PG18_CLIENT_VERSION}"; \
     rm -rf /var/lib/apt/lists/*; \
     # pip is not needed at run time (the app runs from /app/.venv); drop it from the image.
     python -m pip uninstall -y pip; \
@@ -91,12 +96,12 @@ ENV PATH="/app/.venv/bin:$PATH" \
     OPENPHOTOS_PORT=8080 \
     OPENPHOTOS_MAPS_DIR=/usr/share/openphotos/maps \
     OPENPHOTOS_PLACES_DIR=/usr/share/openphotos/places \
-    OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
-    OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore \
+    OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/{major}/bin/pg_dump \
+    OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/{major}/bin/pg_restore \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 # Fail the build if libvips cannot load HEIF/AVIF, ffmpeg lacks libx264 or is a nonfree build, a
 # HEIF encoder plugin or ImageMagick came along, a licence file is missing, or the client tools
-# are not 16; record what was installed (OP-032). dpkg-query exits 1 when a pattern matches
+# are not all there; record what was installed (OP-032). dpkg-query exits 1 when a pattern matches
 # nothing; the list is still written. libx265 is in the list on purpose: Debian links it into
 # ffmpeg (docs/design/codecs.md section 9), it is only the libheif x265 plugin that is absent.
 RUN set -eux; \
@@ -115,7 +120,9 @@ RUN set -eux; \
         set -- /usr/share/doc/${d}*/copyright; \
         test -s "$1" || { echo "no copyright file for $d" >&2; exit 1; }; \
     done; \
-    "$OPENPHOTOS_PG_DUMP_PATH" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'; \
+    for v in 16 17 18; do for t in pg_dump pg_restore; do \
+        "/usr/lib/postgresql/$v/bin/$t" --version | grep -E "^$t \(PostgreSQL\) $v\."; \
+    done; done; \
     # The gazetteer reads and is the one this version expects.
     python -c "from pathlib import Path; import os; from openphotos.places.gazetteer import load_gazetteer as g; assert g(Path(os.environ['OPENPHOTOS_PLACES_DIR'])).locate(48.8584, 2.2945).name == 'Paris'"; \
     # The system CA bundle: Postgres over verified TLS (sslmode=verify-full, PlanetScale) and the
@@ -123,7 +130,6 @@ RUN set -eux; \
     # with psycopg's libpq (for sslrootcert=system).
     test -s "$SSL_CERT_FILE"; \
     python -c "from openphotos.db.session import system_ca_bundle as b; assert b() == '$SSL_CERT_FILE', b()"; \
-    "$OPENPHOTOS_PG_RESTORE_PATH" --version | grep -E '^pg_restore \(PostgreSQL\) 16\.'; \
     { dpkg-query -W -f='${binary:Package} ${Version}\n' \
         'libvips*' 'libheif*' 'libde265*' 'libdav1d*' 'libaom*' 'libraw*' 'libpoppler*' \
         'libmagick*' 'imagemagick*' 'libimagequant*' 'libfftw*' \

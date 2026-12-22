@@ -34,7 +34,7 @@ Secrets: master key, DB URL, auth secret ── Worker secrets → container env
 | Master key | `./keys/master.key` file | Worker secret `OPENPHOTOS_MASTER_KEY`, passed to the containers as an environment variable |
 | Bucket | Wizard: S3, GCS, R2, SeaweedFS | Wizard: R2 (default), S3, GCS |
 | Ciphertext cache | Docker volume | Container ephemeral disk. Lost on restart, which is fine for a cache |
-| Backups | `openphotos backup` (pg_dump to the bucket) | PlanetScale's own backups, plus `openphotos backup` from the worker container |
+| Backups | Daily `pg_dump` to the bucket, by the worker | The same: a daily encrypted copy in the bucket, made by the worker. PlanetScale's own backups besides |
 | Email | SMTP | SMTP. Cloudflare's email sending may come later |
 
 ## 2. Why these choices

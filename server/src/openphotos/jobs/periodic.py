@@ -22,6 +22,8 @@ Stages (OP-031):
   to a shared one did not queue already (``openphotos.sharing.cleaning``).
 * ``key-copies``: every 15 minutes, once per server: reads back the bucket copies of the keys
   and repairs them (``openphotos.jobs.keys``). It goes before backfill work.
+* ``backup``: every hour, once per server: backs the database up if the last backup is about a day
+  old (``openphotos.jobs.backup``). It goes before backfill work.
 
 Only stages the calling worker has a handler for are armed.
 
@@ -44,6 +46,7 @@ from openphotos.config import Settings
 from openphotos.db.models import Job, Library
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
+    STAGE_BACKUP,
     STAGE_KEY_COPIES,
     STAGE_LOCATION_CHECK,
     STAGE_ORPHAN_SWEEP,
@@ -72,6 +75,9 @@ def periodic_stages(settings: Settings) -> list[Periodic]:
         Periodic(STAGE_LOCATION_CHECK, timedelta(hours=1), per_library=True),
         Periodic(
             STAGE_KEY_COPIES, KEY_COPIES_EVERY, per_library=False, priority=queue.PRIORITY_FRESH
+        ),
+        Periodic(
+            STAGE_BACKUP, timedelta(hours=1), per_library=False, priority=queue.PRIORITY_FRESH
         ),
     ]
     if settings.tiles == "on" and settings.tiles_backfill_interval_minutes > 0:

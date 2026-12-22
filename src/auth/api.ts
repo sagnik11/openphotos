@@ -58,6 +58,15 @@ export type KeyStatus = {
   kitConfirmedAt: string | null
   challenge: KeyChallenge | null
   bucketKeys?: BucketKeys | null
+  backup?: BackupHealth | null
+}
+/** The daily encrypted database backups in the bucket. */
+export type BackupHealth = {
+  state: 'ok' | 'failing' | 'overdue' | 'none'
+  lastSuccessAt: string | null
+  problem: string | null
+  detail: string | null
+  failedAt: string | null
 }
 /** Whether the bucket holds a copy of every encryption key (needed to read photos if the database is lost). */
 export type BucketKeys = {

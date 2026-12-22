@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchKeyStatus, fetchStorage, recheckStorage, type BucketKeys, type StorageConfig } from '../../auth/api'
+import { Link } from 'react-router'
+import { fetchKeyStatus, fetchStorage, recheckStorage, type BackupHealth, type BucketKeys, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
 import { StorageMeter } from '../../components/StorageMeter'
@@ -20,6 +21,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
   const { t } = useTranslation()
   const [config, setConfig] = useState<StorageConfig | null>(null)
   const [keys, setKeys] = useState<BucketKeys | null>(null)
+  const [backup, setBackup] = useState<BackupHealth | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reauth, setReauth] = useState(false)
   const [status, setStatus] = useState('')
@@ -30,7 +32,11 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
     try {
       const storage = await fetchStorage()
       setConfig(storage)
-      if (storage.configured) setKeys((await fetchKeyStatus()).bucketKeys ?? null)
+      if (storage.configured) {
+        const keyStatus = await fetchKeyStatus()
+        setKeys(keyStatus.bucketKeys ?? null)
+        setBackup(keyStatus.backup ?? null)
+      }
       setLoadError(null)
       setReauth(false)
     } catch (error) {
@@ -123,6 +129,15 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {keys.problem === 'bucket_instance_mismatch' && <p>{t('admin.storage.keys.otherServer')}</p>}
               <p className="field-hint">{t('admin.storage.keys.why')}</p>
               {keys.checkedAt && <p className="field-hint">{t('admin.storage.keys.checked', { date: formatDate(keys.checkedAt) })}</p>}
+            </Panel>
+          )}
+          {backup && (
+            <Panel id="storage-backup" title={t('admin.storage.backup.title')}>
+              <p className={backup.state === 'ok' || backup.state === 'none' ? undefined : 'field-error'}>{t(`admin.storage.backup.${backup.state}`)}</p>
+              {backup.problem === 'postgres_version_unsupported' && <p>{t('admin.storage.backup.version')}</p>}
+              {backup.detail && <p className="field-hint">{t('admin.storage.backup.detail', { date: formatDate(backup.failedAt), detail: backup.detail })}</p>}
+              {backup.lastSuccessAt && <p className="field-hint">{t('admin.storage.backup.last', { date: formatDate(backup.lastSuccessAt) })}</p>}
+              <p className="field-hint">{t('admin.storage.backup.why')}</p>
             </Panel>
           )}
           {config.report ? <ReportView report={config.report} headingLevel={2} /> : <p>{t('admin.storage.noReport')}</p>}

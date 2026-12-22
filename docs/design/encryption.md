@@ -448,7 +448,7 @@ Crash recovery at startup: if the DB says `committed` and `<keyfile>.next` match
 
 ### 5.5 Backups and restore
 
-**Nightly database backup.** `pg_dump -Fc` streams through the OPHE encryptor (role 0x40, KEK = SK, owner id = instance id, object id = backup id, a UUIDv7) into a multipart upload at `backups/<backup id>`. Plaintext never touches the disk. The default retention is 14 daily and 8 weekly copies. Settings shows the last success and warns after 48 hours (OP-019). The dump contains wrapped KEKs and sealed credentials, never MK.
+**Nightly database backup.** `pg_dump -Fc` streams through the OPHE encryptor (role 0x40, KEK = SK, owner id = instance id, object id = backup id, a UUIDv7) into a multipart upload at `backups/<backup id>`. Plaintext never touches the disk. The default retention is 14 daily and 8 weekly copies. The worker makes one a day; Admin > Storage shows the last success and any failure, and warns after 48 hours (OP-019). The dump contains wrapped KEKs and sealed credentials, never MK.
 
 **Restore** (`openphotos restore`, OP-019), needing only the bucket credentials and the kit:
 

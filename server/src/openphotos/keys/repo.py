@@ -21,6 +21,8 @@ Settings (``settings`` table, encryption design section 8):
 * ``crypto.bucket_keys``: which keys have a confirmed copy in the bucket, when that was last
   checked and what went wrong (``openphotos.keys.publish``); names and versions only
 * ``backup.last_success_at``: when the last database backup finished
+* ``backup.restores``: the backups this database was restored from (``openphotos.backups.restores``)
+* ``backup.failure``: why the last try did not, ``{"code", "detail", "at"}``; gone after a success
 
 ``notify_changed`` tells other processes that the key state changed (setup, kit confirmation, a
 rotation, a restored key file). On Postgres it is a ``NOTIFY openphotos_keys`` sent with the
@@ -48,6 +50,8 @@ S_ROTATION = "crypto.rotation"
 S_DISK_ENCRYPTION_ACK = "crypto.disk_encryption_ack"
 S_BUCKET_KEYS = "crypto.bucket_keys"
 S_BACKUP_LAST_SUCCESS = "backup.last_success_at"
+S_BACKUP_FAILURE = "backup.failure"
+S_RESTORES = "backup.restores"
 
 # ``BackupRow`` has a field named ``bytes``, which shadows the builtin inside the class body.
 Blob = bytes
@@ -62,6 +66,14 @@ KEY_RETIRED = "retired"
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def parse_time(value: object) -> datetime | None:
+    """A time from a setting; ``None`` if it is missing or not one."""
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 @dataclass(slots=True)

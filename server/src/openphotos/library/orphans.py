@@ -1,8 +1,7 @@
 """Finding and deleting bucket objects that no database row refers to (OP-031).
 
 Where they come from: an upload that crashed after its object was assembled but before its row
-was written, a derivative written just before a crash, a thumbnail job that raced a purge, and the
-bucket of a restored older database backup.
+was written, a derivative written just before a crash, and a thumbnail job that raced a purge.
 
 The sweep lists the library prefixes (``o/`` originals, ``d/`` derivatives; ``keys/``, ``backups/``
 and ``meta/`` are never touched) and deletes an object only when **all** of these hold:
@@ -12,7 +11,9 @@ and ``meta/`` are never touched) and deletes an object only when **all** of thes
 * no ``stored_objects`` row has its key;
 * no upload session that is still to be cleaned up (``uploads.cleaned_at`` null) has it as its
   ``object_key``. That covers sessions that are open, and finished ones whose own cleanup job
-  has not run yet.
+  has not run yet;
+* it was not written between a backup and a restore of that backup: then it may be a photo that
+  the restored database does not know (``openphotos.backups.restores``).
 
 ``dry_run`` reports without deleting. The scheduled ``orphan-sweep`` job deletes; the CLI
 (``openphotos storage sweep-orphans``) defaults to a dry run.
@@ -26,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openphotos.backups import restores
 from openphotos.db.models import StoredObject, Upload
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.types import ObjectInfo
@@ -45,6 +47,7 @@ class OrphanReport:
     scanned: int = 0  # objects listed under the library prefixes
     young: int = 0  # skipped: newer than the grace period
     referenced: int = 0  # skipped: a row (or a live upload session) has the key
+    kept: int = 0  # skipped: from between a backup and its restore
     orphans: int = 0  # unreferenced and old enough
     orphan_bytes: int = 0
     deleted: int = 0  # orphans actually deleted (0 on a dry run)
@@ -80,6 +83,7 @@ async def sweep_orphans(
     grace = max(grace, MIN_GRACE)
     cutoff = now - grace
     report = OrphanReport(dry_run=dry_run, grace=grace)
+    known_restores = await restores.restores(db)
     for prefix in prefixes:
         cursor: str | None = None
         while True:
@@ -90,7 +94,9 @@ async def sweep_orphans(
             known = await referenced_keys(db, [o.key for o in old])
             await db.rollback()  # do not sit in a transaction while the bucket is slow
             report.referenced += len(known)
-            orphans = [o for o in old if o.key not in known]
+            unknown = [o for o in old if o.key not in known]
+            orphans = [o for o in unknown if not restores.is_kept(known_restores, o.last_modified)]
+            report.kept += len(unknown) - len(orphans)
             report.orphans += len(orphans)
             report.orphan_bytes += sum(o.size for o in orphans)
             room = SAMPLE - len(report.sample)
@@ -107,6 +113,7 @@ async def sweep_orphans(
         "dry run" if dry_run else "finished",
         extra={
             "scanned": report.scanned,
+            "kept": report.kept,
             "orphans": report.orphans,
             "deleted": report.deleted,
             "bytes": report.orphan_bytes,

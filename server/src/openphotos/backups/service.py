@@ -42,6 +42,8 @@ from openphotos.backups.pg import (
     drain,
     stop,
 )
+from openphotos.backups.restores import note_restore
+from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, CryptoError, FormatError
 from openphotos.crypto.keks import KekKind, unwrap_kek
 from openphotos.crypto.master import MasterKey
@@ -50,10 +52,12 @@ from openphotos.crypto.store import EncryptedStore
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.ids import uuid7
 from openphotos.keys import envelopes as env
+from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring, KeyStatus
 from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.repo import (
     KEY_RETIRED,
+    S_BACKUP_FAILURE,
     S_BACKUP_LAST_SUCCESS,
     S_INSTANCE_ID,
     S_KIT_CHALLENGE,
@@ -62,10 +66,11 @@ from openphotos.keys.repo import (
     BackupRow,
     KeyRepository,
     KeyRow,
+    parse_time,
     utcnow,
 )
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.storage.errors import NotFound
+from openphotos.storage.errors import NotFound, StorageError
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.types import ByteRange
 
@@ -73,6 +78,11 @@ log = logging.getLogger("openphotos.backups")
 
 BACKUP_PREFIX = "backups/"
 WEEKLY_EVERY = timedelta(days=7) - timedelta(hours=1)  # a little slack for a nightly schedule
+BACKUP_EVERY = timedelta(days=1)
+#: The worker looks once an hour. Without the slack every backup would be later than the last one.
+BACKUP_SLACK = timedelta(hours=1)
+BACKUP_SECONDS = 2 * 3600.0
+DETAIL_LIMIT = 500
 
 
 class BackupError(Exception):
@@ -143,9 +153,7 @@ async def create_backup(
     backup_id = uuid7()
     key = backup_key(backup_id)
     proc = await asyncio.create_subprocess_exec(
-        *tools.pg_dump,
-        "--format=custom",
-        "--no-password",
+        *tools.dump_command(),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -177,6 +185,7 @@ async def create_backup(
     try:
         await repo.insert_backup(row)
         await repo.set_setting(S_BACKUP_LAST_SUCCESS, row.created_at.isoformat(), actor_id=actor_id)
+        await repo.delete_setting(S_BACKUP_FAILURE)
         await repo.audit(
             "backup.created",
             actor_id=actor_id,
@@ -230,6 +239,70 @@ async def prune_backups(
     return deleted
 
 
+# --- the daily backup ---------------------------------------------------------------------
+
+
+async def backup_due(repo: KeyRepository, store: ObjectStore, now: datetime | None = None) -> bool:
+    """Whether the last good backup is about a day old, or is not in this bucket."""
+    last = parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
+    rows = await repo.list_backups()
+    await repo.rollback()
+    if last is None or not rows:
+        return True
+    if not -BACKUP_SLACK < (now or utcnow()) - last < BACKUP_EVERY - BACKUP_SLACK:
+        return True
+    return not await store.exists(rows[0].key)
+
+
+async def run_backup(
+    keyring: Keyring,
+    repo: KeyRepository,
+    store: ObjectStore,
+    settings: Settings,
+    *,
+    kind: str | None = None,
+    actor_id: uuid.UUID | None = None,
+    seconds: float = BACKUP_SECONDS,
+) -> BackupRow:
+    """``create_backup`` with the tools for the server's version. A failure is recorded for the
+    status (``openphotos.backups.health``), then raised; the next success clears it."""
+    keyring.require_master()  # not set up yet: that is no failure of the backup
+    try:
+        async with asyncio.timeout(seconds):
+            tools = await PgTools.for_database(settings, settings.database_url)
+            return await create_backup(
+                keyring,
+                repo,
+                store,
+                database_url=settings.database_url,
+                tools=tools,
+                kind=kind,
+                actor_id=actor_id,
+            )
+    except Exception as exc:
+        code, detail = _describe(exc, seconds)
+        try:
+            await repo.rollback()
+            await repo.set_setting(
+                S_BACKUP_FAILURE, {"code": code, "detail": detail, "at": utcnow().isoformat()}
+            )
+            await repo.commit()
+        except Exception:  # the original error matters more
+            log.warning("could not record the failed backup", exc_info=True)
+        log.error("database backup failed: %s", code, extra={"detail": detail})
+        raise
+
+
+def _describe(exc: Exception, seconds: float) -> tuple[str, str]:
+    if isinstance(exc, PgToolError | BackupError | KeyLifecycleError):
+        return exc.code, str(exc).replace("\x00", "")[:DETAIL_LIMIT]
+    if isinstance(exc, TimeoutError):
+        return "backup_timed_out", f"not finished after {seconds:g} seconds"
+    if isinstance(exc, StorageError):
+        return "storage_unavailable", type(exc).__name__
+    return "backup_failed", type(exc).__name__
+
+
 # --- list (bucket) ------------------------------------------------------------------------
 
 
@@ -270,11 +343,16 @@ class RestoreTarget(Protocol):
     def repo(self) -> AbstractAsyncContextManager[KeyRepository]: ...
 
 
+# A hosted database is never quite empty: the provider's own schemas and the views of its extensions
+# do not count. Anything where the restore writes, or that this role owns, does.
 _EMPTY_SQL = text(
     "SELECT count(*) FROM pg_catalog.pg_class c "
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') "
-    "AND n.nspname NOT LIKE 'pg_toast%' AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')"
+    "AND n.nspname NOT LIKE 'pg_toast%' AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') "
+    "AND (n.nspname = current_schema() OR pg_has_role(c.relowner, 'USAGE')) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.deptype = 'e' "
+    "AND d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid)"
 )
 
 
@@ -396,14 +474,7 @@ async def restore_backup(
         key, kek=system_key, expect=expect, header=None, plaintext_bytes=None
     )
     proc = await asyncio.create_subprocess_exec(
-        *tools.pg_restore,
-        "--format=custom",
-        "--no-owner",
-        "--no-privileges",
-        "--exit-on-error",
-        "--single-transaction",
-        "--no-password",
-        f"--dbname={target.connection.dbname}",
+        *tools.restore_command(target.connection.dbname),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -447,6 +518,8 @@ async def restore_backup(
         raise BackupError("pg_restore_failed", describe_failure("pg_restore", code, stderr))
 
     async with target.repo() as repo:
+        await note_restore(repo, backup_id)  # first: from now on nothing newer is cleaned up
+        await repo.commit()
         reconciled = await reconcile_keys(repo, master, instance_id, store)
         keyring = Keyring(keyring_environ)
         status = await keyring.check(repo)

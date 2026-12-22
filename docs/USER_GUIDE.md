@@ -47,6 +47,7 @@ After the first start (`docker compose up`, or the first deploy on Cloudflare), 
    - Enter the provider, bucket name, region or endpoint, and access keys.
    - The wizard tests reading, writing, deleting and common misconfigurations before it saves anything.
    - It also stores a copy of your encryption keys in the bucket, locked with the recovery kit. If the server's database is ever lost, the kit and these copies can still open your photos. Never delete the bucket's `keys/` and `meta/` folders. **Admin > Storage** shows whether every key has its copy.
+   - Once a day it also stores an encrypted copy of its database there (albums, tags, accounts), under `backups/`. **Admin > Storage** shows the last good one.
 
 When the wizard finishes you land in your empty library, ready to upload.
 

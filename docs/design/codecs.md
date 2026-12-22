@@ -345,7 +345,7 @@ built image has its own.
 | `numpy` and `libscipy_openblas64_` | 2.5.5 | BSD-3-Clause, plus bundled permissive licences (0BSD, MIT, Zlib, CC0-1.0, OpenBLAS BSD-3-Clause) | arrays for rawpy | notices |
 | `psycopg` and `psycopg-binary` | 3.3.10 | LGPL-3.0-only; the wheel bundles libpq (PostgreSQL licence), OpenSSL 3 (Apache-2.0), Cyrus SASL, MIT Kerberos, OpenLDAP, libxcrypt (LGPL-2.1+), keyutils, libcom_err | database driver, in the server process | LGPL-3.0: replaceable (`pip install --no-binary psycopg`), see 9.5. Not a codec, listed because it is the other LGPL component of the Python environment |
 | `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause; the wheel statically links OpenSSL (Apache-2.0) | encryption at rest | notices |
-| libpq5 and `postgresql-client-16` | 19.0-2.pgdg13+1 / 16.16 | PostgreSQL licence | `pg_dump`, `pg_restore` separate executables | notices |
+| libpq5 and `postgresql-client-16`, `-17`, `-18` | 19.0-2.pgdg13+1 / 16.16, 17.12, 18.7 | PostgreSQL licence | `pg_dump`, `pg_restore` separate executables | notices |
 | All other Python distributions (about 45: fastapi, starlette, pydantic, sqlalchemy, aiobotocore, aiohttp, uvloop, ...) | `uv.lock` | MIT, BSD, Apache-2.0, PSF-2.0, 0BSD, MIT-0 per `python-licences.md` (python-dateutil reports "Dual License": Apache-2.0 and BSD-3-Clause) | server code paths | notices |
 | Debian base system | 356 packages | mixed, including GPL-3+ (bash, coreutils, grep), LGPL, MPL-2.0 (ca-certificates) | OS | Debian base-image obligations (9.5) |
 

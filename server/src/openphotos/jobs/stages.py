@@ -36,3 +36,6 @@ STAGE_ORPHAN_SWEEP = "orphan-sweep"  # instance wide (attached to the oldest lib
 
 # The bucket copies of the wrapped keys (``openphotos.jobs.keys``). Instance wide, no payload.
 STAGE_KEY_COPIES = "key-copies"
+
+# The daily database backup (``openphotos.jobs.backup``). Instance wide, no payload.
+STAGE_BACKUP = "backup"

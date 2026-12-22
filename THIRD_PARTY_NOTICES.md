@@ -136,7 +136,7 @@ The images built from this repository (`compose.yml`; nothing is published yet) 
 | Caddy 2.11 (official image, Alpine Linux base) | Apache-2.0 (Alpine packages: their own licenses, in the image) | `proxy` (`deploy/web/Dockerfile`) | https://caddyserver.com/ |
 | Node.js 24 (official image, Debian 13 base) | MIT, with the licenses of its bundled dependencies (Debian packages: `/usr/share/doc/*/copyright`) | `auth` | https://nodejs.org/ |
 | Python 3.12 (official image, Debian 13 base) | PSF-2.0 (Debian packages: `/usr/share/doc/*/copyright`) | `server` | https://www.python.org/ |
-| PostgreSQL 16 client tools (`postgresql-client-16`, `libpq5` from apt.postgresql.org) | PostgreSQL License | `server` (`pg_dump`, `pg_restore` for backups) | https://www.postgresql.org/ |
+| PostgreSQL 16, 17 and 18 client tools (`postgresql-client-16`, `-17`, `-18`, `libpq5` from apt.postgresql.org) | PostgreSQL License | `server` (`pg_dump`, `pg_restore` for backups) | https://www.postgresql.org/ |
 
 Third-party images used unchanged: `pgvector/pgvector` (PostgreSQL License; pgvector is PostgreSQL License) for `db`, and `chrislusf/seaweedfs` (Apache-2.0) for the optional `seaweedfs` service.
 

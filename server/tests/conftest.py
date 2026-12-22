@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,9 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from openphotos.api.main import create_app
+from openphotos.backups.pg import PgTools, PgUnusable
 from openphotos.config import Settings
+from pgkit import Databases
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
@@ -42,3 +45,21 @@ def alembic_config(database_url: str) -> Config:
     cfg.set_main_option("script_location", str(SERVER_DIR / "migrations"))
     cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     return cfg
+
+
+@pytest.fixture
+async def pg_tools(database_url: str) -> PgTools:
+    """``pg_dump`` and ``pg_restore`` for the test server's version, chosen as the server does."""
+    try:
+        return await PgTools.for_database(Settings(), database_url)
+    except PgUnusable as exc:
+        if os.environ.get("OPENPHOTOS_REQUIRE_PG_DUMP"):
+            pytest.fail(f"OPENPHOTOS_REQUIRE_PG_DUMP is set, but: {exc}")
+        pytest.skip(str(exc))
+
+
+@pytest.fixture
+def databases(database_url: str) -> Iterator[Databases]:
+    created = Databases(database_url)
+    yield created
+    created.drop()

@@ -1,0 +1,178 @@
+"""The daily backup, from the worker's job to a working server on an empty database.
+
+Real Postgres, ``pg_dump`` and ``pg_restore``. The restore uses what the owner still has after
+losing the server: the bucket and the recovery kit.
+"""
+
+import uuid
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from sitekit import Site, originals, photo
+
+from openphotos import cli
+from openphotos.api.keygate import run_key_checks
+from openphotos.backups.pg import PgTools
+from openphotos.jobs.registry import PermanentError
+from openphotos.jobs.stages import STAGE_BACKUP
+from openphotos.keys.repo import S_BACKUP_LAST_SUCCESS, utcnow
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library.orphans import sweep_orphans
+from openphotos.storage import StorageUnavailable
+from openphotos.uploads import service as uploads
+from pgkit import Databases
+
+pytestmark = pytest.mark.anyio
+
+HOUR = timedelta(minutes=61)
+
+
+async def health(site: Site) -> dict[str, object]:
+    status = await site.call("GET", "/api/admin/keys")
+    assert status.status_code == 200, status.text
+    return status.json()["backup"]
+
+
+async def last_success(site: Site, *, ago: timedelta) -> None:
+    async with site.apps[0].state.sessionmaker() as db:
+        repo = SqlKeyRepository(db)
+        await repo.set_setting(S_BACKUP_LAST_SUCCESS, (utcnow() - ago).isoformat())
+        await repo.commit()
+
+
+async def downloads(site: Site, people: list[str], ids: list[uuid.UUID]) -> set[bytes]:
+    """Every original these people can open through the API."""
+    found: set[bytes] = set()
+    for who in people:
+        for asset_id in ids:
+            answer = await site.call("GET", f"/api/assets/{asset_id}/original", who)
+            assert answer.status_code in (200, 404), answer.text
+            if answer.status_code == 200:
+                found.add(answer.content)
+    return found
+
+
+async def test_a_scheduled_backup_brings_the_server_back(
+    site: Site,
+    pg_tools: PgTools,
+    databases: Databases,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await site.wizard()
+    member = site.seed.session(site.seed.user("member"))
+    files = {photo(20), photo(21), photo(22)}
+    for who, n in ((site.owner, 20), (site.owner, 21), (member, 22)):
+        await site.upload(who, photo(n))
+    open_upload = (await site.begin(site.owner, photo(26))).json()["upload"]["id"]
+    await site.send(site.owner, open_upload, photo(26))
+    assert (await health(site))["state"] == "none"
+    await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
+    assert (await health(site))["state"] == "ok"
+    # The day goes on: one more photo, and one whose upload was under way during the backup.
+    late, under_way = photo(25), photo(26)
+    await site.upload(site.owner, late)
+    path = f"/api/uploads/{open_upload}/complete"
+    assert (await site.call("POST", path)).status_code in (200, 202)
+    (backup,) = site.bucket.names("backups/")
+    assert site.bucket.data(backup)[:4] == b"OPHE"
+
+    # The server is gone. An empty database, the bucket and the kit are left.
+    target = databases.empty()
+    url_file, kit_file = tmp_path / "database-url", tmp_path / "kit"
+    url_file.write_text(target + "\n")
+    kit_file.write_text(site.kit + "\n")
+    kit_file.chmod(0o600)
+    monkeypatch.setattr(cli, "create_store", lambda _settings: site.bucket)
+    lost = site.settings.model_copy(update={"database_url": "postgresql+psycopg://gone.invalid/x"})
+    done = await cli.backup_restore(
+        lost, backup_id=None, database_url_file=url_file, key_file=kit_file
+    )
+    assert done == cli.EXIT_OK
+
+    everything = files | {late, under_way}
+    assert await originals(site.bucket, site.kit) == everything
+    engine = sa.create_engine(target)
+    with engine.connect() as conn:
+        ids = list(conn.scalars(sa.text("SELECT id FROM assets")))
+        names = set(conn.scalars(sa.text("SELECT email FROM users")))
+    engine.dispose()
+    assert len(ids) == 3 and len(names) == 2
+
+    # A server on the restored database: the same people are signed in and open the same photos.
+    restored = Site(
+        site.settings.model_copy(update={"database_url": target}), site.seed, site.bucket
+    )
+    restored.kit, restored.owner = site.kit, site.owner
+    restored.process()
+    try:
+        await run_key_checks(restored.apps[0])
+        assert await downloads(restored, [site.owner, member], ids) == files
+        assert (await restored.copies())["state"] == "ok"
+        await restored.upload(member, photo(23))
+        # The clean-up of the next weeks does not take the two photos this database lacks.
+        later = utcnow() + timedelta(days=30)
+        async with restored.apps[0].state.sessionmaker() as db:
+            swept = await sweep_orphans(
+                db, site.bucket, grace=timedelta(days=2), dry_run=False, now=later
+            )
+            library = await restored.library(site.owner)
+            expired = await uploads.sweep(db, site.bucket, library, now=later)
+        assert (swept.kept, swept.deleted) == (1, 0)  # the session still names the other
+        assert (expired.expired, expired.failed) == (1, 0)
+        assert await originals(site.bucket, site.kit) == everything | {photo(23)}
+    finally:
+        await restored.aclose()
+
+
+async def test_once_a_day_however_late_the_worker_wakes(site: Site, pg_tools: PgTools) -> None:
+    await site.run_periodic(STAGE_BACKUP, after=timedelta(0))  # no keys, no bucket: nothing to do
+    await site.wizard()
+
+    async def backups_after(ago: timedelta | None) -> int:
+        if ago is not None:
+            await last_success(site, ago=ago)
+        await site.run_periodic(STAGE_BACKUP, after=HOUR)
+        return len(site.bucket.names("backups/"))
+
+    assert await backups_after(None) == 1
+    assert await backups_after(None) == 1
+    assert await backups_after(timedelta(hours=22)) == 1
+    assert await backups_after(timedelta(days=5)) == 2  # one, not one for each day it slept
+    assert await backups_after(None) == 2
+    # The newest one is not in the bucket any more: that is no backup.
+    await site.bucket.delete([site.bucket.names("backups/")[-1]])
+    assert await backups_after(None) == 2
+
+
+async def test_a_failure_shows_and_does_not_stop_uploads(
+    site: Site, pg_tools: PgTools, tmp_path: Path
+) -> None:
+    await site.wizard()
+    good = site.settings
+    (tmp_path / "15").mkdir()
+    (tmp_path / "15" / "pg_dump").write_text("")
+    site.settings = good.model_copy(update={"pg_dump_path": f"{tmp_path}/{{major}}/pg_dump"})
+    with pytest.raises(PermanentError):
+        await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
+    state = await health(site)
+    assert (state["state"], state["problem"]) == ("failing", "postgres_version_unsupported")
+    assert "back up and restore PostgreSQL 15." in str(state["detail"])
+    assert state["lastSuccessAt"] is None and state["failedAt"]
+
+    site.settings = good
+    site.bucket.keys_down = True
+    with pytest.raises(StorageUnavailable):  # retried, then tried again every hour
+        await site.run_periodic(STAGE_BACKUP, after=HOUR)
+    assert (await health(site))["problem"] == "storage_unavailable"
+    assert site.bucket.names("backups/") == []
+    site.bucket.keys_down = False
+    await site.upload(site.owner, photo(24))
+
+    await site.run_periodic(STAGE_BACKUP, after=HOUR)
+    state = await health(site)
+    assert (state["state"], state["problem"]) == ("ok", None)
+    await last_success(site, ago=timedelta(days=3))
+    assert (await health(site))["state"] == "overdue"
