@@ -7,6 +7,7 @@ from the file) or ``user``. ``edit_locked`` runs one mode over locked assets:
 * ``remove``: no position. If the file has one, ``gps_source`` is ``user`` and the metadata stage
   does not bring it back.
 * ``reset``: what the file says (``asset_metadata.gps_original``), which may be nothing.
+* ``withhold`` (an import, OP-064): no position whatever the file says, which may not be read yet.
 
 The first edit of a photo keeps the file's position in ``gps_original``; the metadata stage never
 overwrites a ``user`` position and only refreshes that copy. The file is never touched.
@@ -62,7 +63,7 @@ class Position:
 
 @dataclass(frozen=True, slots=True)
 class LocationEdit:
-    mode: Literal["set", "remove", "reset"]
+    mode: Literal["set", "remove", "reset", "withhold"]
     position: Position | None = None  # for ``set``
 
 
@@ -89,6 +90,8 @@ def edit_asset(asset: Asset, original: Position | None, edit: LocationEdit) -> b
         # photo is again one that never had a location (this is also how "Undo" works).
         in_file = original is not None or asset.gps_source != "user"
         target, source = None, "user" if in_file else None
+    elif edit.mode == "withhold":
+        target, source = None, "user"
     else:
         target, source = edit.position, "user"
     if (target, source) == (current, asset.gps_source):
@@ -146,12 +149,20 @@ async def edit_locked(
 ) -> list[uuid.UUID]:
     """Runs ``edit`` over locked assets (``dates.lock_assets``) and flushes. Returns those that
     changed. Does not commit; the caller gives them their places (``assign_places``)."""
-    stored = await originals(db, assets)
+    return await edit_each(db, assets, dict.fromkeys(assets, edit))
+
+
+async def edit_each(
+    db: AsyncSession, assets: dict[uuid.UUID, Asset], edits: dict[uuid.UUID, LocationEdit]
+) -> list[uuid.UUID]:
+    """``edit_locked`` with an edit of its own for each asset; those without one stay."""
+    stored = await originals(db, edits)
     keep: list[dict[str, Any]] = []
     changed: list[uuid.UUID] = []
     for asset in assets.values():
         current, source = position_of(asset), asset.gps_source
-        if not edit_asset(asset, stored.get(asset.id), edit):
+        edit = edits.get(asset.id)
+        if edit is None or not edit_asset(asset, stored.get(asset.id), edit):
             continue
         changed.append(asset.id)
         if source != "user" and current is not None and stored.get(asset.id) != current:

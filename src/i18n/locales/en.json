@@ -1464,6 +1464,7 @@
       "others": "Photos that belong to other people, in your albums or in albums shared with you. They can export their own.",
       "rest": "The Trash, the names you gave to places, and who your albums are shared with."
     },
+    "importHint": "To bring an export back:",
     "privacy": "The export is not encrypted. It holds everything known about your photos, including where and when they were taken. Keep it somewhere safe.",
     "sizeTitle": "Size and parts",
     "counting": "Counting your photos…",
@@ -1524,6 +1525,75 @@
       "again": "Download again",
       "againNamed": "Download again: {name}",
       "downloadNamed": "Download: {name}"
+    }
+  },
+  "import": {
+    "title": "Import photos",
+    "back": "Account",
+    "accountBody": "Bring back an OpenPhotos export, or a folder of photos with the small files other programs keep next to them.",
+    "accountAction": "Import an export or a folder",
+    "notReady": "The server is not ready for uploads yet. Try again in a moment.",
+    "whatTitle": "What you can import",
+    "what": {
+      "export": "The ZIP files of an OpenPhotos export, all of its parts at once or one after another.",
+      "folder": "A folder: an export you unpacked, or photos with XMP files from another program."
+    },
+    "happensTitle": "What happens",
+    "happens": {
+      "duplicates": "Photos that are already in your library are recognized and not uploaded again.",
+      "back": "Favorites, dates and places you corrected, and albums with their order and cover come back.",
+      "trash": "Photos from the import that are in your Trash are taken out of it.",
+      "keeps": "Nothing you have done here since is undone: dates and places you set, album names and the order of albums stay."
+    },
+    "chooseTitle": "Choose files",
+    "chooseBody": "Nothing is uploaded until you have seen what was found.",
+    "chooseZip": "Choose ZIP files",
+    "chooseFolder": "Choose a folder",
+    "chooseOther": "Choose something else",
+    "reading": "Reading the files…",
+    "readingCount": "{done, number} of {total, number} details read",
+    "readFailed": "These files cannot be read. Choose them again.",
+    "readyTitle": "Ready to import",
+    "nothing": "No photos or videos were found.",
+    "total": "{count, plural, one {# photo or video} other {# photos and videos}}, {bytes}, {albums, plural, =0 {no albums} one {# album} other {# albums}}",
+    "more": "{count, plural, one {and # more} other {and # more}}",
+    "archive": {
+      "incomplete": "{name} is damaged or was not downloaded to the end. Download it again. Nothing in it is imported.",
+      "notZip": "{name} is not a ZIP file.",
+      "unsupported": "{name} cannot be read here. Unpack it and choose the folder."
+    },
+    "missingParts": "This export has {parts, number} parts, and {count, plural, one {part {missing} is not here} other {parts {missing} are not here}}. You can import the rest later: albums are completed then.",
+    "compressed": "{count, plural, one {# photo is compressed inside its ZIP file and is left out. Unpack the ZIP file and choose the folder.} other {# photos are compressed inside their ZIP file and are left out. Unpack the ZIP file and choose the folder.}}",
+    "newer": "{count, plural, one {# file was written by a newer version of OpenPhotos and is not used.} other {# files were written by a newer version of OpenPhotos and are not used.}}",
+    "sidecars": "{count, plural, one {The details of # file cannot be read.} other {The details of # files cannot be read.}} Photos are imported without them.",
+    "empty": "{count, plural, one {# photo is an empty file and is left out.} other {# photos are empty files and are left out.}}",
+    "ignored": "{count, plural, one {# other file is not a photo or video.} other {# other files are not photos or videos.}}",
+    "start": "Start the import",
+    "run": {
+      "title": "Import",
+      "checking": "Checking what is already in your library…",
+      "uploading": "Uploading: {done, number} of {count, plural, one {# photo} other {# photos}} done",
+      "albums": "Putting albums back: {done, number} of {count, number}",
+      "done": "The import is complete.",
+      "partly": "The import is finished, but not everything worked: {done, number} of {count, plural, one {# photo is} other {# photos are}} in your library.",
+      "stopped": "The import was stopped: {done, number} of {count, plural, one {# photo is} other {# photos are}} in your library.",
+      "overall": "Whole import",
+      "keepOpen": "You can go on using OpenPhotos. Keep this tab open until the import is done. If it is interrupted, choose the same files again and it goes on where it stopped.",
+      "uploaded": "{count, plural, one {# photo uploaded} other {# photos uploaded}}",
+      "already": "{count, plural, one {# photo was already in your library} other {# photos were already in your library}}",
+      "albumsDone": "{done, number} of {count, plural, one {# album} other {# albums}} put back",
+      "failed": "{count, plural, one {# photo could not be imported} other {# photos could not be imported}}",
+      "unreadable": "The file cannot be read from your disk.",
+      "cancelled": "Its upload was canceled.",
+      "withoutFacts": "{count, plural, one {The favorite, date or place of # photo could not be put back.} other {The favorites, dates or places of # photos could not be put back.}}",
+      "albumsFailed": "{count, plural, one {# album could not be put back} other {# albums could not be put back}}",
+      "different": "{count, plural, one {# photo is not what the export says it should be. It was imported, but this copy may be damaged.} other {# photos are not what the export says they should be. They were imported, but these copies may be damaged.}}",
+      "againHint": "What is already in your library is not uploaded again.",
+      "stop": "Stop",
+      "resume": "Continue the import",
+      "retry": "Try the rest again",
+      "new": "Import something else",
+      "library": "Go to your library"
     }
   }
 }

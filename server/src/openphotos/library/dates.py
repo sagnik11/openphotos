@@ -239,7 +239,12 @@ def edit_asset(asset: Asset, edit: Edit) -> bool:
         _write(asset, stamp, source or "upload-time", confidence or "low")
         asset.taken_at_original = None
         return True
-    stamp = edit.compute(current_stamp(asset))
+    set_by_user(asset, edit.compute(current_stamp(asset)))
+    return True
+
+
+def set_by_user(asset: Asset, stamp: Stamp) -> None:
+    """Writes ``stamp`` as the user's own date; the first time, what was there is kept."""
     if asset.taken_at_source != "user" and asset.taken_at_original is None:
         current = current_stamp(asset)
         if current is not None:
@@ -247,7 +252,13 @@ def edit_asset(asset: Asset, edit: Edit) -> bool:
                 asset.taken_at_source, asset.taken_at_confidence
             )
     _write(asset, stamp, "user", "high")
-    return True
+
+
+def checked_stamp(local: datetime, offset_min: int | None, utc: datetime | None) -> Stamp:
+    """A date from an import (OP-064). With an offset the instant follows from it; without one,
+    ``utc`` may still say it. Raises ``DateEditError`` out of range."""
+    stamp = _stamp(local, offset_min)
+    return _checked(stamp if offset_min is not None else Stamp(local, None, utc))
 
 
 async def lock_assets(
