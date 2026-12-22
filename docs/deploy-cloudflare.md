@@ -365,7 +365,11 @@ Open `https://photos.example.com` (your domain).
       step 4.
    4. **Bucket name**: from step 4. Leave **Key prefix** empty unless the bucket is shared.
    5. **Access key ID** and **Secret access key**: from step 5.
-   6. **Test connection**, then **Save bucket**.
+   6. **Test connection**, then **Save bucket**. Saving also puts a copy of the server's encryption
+      keys, locked with your recovery kit, into the bucket (the folders `keys/` and `meta/`). **Never
+      delete those**: if the database is ever lost, your photos can only be opened with them and the
+      kit. **Admin > Storage** says whether every key has its copy; it should say so right after the
+      wizard.
 
 What the check shows for R2 (**verify on first deploy**): the probe steps (connectivity, write,
 read, range read, list, multipart, delete) **OK**; public access **OK** or **Unknown** (an
@@ -585,6 +589,9 @@ and worker containers (**verify on first deploy**).
 | The wizard says "Enter the account ID" | It must be the 32-character Account ID from the R2 overview page, not your email, the bucket name or a URL |
 | Test connection: `connectivity` **Failed**, access denied | The key pair is wrong, the token was deleted or rolled, or it is not scoped to this bucket. Create a new token (step 5) with **Object Read & Write** on this bucket |
 | `connectivity` **Failed**, bucket not found | Bucket name typo, or the wrong jurisdiction: a bucket created in the EU jurisdiction is only reachable at the `.eu.` endpoint. Choose **European Union (EU)** in the form |
+| Save bucket: "copies of your encryption keys could not be stored" | The bucket stopped answering or refused a write between the test and saving. Nothing was saved: press **Save bucket** again |
+| Save bucket: "Another OpenPhotos server already uses this bucket" | The bucket holds the `meta/instance.json` of another installation, or of an earlier try with another database. Use a new bucket or a **Key prefix**. Empty the old one only if you are sure no photo in it is needed |
+| **Admin > Storage** says keys have no confirmed copy in the bucket | Press **Recheck**. If it stays, the worker's or api's log names the reason. Uploads wait until the key they need is stored |
 | `public_access` **Failed** | The bucket answered an unauthenticated read of the probe object through the S3 endpoint. Check the bucket's settings (step 4) and test again |
 | Uploads fail with `NotImplemented`, `InvalidRequest` or checksum errors | The checksum mode was set to `when_supported`: save the bucket again from the wizard |
 

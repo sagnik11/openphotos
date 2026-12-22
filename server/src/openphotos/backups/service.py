@@ -126,9 +126,12 @@ async def create_backup(
     """Dump the database, encrypt it under the system key and store it at ``backups/<id>``."""
     master, instance_id = keyring.require_master()
     # The bucket must hold the system-key envelope before a backup is of any use for restore.
-    await publish_envelopes(master, instance_id, repo, store)
-    await repo.rollback()
+    published = await publish_envelopes(master, instance_id, repo, store)
+    await repo.commit()
     system_key = await keyring.system_kek(repo)
+    published.require(
+        env.envelope_key(KekKind.SYSTEM, instance_id, system_key.version, master.key_id_hex)
+    )
     now = utcnow()
     if kind is None:
         kind = await choose_kind(repo, now)

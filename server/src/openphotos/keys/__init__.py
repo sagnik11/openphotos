@@ -9,6 +9,7 @@ Design: docs/design/encryption.md section 5. The cryptography itself is ``openph
 * ``keyfile``: the key file on the host
 * ``kit``: the two-group confirmation challenge
 * ``envelopes`` / ``publish``: the bucket copies of the wrapped keys and ``meta/instance.json``
+* ``copies``: which keys this process has confirmed in the bucket (uploads ask it)
 """
 
 from openphotos.keys.errors import KeyLifecycleError

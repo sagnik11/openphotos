@@ -20,6 +20,8 @@ Stages (OP-031):
   that have a position and no current place (``openphotos.jobs.places``).
 * ``location-check`` (OP-063): every hour, for each library: whatever sharing an album or adding
   to a shared one did not queue already (``openphotos.sharing.cleaning``).
+* ``key-copies``: every 15 minutes, once per server: reads back the bucket copies of the keys
+  and repairs them (``openphotos.jobs.keys``). It goes before backfill work.
 
 Only stages the calling worker has a handler for are armed.
 """
@@ -36,12 +38,14 @@ from openphotos.config import Settings
 from openphotos.db.models import Job, Library
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
+    STAGE_KEY_COPIES,
     STAGE_LOCATION_CHECK,
     STAGE_ORPHAN_SWEEP,
     STAGE_PLACE_BACKFILL,
     STAGE_TILES_BACKFILL,
     STAGE_TRASH_SWEEP,
 )
+from openphotos.keys.lifecycle import KEY_COPIES_EVERY
 
 ADVISORY_LOCK = 0x4F50_5053  # "OPPS": one scheduler round at a time across workers
 
@@ -59,6 +63,9 @@ def periodic_stages(settings: Settings) -> list[Periodic]:
         Periodic(STAGE_TRASH_SWEEP, timedelta(hours=1), per_library=True),
         Periodic(STAGE_PLACE_BACKFILL, timedelta(minutes=10), per_library=True),
         Periodic(STAGE_LOCATION_CHECK, timedelta(hours=1), per_library=True),
+        Periodic(
+            STAGE_KEY_COPIES, KEY_COPIES_EVERY, per_library=False, priority=queue.PRIORITY_FRESH
+        ),
     ]
     if settings.tiles == "on" and settings.tiles_backfill_interval_minutes > 0:
         stages.append(

@@ -1,52 +1,379 @@
-"""Publishing the wrapped keys to the bucket (design 2.2 and rotation step 4)."""
+"""The bucket copies of the wrapped keys (design 2.2 and rotation step 4).
 
+Without them the bucket and the recovery kit cannot be read once the database is lost: library
+keys are random, and Postgres is the only other place that holds them. So they are not written and
+forgotten; ``publish_envelopes`` reads every copy back and says which keys are confirmed:
+
+* a missing copy is written, a damaged one (it does not open with the master key) is replaced;
+* a copy that opens to a *different* key is never overwritten (``envelope_conflict``): objects may
+  have been encrypted with it;
+* a copy is deleted only when the database proves it is not needed: the key is retired, or the
+  copy was made under an older master key and the current one is confirmed. A copy of a key the
+  database does not know (it was restored to an earlier time, say) may be the last one. It stays.
+
+The outcome is kept in the setting ``crypto.bucket_keys``, which the key status is made from.
+Key names and versions only, never key material.
+"""
+
+import asyncio
+import contextlib
+import hmac
 import logging
 import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any, Literal
 
-from openphotos.crypto.keks import KekKind
+from openphotos.crypto.errors import AuthError, FormatError
+from openphotos.crypto.keks import Kek, KekKind, unwrap_kek
 from openphotos.crypto.master import MasterKey
 from openphotos.keys import envelopes as env
-from openphotos.keys.repo import KEY_RETIRED, S_CREATED_AT, KeyRepository
+from openphotos.keys.errors import KeyLifecycleError
+from openphotos.keys.repo import (
+    KEY_RETIRED,
+    S_BUCKET_KEYS,
+    S_CREATED_AT,
+    S_MASTER_KEY_ID,
+    KeyRepository,
+    KeyRow,
+    utcnow,
+)
+from openphotos.storage.errors import PreconditionFailed, StorageError, StorageUnavailable
 from openphotos.storage.protocol import ObjectStore
 
 log = logging.getLogger("openphotos.keys")
 
+#: Deadline for the bucket work of one publish, because the key lock is held meanwhile (a new
+#: member's first request waits for it): a base, plus time for each key.
+PUBLISH_SECONDS = 30.0
+PUBLISH_SECONDS_PER_KEY = 0.25
+AT_ONCE = 8
+
+Outcome = Literal["ok", "written", "repaired"]
+
+
+@dataclass(frozen=True, slots=True)
+class PublishReport:
+    """Envelope names (``keys/...json``): what is confirmed in the bucket, what this run wrote or
+    replaced, what is wrong (name -> error code), and copies the database knows nothing about."""
+
+    confirmed: tuple[str, ...]
+    written: tuple[str, ...] = ()
+    repaired: tuple[str, ...] = ()
+    problems: dict[str, str] = field(default_factory=dict)
+    unknown: tuple[str, ...] = ()
+
+    def require(self, *names: str) -> None:
+        """Raise unless these keys are confirmed (no names: unless there is no problem)."""
+        for name in names or tuple(self.problems):
+            if name not in self.confirmed:
+                raise _problem(self.problems.get(name, "envelope_missing"), name)
+
+
+_PROBLEMS = {
+    "envelope_conflict": (
+        "The bucket already holds a different key at {name}. The bucket and the database disagree, "
+        "so OpenPhotos does not overwrite it: photos may need either one. Rotate that library's "
+        "key to go on, and keep both the bucket and a copy of the database."
+    ),
+    "keystore_auth_failed": (
+        "The stored key for {name} fails authentication: the database may be damaged. Restore it "
+        "from a backup."
+    ),
+    "envelope_missing": "The key {name} is not in the bucket.",
+}
+
+
+def _problem(code: str, name: str) -> KeyLifecycleError:
+    return KeyLifecycleError(code, _PROBLEMS[code].format(name=name), status=503)
+
+
+def _envelope(row: KeyRow, instance_id: uuid.UUID, mkid: str) -> env.Envelope:
+    if row.wrapped_key is None:
+        raise ValueError("a retired key has no envelope")
+    return env.Envelope(
+        row.kind, instance_id, row.owner(instance_id), row.version, mkid, row.wrapped_key
+    )
+
+
+def _open(master: MasterKey, envelope: env.Envelope) -> Kek | None:
+    try:
+        return unwrap_kek(
+            master,
+            envelope.wrapped,
+            instance_id=envelope.instance_id,
+            kind=envelope.kind,
+            owner_id=envelope.owner_id,
+            version=envelope.version,
+        )
+    except (AuthError, FormatError, ValueError):
+        return None
+
+
+async def _compare(
+    store: ObjectStore, master: MasterKey, wanted: env.Envelope, kek: Kek
+) -> Literal["ok", "missing", "damaged", "conflict"]:
+    """What the bucket holds for ``wanted``, whose key is ``kek``. A copy wrapped at another time
+    (another nonce) is as good, as long as it opens to the same key."""
+    try:
+        data = await env.read_object(store, wanted.key)
+        if data is None:
+            return "missing"
+        found = env.Envelope.parse(data, where=wanted.key)
+    except KeyLifecycleError:
+        return "damaged"
+    if (found.key, found.instance_id) != (wanted.key, wanted.instance_id):
+        return "damaged"
+    other = _open(master, found)
+    if other is None:
+        return "damaged"
+    return "ok" if hmac.compare_digest(other.key, kek.key) else "conflict"
+
+
+async def _confirm(store: ObjectStore, master: MasterKey, wanted: env.Envelope) -> Outcome:
+    """Make sure the bucket has this key, by reading it back."""
+    kek = _open(master, wanted)
+    if kek is None:  # never replace a copy in the bucket with one that does not open
+        raise _problem("keystore_auth_failed", wanted.key)
+    outcome: Outcome = "ok"
+    state = await _compare(store, master, wanted, kek)
+    if state in ("missing", "damaged"):
+        outcome = "written" if state == "missing" else "repaired"
+        data = wanted.to_bytes()
+        # PreconditionFailed: someone else just wrote it. The read-back below decides.
+        with contextlib.suppress(PreconditionFailed):
+            await store.put(
+                wanted.key,
+                data,
+                size=len(data),
+                content_type="application/json",
+                if_absent=state == "missing",
+            )
+        state = await _compare(store, master, wanted, kek)
+    if state == "conflict":
+        raise _problem("envelope_conflict", wanted.key)
+    if state != "ok":
+        raise StorageUnavailable(f"{wanted.key} could not be read back from the bucket")
+    return outcome
+
+
+async def _confirm_marker(
+    store: ObjectStore, master: MasterKey, marker: env.InstanceMarker, rows: Sequence[KeyRow]
+) -> None:
+    """Write ``meta/instance.json`` if it is missing or old. Refuses another instance's bucket. A
+    damaged marker is replaced only if a key in the bucket proves that the bucket is ours."""
+    try:
+        await env.write_marker(store, marker)
+    except KeyLifecycleError as exc:
+        if exc.code != "bucket_marker_damaged":
+            raise
+        for row in rows:
+            wanted = _envelope(row, marker.instance_id, marker.master_key_id)
+            kek = _open(master, wanted)
+            if kek is not None and await _compare(store, master, wanted, kek) == "ok":
+                break
+        else:
+            raise
+        log.warning("replacing the damaged %s in the bucket", env.META_KEY)
+        await env.put_marker(store, marker)
+
 
 async def publish_envelopes(
-    master: MasterKey, instance_id: uuid.UUID, repo: KeyRepository, store: ObjectStore
-) -> int:
-    """Make the bucket match the database for the current master key.
+    master: MasterKey,
+    instance_id: uuid.UUID,
+    repo: KeyRepository,
+    store: ObjectStore,
+    *,
+    library_id: uuid.UUID | None = None,
+    seconds: float = PUBLISH_SECONDS,
+) -> PublishReport:
+    """Make the bucket match the database for the current master key, and confirm that it does.
 
-    Writes ``meta/instance.json`` and one envelope per non-retired key row of the current MKID,
-    then deletes envelopes made under any other MKID and those of retired versions. Idempotent.
-    Returns the number of envelopes written.
+    Covers ``meta/instance.json`` and every key that is not retired; with ``library_id`` only that
+    library's keys, and nothing is deleted. Idempotent. Takes the key lock and records the outcome
+    in the caller's transaction, which the caller commits: two processes cannot interleave, and a
+    process that missed a master-key rotation is refused.
+
+    Raises ``StorageError`` when the bucket cannot be read or written (``StorageUnavailable`` past
+    the deadline) and ``KeyLifecycleError`` when it belongs to another instance. Trouble with a
+    single key does not stop the others; it is in ``PublishReport.problems``.
     """
-    mkid = master.key_id
-    created_at = await repo.get_setting(S_CREATED_AT)
-    await env.write_marker(
-        store,
-        env.InstanceMarker(
-            instance_id, master.key_id_hex, created_at if isinstance(created_at, str) else None
-        ),
-    )
-    rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=mkid)
-    rows += await repo.key_rows(KekKind.LIBRARY, master_key_id=mkid)
-    wanted: set[str] = set()
-    written = 0
-    for row in rows:
-        if row.state == KEY_RETIRED or row.wrapped_key is None:
-            continue
-        owner = row.owner(instance_id)
-        envelope = env.Envelope(
-            row.kind, instance_id, owner, row.version, master.key_id_hex, row.wrapped_key
+    await repo.lock()
+    current = await repo.get_setting(S_MASTER_KEY_ID)
+    if current is not None and current != master.key_id_hex:
+        raise KeyLifecycleError(
+            "master_key_changed",
+            "The master key changed in another process; try again.",
+            status=503,
         )
-        wanted.add(envelope.key)
-        if await env.put_envelope(store, envelope):
-            written += 1
-    stale = [key for key in await env.envelope_keys(store) if key not in wanted]
-    # Only delete names this code writes; anything else under keys/ is left for the operator.
-    stale = [key for key in stale if env.envelope_mkid(key) is not None]
+    created_at = await repo.get_setting(S_CREATED_AT)
+    marker = env.InstanceMarker(
+        instance_id, master.key_id_hex, created_at if isinstance(created_at, str) else None
+    )
+    rows = await repo.key_rows(KekKind.LIBRARY, owner_id=library_id, master_key_id=master.key_id)
+    if library_id is None:
+        rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=master.key_id) + rows
+    live = [r for r in rows if r.state != KEY_RETIRED and r.wrapped_key is not None]
+    try:
+        async with asyncio.timeout(seconds + PUBLISH_SECONDS_PER_KEY * len(live)):
+            await _confirm_marker(store, master, marker, live)
+            report = await _confirm_all(store, master, instance_id, live)
+            if library_id is None:
+                unknown = await _delete_stale(store, instance_id, master.key_id_hex, rows, report)
+                report = replace(report, unknown=unknown)
+    except TimeoutError:
+        raise StorageUnavailable("the bucket did not answer in time") from None
+    await _record(repo, report, full=library_id is None)
+    if report.written or report.repaired:
+        log.info(
+            "stored key copies in the bucket",
+            extra={"written": len(report.written), "repaired": len(report.repaired)},
+        )
+    for name, code in report.problems.items():
+        log.error("key copy in the bucket: %s", code, extra={"envelope": name})
+    return report
+
+
+async def _confirm_all(
+    store: ObjectStore, master: MasterKey, instance_id: uuid.UUID, live: Sequence[KeyRow]
+) -> PublishReport:
+    slots = asyncio.Semaphore(AT_ONCE)
+    wanted = [_envelope(row, instance_id, master.key_id_hex) for row in live]
+
+    async def one(envelope: env.Envelope) -> Outcome:
+        async with slots:
+            return await _confirm(store, master, envelope)
+
+    outcomes = await asyncio.gather(*(one(e) for e in wanted), return_exceptions=True)
+    done: dict[Outcome, list[str]] = {"ok": [], "written": [], "repaired": []}
+    problems: dict[str, str] = {}
+    for envelope, outcome in zip(wanted, outcomes, strict=True):
+        if isinstance(outcome, KeyLifecycleError):
+            problems[envelope.key] = outcome.code
+        elif isinstance(outcome, BaseException):
+            raise outcome
+        else:
+            done[outcome].append(envelope.key)
+    return PublishReport(
+        confirmed=tuple(done["ok"] + done["written"] + done["repaired"]),
+        written=tuple(done["written"]),
+        repaired=tuple(done["repaired"]),
+        problems=problems,
+    )
+
+
+async def _delete_stale(
+    store: ObjectStore,
+    instance_id: uuid.UUID,
+    mkid: str,
+    rows: Sequence[KeyRow],
+    report: PublishReport,
+) -> tuple[str, ...]:
+    """Delete the copies the database proves are not needed; returns the ones it does not know."""
+    known = {
+        env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid): row for row in rows
+    }
+    stale: list[str] = []
+    unknown: list[str] = []
+    for name in await env.envelope_keys(store):
+        name_mkid = env.envelope_mkid(name)
+        if name_mkid is None:
+            continue  # not a name this code writes: left for the operator
+        now = f"{name.rsplit('.', 2)[0]}.{mkid}.json"  # the same key under the current master key
+        row = known.get(now)
+        if row is None:
+            unknown.append(name)
+        elif row.state == KEY_RETIRED or (name_mkid != mkid and now in report.confirmed):
+            stale.append(name)
     if stale:
         await store.delete(stale)
         log.info("deleted stale key envelopes", extra={"count": len(stale)})
-    return written
+    if unknown:
+        log.warning(
+            "the bucket holds keys this database does not know; they are kept",
+            extra={"count": len(unknown)},
+        )
+    return tuple(unknown)
+
+
+# --- the record behind the key status -----------------------------------------------------
+
+
+async def _record(repo: KeyRepository, report: PublishReport, *, full: bool) -> None:
+    confirmed, problems = set(report.confirmed), dict(report.problems)
+    if full:
+        value: dict[str, Any] = {"checked_at": utcnow().isoformat()}
+    else:  # one library: the rest of the record stands
+        old = await repo.get_setting(S_BUCKET_KEYS)
+        value = dict(old) if isinstance(old, dict) else {}
+        kept = {n: c for n, c in value.get("problems", {}).items() if n not in confirmed}
+        confirmed |= set(value.get("confirmed", ())) - set(problems)
+        problems = kept | problems
+    await repo.set_setting(
+        S_BUCKET_KEYS, value | {"confirmed": sorted(confirmed), "problems": problems}
+    )
+
+
+async def record_failure(repo: KeyRepository, code: str) -> None:
+    """Note that a check of every key could not finish. In the caller's transaction."""
+    await repo.lock()
+    old = await repo.get_setting(S_BUCKET_KEYS)
+    value = dict(old) if isinstance(old, dict) else {}
+    await repo.set_setting(S_BUCKET_KEYS, value | {"error": code, "error_at": utcnow().isoformat()})
+
+
+def failure_code(exc: StorageError | KeyLifecycleError) -> str:
+    return exc.code if isinstance(exc, KeyLifecycleError) else "storage_unavailable"
+
+
+BucketKeysState = Literal["ok", "missing", "error", "overdue", "unchecked"]
+
+
+@dataclass(frozen=True, slots=True)
+class BucketKeys:
+    """Whether the bucket holds a copy of every key, as of the last check (key status)."""
+
+    state: BucketKeysState
+    #: Keys in use whose copy is not confirmed. Photos under them need the database.
+    missing: int
+    #: The last check of every key that finished.
+    checked_at: datetime | None
+    #: Why, if known: ``storage_unavailable``, ``envelope_conflict`` and the like.
+    problem: str | None = None
+
+
+async def bucket_keys(
+    repo: KeyRepository, instance_id: uuid.UUID | None, mkid: str | None, *, overdue_after: float
+) -> BucketKeys | None:
+    """The recorded state, compared with the keys the database has now. ``None`` before setup."""
+    if instance_id is None or mkid is None:
+        return None
+    rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=bytes.fromhex(mkid))
+    rows += await repo.key_rows(KekKind.LIBRARY, master_key_id=bytes.fromhex(mkid))
+    raw = await repo.get_setting(S_BUCKET_KEYS)
+    record: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    live = {
+        env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid)
+        for row in rows
+        if row.state != KEY_RETIRED
+    }
+    missing = live - set(record.get("confirmed", ()))
+    checked_at = _time(record.get("checked_at"))
+    problem = next((c for n, c in record.get("problems", {}).items() if n in missing), None)
+    if error := record.get("error"):
+        return BucketKeys("error", len(missing), checked_at, problem or str(error))
+    if checked_at is None:
+        return BucketKeys("unchecked", len(missing), None, problem)
+    if missing:
+        return BucketKeys("missing", len(missing), checked_at, problem)
+    if (utcnow() - checked_at).total_seconds() > overdue_after:
+        return BucketKeys("overdue", 0, checked_at)
+    return BucketKeys("ok", 0, checked_at)
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None

@@ -369,6 +369,9 @@
       "storage_managed_by_environment": "The bucket is set by the server's configuration and cannot be changed here.",
       "storage_locked": "Photos are already stored, so the provider and bucket can no longer change.",
       "storage_not_configured": "No bucket is connected yet.",
+      "storage_keys_not_saved": "The bucket works, but copies of your encryption keys could not be stored in it, so nothing was saved. Try again.",
+      "bucket_instance_mismatch": "Another OpenPhotos server already uses this bucket. Choose an empty bucket or another key prefix.",
+      "envelope_conflict": "The bucket holds a different version of one of your encryption keys, so it was left as it is. The server's log names it.",
       "validation_error": "Check the values you entered.",
       "invalid_passkey_name": "A passkey name has at most 64 characters.",
       "last_owner": "There must always be one active owner.",
@@ -840,7 +843,18 @@
       "noReport": "No checks have run yet. Press Recheck.",
       "noneTitle": "No bucket connected",
       "noneBody": "Photos cannot be uploaded until a bucket is connected.",
-      "connect": "Connect a bucket"
+      "connect": "Connect a bucket",
+      "keys": {
+        "title": "Encryption keys",
+        "ok": "The bucket has a copy of every encryption key.",
+        "missing": "{count, plural, one {# encryption key has} other {# encryption keys have}} no confirmed copy in the bucket. The server adds missing copies within 15 minutes, and before it accepts an upload. Press Recheck to try now.",
+        "error": "The copies of the encryption keys could not be checked. The server keeps trying. Press Recheck to try now.",
+        "overdue": "The copies of the encryption keys have not been checked for over two hours. Make sure the worker is running.",
+        "unchecked": "The copies of the encryption keys have not been checked yet. Press Recheck to check now.",
+        "otherServer": "Another OpenPhotos server uses this bucket.",
+        "why": "If the database is ever lost, your photos can still be opened with your recovery kit and these copies.",
+        "checked": "Last checked {date}"
+      }
     }
   },
   "albums": {

@@ -35,7 +35,14 @@ from openphotos.keys import keyfile
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring, finish_rotation
 from openphotos.keys.kit import Challenge, Purpose, check_answers
-from openphotos.keys.publish import publish_envelopes
+from openphotos.keys.publish import (
+    BucketKeys,
+    PublishReport,
+    bucket_keys,
+    failure_code,
+    publish_envelopes,
+    record_failure,
+)
 from openphotos.keys.repo import (
     KEY_ACTIVE,
     KEY_RETIRED,
@@ -57,6 +64,11 @@ from openphotos.storage.errors import StorageError
 from openphotos.storage.protocol import ObjectStore
 
 log = logging.getLogger("openphotos.keys")
+
+#: The worker confirms the bucket copies of the keys this often (``openphotos.jobs.keys``). The
+#: key status says so when no check has finished for much longer.
+KEY_COPIES_EVERY = timedelta(minutes=15)
+KEY_COPIES_OVERDUE = timedelta(hours=2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,17 +367,41 @@ async def try_publish(
     master: MasterKey | None = None,
     instance_id: uuid.UUID | None = None,
 ) -> bool:
-    """Publish the envelopes; a storage failure is logged, not raised (it is retried later)."""
+    """``publish_keys``, for callers whose own work is done: a failure is logged and shown in the
+    key status, not raised. The worker tries again, and no upload is accepted before it worked."""
+    try:
+        report = await publish_keys(keyring, repo, store, master=master, instance_id=instance_id)
+        return not report.problems
+    except (StorageError, KeyLifecycleError):
+        log.warning("could not publish key envelopes to the bucket", exc_info=True)
+        return False
+
+
+async def publish_keys(
+    keyring: Keyring,
+    repo: KeyRepository,
+    store: ObjectStore,
+    *,
+    master: MasterKey | None = None,
+    instance_id: uuid.UUID | None = None,
+) -> PublishReport:
+    """Make sure the bucket holds a readable copy of every key (``openphotos.keys.publish``).
+    Commits. A failure is recorded for the key status, then raised."""
     if master is None or instance_id is None:
         master, instance_id = keyring.require_master(allow_unconfirmed=True)
     try:
-        await publish_envelopes(master, instance_id, repo, store)
-        await repo.rollback()
-        return True
-    except (StorageError, KeyLifecycleError):
+        report = await publish_envelopes(master, instance_id, repo, store)
+        await repo.commit()
+        return report
+    except (StorageError, KeyLifecycleError) as exc:
         await _rollback(repo)
-        log.warning("could not publish key envelopes to the bucket", exc_info=True)
-        return False
+        try:
+            await record_failure(repo, failure_code(exc))
+            await repo.commit()
+        except Exception:  # the original error matters more
+            await _rollback(repo)
+            log.debug("could not record the failed key check", exc_info=True)
+        raise
 
 
 # --- library keys -------------------------------------------------------------------------
@@ -860,6 +896,8 @@ class KeyReport:
     disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
+    #: Whether the bucket holds a copy of every key. ``None`` before key setup.
+    bucket_keys: BucketKeys | None
 
 
 async def report(
@@ -876,6 +914,12 @@ async def report(
     rotation = await repo.get_setting(S_ROTATION)
     ack = await repo.get_setting(S_DISK_ENCRYPTION_ACK)
     last_backup = _parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
+    copies = await bucket_keys(
+        repo,
+        status.instance_id,
+        status.master_key_id,
+        overdue_after=KEY_COPIES_OVERDUE.total_seconds(),
+    )
     await repo.rollback()
     now = utcnow()
     path = keyfile.configured_key_file(keyring.environ)
@@ -902,6 +946,7 @@ async def report(
             status.code == READY
             and (last_backup is None or now - last_backup > timedelta(hours=backup_warn_hours))
         ),
+        bucket_keys=copies,
     )
 
 

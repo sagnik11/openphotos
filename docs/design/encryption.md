@@ -378,6 +378,8 @@ The design moves the problem of protecting the most sensitive searchable data to
 3. The setup wizard ([OP-020](../product-plan/10-backlog.md#op-020--web-client-api-client-sign-in-and-setup-wizard)) shows the recovery kit. **Until the kit is confirmed, no bucket is connected, no library key is created and nothing is uploaded.** `crypto.kit_confirmed_at` is null and every route except setup returns `409 setup_incomplete`.
 4. After confirmation the owner connects the bucket (OP-016). The server writes `meta/instance.json` (with MKID) and the `keys/` envelopes, then creates the owner's library with LK v1.
 
+Whatever the order (the owner's library may exist before the bucket, a member's comes later), no upload is accepted under a library key whose envelope has not been read back from the bucket, and the worker confirms all of them every 15 minutes ([server/README.md](../../server/README.md#key-copies-in-the-bucket)).
+
 ### 5.2 Recovery kit
 
 **Kit string.**

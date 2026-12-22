@@ -29,6 +29,7 @@ from openphotos.keys import lifecycle
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring
 from openphotos.keys.kit import Challenge
+from openphotos.keys.publish import BucketKeysState
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.errors import StorageError
@@ -127,6 +128,20 @@ class KitOut(ApiModel):
     warning: str
 
 
+class BucketKeysOut(ApiModel):
+    """Whether the bucket holds a copy of every key: without one, photos under that key cannot be
+    read if the database is lost. The worker checks every 15 minutes and repairs what it can."""
+
+    state: BucketKeysState = Field(
+        description="ok; missing (some keys have no confirmed copy); error (the last check could "
+        "not finish); overdue (no check for two hours: is the worker running?); unchecked (no "
+        "bucket yet)"
+    )
+    missing: int = Field(description="Keys in use without a confirmed copy")
+    checked_at: datetime | None = Field(description="The last check that finished")
+    problem: str | None = Field(description="Error code of what went wrong, if known")
+
+
 class KeyStatusOut(ApiModel):
     status: str
     message: str
@@ -145,6 +160,7 @@ class KeyStatusOut(ApiModel):
     disk_encryption_ack_required: bool
     backup_last_success_at: datetime | None
     backup_overdue: bool
+    bucket_keys: BucketKeysOut | None = Field(description="Null before key setup")
 
 
 class ConfirmRequest(RequestModel):
@@ -201,6 +217,9 @@ async def _status(keyring: Keyring, repo: KeyRepository, settings: AppSettings) 
         disk_encryption_ack_required=report.disk_encryption_ack_required,
         backup_last_success_at=report.backup_last_success_at,
         backup_overdue=report.backup_overdue,
+        bucket_keys=BucketKeysOut.model_validate(report.bucket_keys, from_attributes=True)
+        if report.bucket_keys
+        else None,
     )
 
 

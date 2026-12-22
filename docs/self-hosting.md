@@ -363,6 +363,7 @@ of milliseconds and, on a cloud bucket, a little money; a cache hit costs neithe
 |---|---|
 | The database | `openphotos backup create`: `pg_dump` (version 16, in the image) streamed through the encryption into `backups/` in the bucket. Plaintext never touches the disk |
 | Photos and derivatives | They are in your bucket, encrypted. Use the provider's replication or a second bucket if you want a copy |
+| The encryption keys of the libraries | The server keeps wrapped copies in the bucket (`keys/`, `meta/`) and checks them every 15 minutes. **Do not delete them**, and include them if you copy the bucket: without the database, the photos can only be opened with them and the recovery kit. **Admin > Storage** shows whether they are complete |
 | The recovery kit | Offline, by you |
 | `.env` | Somewhere safe, separate from the kit |
 

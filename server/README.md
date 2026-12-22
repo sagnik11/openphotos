@@ -502,12 +502,42 @@ First run (after the owner account exists):
 3. On confirmation every library gets its library key; libraries created later get one in the
    same transaction (`openphotos.auth.library.ensure_library`, on the user's first request: it
    takes the key-lifecycle lock and reads "set up" from the database, so it cannot slip past a
-   confirmation, and it writes nothing if the master key is unusable). The key
-   envelopes (`keys/lib/<library>/v<n>.<mkid>.json`, `keys/sys/v<n>.<mkid>.json`) and
-   `meta/instance.json` are written to the bucket when it is configured.
+   confirmation, and it writes nothing if the master key is unusable). The bucket gets a copy of
+   every key: see [Key copies in the bucket](#key-copies-in-the-bucket).
 
 Every 182 days (`OPENPHOTOS_KIT_REMINDER_DAYS`) the status asks the owner to check the kit again
 with a new challenge.
+
+### Key copies in the bucket
+
+Library and system keys are random. They exist, wrapped by the master key, in Postgres and as small
+files in the bucket (`keys/lib/<library>/v<n>.<mkid>.json`, `keys/sys/v<n>.<mkid>.json`, next to
+`meta/instance.json`). With the copies, the bucket and the recovery kit are enough to read every
+original if the database is lost; without them they are not. So (`openphotos.keys.publish`,
+`openphotos.keys.copies`):
+
+* **Saving the bucket** in the wizard or on the storage page writes the copies and reads them back
+  before the connection is saved. If that fails, nothing is saved: 503 `storage_keys_not_saved`, or
+  409 `bucket_instance_mismatch` for a bucket that another OpenPhotos server uses.
+* **An upload starts and completes only under a key whose copy is confirmed.** A missing copy (a new
+  member, a rotated library key) is written on the spot. If the bucket does not take it, the upload
+  is refused with 503 `key_copy_unavailable` and `Retry-After`; the client tries again by itself.
+  A process remembers a confirmation for up to 5 minutes, and only for the same connection.
+* **The worker job `key-copies`** reads back every copy every 15 minutes, once per server. It writes
+  what is missing, replaces what is damaged and removes copies of retired keys and of older master
+  keys. `POST /api/admin/storage/recheck`, `openphotos keys publish` and every backup do the same.
+* **A copy is never replaced or deleted on a guess.** A copy that opens to a *different* key than the
+  database's stays (`envelope_conflict`): photos may need it. Rotate that library's key to go on.
+  Copies of keys the database does not know stay too: after restoring an older backup they may be
+  the last ones.
+* **Status:** `bucketKeys` in `GET /api/admin/keys`, on the storage page and in
+  `openphotos keys status`: `ok`, `missing` (with a count), `error`, `overdue` (no check for two
+  hours) or `unchecked`. It is kept in the setting `crypto.bucket_keys`.
+
+**Another bucket.** The app lets you change the bucket only while no photo is stored; saving the new
+one writes the copies there. The old bucket keeps its wrapped copies, which are of no use without the
+master key. If you point `OPENPHOTOS_STORAGE_*` at another bucket (after copying the objects), the
+first upload of each library and the next `key-copies` run write the copies there.
 
 ### Startup checks (fail closed)
 
@@ -548,7 +578,7 @@ need the CSRF header on writes.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning |
+| `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning, `bucketKeys` (the key copies in the bucket) |
 | `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201). External key mode: registers the configured key, `kit` is null |
 | `POST /api/admin/keys/challenge` | The current kit challenge (two group numbers) |
 | `POST /api/admin/keys/confirm` | `{"groups": ["ABCDE", "FGHIJ"]}`: confirm the kit |
@@ -570,7 +600,7 @@ openphotos keys check [--stdin]    # validate a key value; prints only the key i
 openphotos keys status | setup | confirm | rotate [--abandon] | cleanup
 openphotos keys rotate-library <library-id>
 openphotos keys restore-file       # rewrite a lost key file from the typed kit (MKID is checked)
-openphotos keys publish            # write the keys/ envelopes and meta/instance.json to the bucket
+openphotos keys publish            # confirm and repair the key copies in the bucket
 openphotos backup create [--kind daily|weekly] [--no-prune]
 openphotos backup list [--bucket] | prune
 openphotos backup restore [--backup ID] [--database-url URL] [--key-file PATH]
@@ -598,8 +628,8 @@ kit stops working (`master_key_mismatch`) as soon as the rotation commits.
 ### Library-key rotation
 
 `POST /api/admin/keys/libraries/{id}/rotate` creates version v+1 as `active`, marks the older
-active version `retiring`, sets `libraries.key_version` and publishes the envelope. New writes use
-v+1 at once; objects under older versions still decrypt. The re-encryption job that moves old
+active version `retiring`, sets `libraries.key_version` and publishes the envelope (if that fails,
+uploads wait until it worked). New writes use v+1 at once; objects under older versions still decrypt. The re-encryption job that moves old
 objects to the new version (design 5.6 step 2) is not implemented yet (`schedule_rekey` is a stub,
 `TODO(OP-067)`), so retiring versions are never retired for now.
 

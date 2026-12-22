@@ -57,6 +57,14 @@ export type KeyStatus = {
   keySource?: KeySource | null
   kitConfirmedAt: string | null
   challenge: KeyChallenge | null
+  bucketKeys?: BucketKeys | null
+}
+/** Whether the bucket holds a copy of every encryption key (needed to read photos if the database is lost). */
+export type BucketKeys = {
+  state: 'ok' | 'missing' | 'error' | 'overdue' | 'unchecked'
+  missing: number
+  checkedAt: string | null
+  problem: string | null
 }
 /** The setup answer. In external key mode `kit` and `keyFile` are null: the owner already holds the kit. */
 export type Kit = {

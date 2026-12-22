@@ -187,8 +187,10 @@ async def test_many_parts_out_of_order(
 
     # No plaintext in the bucket: no canary, no hash, no 32-byte window of the file.
     windows = {data[i : i + 32] for i in range(0, len(data) - 32, 1009)}
+    copies = {store.get_bytes(o.key) async for o in store.list() if not o.key.startswith("o/")}
+    assert len(copies) == 2  # the library key and the instance marker
     for blob in store.everything():
-        assert blob[:4] == b"OPHE"
+        assert blob[:4] == b"OPHE" or blob in copies
         assert CANARY not in blob
         assert hashlib.sha256(data).digest() not in blob and sha(data).encode() not in blob
         assert not any(w in blob for w in windows)

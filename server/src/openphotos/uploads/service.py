@@ -19,6 +19,10 @@ process saw every part in order, otherwise by reading the object back and decryp
 compares it with the hash the client declared, de-duplicates within the library, and creates the
 asset, its ``stored_objects`` row and the first pipeline jobs in one transaction.
 
+No upload starts or completes under a library key that has no confirmed copy in the bucket
+(``confirm_key_copy``): with the recovery kit and the bucket every accepted file can be read, even
+without the database.
+
 Bucket objects that no asset uses (aborted, expired, failed and duplicate sessions) are removed
 after the database says so; if that fails, an ``upload-cleanup`` job retries.
 
@@ -151,6 +155,36 @@ async def library_kek(keyring: Keyring, db: AsyncSession, upload: Upload) -> Kek
         )
     except KeyLifecycleError as exc:
         raise _key_error(exc) from None
+
+
+async def confirm_key_copy(
+    keyring: Keyring, db: AsyncSession, store: ObjectStore, library_id: uuid.UUID, version: int
+) -> None:
+    """Refuse (503, worth retrying) unless the bucket holds a copy of this library key, writing it
+    first if it is missing. Without one, a lost database would take the photo with it. Ends the
+    transaction."""
+    try:
+        master, instance_id = keyring.require_master()
+        await keyring.copies.ensure(
+            master,
+            instance_id,
+            SqlKeyRepository(db),
+            store,
+            library_id=library_id,
+            version=version,
+        )
+    except KeyLifecycleError as exc:
+        log.error("upload refused: no copy of the library key in the bucket (%s)", exc.code)
+        raise UploadError(503, exc.code, exc.message, headers={"Retry-After": "30"}) from None
+    except StorageError as exc:
+        log.warning("upload refused: could not confirm the key copy: %s", type(exc).__name__)
+        raise UploadError(
+            503,
+            "key_copy_unavailable",
+            "The storage bucket did not confirm this library's key, so nothing was uploaded. "
+            "Try again.",
+            headers={"Retry-After": "5"},
+        ) from None
 
 
 # --- Lookups ----------------------------------------------------------------------------------
@@ -292,6 +326,11 @@ async def create_upload(
         existing = await find_asset(db, library_id, request.sha256)
         if existing is not None:
             return CreateResult(duplicate_of=existing)
+    try:
+        kek = await keyring.library_kek(SqlKeyRepository(db), library_id)
+    except KeyLifecycleError as exc:
+        raise _key_error(exc) from None
+    await confirm_key_copy(keyring, db, store, library_id, kek.version)
 
     # One user's creates run one at a time, so the open-session count is exact.
     await db.execute(
@@ -311,10 +350,6 @@ async def create_upload(
             headers={"Retry-After": "5"},
             extra={"limit": settings.upload_max_sessions_per_user},
         )
-    try:
-        kek = await keyring.library_kek(SqlKeyRepository(db), library_id)
-    except KeyLifecycleError as exc:
-        raise _key_error(exc) from None
 
     object_id = uuid7()
     key = object_key(object_id)
@@ -799,6 +834,9 @@ async def complete_upload(
     now: datetime | None = None,
 ) -> Outcome:
     now = now or utcnow()
+    upload = await get_upload(db, user_id, upload_id)
+    if upload.state == "uploading":  # the session may be older than the bucket connection
+        await confirm_key_copy(keyring, db, store, upload.library_id, upload.library_key_version)
     try:
         upload = await get_upload(db, user_id, upload_id, lock=True)
         if upload.state in ("complete", "verifying"):
