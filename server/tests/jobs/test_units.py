@@ -15,7 +15,8 @@ from openphotos.config import Settings
 from openphotos.crypto.master import MasterKey
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, StageSpec, load_handlers, register
-from openphotos.jobs.runner import listen_dsn, setup_reason
+from openphotos.jobs.runner import listen_dsn, waiting_reason
+from openphotos.jobs.scratch import ScratchBusy, ScratchFull
 from openphotos.jobs.trash import orphan_sweep
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import KEYSTORE_UNAVAILABLE, Keyring, KeyStatus
@@ -163,24 +164,26 @@ def test_setup_reason_tells_setup_failures_from_job_failures() -> None:
         "master_key_changed",
         "master_key_missing",
     ):
-        assert setup_reason(KeyLifecycleError(code, "x"), ready) == keys, code
+        assert waiting_reason(KeyLifecycleError(code, "x"), ready) == keys, code
     for code in ("library_not_found", "key_missing", "key_retired", "keystore_auth_failed"):
-        assert setup_reason(KeyLifecycleError(code, "x"), ready) is None, code
+        assert waiting_reason(KeyLifecycleError(code, "x"), ready) is None, code
     # keystore_auth_failed is the state only while the keyring says so too.
     refused = Keyring({})
     refused._status = KeyStatus("keystore_auth_failed", "tampered")
-    assert setup_reason(KeyLifecycleError("keystore_auth_failed", "x"), refused) == keys
+    assert waiting_reason(KeyLifecycleError("keystore_auth_failed", "x"), refused) == keys
 
-    assert setup_reason(StorageNotConfigured("no bucket"), ready) == "storage_not_configured"
-    assert setup_reason(StorageConfigError("bad S3 settings"), ready) is None
-    assert setup_reason(RuntimeError("disk on fire"), ready) is None
+    assert waiting_reason(StorageNotConfigured("no bucket"), ready) == "storage_not_configured"
+    assert waiting_reason(StorageConfigError("bad S3 settings"), ready) is None
+    assert waiting_reason(RuntimeError("disk on fire"), ready) is None
+    assert waiting_reason(ScratchBusy("claimed"), ready) == "scratch_busy"
+    assert waiting_reason(ScratchFull("never fits"), ready) is None
     try:
         try:
             raise KeyLifecycleError("setup_incomplete", "x")
         except KeyLifecycleError as exc:
             raise RuntimeError("wrapped") from exc
     except RuntimeError as wrapped:
-        assert setup_reason(wrapped, ready) == keys
+        assert waiting_reason(wrapped, ready) == keys
 
 
 def test_dead_reason_recognises_the_errors_setup_failures_recorded() -> None:

@@ -217,12 +217,13 @@ extension.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENPHOTOS_DB_POOL_SIZE` | `5` (worker: job slots + 2) | Pooled connections per process |
+| `OPENPHOTOS_DB_POOL_SIZE` | `5` (worker: `OPENPHOTOS_WORKER_MAX_CONCURRENCY` + 2) | Pooled connections per process |
 | `OPENPHOTOS_DB_MAX_OVERFLOW` | `5` | Extra connections above the pool under load |
 | `OPENPHOTOS_DB_POOL_TIMEOUT_SECONDS` | `30` | Wait for a free connection before failing |
 | `OPENPHOTOS_DB_POOL_RECYCLE_SECONDS` | `1800` | Retire connections older than this (idle timeouts in between) |
 
-Connections are checked before use (`pool_pre_ping`). Each API and worker process also holds one
+A connection that was idle for 10 s is checked before use, and the worker keeps its extra connections
+open instead of making them anew. Each API and worker process also holds one
 LISTEN connection of its own. The auth service has its own pool (`OPENPHOTOS_AUTH_DB_POOL_MAX`,
 default 5, auth/README.md).
 
@@ -651,7 +652,7 @@ database. Steps for users: [docs/deploy-cloudflare.md, section 23](../docs/deplo
   by the first 16 digits of their SHA-256, with an ending from their content and the month from their
   metadata.
 * Each person has a folder with the layout of an export. Trashed files are in `trash/`; those deleted for
-  good are left out. Objects the backup does not know (uploaded later) are recovered as well, and one
+  good are left out. Without a backup nobody can tell those apart, and there are no sidecars. Objects the backup does not know (uploaded later) are recovered as well, and one
   whose content is that of a missing or damaged file takes its place.
 * A file gets its name only after all of it was authenticated and, with a backup, its SHA-256 matched.
   `DIR/.openphotos-recover/` has the list of finished files and the partial ones, so a stopped run goes on
@@ -802,7 +803,7 @@ Redis: the queue is the `jobs` table (migration 0005), claimed with `FOR UPDATE 
 | Rule | Behaviour |
 |---|---|
 | One job per `(asset_id, stage)` | `enqueue` on an existing pair never duplicates it. A live job keeps running; a queued one may get a better priority or an earlier `run_after`. A finished job is queued again only with `force=True` or when the recorded version differs from the new one. Jobs without an asset are not deduplicated. |
-| Priority | Lower number first: `PRIORITY_FRESH` 10, `DERIVED` 20, `ML` 30, `VIDEO` 40, `BACKFILL` 90. Ties go to the earliest `run_after`. A fresh upload therefore jumps ahead of a backlog re-index. |
+| Priority | Lower number first: `PRIORITY_FRESH` 10, `DERIVED` 20, `VIDEO` 22, `PREVIEW` 25, `ML` 30, `TILES` 35, `BACKFILL` 90. Ties go to the earliest `run_after`. A fresh upload therefore jumps ahead of a backlog re-index. |
 | Claim | One statement: `UPDATE ... FROM (SELECT ... WHERE status='queued' AND run_after <= now ORDER BY priority, run_after FOR UPDATE SKIP LOCKED LIMIT n)`. Counts the attempt (`attempts + 1`), sets `locked_by` and `lease_expires_at`. |
 | Lease | Default 10 minutes per stage (`lease=` on `@register`; use 2 hours for video). The worker extends it every third of its length while the handler runs. Completion, failure, heartbeat and release are fenced by `locked_by`, so a worker that lost its job cannot overwrite the new owner's result. A heartbeat that finds the job gone (reclaimed or cancelled) cancels the handler. |
 | Reclaim | `reclaim_expired` (run by every worker every 30 s) returns `running` jobs whose lease ran out to `queued`, or to `dead` when the attempts are used up. |
@@ -876,9 +877,19 @@ uv run worker                 # or: uv run openphotos worker (same code)
   `stopping`; `loop` `stalled`; `database` `unreachable`). `phase` is `stopping` from the first
   SIGTERM on, while running jobs still have their grace period. Setup mode is healthy. Other paths are
   404, other methods 405. Off by default (Compose needs no listener).
-* Concurrency: each stage's `concurrency` bounds its running jobs; `OPENPHOTOS_WORKER_MAX_CONCURRENCY`
-  (default CPU cores - 1) bounds the total. Run several worker processes if you need more; they share
-  the queue safely.
+* Concurrency: `OPENPHOTOS_WORKER_MAX_CONCURRENCY` (default CPU cores - 1) is how many photos or
+  videos are decoded at once, which is what cores and memory limit. Jobs spend most of their time
+  waiting for the bucket and the database, so eight times as many (at most 24) are in flight, each
+  stage up to its own `concurrency`, holding at most `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES` of
+  originals in memory together (`openphotos.jobs.limits`). Transcodes leave one decoder free for
+  photos when there is more than one. Run several worker processes if you need
+  more; they share the queue safely.
+* Round trips: with the database in another region each one costs a quarter of a second. One statement
+  claims jobs for every stage, a handler reads what it needs in one query and writes in the
+  transaction that completes the job, and a pooled connection is tried out only when it was idle for
+  10 s. `tests/media/test_pipeline_cost.py` counts them per photo and fails when they grow;
+  `tests/media/pipelinekit.py` measures photos per minute against a database and bucket that are far
+  away.
 * Shutdown: SIGTERM or SIGINT stops claiming and gives running jobs
   `OPENPHOTOS_WORKER_GRACE_SECONDS` (30) to finish. What is left is cancelled and released back to
   `queued` with its attempt refunded; a second signal skips the grace period. On Windows, where
@@ -1179,6 +1190,10 @@ upload, in the worker, and writes everything encrypted.
 | `assets.phash` | row | 64-bit dHash of the oriented thumbnail, signed bigint with the same bits; near-duplicates are a small Hamming distance (`openphotos.media.derive.hamming`) |
 | `assets.dominant_color` | row | mean sRGB colour, 3 bytes |
 | `assets.preview_status`, `preview_error` | row | `ready`, `failed` or `unsupported`, and the reason |
+
+While more photos wait for the decoder than it takes at once, `thumb` makes only the thumbnails and
+queues the `preview` stage, which adds `preview2048` once no thumbnail is waiting. A large upload
+therefore fills the grid first; the viewer shows `thumb_m` until the preview is there.
 
 Derivatives hold no metadata: no EXIF, GPS, XMP or ICC profile (colours are converted to sRGB
 first). Every derivative is its own encrypted object (a fresh data key under the library key,
@@ -1562,7 +1577,7 @@ same-origin and cookie-authenticated: use `fetch`/`<img>` with credentials, not 
 
 The `video` stage (OP-028, `jobs/video.py`) turns an uploaded video into what the grid and the
 viewer need: facts, a poster frame, thumbnails and, when the original would not play everywhere,
-an H.264 proxy. It runs after upload at `PRIORITY_VIDEO` (behind everything else) and one at a time
+an H.264 proxy. It runs after upload at `PRIORITY_VIDEO` (behind new photos; it makes the video's thumbnail too) and one at a time
 per worker (`concurrency=1`, lease 2 hours).
 
 | Output | Where | What |
@@ -1598,7 +1613,7 @@ kept as it is. An HDR video is tone mapped to BT.709.
 | `ready` | | the proxy (`video720`) |
 | `direct` | `browser_playable` | the **original**: an MP4 (not QuickTime) of 8-bit H.264 (baseline, main or high) with AAC or no audio, not HDR, 1920 px or less on the long edge, index first (`moov` before `mdat`), at most `OPENPHOTOS_VIDEO_DIRECT_MAX_BYTES` (1 GiB) and `OPENPHOTOS_VIDEO_DIRECT_MAX_KBPS` (8000) |
 | `off` | `disabled` | the original (`OPENPHOTOS_VIDEO_PROXY=off`; the poster and facts are still made). Not every browser plays an HEVC or MOV original: that is the operator's choice. |
-| `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB; then nothing is read, `preview_status` is `failed` with `too_large`) |
+| `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or too large: over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB) or than the scratch directory can hold (then nothing is read, `preview_status` is `unsupported` with `too_large`, and the job succeeds). One that fits the scratch directory only without a proxy gets its poster |
 | `pending` | | nothing yet, or the previous proxy while a rerun makes a new one |
 | `failed` | `timeout`, `memory`, `crashed`, `corrupt`, `failed` | 404: no proxy could be made; the client offers the original as a download |
 
@@ -1651,7 +1666,12 @@ writes decrypted user content to a file system. The rules, in `jobs/scratch.py`:
 
 * one directory per job (mode 0700, files 0600), a fixed file name, so nothing user-supplied
   reaches the file system;
-* the free space is checked before anything is written (`original + min(original, 4 GiB) + 64 MiB`);
+* the free space is checked before anything is written (`original + min(original, 4 GiB) + 64 MiB`).
+  Jobs that run at the same time count with all the space they asked for, and 1 GiB (or a
+  sixteenth of a smaller disk) always stays free, so a video cannot fill the disk under the other
+  jobs. A job that has to wait for the space of others is put back for a minute, without
+  counting the attempt; a video that would never fit is not tried (see `skipped` above). A video
+  takes its decoder slot before it claims space, so a waiting video keeps nothing from the photos;
 * the directory is removed in a `finally`: after success, failure, timeout, cancellation and
   shutdown. If the whole worker is killed, the next video job removes `job-*` directories older
   than two days;

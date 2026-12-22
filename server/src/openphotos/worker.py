@@ -31,9 +31,9 @@ from openphotos.crypto.master import check_key_config
 from openphotos.db.session import (
     create_engine,
     create_sessionmaker,
-    engine_from_settings,
     pool_size_for,
     pooler_warning,
+    worker_engine,
 )
 from openphotos.jobs.health import DbPing, Sleep, WorkerHealth, start_health_server
 from openphotos.jobs.registry import load_handlers
@@ -152,7 +152,8 @@ async def run_worker(
     health: WorkerHealth | None = None,
 ) -> int:
     slots = settings.worker_max_concurrency or default_max_concurrency()
-    # One connection per running job, one for its heartbeat, one for the loop itself.
+    # Jobs hold a connection while they write, so they need fewer than there are jobs; with less
+    # than one per slot, one for a heartbeat and one for the loop they would mostly queue for them.
     wanted = slots + 2
     if pool_size_for(settings) + settings.db_max_overflow < wanted and settings.db_pool_size:
         log.warning(
@@ -163,7 +164,7 @@ async def run_worker(
         )
     if warning := pooler_warning(settings.database_url):
         log.warning(warning)
-    engine = engine_from_settings(settings, min_pool_size=wanted)
+    engine = worker_engine(settings, slots=slots)
     if health is not None:
         health.db_ping = _ping(engine)
         health.phase = "waiting"

@@ -315,10 +315,11 @@ and never reaches a disk. Swap can still page it out: keep swap encrypted or off
 
 * **Size.** A transcode needs about twice the original's size (the original, room for the proxy
   up to 4 GiB, and 64 MiB). `OPENPHOTOS_SCRATCH_SIZE=2g` (the default) takes originals up to
-  about 1 GiB: some 8 minutes of 1080p or 2 minutes of 4K phone video. The space is checked
-  before anything is written, so a larger video gets no poster, thumbnail or proxy: its video job
-  is retried and ends in the dead-job list (`GET /api/admin/jobs/stats`) with the free and needed
-  sizes. The original is stored and can be downloaded. Raise the size and rerun the job.
+  about 900 MiB: some 8 minutes of 1080p or 2 minutes of 4K phone video (a sixteenth of the space
+  stays free). The space is checked before anything is written. A video up to about twice that
+  size gets its poster and thumbnails but no proxy, and a larger one gets neither; the original is
+  stored, can be downloaded, and plays where the browser can play it. Raise the size to have
+  larger videos converted.
 * **Memory.** tmpfs pages count against the worker's memory limit. Keep `OPENPHOTOS_WORKER_MEMORY`
   at least 3 GiB above the scratch size (defaults: 2g scratch, 5g worker), and make sure the host
   has that much memory to spare.
@@ -403,7 +404,9 @@ and checked, with nothing but the bucket and the recovery kit: no database and n
 names, dates and albums from the newest backup, and works without one too. The steps for Windows, macOS
 and Linux are in [deploy-cloudflare.md, section 23](./deploy-cloudflare.md#23-get-your-files-back-without-the-site);
 for another provider than R2, use the `OPENPHOTOS_STORAGE_*` values of your bucket in `recover.env`. It only
-reads from the bucket, so you can try it at any time.
+reads from the bucket, so you can try it at any time. The bundled SeaweedFS bucket can only be reached from
+its own Docker network: start it (`docker compose --profile seaweedfs up -d seaweedfs`), use the endpoint
+`http://seaweedfs:8333`, and add `--network openphotos_bucket` after `docker run`.
 
 **Restore drill.** Do it now and then into a scratch database, so you know it works before you need
 it: put the scratch database's URL into a file, mount it, and add `--database-url-file <path>`.

@@ -116,8 +116,14 @@ class World:
                 log=logging.LoggerAdapter(logging.getLogger("test"), {}),
                 _store=lambda: self.store,
             )
-            await metadata(ctx)
-            await db.commit()
+            try:
+                await metadata(ctx)
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                await ctx.settle(committed=False)
+                raise
+            await ctx.settle(committed=True)
 
     async def asset(self, asset_id: uuid.UUID) -> Asset:
         async with self.sm() as db:

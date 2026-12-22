@@ -15,11 +15,15 @@ Pools: one ``QueuePool`` per process of ``OPENPHOTOS_DB_POOL_SIZE`` connections 
 the API and the worker. Hosted Postgres plans limit connections, so the defaults are small.
 """
 
+import contextlib
 import os
 import ssl
+import time
 from collections.abc import AsyncIterator
+from typing import Any
 
-from sqlalchemy.engine import make_url
+from sqlalchemy import event, exc
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -34,6 +38,8 @@ DEFAULT_POOL_SIZE = 5
 DEFAULT_MAX_OVERFLOW = 5
 DEFAULT_POOL_TIMEOUT = 30.0
 DEFAULT_POOL_RECYCLE = 1800
+#: A connection that sat in the pool for longer than this is tried out before it is used.
+PING_AFTER_SECONDS = 10.0
 
 #: libpq ``sslmode`` values that check the server certificate against trusted roots.
 VERIFYING_MODES = frozenset({"verify-ca", "verify-full"})
@@ -100,18 +106,68 @@ def create_engine(
     max_overflow: int = DEFAULT_MAX_OVERFLOW,
     pool_timeout: float = DEFAULT_POOL_TIMEOUT,
     pool_recycle: int = DEFAULT_POOL_RECYCLE,
+    connect_args: dict[str, Any] | None = None,
 ) -> AsyncEngine:
-    """An engine for ``database_url``. ``pool_pre_ping`` replaces a connection the server or a
-    proxy closed while it sat in the pool; ``pool_recycle`` retires connections before idle
+    """An engine for ``database_url``. ``ping_idle_connections`` replaces a connection the server
+    or a proxy closed while it sat in the pool; ``pool_recycle`` retires connections before idle
     timeouts in between can cut them."""
-    return create_async_engine(
+    engine = create_async_engine(
         with_system_roots(database_url),
-        pool_pre_ping=True,
         pool_size=pool_size,
         max_overflow=max_overflow,
         pool_timeout=pool_timeout,
         pool_recycle=pool_recycle,
+        pool_use_lifo=True,  # the one used last: the others stay idle, and need no ping
+        connect_args=connect_args or {},
     )
+    ping_idle_connections(engine)
+    return engine
+
+
+def ping_idle_connections(engine: AsyncEngine, after: float = PING_AFTER_SECONDS) -> None:
+    """What ``pool_pre_ping`` does, but only for connections that were idle for ``after`` seconds.
+    The plain option costs every transaction a round trip, which is a quarter of a second when the
+    database is on another continent. A connection that broke less than ``after`` seconds ago fails
+    the statement that finds out, and SQLAlchemy then replaces the whole pool."""
+    dialect = engine.sync_engine.dialect
+
+    @event.listens_for(engine.sync_engine, "checkin")
+    def returned(_connection: Any, record: Any) -> None:
+        record.info["idle_since"] = time.monotonic()
+
+    @event.listens_for(engine.sync_engine, "checkout")
+    def taken(connection: Any, record: Any, _proxy: Any) -> None:
+        idle_since = record.info.pop("idle_since", None)
+        if idle_since is None or time.monotonic() - idle_since < after:
+            return
+        try:
+            alive = dialect.do_ping(connection)
+        except Exception as error:
+            if not dialect.is_disconnect(error, connection, None):  # type: ignore[arg-type]
+                raise
+            alive = False
+        if not alive:
+            raise exc.InvalidatePoolError()
+
+
+def engine_of(session: AsyncSession) -> AsyncEngine:
+    """The engine a session from ``create_sessionmaker`` takes its connections from."""
+    bind = session.get_bind()
+    return AsyncEngine(bind if isinstance(bind, Engine) else bind.engine)
+
+
+@contextlib.asynccontextmanager
+async def autocommit_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    """A session whose every statement is a transaction of its own: one round trip instead of
+    three (``BEGIN``, the statement, ``COMMIT``)."""
+    async with (
+        engine.connect() as connection,
+        AsyncSession(
+            await connection.execution_options(isolation_level="AUTOCOMMIT"),
+            expire_on_commit=False,
+        ) as session,
+    ):
+        yield session
 
 
 def pool_size_for(settings: Settings, *, min_pool_size: int = 0) -> int:
@@ -125,12 +181,33 @@ def pool_size_for(settings: Settings, *, min_pool_size: int = 0) -> int:
 def engine_from_settings(settings: Settings, *, min_pool_size: int = 0) -> AsyncEngine:
     """The engine of a long-running process (API, worker, CLI), sized by the ``OPENPHOTOS_DB_*``
     settings."""
+    return _engine(
+        settings, pool_size_for(settings, min_pool_size=min_pool_size), settings.db_max_overflow
+    )
+
+
+def worker_engine(settings: Settings, *, slots: int) -> AsyncEngine:
+    """The worker's engine. Jobs hold a connection only while they write, and share as many as
+    ``engine_from_settings`` would open at most. All of them are kept: opening one takes half a
+    dozen round trips, and an overflow connection is closed after every use. Statements are not
+    prepared, which would cost each of them another round trip on each connection."""
+    size = pool_size_for(settings, min_pool_size=slots + 2) + settings.db_max_overflow
+    return _engine(settings, size, 0, connect_args={"prepare_threshold": None})
+
+
+def _engine(
+    settings: Settings,
+    pool_size: int,
+    max_overflow: int,
+    connect_args: dict[str, Any] | None = None,
+) -> AsyncEngine:
     return create_engine(
         settings.database_url,
-        pool_size=pool_size_for(settings, min_pool_size=min_pool_size),
-        max_overflow=settings.db_max_overflow,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         pool_timeout=settings.db_pool_timeout_seconds,
         pool_recycle=settings.db_pool_recycle_seconds,
+        connect_args=connect_args,
     )
 
 

@@ -21,7 +21,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     case 'probing':
       return <StartScreen progress={state.progress} />
     case 'unreachable':
-      return <Unreachable step={state.step} starting={state.starting} message={state.message} />
+      return <Unreachable step={state.step} starting={state.starting} gone={state.gone} message={state.message} />
     case 'key_error':
       return <KeyError message={state.message} />
     case 'signed-in':

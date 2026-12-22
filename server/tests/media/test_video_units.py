@@ -8,6 +8,7 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -484,6 +485,52 @@ def test_not_enough_free_space_is_refused_before_anything_is_written(tmp_path: P
     ):
         pytest.fail("must not get here")
     assert list(tmp_path.iterdir()) == []
+
+
+def _disk(monkeypatch: pytest.MonkeyPatch, free: list[int], total: int = 16 * 1024**3) -> None:
+    monkeypatch.setattr(
+        scratch.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(total=total, used=total - free[0], free=free[0]),
+    )
+
+
+def test_jobs_that_run_together_cannot_promise_the_same_space_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gib = 1024**3
+    settings, free = settings_for(tmp_path), [12 * gib]
+    _disk(monkeypatch, free)
+    with scratch.job_directory(settings, need_bytes=8 * gib):
+        # Nothing is written yet, so the disk still says 12 GiB free; 8 of them are taken.
+        with (
+            pytest.raises(scratch.ScratchBusy),  # wait for the other one
+            scratch.job_directory(settings, need_bytes=4 * gib),
+        ):
+            pytest.fail("the two would fill the disk")
+        with (
+            pytest.raises(scratch.ScratchFull) as never,
+            scratch.job_directory(settings, need_bytes=20 * gib),
+        ):
+            pytest.fail("it does not fit even alone")
+        assert not isinstance(never.value, scratch.ScratchBusy)
+        with scratch.job_directory(settings, need_bytes=2 * gib):
+            pass
+    with scratch.job_directory(settings, need_bytes=4 * gib):
+        pass
+
+
+def test_capacity_leaves_a_reserve_and_counts_what_running_jobs_give_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mib = 1024**2
+    settings, free = settings_for(tmp_path), [100 * mib]
+    _disk(monkeypatch, free, total=160 * mib)
+    assert scratch.capacity(settings) == 90 * mib  # a sixteenth of a small disk stays free
+    with scratch.job_directory(settings, need_bytes=50 * mib) as d:
+        (d / "input").write_bytes(b"x" * mib)
+        free[0] -= mib
+        assert scratch.capacity(settings) == 90 * mib
 
 
 def test_old_job_directories_left_by_a_crash_are_swept(tmp_path: Path) -> None:

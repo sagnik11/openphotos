@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from jobkit import SM, T0, AssetFactory, call, claim, enqueue, row
@@ -403,3 +404,95 @@ async def test_stats_counts_ages_and_dead_letters(sessionmaker: SM, library_id: 
     assert snapshot.oldest_pending_seconds == {"noop": 100.0}  # the future job is not pending yet
     assert snapshot.dead_total == 1
     assert [(d.id, d.error) for d in snapshot.dead_recent] == [(dead.id, "bad input")]
+
+
+# --- claim_due: one statement for every stage of a worker ---------------------------------------
+
+
+async def claim_due(
+    sm: SM, *wanted: queue.Wanted, batch: int = 20, decode_free: int = 20
+) -> list[queue.ClaimedJob]:
+    return await call(
+        sm,
+        queue.claim_due,
+        worker_id="w1",
+        wanted=wanted,
+        batch=batch,
+        decode_free=decode_free,
+        now=T0,
+    )
+
+
+def wanted(stage: str, free: int = 5, **kwargs: Any) -> queue.Wanted:
+    return queue.Wanted(stage, free, timedelta(minutes=5), **kwargs)
+
+
+async def test_claim_due_keeps_to_each_stages_limit_and_lease(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    for _ in range(3):
+        for stage in ("noop", "selftest", "place"):
+            await enqueue(sessionmaker, library_id, stage=stage, now=T0)
+    later = await enqueue(
+        sessionmaker, library_id, stage="noop", priority=0, run_after=T0 + timedelta(1), now=T0
+    )
+    jobs = await claim_due(
+        sessionmaker,
+        queue.Wanted("noop", 2, timedelta(minutes=5)),
+        queue.Wanted("selftest", 5, timedelta(minutes=30)),
+        queue.Wanted("place", 0, timedelta(minutes=5)),
+    )
+    assert sorted(j.stage for j in jobs) == ["noop"] * 2 + ["selftest"] * 3
+    assert later.id not in {j.id for j in jobs}
+    for job in jobs:
+        current = await row(sessionmaker, job.id)
+        assert current["status"] == "running" and current["locked_by"] == "w1"
+        assert current["attempts"] == job.attempts == 1
+        lease = timedelta(minutes=5 if job.stage == "noop" else 30)
+        assert current["lease_expires_at"] == job.lease_expires_at == T0 + lease
+    # What was claimed is not claimed again.
+    again = await claim_due(sessionmaker, wanted("noop"), wanted("selftest"))
+    assert [j.stage for j in again] == ["noop"]
+
+
+async def test_claim_due_takes_the_most_urgent_first_but_starves_no_idle_stage(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    for _ in range(6):
+        await enqueue(sessionmaker, library_id, stage="noop", priority=10, now=T0)
+    await enqueue(sessionmaker, library_id, stage="selftest", priority=90, now=T0)
+    busy = await claim_due(sessionmaker, wanted("noop"), wanted("selftest"), batch=2)
+    assert [j.stage for j in busy] == ["noop", "noop"]
+    idle = await claim_due(sessionmaker, wanted("noop"), wanted("selftest", idle=True), batch=2)
+    assert [j.stage for j in idle] == ["noop", "selftest"]
+
+
+async def test_claim_due_takes_tiles_only_when_no_thumbnail_wants_the_place(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    for _ in range(4):
+        for stage, priority in (
+            ("tiles", queue.PRIORITY_TILES),
+            ("thumb", queue.PRIORITY_FRESH),
+        ):
+            await enqueue(sessionmaker, library_id, stage=stage, priority=priority, now=T0)
+    # Being idle gives a decoding stage no precedence.
+    both = [wanted("thumb", decodes=True), wanted("tiles", 1, decodes=True, idle=True)]
+    first = await claim_due(sessionmaker, *both, decode_free=3)
+    assert [j.stage for j in first] == ["thumb"] * 3
+    second = await claim_due(sessionmaker, *both, decode_free=3)
+    assert [j.stage for j in second] == ["thumb", "tiles"]
+    assert await claim_due(sessionmaker, *both, decode_free=0) == []
+
+
+async def test_claim_due_from_several_workers_never_shares_a_job(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    for _ in range(30):
+        await enqueue(sessionmaker, library_id, stage="noop", now=T0)
+        await enqueue(sessionmaker, library_id, stage="selftest", now=T0)
+    claims = await asyncio.gather(
+        *(claim_due(sessionmaker, wanted("noop", 10), wanted("selftest", 10)) for _ in range(8))
+    )
+    ids = [job.id for jobs in claims for job in jobs]
+    assert len(ids) == len(set(ids)) and len(ids) >= 20

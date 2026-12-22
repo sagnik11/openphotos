@@ -78,6 +78,13 @@ describe('adding files (B7, B18)', () => {
     await waitFor(() => expect(cards()).toHaveLength(2))
   })
 
+  it('says that videos need a server when there is none', async () => {
+    const video = new File(['x'], 'C0001.MOV') // the type is often missing for a camera's files
+    expect(summarize(await readFiles([video]))).toBe(
+      'No photos added, 1 skipped (a video). This library is kept in this browser only and nothing is sent to a server. Videos need an OpenPhotos server',
+    )
+  })
+
   it('readFiles marks unreadable files and summarize mixes reasons', async () => {
     class Failing {
       error = new Error('boom')

@@ -59,6 +59,7 @@ async def run_purge_jobs(app: FastAPI, store: TestStore) -> int:
             await spec.handler(ctx)
             await queue.complete(db, jobs[0].id, "test")
             await db.commit()
+            await ctx.settle(committed=True)
         ran += 1
 
 

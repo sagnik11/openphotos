@@ -6,16 +6,17 @@ export type ToastMessage = { message: string; action?: ToastAction }
 /** What callers pass: plain text, or text with an action. */
 export type ToastInput = string | ToastMessage
 
-/** How long a toast stays: 2.6 seconds, or 8 with a button, so there is time to reach it. */
+/** How long a toast stays: 2.6 seconds, or 8 with a button or a long text, so there is time to reach or read it. */
 export const TOAST_MS = 2600
 export const TOAST_ACTION_MS = 8000
+const LONG_TEXT = 100
 
 /** A message that clears itself after a while; a new message replaces the old one and restarts the clock. */
 export function useToast() {
   const [toast, setState] = useState<(ToastMessage & { id: number }) | null>(null)
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setState(null), toast.action ? TOAST_ACTION_MS : TOAST_MS)
+    const t = setTimeout(() => setState(null), toast.action || toast.message.length > LONG_TEXT ? TOAST_ACTION_MS : TOAST_MS)
     return () => clearTimeout(t)
   }, [toast])
   const setToast = useCallback((input: ToastInput) => {

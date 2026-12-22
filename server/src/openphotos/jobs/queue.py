@@ -14,6 +14,8 @@ Semantics, in short:
   version differs from the new one. Jobs without an asset are never deduplicated.
 * ``claim`` takes ``queued`` jobs whose ``run_after`` has passed, lowest ``priority`` number
   first, with ``FOR UPDATE SKIP LOCKED``, marks them ``running`` and counts the attempt.
+* ``claim_due`` is the worker's: one statement for all its stages, each with its own limit and
+  lease, so that looking for work costs one round trip however many stages there are.
 * ``complete``, ``fail``, ``heartbeat`` and ``release`` are fenced by ``locked_by``: a worker that
   lost its lease (reclaimed, cancelled) changes nothing and learns it from the return value.
 * ``fail`` re-queues with exponential backoff until ``attempts`` reaches ``max_attempts``, then
@@ -27,12 +29,12 @@ Semantics, in short:
 
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ARRAY, Text, bindparam, text
+from sqlalchemy import ARRAY, Boolean, DateTime, Double, Integer, Text, bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,9 +46,10 @@ NOTIFY_CHANNEL = "openphotos_jobs"
 # Lower number is claimed first. A fresh upload always jumps ahead of a backlog re-index.
 PRIORITY_FRESH = 10  # store, metadata, thumb for a new upload
 PRIORITY_DERIVED = 20  # place, event
+PRIORITY_VIDEO = 22  # makes the poster too, which is the video's thumbnail
+PRIORITY_PREVIEW = 25  # the large preview of a photo, when its thumbnails went ahead
 PRIORITY_ML = 30  # embed, tag, faces
-PRIORITY_TILES = 35  # deep-zoom tiles of a new upload: after its thumbnails, before video
-PRIORITY_VIDEO = 40
+PRIORITY_TILES = 35  # deep-zoom tiles of a new upload: after everything people wait for
 PRIORITY_BACKFILL = 90  # re-index after a version change, or a feature switched on
 DEFAULT_PRIORITY = PRIORITY_DERIVED
 
@@ -62,6 +65,7 @@ DEFER_DELAY = timedelta(seconds=10)
 # Why a job could not run yet although nothing is wrong with it (``defer``, ``dead_reason``).
 REASON_KEYS_NOT_READY = "keys_not_ready"
 REASON_STORAGE_NOT_CONFIGURED = "storage_not_configured"
+REASON_SCRATCH_BUSY = "scratch_busy"  # other jobs have claimed the scratch space for now
 
 # The error text (``<exception class>: <message>``) that such failures recorded before the worker
 # deferred them, when they used up the attempts and went dead. The messages are the ones
@@ -174,10 +178,9 @@ def _rows(result: Any) -> int:
     return int(result.rowcount)
 
 
-async def _notify(db: AsyncSession, stage: str, *, wake: bool = True) -> None:
-    """Wakes the workers that listen; ``wake`` also starts one that sleeps (``jobs.wake``)."""
-    if wake:
-        request_wake()
+async def _notify(db: AsyncSession, stage: str) -> None:
+    """Wakes the workers that listen, and starts one that sleeps (``jobs.wake``)."""
+    request_wake()
     await db.execute(
         text("SELECT pg_notify(:channel, :stage)"),
         {"channel": NOTIFY_CHANNEL, "stage": stage},
@@ -211,6 +214,7 @@ _RESET = (
 
 _ENQUEUE = text(
     f"""
+WITH put AS (
 INSERT INTO jobs (id, library_id, asset_id, stage, status, priority, model_version, payload,
                   max_attempts, run_after, created_at, updated_at)
 VALUES (:id, :library_id, :asset_id, :stage, 'queued', :priority, :version, :payload,
@@ -232,6 +236,8 @@ ON CONFLICT (asset_id, stage) WHERE asset_id IS NOT NULL DO UPDATE SET
     lease_expires_at = CASE WHEN {_RESET} THEN NULL ELSE jobs.lease_expires_at END,
     updated_at = :now
 RETURNING id, status, (xmax = 0) AS created
+)
+SELECT id, status, created, pg_notify(:channel, :stage) FROM put
 """  # noqa: S608 - the f-string holds constants, no caller input
 ).bindparams(
     bindparam("id", type_=UUID(as_uuid=True)),
@@ -281,11 +287,13 @@ async def enqueue(
                 "run_after": run_after or moment,
                 "now": moment,
                 "force": force,
+                "channel": NOTIFY_CHANNEL,
             },
         )
     ).one()
-    # A job for later is no reason to start a sleeping worker now.
-    await _notify(db, stage, wake=run_after is None or run_after <= moment)
+    # The statement has sent the NOTIFY. A job for later is no reason to start a sleeping worker.
+    if run_after is None or run_after <= moment:
+        request_wake()
     return EnqueueResult(id=row.id, status=row.status, created=bool(row.created))
 
 
@@ -335,21 +343,117 @@ async def claim(
         )
     ).all()
     rows = sorted(rows, key=lambda r: (r.priority, r.run_after, r.id))
-    return [
-        ClaimedJob(
-            id=r.id,
-            library_id=r.library_id,
-            asset_id=r.asset_id,
-            stage=r.stage,
-            payload=r.payload or {},
-            priority=r.priority,
-            attempts=r.attempts,
-            max_attempts=r.max_attempts,
-            version=r.model_version,
-            worker_id=worker_id,
-            lease_expires_at=lease_until,
+    return [_claimed(r, worker_id, lease_until) for r in rows]
+
+
+def _claimed(row: Any, worker_id: str, lease_until: datetime) -> ClaimedJob:
+    return ClaimedJob(
+        id=row.id,
+        library_id=row.library_id,
+        asset_id=row.asset_id,
+        stage=row.stage,
+        payload=row.payload or {},
+        priority=row.priority,
+        attempts=row.attempts,
+        max_attempts=row.max_attempts,
+        version=row.model_version,
+        worker_id=worker_id,
+        lease_expires_at=lease_until,
+    )
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """What a worker could start of one stage now."""
+
+    stage: str
+    free: int  # at most this many
+    lease: timedelta
+    idle: bool = False  # it runs none of this stage
+    decodes: bool = False  # these stages share ``decode_free`` places
+
+
+_CLAIM_DUE = text(
+    """
+WITH wanted AS (
+    SELECT * FROM unnest(:stages, :free, :leases, :idle, :decodes)
+        AS w(stage, free, lease, idle, decodes)
+), due AS (
+    SELECT c.*, w.lease, w.idle, w.decodes,
+           row_number() OVER (PARTITION BY w.stage
+                              ORDER BY c.priority, c.run_after, c.id) AS in_stage,
+           row_number() OVER (PARTITION BY w.decodes
+                              ORDER BY c.priority, c.run_after, c.id) AS in_group
+    FROM wanted w CROSS JOIN LATERAL (
+        SELECT j.id, j.priority, j.run_after FROM jobs j
+        WHERE j.status = 'queued' AND j.run_after <= :now AND j.stage = w.stage
+        ORDER BY j.priority, j.run_after, j.id
+        LIMIT w.free
+        FOR UPDATE SKIP LOCKED
+    ) c
+), picked AS MATERIALIZED (
+    SELECT id, lease FROM due
+    WHERE NOT decodes OR in_group <= :decode_free
+    ORDER BY (idle AND in_stage = 1 AND NOT decodes) DESC, priority, run_after, id
+    LIMIT :batch
+)
+UPDATE jobs SET status = 'running', attempts = jobs.attempts + 1, locked_by = :worker,
+                lease_expires_at = :now + make_interval(secs => picked.lease), updated_at = :now
+FROM picked WHERE jobs.id = picked.id
+RETURNING jobs.id, jobs.library_id, jobs.asset_id, jobs.stage, jobs.payload, jobs.priority,
+          jobs.attempts, jobs.max_attempts, jobs.model_version, jobs.run_after,
+          jobs.lease_expires_at
+"""
+).bindparams(
+    bindparam("stages", type_=ARRAY(Text)),
+    bindparam("free", type_=ARRAY(Integer)),
+    bindparam("leases", type_=ARRAY(Double)),
+    bindparam("idle", type_=ARRAY(Boolean)),
+    bindparam("decodes", type_=ARRAY(Boolean)),
+    bindparam("now", type_=DateTime(timezone=True)),
+)
+
+
+async def claim_due(
+    db: AsyncSession,
+    *,
+    worker_id: str,
+    wanted: Iterable[Wanted],
+    batch: int,
+    decode_free: int,
+    now: datetime | None = None,
+) -> list[ClaimedJob]:
+    """Atomically take up to ``batch`` due jobs of several stages, the most urgent first.
+
+    * A stage that is ``idle`` gets its first job before anything else, so a long backlog of one
+      stage never keeps another from running at all.
+    * The stages that decode pictures or video share ``decode_free`` places, strictly by priority:
+      deep-zoom tiles are taken only when fewer thumbnails wait than there are places.
+
+    Commit right after, to publish the leases (or run it in an autocommit session).
+    """
+    rows = [w for w in wanted if w.free > 0]
+    if batch < 1 or not rows:
+        return []
+    found = (
+        await db.execute(
+            _CLAIM_DUE,
+            {
+                "stages": [w.stage for w in rows],
+                "free": [w.free for w in rows],
+                "leases": [w.lease.total_seconds() for w in rows],
+                "idle": [w.idle for w in rows],
+                "decodes": [w.decodes for w in rows],
+                "decode_free": decode_free,
+                "batch": batch,
+                "worker": worker_id,
+                "now": now or utcnow(),
+            },
         )
-        for r in rows
+    ).all()
+    return [
+        _claimed(r, worker_id, r.lease_expires_at)
+        for r in sorted(found, key=lambda r: (r.priority, r.run_after, r.id))
     ]
 
 

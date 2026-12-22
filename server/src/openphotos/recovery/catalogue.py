@@ -11,7 +11,7 @@ import sqlite3
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,11 +84,21 @@ _INDEXES = (
     "CREATE INDEX i_uploads ON uploads (object_id)",
     "CREATE INDEX i_assets ON assets (id)",
     "CREATE INDEX i_assets_library ON assets (library_id, id)",
+    "CREATE INDEX i_assets_content ON assets (library_id, sha256)",
     "CREATE INDEX i_members ON album_assets (album_id)",
     "CREATE INDEX i_members_asset ON album_assets (asset_id)",
     "CREATE INDEX i_metadata ON asset_metadata (asset_id)",
 )
 _BATCH = 500
+
+
+def made_at(ident: uuid.UUID) -> datetime:
+    """When something in the bucket was made: our ids are UUIDv7. Anyone can put an object there
+    with an id that is not, and that must not end a recovery: then it is the year 1970."""
+    try:
+        return backup_time(ident)
+    except (ValueError, OverflowError, OSError):
+        return datetime.fromtimestamp(0, UTC)
 
 
 class Unreadable(Exception):  # noqa: N818 - reads as a state
@@ -285,7 +295,7 @@ async def read_newest_backup(
     named. A lost connection is not that: ``StorageError`` is raised, not an older backup used."""
     reading = Reading()
     for backup in await list_bucket_backups(store):
-        made = backup_time(backup.id)
+        made = made_at(backup.id)
         try:
             await _read(store, keys, backup, pg_restore, catalogue)
         except NotFound:  # the live server has just pruned it

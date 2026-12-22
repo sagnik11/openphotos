@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 from jobkit import SM, call, claim, enqueue, row, status_is, wait_until
+from sqlalchemy import text
 
 from openphotos.config import Settings
 from openphotos.jobs import queue
@@ -306,3 +307,130 @@ async def test_a_job_left_by_a_dead_worker_is_reclaimed_after_its_lease(
         await wait_until(status_is(sessionmaker, job.id, "succeeded"))
     current = await row(sessionmaker, job.id)
     assert current["attempts"] == 2 and current["locked_by"] is None
+
+
+# --- What happens after the commit or the rollback ----------------------------------------------
+
+
+async def test_hooks_run_after_the_commit_or_the_rollback_and_never_both(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    seen: dict[str, list[str]] = {"good": [], "bad": [], "stolen": []}
+
+    @register("noop", version="1", registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        what = ctx.job.payload["what"]
+
+        async def note(outcome: str) -> None:
+            seen[what].append(f"{outcome}, {(await row(sessionmaker, ctx.job.id))['status']}")
+
+        ctx.on_commit(lambda: note("committed"))
+        ctx.on_rollback(lambda: note("rolled back"))
+        if what == "bad":
+            raise RuntimeError("no")
+        if what == "stolen":  # another worker has it now: this one's writes must not count
+            async with sessionmaker() as db:
+                await db.execute(
+                    text("UPDATE jobs SET locked_by = 'other' WHERE id = :id"), {"id": ctx.job.id}
+                )
+                await db.commit()
+
+    for what in seen:
+        await enqueue(sessionmaker, library_id, stage="noop", payload={"what": what})
+    async with running(make_worker()):
+
+        async def settled() -> bool:
+            return all(seen.values())
+
+        await wait_until(settled)
+    assert seen == {
+        "good": ["committed, succeeded"],
+        "bad": ["rolled back, running"],
+        "stolen": ["rolled back, running"],
+    }
+
+
+async def test_more_jobs_wait_than_decode(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    """``max_concurrency`` bounds the decoders; jobs that only wait are not held back by it."""
+    counts = {"flight": 0, "decode": 0}
+    peaks = dict(counts)
+
+    @asynccontextmanager
+    async def counted(what: str) -> AsyncIterator[None]:
+        counts[what] += 1
+        peaks[what] = max(peaks[what], counts[what])
+        try:
+            yield
+        finally:
+            counts[what] -= 1
+
+    @register("noop", version="1", concurrency=6, decodes=True, registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        async with counted("flight"):
+            await asyncio.sleep(0.1)
+            async with ctx.decoder(), counted("decode"):
+                await asyncio.sleep(0.05)
+
+    ids = await _jobs(sessionmaker, library_id, 10)
+    async with running(make_worker(max_concurrency=2)):
+        for job_id in ids:
+            await wait_until(status_is(sessionmaker, job_id, "succeeded"))
+    assert peaks == {"flight": 6, "decode": 2}
+
+
+async def test_the_clean_up_after_a_commit_is_not_taken_for_a_lost_lease(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    cleaned: list[bool] = []
+
+    @register("noop", version="1", lease=timedelta(seconds=0.3), registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        async def slow() -> None:  # several heartbeats long, with the job already finished
+            await asyncio.sleep(0.8)
+            cleaned.append(True)
+
+        ctx.on_commit(slow)
+
+    job = await enqueue(sessionmaker, library_id, stage="noop")
+    async with running(make_worker()):
+        await wait_until(status_is(sessionmaker, job.id, "succeeded"))
+
+        async def done() -> bool:
+            return bool(cleaned)
+
+        await wait_until(done)
+    assert cleaned == [True]
+
+
+async def test_new_files_go_again_when_completing_fails(
+    sessionmaker: SM,
+    library_id: uuid.UUID,
+    registry: dict[str, StageSpec],
+    make_worker: MakeWorker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def note(what: str) -> None:
+        seen.append(what)
+
+    @register("noop", version="1", registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        ctx.on_commit(lambda: note("committed"))
+        ctx.on_rollback(lambda: note("rolled back"))
+
+    async def broken(*_args: object, **_kwargs: object) -> bool:
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(queue, "complete", broken)
+    job = await enqueue(sessionmaker, library_id, stage="noop")
+    async with running(make_worker()):
+
+        async def settled() -> bool:
+            return bool(seen)
+
+        await wait_until(settled)
+    assert seen == ["rolled back"]
+    assert (await row(sessionmaker, job.id))["status"] == "running"  # until its lease ends

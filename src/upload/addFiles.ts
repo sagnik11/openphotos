@@ -1,8 +1,9 @@
 import { i18n } from '../i18n'
 import { formatList } from '../i18n/format'
 import type { Photo } from '../types'
+import { isVideoName } from './files'
 
-export type SkipReason = 'not-image' | 'unreadable'
+export type SkipReason = 'not-image' | 'video' | 'unreadable'
 export type Skipped = { name: string; reason: SkipReason }
 export type ReadResult = { photos: Photo[]; skipped: Skipped[] }
 
@@ -34,7 +35,9 @@ function readAsDataUrl(file: File): Promise<string> {
 export async function readFiles(files: File[]): Promise<ReadResult> {
   const results = await Promise.all(
     files.map(async (file): Promise<Photo | Skipped> => {
-      if (!file.type.startsWith('image/')) return { name: file.name, reason: 'not-image' }
+      if (!file.type.startsWith('image/')) {
+        return { name: file.name, reason: file.type.startsWith('video/') || isVideoName(file.name) ? 'video' : 'not-image' }
+      }
       try {
         return toPhoto(file, await readAsDataUrl(file))
       } catch {
@@ -64,5 +67,7 @@ export function summarize({ photos, skipped }: ReadResult): string {
         ? reasonText(skipped[0].reason, skipped.length)
         : formatList([...counts].map(([r, n]) => i18n.t('skip.reasonCount', { count: n, reason: reasonText(r, n) })))
   }
-  return i18n.t('toast.imported', { count: photos.length, skipped: skipped.length, reasons })
+  const text = i18n.t('toast.imported', { count: photos.length, skipped: skipped.length, reasons })
+  // Someone who expects a server must not take this for an upload that failed.
+  return skipped.some((s) => s.reason === 'video') ? `${text}. ${i18n.t('toast.videosNeedServer')}` : text
 }

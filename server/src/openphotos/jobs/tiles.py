@@ -51,9 +51,9 @@ from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.scratch import job_directory, write_stream
+from openphotos.jobs.source import load_source
 from openphotos.jobs.stages import STAGE_TILES, STAGE_TILES_BACKFILL
 from openphotos.jobs.thumbs import derived_key
-from openphotos.keys.sql import SqlKeyRepository
 from openphotos.media import rawscan
 from openphotos.media.pyramid import OVERLAP, TILE_SIZE, encode_offsets
 from openphotos.media.sandbox import SandboxError, SandboxLimits, TileHeader, make_tiles
@@ -65,7 +65,6 @@ from openphotos.storage.types import ByteRange
 TILES_VERSION = f"1:{TILE_SIZE}+{OVERLAP}:{FORMAT}:q{QUALITY}:e{EFFORT}"
 HEADROOM = 1024**3  # of the child's address space, kept free of the in-memory picture budget
 SCRATCH_SLACK = 64 * 1024 * 1024
-LIVE = ("queued", "running", "succeeded")
 
 
 def wants_tiles(settings: Settings, kind: str, width: int | None, height: int | None) -> bool:
@@ -90,24 +89,11 @@ async def queue_tiles(
     height: int | None,
     priority: int = queue.PRIORITY_TILES,
 ) -> bool:
-    """Queue the ``tiles`` stage for one asset if it needs a pyramid it does not have yet (a job
-    at the current version that is queued, running or done counts as having it). Does not
-    commit. Returns whether a job was queued."""
+    """Queue the ``tiles`` stage for one asset if it needs a pyramid it does not have yet. Does
+    not commit. Returns whether a job is waiting now."""
     if not wants_tiles(settings, kind, width, height):
         return False
-    have = await db.scalar(
-        select(Job.id)
-        .where(
-            Job.asset_id == asset_id,
-            Job.stage == STAGE_TILES,
-            Job.model_version == TILES_VERSION,
-            Job.status.in_(LIVE),
-        )
-        .limit(1)
-    )
-    if have is not None:
-        return False
-    await queue.enqueue(
+    result = await queue.enqueue(  # leaves a job at this version alone, whatever its state
         db,
         library_id=library_id,
         stage=STAGE_TILES,
@@ -115,7 +101,7 @@ async def queue_tiles(
         priority=priority,
         version=TILES_VERSION,
     )
-    return True
+    return result.status == "queued"
 
 
 # --- Backfill ----------------------------------------------------------------------------------
@@ -214,7 +200,7 @@ class _Original:
 @dataclass(frozen=True)
 class _Input:
     mode: str  # image, raw or embedded
-    data: bytes | None
+    data: bytes | bytearray | None
     path: str | None
     hint: dict[str, int | None] | None
     size: int  # bytes sent or opened
@@ -240,7 +226,7 @@ def limits_for(settings: Settings, width: int, height: int, inp: _Input) -> Sand
     )
 
 
-async def _read(store: EncryptedStore, original: _Original, cap: int) -> bytes:
+async def _read(store: EncryptedStore, original: _Original, cap: int) -> bytearray:
     stream = await store.get(
         original.key,
         kek=original.kek,
@@ -253,7 +239,7 @@ async def _read(store: EncryptedStore, original: _Original, cap: int) -> bytes:
         data += chunk
         if len(data) > cap:
             raise SandboxError("too_large", f"the original is over the {cap} byte limit")
-    return bytes(data)
+    return data
 
 
 async def _read_range(
@@ -293,9 +279,10 @@ async def _input(
         scan = await asyncio.to_thread(rawscan.scan_raw, source)
         best = scan.best() if scan else None
         if scan is not None and best is not None and best.long_edge >= FULL_SIZE_RATIO * long_edge:
-            jpeg = await read(best.offset, best.length)
-            ctx.log.info("tiling the raw's full-size jpeg", extra={"bytes": len(jpeg)})
-            yield _Input("embedded", jpeg, None, rawscan.hint_of(scan), len(jpeg), False)
+            async with ctx.buffer(best.length):
+                jpeg = await read(best.offset, best.length)
+                ctx.log.info("tiling the raw's full-size jpeg", extra={"bytes": len(jpeg)})
+                yield _Input("embedded", jpeg, None, rawscan.hint_of(scan), len(jpeg), False)
             return
     mode = "raw" if is_raw else "image"
     if size > settings.decode_max_scratch_bytes:
@@ -303,10 +290,23 @@ async def _input(
             "too_large", f"the original is over the {settings.decode_max_scratch_bytes} byte limit"
         )
     if size <= settings.decode_max_original_bytes:
-        data = await _read(store, original, settings.decode_max_original_bytes)
-        yield _Input(mode, data, None, None, len(data), False)
+        async with ctx.buffer(size):
+            data = await _read(store, original, settings.decode_max_original_bytes)
+            yield _Input(mode, data, None, None, len(data), False)
         return
-    with job_directory(settings, need_bytes=size + SCRATCH_SLACK) as workdir:
+    async with (
+        ctx.buffer(size),  # one file of this size at a time (scratch space)
+        _scratch_input(ctx, store, original, mode) as found,
+    ):
+        yield found
+
+
+@contextlib.asynccontextmanager
+async def _scratch_input(
+    ctx: JobContext, store: EncryptedStore, original: _Original, mode: str
+) -> AsyncIterator[_Input]:
+    size = original.plaintext_bytes
+    with job_directory(ctx.settings, need_bytes=size + SCRATCH_SLACK) as workdir:
         path = workdir / "input"
         stream = await store.get(
             original.key,
@@ -323,15 +323,23 @@ async def _input(
 
 
 @register(
-    STAGE_TILES, version=TILES_VERSION, concurrency=1, timeout=3600.0, lease=timedelta(minutes=15)
+    STAGE_TILES,
+    version=TILES_VERSION,
+    concurrency=2,  # one reads or writes while the other has the decoder
+    timeout=3600.0,
+    lease=timedelta(minutes=15),
+    decodes=True,
 )
 async def tiles(ctx: JobContext) -> None:
     if ctx.job.asset_id is None:
         raise PermanentError("tiles job has no asset")
-    session, settings = ctx.session, ctx.settings
+    settings = ctx.settings
     asset_id = ctx.job.asset_id
-    asset = await session.scalar(select(Asset).where(Asset.id == asset_id))
-    if asset is None or asset.purge_requested_at is not None:
+    store = EncryptedStore(await ctx.object_store())
+    async with ctx.reader() as db:
+        source = await load_source(ctx, db, asset_id)
+    asset = source.asset if source is not None else None
+    if source is None or asset is None or asset.purge_requested_at is not None:
         ctx.log.info("asset gone: no tiles")
         return
     if not wants_tiles(settings, asset.kind, asset.width, asset.height):
@@ -339,30 +347,14 @@ async def tiles(ctx: JobContext) -> None:
         return
     library_id, is_raw = asset.library_id, bool(asset.is_raw)
     width, height = int(asset.width or 0), int(asset.height or 0)
-    stored = await session.scalar(
-        select(StoredObject)
-        .where(StoredObject.asset_id == asset_id, StoredObject.role == "original")
-        .order_by(StoredObject.created_at.desc())
-        .limit(1)
-    )
-    if stored is None:
-        raise PermanentError("asset has no stored original")
-    repo = SqlKeyRepository(session)
-    original_kek = await ctx.keyring.library_kek(repo, library_id, stored.library_key_version)
     original = _Original(
-        key=stored.key,
-        header=bytes(stored.crypto_header),
-        plaintext_bytes=stored.plaintext_bytes,
-        kek=original_kek,
-        expect=Expect.for_kek(
-            original_kek,
-            role=Role.from_label(stored.role),
-            object_id=uuid.UUID(stored.key.rsplit("/", 1)[-1]),
-        ),
+        key=source.original.key,
+        header=bytes(source.original.crypto_header),
+        plaintext_bytes=source.original.plaintext_bytes,
+        kek=source.original_kek,
+        expect=source.expect,
     )
-    kek = await ctx.keyring.library_kek(repo, library_id)
-    store = EncryptedStore(await ctx.object_store())
-    await session.rollback()  # no transaction (or row lock) held while the decoder works
+    kek = source.kek
 
     object_id = uuid7()
     key = derived_key(object_id)
@@ -375,7 +367,10 @@ async def tiles(ctx: JobContext) -> None:
 
     started = time.monotonic()
     try:
-        async with _input(ctx, store, original, is_raw=is_raw, long_edge=max(width, height)) as inp:
+        async with (
+            _input(ctx, store, original, is_raw=is_raw, long_edge=max(width, height)) as inp,
+            ctx.decoder(),
+        ):
             header, written = await make_tiles(
                 inp.data,
                 limits_for(settings, width, height, inp),
@@ -400,17 +395,14 @@ async def tiles(ctx: JobContext) -> None:
         await _delete_quietly(ctx, store, [key])
         raise
     seconds = time.monotonic() - started
-    try:
-        old_keys = await _switch(ctx, asset_id, library_id, kek, header, written)
-    except BaseException:
-        await session.rollback()
-        await _delete_quietly(ctx, store, [key])
-        raise
+    del inp  # the original: its part of the memory budget is given back already
+    ctx.on_rollback(lambda: _delete_quietly(ctx, store, [key]))
+    old_keys = await _switch(ctx, asset_id, library_id, kek, header, written)
     if old_keys is None:  # purged meanwhile
         await _delete_quietly(ctx, store, [key])
         ctx.log.info("asset purged while its tiles were made")
         return
-    await _delete_quietly(ctx, store, old_keys)
+    ctx.on_commit(lambda: _delete_quietly(ctx, store, old_keys))
     ctx.log.info(
         "tiles made",
         extra={
@@ -433,23 +425,24 @@ async def _switch(
     header: TileHeader,
     written: EncryptedObject,
 ) -> list[str] | None:
-    """Point the asset at the new pack in one commit. Returns the replaced packs' keys, or None
-    when the asset was purged (or marked for purge) meanwhile."""
+    """Point the asset at the new pack, in the job's transaction. Returns the replaced packs'
+    keys, or None when the asset was purged (or marked for purge) meanwhile."""
     session = ctx.session
-    asset = await session.scalar(select(Asset).where(Asset.id == asset_id).with_for_update())
-    if asset is None or asset.purge_requested_at is not None:
-        await session.rollback()
+    found = await session.scalar(
+        select(Asset.id)
+        .where(Asset.id == asset_id, Asset.purge_requested_at.is_(None))
+        .with_for_update()
+    )
+    if found is None:
         return None
-    old = (
-        await session.execute(
-            select(StoredObject.id, StoredObject.key).where(
-                StoredObject.asset_id == asset_id, StoredObject.role == Role.TILES.label
-            )
+    old_keys = list(
+        await session.scalars(  # their asset_tiles row goes with them (ON DELETE CASCADE)
+            delete(StoredObject)
+            .where(StoredObject.asset_id == asset_id, StoredObject.role == Role.TILES.label)
+            .returning(StoredObject.key)
+            .execution_options(synchronize_session=False)
         )
-    ).all()
-    if old:  # their asset_tiles row goes with them (ON DELETE CASCADE)
-        await session.execute(delete(StoredObject).where(StoredObject.id.in_([o.id for o in old])))
-    await session.execute(delete(AssetTile).where(AssetTile.asset_id == asset_id))
+    )
     session.add(
         StoredObject(
             id=written.object_id,
@@ -479,8 +472,8 @@ async def _switch(
             version=TILES_VERSION,
         )
     )
-    await session.commit()
-    return [o.key for o in old]
+    await session.flush()
+    return old_keys
 
 
 async def _delete_quietly(ctx: JobContext, store: EncryptedStore, keys: list[str]) -> None:

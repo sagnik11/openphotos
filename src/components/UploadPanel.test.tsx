@@ -153,7 +153,7 @@ describe('UploadPanel', () => {
     expect(onSelect).toHaveBeenCalled()
   })
 
-  it('summarises skipped files', () => {
+  it('names every file that is not uploaded, with its type and the reason, and side files apart', () => {
     render(
       <UploadPanel
         snapshot={snapshot([])}
@@ -162,9 +162,10 @@ describe('UploadPanel', () => {
           added: 0,
           resumed: 0,
           skipped: [
-            { name: 'a.txt', reason: 'unsupported' },
-            { name: 'b.txt', reason: 'unsupported' },
-            { name: 'c.jpg', reason: 'empty' },
+            { name: 'a.txt', reason: 'unsupported', type: 'TXT' },
+            { name: 'C0001.MOV', reason: 'empty', type: 'MOV' },
+            { name: 'C0001M01.XML', reason: 'side-file', type: 'XML' },
+            { name: 'C0001.THM', reason: 'side-file', type: 'THM' },
           ],
         }}
         actions={actions()}
@@ -172,7 +173,19 @@ describe('UploadPanel', () => {
         onSelectFiles={() => {}}
       />,
     )
-    expect(screen.getByText(/3 files were skipped: 2 are not photos or videos, 1 file is empty/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '2 files are not being uploaded' })).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'a.txt: TXT files are not supported',
+      'C0001.MOV: the browser sees an empty file (0 bytes)',
+    ])
+    expect(screen.getByText(/Copy it to a folder on this computer first/)).toBeInTheDocument()
+    expect(screen.getByText(/^2 side files from the camera or computer \(THM, XML\) left out/)).toBeInTheDocument()
+  })
+
+  it('shows how much of a large file is sent while it waits for the server', () => {
+    renderPanel(snapshot([item({ name: 'C0001.MOV', size: 10e9, bytesDone: 3.1e9, speed: 0, etaSeconds: null, waiting: 'server' })]))
+    expect(screen.getByText('Waiting for the server')).toBeInTheDocument()
+    expect(screen.getByText('3.1 GB of 10 GB')).toBeInTheDocument()
   })
 
   it('collapses to a pill that keeps the heading and progress', async () => {
@@ -204,7 +217,7 @@ describe('UploadAnnouncer', () => {
   })
 
   it('announces the batch that was added', () => {
-    const notice = { id: 1, added: 2, resumed: 0, skipped: [{ name: 'x.txt', reason: 'unsupported' as const }] }
+    const notice = { id: 1, added: 2, resumed: 0, skipped: [{ name: 'x.txt', reason: 'unsupported' as const, type: 'TXT' }] }
     render(<UploadAnnouncer snapshot={snapshot([])} notice={notice} />)
     expect(screen.getByRole('status')).toHaveTextContent('2 files added, 1 skipped')
   })

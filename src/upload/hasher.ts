@@ -3,18 +3,25 @@ import type { HashReply, HashRequest } from './hash.worker'
 
 export type { HashResult }
 
+export type HashOptions = {
+  signal: AbortSignal
+  wantSha: boolean
+  /**
+   * Nothing waits for this hash (a large file that is already being sent): it runs in a worker of its own, at half
+   * speed. Without workers it is left out (`sha256: null`), so that it never freezes the page.
+   */
+  background?: boolean
+}
+
 /** Hashes files off the main thread. The engine only sees this interface. */
 export interface Hasher {
-  hash(file: File, options: { signal: AbortSignal; wantSha: boolean }): Promise<HashResult>
+  hash(file: File, options: HashOptions): Promise<HashResult>
 }
 
 const abortError = () => new DOMException('aborted', 'AbortError')
 
-/**
- * Hashes in a Web Worker so a multi-gigabyte video does not freeze the page. If a worker cannot be created
- * (an old browser, a test environment) or dies, hashing runs on the main thread with the same code.
- */
-export function createWorkerHasher(): Hasher {
+/** One hash worker, started on first use. `run` answers null when there is none to be had. */
+function createLane() {
   let worker: Worker | null = null
   let broken = typeof Worker === 'undefined'
   let nextId = 0
@@ -52,7 +59,9 @@ export function createWorkerHasher(): Hasher {
     }
   }
 
-  async function viaWorker(w: Worker, file: File, wantSha: boolean, signal: AbortSignal): Promise<HashResult> {
+  return function run(file: File, wantSha: boolean, gentle: boolean, signal: AbortSignal): Promise<HashResult> | null {
+    const w = getWorker()
+    if (!w) return null
     const id = ++nextId
     return new Promise<HashResult>((resolve, reject) => {
       pending.set(id, { resolve, reject })
@@ -65,23 +74,32 @@ export function createWorkerHasher(): Hasher {
         },
         { once: true },
       )
-      w.postMessage({ type: 'hash', id, file, wantSha } satisfies HashRequest)
+      w.postMessage({ type: 'hash', id, file, wantSha, gentle } satisfies HashRequest)
     })
   }
+}
+
+/**
+ * Hashes in Web Workers so a multi-gigabyte video does not freeze the page. If a worker cannot be created
+ * (an old browser, a test environment) or dies, hashing runs on the main thread with the same code.
+ */
+export function createWorkerHasher(): Hasher {
+  const front = createLane()
+  const back = createLane()
 
   return {
-    async hash(file, { signal, wantSha }) {
+    async hash(file, { signal, wantSha, background = false }) {
       if (signal.aborted) throw abortError()
-      const w = getWorker()
-      if (w) {
+      const running = (background ? back : front)(file, wantSha, background, signal)
+      if (running) {
         try {
-          return await viaWorker(w, file, wantSha, signal)
+          return await running
         } catch (error) {
-          if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError()
-          // The worker failed: fall through to the main thread.
+          if (background || signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+          // The worker failed, or could not read the file: on the main thread the error says which.
         }
       }
-      return hashBlob(file, { wantSha, signal })
+      return hashBlob(file, { wantSha: wantSha && !background, signal })
     },
   }
 }

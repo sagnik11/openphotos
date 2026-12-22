@@ -1,7 +1,7 @@
 import { hashBlob } from './hashCore'
 
 export type HashRequest =
-  | { type: 'hash'; id: number; file: Blob; wantSha: boolean }
+  | { type: 'hash'; id: number; file: Blob; wantSha: boolean; gentle: boolean }
   | { type: 'abort'; id: number }
 
 export type HashReply =
@@ -26,7 +26,7 @@ scope.onmessage = async (event) => {
   const flag = { aborted: false }
   running.set(message.id, flag)
   try {
-    const { sha256, fingerprint } = await hashBlob(message.file, { wantSha: message.wantSha, signal: flag })
+    const { sha256, fingerprint } = await hashBlob(message.file, { wantSha: message.wantSha, gentle: message.gentle, signal: flag })
     scope.postMessage({ type: 'result', id: message.id, sha256, fingerprint })
   } catch (error) {
     const aborted = flag.aborted || (error instanceof DOMException && error.name === 'AbortError')

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { createHttpTransport, detectServer } from './api'
 import type { UploadNotice } from './announce'
 import { UploadEngine, type UploadInput, type UploadSnapshot } from './engine'
-import { filterUploadable } from './files'
+import { filterUploadable, isEmptyMedia, recheckEmpty } from './files'
 import { createWorkerHasher } from './hasher'
 import { createDefaultQueueStore } from './queueStore'
 
@@ -88,9 +88,19 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   const addFiles = useCallback(
     (inputs: UploadInput[], albumId: string | null = null) => {
       if (!engine || inputs.length === 0) return
-      const { accepted, skipped } = filterUploadable(inputs)
-      const { added, resumed } = engine.add(accepted, { albumId })
-      setNotice({ id: ++noticeId.current, added, resumed, skipped })
+      const empty = new Set(inputs.filter(isEmptyMedia))
+      if (empty.size < inputs.length) {
+        const { accepted, skipped } = filterUploadable(inputs.filter((input) => !empty.has(input)))
+        const { added, resumed } = engine.add(accepted, { albumId })
+        setNotice({ id: ++noticeId.current, added, resumed, skipped })
+      }
+      if (empty.size === 0) return
+      // The others do not wait for the second look at these.
+      void recheckEmpty([...empty]).then(({ accepted, skipped }) => {
+        const { added, resumed } = engine.add(accepted, { albumId })
+        const id = ++noticeId.current
+        setNotice((shown) => ({ id, added, resumed, skipped: [...(shown?.skipped ?? []), ...skipped] }))
+      })
     },
     [engine],
   )

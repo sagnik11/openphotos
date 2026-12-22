@@ -428,7 +428,7 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 | `OPENPHOTOS_CLOUDFLARE_DEPLOY` | unset | `true`: every push to `main` deploys |
 | `OPENPHOTOS_MEMBERS_CAN_INVITE` | `false` | Members may share albums with new email addresses (which invites them) |
 | `OPENPHOTOS_WORKER_INSTANCE` | `standard-4` | Instance type of the worker container: `standard-1`, `standard-2`, `standard-3` or `standard-4`. Together with how long the worker runs ([section 16](#16-costs)) this is the main cost lever. Smaller types process fewer files at once and have less disk for video (see below) |
-| `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Jobs the worker runs at once |
+| `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Photos or videos the worker decodes at once. More needs more memory (up to about 3 GiB each for large RAW files) |
 | `OPENPHOTOS_WORKER_SLEEP` | `on` | The worker container stops when there is nothing to do and starts again when there is. `off`: it runs all the time, and the cron restarts it if it stops |
 | `OPENPHOTOS_WORKER_IDLE_MINUTES` | `10` | Minutes without a job before the worker stops (1 to 360) |
 | `OPENPHOTOS_WORKER_WAKE_MINUTES` | `60` | While nobody uploads, the worker is started for its regular chores at most this often (10 to 1440). They run together in one start. Longer costs less; expired trash and repairs then wait that long |
@@ -447,7 +447,10 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
 writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the
-container's disk, wiped when it stops). A transcode needs about twice the original's size on disk.
+container's disk, wiped when it stops). A transcode needs about twice the original's size on disk
+(at most 4 GiB more than the original). A video that does not fit gets only its poster, or is
+stored as it is with a note that it is too large; it can always be downloaded, and it does not
+hold up the photos.
 The default, `standard-4` (4 vCPU, 12 GiB memory, 20 GB disk), handles multi-gigabyte videos and
 large RAW files three at a time. `standard-3` (2 vCPU, 8 GiB, 16 GB) suits a library of photos with
 some short videos; below that, very large files can fail with out-of-memory or out-of-disk errors
@@ -814,6 +817,9 @@ the photo was taken. Next to each file are its details (`.json`, and `.xmp` for 
 albums are lists in `albums/`. This is the same layout as an export. What was in the trash is in the
 folder `trash/`.
 
+Without a database backup there are only the files, in a folder for each library: no details, no albums,
+and what was in the trash, or deleted shortly before, is among the other photos.
+
 | It says | What it means |
 |---|---|
 | `Names, dates and albums come from the database backup of ...` | The best case. Photos uploaded after that time are there too, but are named by their content, like `3f2a9c0d11e84b7a.jpg` |
@@ -824,5 +830,5 @@ folder `trash/`.
 | `error (access_denied)` | R2 refuses the token: check the two keys, and that the token covers this bucket |
 | `error (output_not_writable)` | On Linux, use the second command |
 
-When it is done, the command exits with 0 if nothing is missing and 1 if something is; with 2 it had to stop
-before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).
+When it is done, the command exits with 0 if nothing is missing. It exits with 1 if something is, or if there are
+backups but none of them can be read, and with 2 if it had to stop before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).
