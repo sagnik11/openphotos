@@ -86,7 +86,7 @@ Status values: **Done** (works as a user would expect), **Partial** (some of it 
 | Face detection, people | Not started | Experimental opt-in, off by default, no legal review | 6 |
 | Graph view | Not started | | 7 |
 | Share albums by email (account required) | In progress | Public links dropped (11 Q20) | First milestone |
-| Export and import of an export | In progress | Export works; import is next (OP-064) | 8 |
+| Export and import of an export | Built | People and tags follow when they exist (OP-064) | 8 |
 | Recover a library from bucket and key | Not started | | 8 |
 | Installable app shell | Not started | Browsing needs the server; there is no offline mode | 8 |
 | End-to-end encryption | Not planned for v1.0 | A possible later mode; would disable server ML | later |

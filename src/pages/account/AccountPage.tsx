@@ -239,6 +239,12 @@ export function AccountPage() {
           {t('export.accountAction')}
         </Link>
       </Panel>
+      <Panel id="account-import" title={t('import.title')}>
+        <p className="panel-lead">{t('import.accountBody')}</p>
+        <Link className="btn btn--secondary" to="/import">
+          {t('import.accountAction')}
+        </Link>
+      </Panel>
       {admin && (
         <Panel id="account-admin" title={t('account.admin.title')}>
           <ul className="link-list">

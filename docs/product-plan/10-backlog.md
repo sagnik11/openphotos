@@ -874,8 +874,8 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 - [x] The server streams a ZIP64 archive of decrypted, unmodified originals with a JSON sidecar and an XMP sidecar per asset and album manifests; memory stays flat for a 20 GB export (server/README.md, "Export").
 - [x] Exports can be of everything, a selection or an album, and are resumable or split into parts.
 - [ ] People names and face regions are included only when ticked; embeddings never.
-- [ ] "Import an OpenPhotos export" and "Import a folder" read sidecars through the normal upload path.
-- [ ] Export → erase → import reproduces counts, albums, favorites, dates, locations and user tags (automated).
+- [x] "Import an OpenPhotos export" and "Import a folder" read sidecars through the normal upload path (server/README.md, "Import").
+- [ ] Export → erase → import reproduces counts, albums, favorites, dates, locations and user tags (automated). Done for everything that exists; user tags do not yet (`server/tests/uploads/test_import_roundtrip.py`, `e2e-stack/tests/journey.spec.ts`).
 - [x] The streaming ZIP library's license and ZIP64 support are verified. No library: the server's own writer (`sharing/zipstream.py`), tested against Python's `zipfile` and Info-ZIP, past 4 GiB.
 
 #### OP-065 · Bucket recovery tool
