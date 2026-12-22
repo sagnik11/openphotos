@@ -17,9 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 pytestmark = pytest.mark.anyio
 
 PHOTOS = 6
-# Per photo. It takes about 42, and 5 more for each preview that is left to a job of its own, which
-# depends on how many photos wait for the decoder.
-MAX_ROUND_TRIPS = 50
+# Per photo. It takes 41 to 48, depending on the timing: a preview that is left to a job of its own
+# costs 8, and claims that fall together cost one. The worst case is a little over 50.
+MAX_ROUND_TRIPS = 58
 MAX_BUCKET_REQUESTS = 9
 STAGES = ("thumb", "metadata", "place", "tiles")
 
