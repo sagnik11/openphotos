@@ -16,6 +16,9 @@ STAGE_METADATA = "metadata"
 STAGE_PLACE = "place"
 STAGE_PLACE_BACKFILL = "place-backfill"
 STAGE_THUMB = "thumb"  # payload: {"kind": "photo" | "video", "raw": bool}
+# The large preview, when ``thumb`` skipped it because other photos were waiting for their
+# thumbnails (``openphotos.jobs.thumbs``).
+STAGE_PREVIEW = "preview"
 STAGE_VIDEO = "video"
 # Deep zoom (OP-039, ``openphotos.jobs.tiles``): queued by ``thumb`` for photos above the size
 # threshold, and for existing ones by ``tiles-backfill`` (per library, periodic, no payload).

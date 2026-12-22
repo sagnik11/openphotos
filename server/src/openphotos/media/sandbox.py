@@ -38,6 +38,7 @@ TILE_SOURCES = ("image", "embedded", "demosaic")
 
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_STDERR_BYTES = 16 * 1024
+STREAM_PIECE = 256 * 1024
 CHILD_COMMAND = (sys.executable, "-I", "-m", "openphotos.media._decode_child")
 
 _KEEP_ENV = (
@@ -98,9 +99,24 @@ async def _read_capped(stream: asyncio.StreamReader, cap: int) -> tuple[bytes, b
     return b"".join(chunks), overflow
 
 
+async def _feed(stdin: asyncio.StreamWriter, request: bytes | Sequence[bytes | bytearray]) -> None:
+    """Send the request in pieces: written in one go, the pipe would hold a second copy of it."""
+    try:
+        for part in (request,) if isinstance(request, bytes) else request:
+            view = memoryview(part)
+            for start in range(0, len(view), STREAM_PIECE):
+                stdin.write(view[start : start + STREAM_PIECE])
+                await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the child exited early; its exit status says why
+    finally:
+        with contextlib.suppress(Exception):
+            stdin.close()
+
+
 async def run_child(
     command: Sequence[str],
-    request: bytes,
+    request: bytes | Sequence[bytes | bytearray],
     *,
     timeout: float,  # noqa: ASYNC109
 ) -> tuple[int, bytes, bytes, bool]:
@@ -120,18 +136,8 @@ async def run_child(
         if stdin is None or stdout is None or stderr is None:
             raise RuntimeError("pipes were not created")
 
-        async def feed() -> None:
-            try:
-                stdin.write(request)
-                await stdin.drain()
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # the child exited early; its exit status says why
-            finally:
-                with contextlib.suppress(Exception):
-                    stdin.close()
-
         tasks = [
-            asyncio.ensure_future(feed()),
+            asyncio.ensure_future(_feed(stdin, request)),
             asyncio.ensure_future(_read_capped(stdout, MAX_RESPONSE_BYTES)),
             asyncio.ensure_future(_read_capped(stderr, MAX_STDERR_BYTES)),
             asyncio.ensure_future(proc.wait()),
@@ -197,7 +203,7 @@ def parse_response(stdout: bytes) -> tuple[dict[str, object], list[bytes]]:
 
 
 async def decode(
-    data: bytes | None,
+    data: bytes | bytearray | None,
     limits: SandboxLimits,
     *,
     want_preview: bool = True,
@@ -230,8 +236,8 @@ async def decode(
                 "hint": hint,
             }
         ).encode()
-        + b"\n"
-        + (b"" if path else data or b"")
+        + b"\n",
+        b"" if path else data or b"",
     )
     returncode, stdout, stderr, overflow = await run_child(argv, request, timeout=limits.timeout)
     if overflow:
@@ -281,7 +287,6 @@ async def decode(
 
 MAX_TILE_HEADER_BYTES = 1024 * 1024  # the JSON line: geometry and one length per tile
 MAX_TILE_BYTES = 4 * 1024 * 1024  # one encoded 512 px tile is ~50-100 KB
-STREAM_PIECE = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -328,7 +333,7 @@ def check_tile_header(header: Mapping[str, object], parts: list[int], params: Ti
 
 
 async def make_tiles(
-    data: bytes | None,
+    data: bytes | bytearray | None,
     limits: SandboxLimits,
     params: TileParams,
     sink: Callable[[TileHeader, AsyncIterator[bytes]], Awaitable[T]],
@@ -360,8 +365,8 @@ async def make_tiles(
                 "tiles": params.to_request(),
             }
         ).encode()
-        + b"\n"
-        + (b"" if path else data or b"")
+        + b"\n",
+        b"" if path else data or b"",
     )
 
     async def consume(stdout: asyncio.StreamReader) -> tuple[TileHeader, T]:
@@ -416,7 +421,7 @@ async def make_tiles(
 
 async def run_child_streaming(
     command: Sequence[str],
-    request: bytes,
+    request: bytes | Sequence[bytes | bytearray],
     *,
     timeout: float,  # noqa: ASYNC109
     consume: Callable[[asyncio.StreamReader], Awaitable[T]],
@@ -440,23 +445,13 @@ async def run_child_streaming(
         if stdin is None or stdout is None or stderr is None:
             raise RuntimeError("pipes were not created")
 
-        async def feed() -> None:
-            try:
-                stdin.write(request)
-                await stdin.drain()
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # the child exited early; its exit status says why
-            finally:
-                with contextlib.suppress(Exception):
-                    stdin.close()
-
         async def main() -> T | _NoResponse:
             try:
                 return await consume(stdout)
             except _NoResponse as exc:
                 return exc
 
-        feeder = asyncio.ensure_future(feed())
+        feeder = asyncio.ensure_future(_feed(stdin, request))
         errors = asyncio.ensure_future(_read_capped(stderr, MAX_STDERR_BYTES))
         work = asyncio.ensure_future(main())
         try:

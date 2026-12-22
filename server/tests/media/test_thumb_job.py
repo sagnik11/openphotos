@@ -19,12 +19,13 @@ from openphotos.config import Settings
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, StoredObject
+from openphotos.db.models import Asset, Job, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
+from openphotos.jobs.limits import Decoders, Limits
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import JobContext, PermanentError, load_handlers
-from openphotos.jobs.stages import STAGE_THUMB
-from openphotos.jobs.thumbs import thumb
+from openphotos.jobs.stages import STAGE_PREVIEW, STAGE_THUMB
 from openphotos.keys.keyring import Keyring
 from openphotos.media.derive import DERIVE_VERSION, from_signed64
 from openphotos.storage.memory import MemoryStore
@@ -93,13 +94,19 @@ class World:
         return asset_id
 
     async def run(
-        self, asset_id: uuid.UUID, settings: Settings | None = None, **payload: Any
+        self,
+        asset_id: uuid.UUID,
+        settings: Settings | None = None,
+        *,
+        stage: str = STAGE_THUMB,
+        limits: Limits | None = None,
+        **payload: Any,
     ) -> None:
         job = ClaimedJob(
             id=uuid7(),
             library_id=self.library_id,
             asset_id=asset_id,
-            stage=STAGE_THUMB,
+            stage=stage,
             payload=payload,
             priority=0,
             attempts=1,
@@ -116,9 +123,16 @@ class World:
                 keyring=cast(Keyring, FakeKeyring(self.kek)),
                 log=logging.LoggerAdapter(logging.getLogger("test"), {}),
                 _store=lambda: self.store,
+                limits=limits or Limits(),
             )
-            await thumb(ctx)
-            await db.commit()
+            try:
+                await load_handlers()[stage].handler(ctx)
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                await ctx.settle(committed=False)
+                raise
+            await ctx.settle(committed=True)
 
     async def asset(self, asset_id: uuid.UUID) -> Asset:
         async with self.sm() as db:
@@ -317,3 +331,53 @@ async def test_missing_asset_or_original_fail_permanently(world: World) -> None:
         await db.commit()
     with pytest.raises(PermanentError, match="no stored original"):
         await world.run(asset_id)
+
+
+class BusyDecoders(Decoders):
+    """Other photos wait for the decoder all the time."""
+
+    @property
+    def waiting(self) -> int:
+        return 5
+
+
+async def test_while_photos_wait_the_preview_is_left_to_a_job_of_its_own(world: World) -> None:
+    busy = Limits(BusyDecoders(2))
+    asset_id = await world.add(ik.oriented_jpeg(1))
+    await world.run(asset_id, limits=busy)
+    thumbs = await world.derivatives(asset_id)
+    assert set(thumbs) == {"thumb256", "thumb_s", "thumb_m"}
+    assert (await world.asset(asset_id)).preview_status == "ready"
+    async with world.sm() as db:
+        job = (await db.scalars(select(Job).where(Job.stage == STAGE_PREVIEW))).one()
+    assert job.asset_id == asset_id and job.status == "queued"
+    assert job.priority == queue.PRIORITY_PREVIEW
+
+    await world.run(asset_id, stage=STAGE_PREVIEW, limits=busy)
+    both = await world.derivatives(asset_id)
+    assert set(both) == {"thumb256", "thumb_s", "thumb_m", "preview2048"}
+    assert {r: both[r].id for r in thumbs} == {r: thumbs[r].id for r in thumbs}  # left alone
+
+
+class ThirdPutFails(MemoryStore):
+    puts = 0
+
+    async def put(self, *args: Any, **kwargs: Any) -> Any:
+        self.puts += 1
+        if self.puts == 3:
+            raise ConnectionError("bucket gone")
+        return await super().put(*args, **kwargs)
+
+
+async def test_a_job_that_does_not_commit_takes_its_new_files_back(world: World) -> None:
+    asset_id = await world.add(ik.oriented_jpeg(1))
+    await world.run(asset_id)
+    before, rows = set(world.store._objects), await world.derivatives(asset_id)
+    broken = ThirdPutFails()
+    broken._objects = world.store._objects
+    world.store = broken
+    with pytest.raises(ConnectionError):
+        await world.run(asset_id)
+    assert set(world.store._objects) == before
+    after = await world.derivatives(asset_id)
+    assert {r: o.id for r, o in after.items()} == {r: o.id for r, o in rows.items()}

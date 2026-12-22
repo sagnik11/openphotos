@@ -1,7 +1,12 @@
 """The worker loop: claim, run, heartbeat, finish; wake on NOTIFY, poll as a fallback.
 
-One ``Worker`` is one asyncio event loop. Per-stage concurrency comes from the registry and a
-global cap bounds the total. Each running job has
+One ``Worker`` is one asyncio event loop. Its size is ``max_concurrency``: how many decoders
+(and ffmpeg) run at once, which is what cores and memory limit. Jobs mostly wait, for the bucket
+and for a database that may be far away, so many more of them are in flight
+(``limits.jobs_at_once``), each stage up to its ``concurrency``. One statement claims for all
+stages (``queue.claim_due``): what is urgent first, but a stage that runs nothing always gets its
+turn, and background decoding (deep-zoom tiles, video) only when no thumbnail waits for the place.
+Each running job has
 
 * its own database session (the handler's transaction, committed together with completion),
 * a heartbeat task that extends the lease every third of its length and cancels the handler if
@@ -42,7 +47,7 @@ import random
 import socket
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -51,8 +56,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.config import Settings
-from openphotos.db.session import with_system_roots
+from openphotos.db.session import autocommit_session, engine_of, with_system_roots
 from openphotos.jobs import periodic, queue
+from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
 from openphotos.keys.errors import KeyLifecycleError
@@ -164,7 +170,9 @@ class Worker:
         self._reclaim_interval = reclaim_interval
         self._schedule_interval = schedule_interval
         self._grace = grace
-        self._cap = max_concurrency or default_max_concurrency()
+        slots = max_concurrency or default_max_concurrency()
+        self._cap = jobs_at_once(slots)
+        self._limits = Limits(Decoders(slots), Buffers(settings.decode_max_original_bytes))
         self._clock = clock
         self._store_factory = store_factory
         self._storage = storage
@@ -174,7 +182,6 @@ class Worker:
         self._tasks: set[asyncio.Task[None]] = set()
         self._running: dict[str, int] = {}
         self._listening = False
-        self._rotation = 0
         self._key_checks = key_checks
         self._key_recheck_interval = key_recheck_interval
         self._key_wait_interval = key_wait_interval
@@ -275,7 +282,8 @@ class Worker:
             extra={
                 "worker": self.worker_id,
                 "stages": sorted(self._registry),
-                "max_concurrency": self._cap,
+                "max_concurrency": self._limits.decoders.slots,
+                "jobs_at_once": self._cap,
             },
         )
         try:
@@ -383,33 +391,45 @@ class Worker:
             self.wake()
 
     async def _claim_cycle(self) -> None:
-        specs = sorted(self._registry.values(), key=lambda s: s.stage)
-        if specs:  # rotate the start so a busy stage cannot starve the others under the cap
-            self._rotation = (self._rotation + 1) % len(specs)
-            specs = specs[self._rotation :] + specs[: self._rotation]
-        for spec in specs:
-            free = min(
-                spec.concurrency - self._running.get(spec.stage, 0),
-                self._cap - len(self._inflight),
+        free = self._cap - len(self._inflight)
+        wanted = [
+            queue.Wanted(
+                stage=spec.stage,
+                free=min(free, spec.concurrency - self._running.get(spec.stage, 0)),
+                lease=spec.lease,
+                idle=not self._running.get(spec.stage),
+                decodes=spec.decodes is not None,
             )
-            if free <= 0:
-                continue
-            async with self._sessionmaker() as db:
-                jobs = await queue.claim(
-                    db,
-                    worker_id=self.worker_id,
-                    batch=free,
-                    lease=spec.lease,
-                    stages=[spec.stage],
-                    now=self._clock(),
-                )
-                await db.commit()
-            for job in jobs:
-                self._inflight[job.id] = job
-                self._running[job.stage] = self._running.get(job.stage, 0) + 1
-                task = asyncio.create_task(self._run_job(job, spec))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+            for spec in self._registry.values()
+            # With a single slot, a transcode that runs holds up every thumbnail claimed now.
+            if not (spec.decodes and self._limits.decoders.blocked)
+        ]
+        wanted = [w for w in wanted if w.free > 0]
+        if not wanted:
+            return
+        decoding = sum(self._running.get(s.stage, 0) for s in self._registry.values() if s.decodes)
+        places = max((s.concurrency for s in self._registry.values() if s.decodes), default=0)
+        async with self._autocommit() as db:
+            jobs = await queue.claim_due(
+                db,
+                worker_id=self.worker_id,
+                wanted=wanted,
+                batch=free,
+                decode_free=max(0, places - decoding),
+                now=self._clock(),
+            )
+        for job in jobs:
+            self._inflight[job.id] = job
+            self._running[job.stage] = self._running.get(job.stage, 0) + 1
+            task = asyncio.create_task(self._run_job(job, self._registry[job.stage]))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    @contextlib.asynccontextmanager
+    async def _autocommit(self) -> AsyncIterator[AsyncSession]:
+        """For the single statements of the queue: one round trip, and committed when it returns."""
+        async with autocommit_session(engine_of(self._sessionmaker())) as db:
+            yield db
 
     # --- one job --------------------------------------------------------------------------
 
@@ -490,12 +510,14 @@ class Worker:
                 log=jlog,
                 _store=self._get_store,
                 _storage=self._storage.get if self._storage is not None else None,
+                limits=self._limits,
             )
             try:
-                async with asyncio.timeout(spec.timeout):
+                async with asyncio.timeout(spec.timeout) as ctx.deadline:
                     await spec.handler(ctx)
             except asyncio.CancelledError:
                 await session.rollback()
+                await ctx.settle(committed=False)
                 raise
             except PermanentError as exc:
                 await session.rollback()
@@ -519,9 +541,12 @@ class Worker:
                     await session.commit()
                     if ctx.worked:
                         self._note_activity(job, worked=True)
+                    await ctx.settle(committed=True)
                     return "succeeded"
                 await session.rollback()
+                await ctx.settle(committed=False)
                 return "lost"
+            await ctx.settle(committed=False)
         if waiting is not None:
             async with self._sessionmaker() as db:
                 held = await queue.defer(
@@ -566,11 +591,10 @@ class Worker:
         while True:
             await asyncio.sleep(interval)
             try:
-                async with self._sessionmaker() as db:
+                async with self._autocommit() as db:
                     ok = await queue.heartbeat(
                         db, job.id, job.worker_id, lease=spec.lease, now=self._clock()
                     )
-                    await db.commit()
             except Exception:
                 jlog.warning("heartbeat failed; will retry", exc_info=True)
                 continue

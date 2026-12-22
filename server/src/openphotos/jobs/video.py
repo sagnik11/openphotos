@@ -336,7 +336,12 @@ async def _transcode(
 
 
 @register(
-    STAGE_VIDEO, version=VIDEO_VERSION, concurrency=1, timeout=86400, lease=timedelta(hours=2)
+    STAGE_VIDEO,
+    version=VIDEO_VERSION,
+    concurrency=1,
+    timeout=86400,
+    lease=timedelta(hours=2),
+    decodes="background",
 )
 async def video(ctx: JobContext) -> None:
     if ctx.job.asset_id is None:
@@ -383,7 +388,9 @@ async def video(ctx: JobContext) -> None:
                     "scratch": filesystem_kind(scratch_root(settings)),
                 },
             )
-            await _process(ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path)
+            await session.commit()  # no transaction stays open while it waits its turn
+            async with ctx.decoder(background=True):
+                await _process(ctx, store, asset, original, workdir, ffmpeg_path, ffprobe_path)
     except _Failed as exc:
         await _fail_preview(ctx, asset, exc.code, exc.message)
 

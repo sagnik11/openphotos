@@ -428,7 +428,7 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 | `OPENPHOTOS_CLOUDFLARE_DEPLOY` | unset | `true`: every push to `main` deploys |
 | `OPENPHOTOS_MEMBERS_CAN_INVITE` | `false` | Members may share albums with new email addresses (which invites them) |
 | `OPENPHOTOS_WORKER_INSTANCE` | `standard-4` | Instance type of the worker container: `standard-1`, `standard-2`, `standard-3` or `standard-4`. Together with how long the worker runs ([section 16](#16-costs)) this is the main cost lever. Smaller types process fewer files at once and have less disk for video (see below) |
-| `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Jobs the worker runs at once |
+| `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Photos or videos the worker decodes at once. More needs more memory (up to about 3 GiB each for large RAW files) |
 | `OPENPHOTOS_WORKER_SLEEP` | `on` | The worker container stops when there is nothing to do and starts again when there is. `off`: it runs all the time, and the cron restarts it if it stops |
 | `OPENPHOTOS_WORKER_IDLE_MINUTES` | `10` | Minutes without a job before the worker stops (1 to 360) |
 | `OPENPHOTOS_WORKER_WAKE_MINUTES` | `60` | While nobody uploads, the worker is started for its regular chores at most this often (10 to 1440). They run together in one start. Longer costs less; expired trash and repairs then wait that long |

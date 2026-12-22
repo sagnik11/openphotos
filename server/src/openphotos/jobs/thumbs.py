@@ -20,11 +20,18 @@ The child's answer is written as:
 * encrypted derived objects: ``thumb256`` (256 px WebP, the original thumbnail), the sized set
   ``thumb_s`` and ``thumb_m`` (WebP, short edge 200 and 400 px, ``media/sizes.py``) and, when a
   preview is wanted, ``preview2048`` (2048 px WebP), each under a fresh data key with its own
-  ``stored_objects`` row; metadata is stripped, so there
-  is no EXIF or GPS in a derivative;
+  ``stored_objects`` row; metadata is stripped, so there is no EXIF or GPS in a derivative;
 * on ``assets``: ``width`` and ``height`` after orientation, ``thumbhash`` (placeholder),
   ``phash`` (64-bit dHash, signed bigint), ``dominant_color``, ``preview_status`` and
   ``preview_error``.
+
+While other photos wait for the decoder, only the thumbnails are made, which takes less than half
+the time, and the ``preview`` stage (same code, queued behind every waiting thumbnail) adds the
+preview. So a big upload fills the grid first. Until then the viewer shows the largest thumbnail.
+
+The database may be far away and a decoder slot is precious, so a job reads what it needs in one
+query, holds no connection while it downloads, decodes and uploads, and writes at the end, in the
+transaction that completes the job.
 
 Re-running replaces the derivatives: the new objects are written first, the database switches to
 them in one commit, and only then are the old objects deleted from the bucket, so a crash leaves
@@ -49,18 +56,19 @@ from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, update
 
-from openphotos.crypto.ophe import Expect, Role
+from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.scratch import job_directory, write_stream
-from openphotos.jobs.stages import STAGE_THUMB
-from openphotos.keys.sql import SqlKeyRepository
+from openphotos.jobs.source import Source, load_source
+from openphotos.jobs.stages import STAGE_PREVIEW, STAGE_THUMB
 from openphotos.media import rawscan
-from openphotos.media.derive import DERIVE_VERSION, to_signed64
+from openphotos.media.derive import DERIVE_VERSION, Derived, to_signed64
 from openphotos.media.sandbox import SandboxError, SandboxLimits, SandboxResult, decode
 from openphotos.storage.types import ByteRange
 
@@ -71,33 +79,24 @@ RAW_UNDECODABLE = "raw_undecodable"
 EMBEDDED_MIN = 1600  # long edge of an embedded RAW preview worth using (media/raw.py)
 SCRATCH_SLACK = 64 * 1024 * 1024  # free space wanted beyond the original itself
 
+WantPreview = Callable[[], bool]  # asked when the decoder is about to start
+
+# In flight, not decoding: with the database 230 ms away, two cores need about this many.
+THUMBS_AT_ONCE = 12
+
 
 def derived_key(object_id: uuid.UUID) -> str:
     """``d/<2 hex>/<object id>``: derived files, apart from originals (``o/``), per 03 section 4."""
     return f"d/{object_id.hex[-2:]}/{object_id}"
 
 
-async def _expect(ctx: JobContext, asset: Asset, original: StoredObject):  # noqa: ANN202
-    kek = await ctx.keyring.library_kek(
-        SqlKeyRepository(ctx.session), asset.library_id, original.library_key_version
-    )
-    expect = Expect.for_kek(
-        kek,
-        role=Role.from_label(original.role),
-        object_id=uuid.UUID(original.key.rsplit("/", 1)[-1]),
-    )
-    return kek, expect
-
-
-async def _read_original(
-    ctx: JobContext, encrypted: EncryptedStore, asset: Asset, original: StoredObject
-) -> bytes:
+async def _read_original(ctx: JobContext, encrypted: EncryptedStore, source: Source) -> bytearray:
     cap = ctx.settings.decode_max_original_bytes
-    kek, expect = await _expect(ctx, asset, original)
+    original = source.original
     stream = await encrypted.get(
         original.key,
-        kek=kek,
-        expect=expect,
+        kek=source.original_kek,
+        expect=source.expect,
         header=original.crypto_header,
         plaintext_bytes=original.plaintext_bytes,
     )
@@ -106,28 +105,26 @@ async def _read_original(
         data += chunk
         if len(data) > cap:
             raise SandboxError("too_large", f"the original is over the {cap} byte limit")
-    return bytes(data)
+    return data
 
 
 def _ranged_reader(
-    ctx: JobContext, encrypted: EncryptedStore, asset: Asset, original: StoredObject
+    encrypted: EncryptedStore, source: Source
 ) -> Callable[[int, int], Coroutine[Any, Any, bytes]]:
     """``read(offset, length)`` over the decrypted original: only the 64 KiB chunks that cover
     the range are fetched and decrypted."""
+    original, expect = source.original, source.expect
     size = original.plaintext_bytes
-    state: dict[str, object] = {}
 
     async def read(offset: int, length: int) -> bytes:
         length = min(length, size - offset)
         if offset < 0 or length <= 0:
             return b""
-        if "kek" not in state:
-            state["kek"], state["expect"] = await _expect(ctx, asset, original)
         stream = await encrypted.get_range(
             original.key,
             ByteRange(offset, offset + length - 1),
-            kek=state["kek"],  # type: ignore[arg-type]
-            expect=state["expect"],  # type: ignore[arg-type]
+            kek=source.original_kek,
+            expect=expect,
             header=original.crypto_header,
             plaintext_bytes=size,
         )
@@ -151,160 +148,172 @@ def _limits_for(ctx: JobContext, size: int, *, on_disk: bool) -> SandboxLimits:
 async def _decode_whole(
     ctx: JobContext,
     encrypted: EncryptedStore,
-    asset: Asset,
-    original: StoredObject,
+    source: Source,
     *,
     mode: str,
-    want_preview: bool,
+    want_preview: WantPreview,
 ) -> SandboxResult:
     """Decode the whole original: from memory up to ``decode_max_original_bytes``, from a
     scratch file up to ``decode_max_scratch_bytes``."""
-    settings = ctx.settings
+    settings, original = ctx.settings, source.original
     size = original.plaintext_bytes
     if size > settings.decode_max_scratch_bytes:
         raise SandboxError(
             "too_large", f"the original is over the {settings.decode_max_scratch_bytes} byte limit"
         )
     if size <= settings.decode_max_original_bytes:
-        data = await _read_original(ctx, encrypted, asset, original)
-        return await decode(
-            data, _limits_for(ctx, size, on_disk=False), want_preview=want_preview, mode=mode
-        )
-    kek, expect = await _expect(ctx, asset, original)
+        async with ctx.buffer(size):
+            data = await _read_original(ctx, encrypted, source)
+            async with ctx.decoder():
+                return await decode(
+                    data,
+                    _limits_for(ctx, size, on_disk=False),
+                    want_preview=want_preview(),
+                    mode=mode,
+                )
     try:
-        with job_directory(settings, need_bytes=size + SCRATCH_SLACK) as workdir:
-            path = workdir / "input"
-            stream = await encrypted.get(
-                original.key,
-                kek=kek,
-                expect=expect,
-                header=original.crypto_header,
-                plaintext_bytes=size,
-            )
-            await write_stream(path, stream, limit=size)
-            ctx.log.info("decoding from scratch", extra={"bytes": size})
-            return await decode(
-                None,
-                _limits_for(ctx, size, on_disk=True),
-                want_preview=want_preview,
-                mode=mode,
-                path=str(path),
-            )
+        # One file of this size at a time: the whole budget stands for the scratch space.
+        async with ctx.buffer(size):
+            return await _decode_from_scratch(ctx, encrypted, source, mode, want_preview)
     except OverflowError:
         raise SandboxError("too_large", "the original is larger than it was stored") from None
 
 
-async def _decode_raw(
+async def _decode_from_scratch(
     ctx: JobContext,
     encrypted: EncryptedStore,
-    asset: Asset,
-    original: StoredObject,
-    *,
-    want_preview: bool,
+    source: Source,
+    mode: str,
+    want_preview: WantPreview,
+) -> SandboxResult:
+    original = source.original
+    size = original.plaintext_bytes
+    with job_directory(ctx.settings, need_bytes=size + SCRATCH_SLACK) as workdir:
+        path = workdir / "input"
+        stream = await encrypted.get(
+            original.key,
+            kek=source.original_kek,
+            expect=source.expect,
+            header=original.crypto_header,
+            plaintext_bytes=size,
+        )
+        await write_stream(path, stream, limit=size)
+        ctx.log.info("decoding from scratch", extra={"bytes": size})
+        async with ctx.decoder():
+            return await decode(
+                None,
+                _limits_for(ctx, size, on_disk=True),
+                want_preview=want_preview(),
+                mode=mode,
+                path=str(path),
+            )
+
+
+async def _decode_raw(
+    ctx: JobContext, encrypted: EncryptedStore, source: Source, *, want_preview: WantPreview
 ) -> SandboxResult:
     """Embedded JPEG by ranged reads when there is one of at least ``EMBEDDED_MIN`` px; else the
     whole file for LibRaw (the child still prefers a smaller embedded JPEG over nothing)."""
-    size = original.plaintext_bytes
-    read = _ranged_reader(ctx, encrypted, asset, original)
-    source = rawscan.AsyncRangeSource(read, size, asyncio.get_running_loop())
-    scan = await asyncio.to_thread(rawscan.scan_raw, source)
+    size = source.original.plaintext_bytes
+    read = _ranged_reader(encrypted, source)
+    ranges = rawscan.AsyncRangeSource(read, size, asyncio.get_running_loop())
+    scan = await asyncio.to_thread(rawscan.scan_raw, ranges)
     best = scan.best() if scan else None
     if scan is not None and best is not None and best.long_edge >= EMBEDDED_MIN:
-        jpeg = await read(best.offset, best.length)
-        ctx.log.info(
-            "raw preview by ranged reads",
-            extra={
-                "where": best.where,
-                "preview_bytes": len(jpeg),
-                "scan_bytes": source.bytes_read,
-                "original_bytes": size,
-            },
-        )
         try:
-            result = await decode(
-                jpeg,
-                _limits_for(ctx, len(jpeg), on_disk=False),
-                want_preview=want_preview,
-                mode="embedded",
-                hint=rawscan.hint_of(scan),
-            )
+            async with ctx.buffer(best.length):
+                jpeg = await read(best.offset, best.length)
+                ctx.log.info(
+                    "raw preview by ranged reads",
+                    extra={
+                        "where": best.where,
+                        "preview_bytes": len(jpeg),
+                        "scan_bytes": ranges.bytes_read,
+                        "original_bytes": size,
+                    },
+                )
+                async with ctx.decoder():
+                    result = await decode(
+                        jpeg,
+                        _limits_for(ctx, len(jpeg), on_disk=False),
+                        want_preview=want_preview(),
+                        mode="embedded",
+                        hint=rawscan.hint_of(scan),
+                    )
         except SandboxError as exc:
             if exc.code not in ("corrupt", "unsupported"):
                 raise
             ctx.log.info("embedded preview unusable", extra={"code": exc.code})
         else:
             return replace(result, derived=replace(result.derived, format="raw"))
-    return await _decode_whole(
-        ctx, encrypted, asset, original, mode="raw", want_preview=want_preview
+    return await _decode_whole(ctx, encrypted, source, mode="raw", want_preview=want_preview)
+
+
+async def _record_failure(
+    ctx: JobContext, asset: Asset, status: str, reason: str, **values: Any
+) -> None:
+    """Why there is no thumbnail. A rerun that fails keeps the derivatives it already has."""
+    has_thumb = exists().where(StoredObject.asset_id == asset.id, StoredObject.role == "thumb256")
+    await ctx.session.execute(
+        update(Asset)
+        .where(Asset.id == asset.id, ~has_thumb)
+        .values(preview_status=status, preview_error=reason, **values)
+        .execution_options(synchronize_session=False)
     )
 
 
 async def _fail(ctx: JobContext, asset: Asset, code: str, message: str) -> None:
     """Record why there is no preview, commit that, then fail the job for good."""
-    has_thumb = await ctx.session.scalar(
-        select(StoredObject.id)
-        .where(StoredObject.asset_id == asset.id, StoredObject.role == "thumb256")
-        .limit(1)
-    )
-    if has_thumb is None:  # a rerun that fails keeps the derivatives it already has
-        asset.preview_status = PREVIEW_STATUS_FAILED
-        asset.preview_error = code
+    await _record_failure(ctx, asset, PREVIEW_STATUS_FAILED, code)
     await ctx.session.commit()
     ctx.log.warning("thumbnail failed", extra={"code": code, "detail": message[:200]})
     raise PermanentError(f"{code}: {message}"[:500])
 
 
 async def _mark_unsupported(ctx: JobContext, asset: Asset, reason: str) -> None:
-    has_thumb = await ctx.session.scalar(
-        select(StoredObject.id)
-        .where(StoredObject.asset_id == asset.id, StoredObject.role == "thumb256")
-        .limit(1)
-    )
-    if has_thumb is None:
-        asset.preview_status = PREVIEW_STATUS_UNSUPPORTED
-        asset.preview_error = reason
-        asset.preview_source = None
-    await ctx.session.flush()
+    await _record_failure(ctx, asset, PREVIEW_STATUS_UNSUPPORTED, reason, preview_source=None)
     ctx.log.info("no thumbnail: undecodable", extra={"reason": reason})
 
 
-@register(STAGE_THUMB, version=DERIVE_VERSION, concurrency=2, timeout=1800)
+@register(
+    STAGE_THUMB, version=DERIVE_VERSION, concurrency=THUMBS_AT_ONCE, timeout=1800, decodes="urgent"
+)
 async def thumb(ctx: JobContext) -> None:
+    eager = ctx.settings.previews == "eager"
+    asked = bool(ctx.job.payload.get("preview"))
+    decoders = ctx.limits.decoders
+    # Decided when the decoder is free: is a full round of other photos waiting for it?
+    await _derive(ctx, lambda: asked or (eager and decoders.waiting < decoders.slots))
+
+
+@register(STAGE_PREVIEW, version=DERIVE_VERSION, concurrency=2, timeout=1800, decodes="urgent")
+async def preview(ctx: JobContext) -> None:
+    """The preview of a photo whose thumbnails went ahead."""
+    await _derive(ctx, lambda: True, only=Role.PREVIEW2048)
+
+
+async def _derive(ctx: JobContext, want_preview: WantPreview, *, only: Role | None = None) -> None:
     if ctx.job.asset_id is None:
-        raise PermanentError("thumb job has no asset")
-    session = ctx.session
-    asset = (
-        await session.execute(select(Asset).where(Asset.id == ctx.job.asset_id).with_for_update())
-    ).scalar_one_or_none()
-    if asset is None:
-        raise PermanentError("asset no longer exists")
+        raise PermanentError(f"{ctx.job.stage} job has no asset")
     payload = ctx.job.payload
+    store = EncryptedStore(await ctx.object_store())
+    async with ctx.reader() as db:
+        source = await load_source(ctx, db, ctx.job.asset_id)
+    if source is None:
+        raise PermanentError("asset no longer exists")
+    asset = source.asset
     # Videos are the ``video`` stage's (OP-028): poster, thumbnails and proxy come from there.
     if asset.kind == "video" or payload.get("kind") == "video":
         ctx.log.info("video: thumbnails come from the video stage")
         return
     is_raw = bool(asset.is_raw or payload.get("raw"))
 
-    original = (
-        await session.execute(
-            select(StoredObject)
-            .where(StoredObject.asset_id == asset.id, StoredObject.role == "original")
-            .order_by(StoredObject.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if original is None:
-        raise PermanentError("asset has no stored original")
-
-    settings = ctx.settings
-    store = EncryptedStore(await ctx.object_store())
-    want_preview = settings.previews == "eager" or bool(payload.get("preview"))
     try:
         if is_raw:
-            result = await _decode_raw(ctx, store, asset, original, want_preview=want_preview)
+            result = await _decode_raw(ctx, store, source, want_preview=want_preview)
         else:
             result = await _decode_whole(
-                ctx, store, asset, original, mode="image", want_preview=want_preview
+                ctx, store, source, mode="image", want_preview=want_preview
             )
     except SandboxError as exc:
         if exc.code == "unavailable":  # libvips is missing here: retry after a fix, do not mark
@@ -318,85 +327,137 @@ async def thumb(ctx: JobContext) -> None:
     if result.network == "none":
         ctx.log.debug("decoder ran without a network namespace")
 
-    kek = await ctx.keyring.library_kek(SqlKeyRepository(session), asset.library_id)
-    new_rows: list[StoredObject] = []
-    roles = [(Role.THUMB256, derived.thumb)]
-    roles += [(Role.from_label(t.name), t.data) for t in derived.sized]
+    files = [(Role.THUMB256, derived.thumb)]
+    files += [(Role.from_label(t.name), t.data) for t in derived.sized]
     if derived.preview is not None:
-        roles.append((Role.PREVIEW2048, derived.preview))
-    try:
-        for role, body in roles:
-            object_id = uuid7()
-            key = derived_key(object_id)
-            stored = await store.put(
-                key, body, kek=kek, role=role, object_id=object_id, size=len(body)
-            )
-            new_rows.append(
-                StoredObject(
-                    id=object_id,
-                    library_id=asset.library_id,
-                    asset_id=asset.id,
-                    role=role.label,
-                    key=key,
-                    bytes=stored.ciphertext_bytes,
-                    crypto_header=stored.header,
-                    plaintext_bytes=stored.plaintext_bytes,
-                    library_key_version=kek.version,
-                )
-            )
-        old = (
-            (
-                await session.execute(
-                    select(StoredObject).where(
-                        StoredObject.asset_id == asset.id,
-                        StoredObject.role.in_([r.label for r, _ in roles]),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        old_keys = [o.key for o in old]
-        if old:
-            await session.execute(
-                delete(StoredObject).where(StoredObject.id.in_([o.id for o in old]))
-            )
-        session.add_all(new_rows)
-        asset.width, asset.height = derived.width, derived.height
-        asset.thumbhash = derived.thumbhash
-        asset.phash = to_signed64(derived.phash)
-        asset.dominant_color = derived.color
-        asset.preview_status = PREVIEW_STATUS_READY
-        asset.preview_error = None
-        asset.preview_source = derived.source
-        await session.commit()  # the database now points at the new set
-    except BaseException:
-        await session.rollback()
-        await _delete_quietly(ctx, store, [r.key for r in new_rows])
-        raise
-    await _delete_quietly(ctx, store, old_keys)  # after the switch; a failure leaves an orphan
-    from openphotos.jobs.tiles import queue_tiles  # (jobs.tiles imports this module)
-
-    # Deep zoom (OP-039) for large photos; committed with this job's completion.
-    await queue_tiles(
-        session,
-        settings,
-        library_id=asset.library_id,
-        asset_id=asset.id,
-        kind=asset.kind,
-        width=derived.width,
-        height=derived.height,
-    )
+        files.append((Role.PREVIEW2048, derived.preview))
+    if only is not None:
+        files = [(role, body) for role, body in files if role is only]
+    rows = await _put_all(ctx, store, source, files)
+    if not await _switch(ctx, store, asset, derived, rows):
+        await _delete_quietly(ctx, store, [r.key for r in rows])
+        ctx.log.info("asset gone while its thumbnails were made")
+        return
+    if only is None:
+        await _queue_next(ctx, asset, derived)
     ctx.log.info(
-        "thumbnails made",
+        "thumbnails made" if only is None else "preview made",
         extra={
             "format": derived.format,
             "source": derived.source,
             "width": derived.width,
             "height": derived.height,
             "preview": derived.preview is not None,
-            "replaced": len(old_keys),
         },
+    )
+
+
+async def _put_all(
+    ctx: JobContext, store: EncryptedStore, source: Source, files: list[tuple[Role, bytes]]
+) -> list[StoredObject]:
+    """Write the files as new objects, all at once. They go again if the job does not commit."""
+    named = [(uuid7(), role, body) for role, body in files]
+
+    async def forget() -> None:
+        await _delete_quietly(ctx, store, [derived_key(i) for i, _, _ in named])
+
+    ctx.on_rollback(forget)
+
+    async def put(object_id: uuid.UUID, role: Role, body: bytes) -> StoredObject:
+        key = derived_key(object_id)
+        stored = await store.put(
+            key, body, kek=source.kek, role=role, object_id=object_id, size=len(body)
+        )
+        return StoredObject(
+            id=object_id,
+            library_id=source.asset.library_id,
+            asset_id=source.asset.id,
+            role=role.label,
+            key=key,
+            bytes=stored.ciphertext_bytes,
+            crypto_header=stored.header,
+            plaintext_bytes=stored.plaintext_bytes,
+            library_key_version=source.kek.version,
+        )
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(put(*file)) for file in named]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from failed  # its type says whether to retry
+    return [task.result() for task in tasks]
+
+
+async def _switch(
+    ctx: JobContext,
+    store: EncryptedStore,
+    asset: Asset,
+    derived: Derived,
+    rows: list[StoredObject],
+) -> bool:
+    """Point the asset at the new files, in the job's transaction; the old ones are deleted once it
+    is committed. False when the asset is gone or about to be purged."""
+    session = ctx.session
+    found = await session.execute(
+        update(Asset)
+        .where(Asset.id == asset.id, Asset.purge_requested_at.is_(None))
+        .values(
+            width=derived.width,
+            height=derived.height,
+            thumbhash=derived.thumbhash,
+            phash=to_signed64(derived.phash),
+            dominant_color=derived.color,
+            preview_status=PREVIEW_STATUS_READY,
+            preview_error=None,
+            preview_source=derived.source,
+        )
+        .returning(Asset.id)
+        .execution_options(synchronize_session=False)
+    )
+    if found.first() is None:
+        return False
+    old_keys = list(
+        await session.scalars(
+            delete(StoredObject)
+            .where(
+                StoredObject.asset_id == asset.id,
+                StoredObject.role.in_([r.role for r in rows]),
+            )
+            .returning(StoredObject.key)
+            .execution_options(synchronize_session=False)
+        )
+    )
+    session.add_all(rows)
+    await session.flush()
+    if old_keys:
+        ctx.on_commit(lambda: _delete_quietly(ctx, store, old_keys))
+    return True
+
+
+async def _queue_next(ctx: JobContext, asset: Asset, derived: Derived) -> None:
+    """What follows the thumbnails, committed with this job's completion."""
+    from openphotos.jobs.tiles import queue_tiles  # (jobs.tiles imports this module)
+
+    if derived.preview is None and ctx.settings.previews == "eager":
+        await queue.enqueue(
+            ctx.session,
+            library_id=asset.library_id,
+            stage=STAGE_PREVIEW,
+            asset_id=asset.id,
+            payload={"raw": bool(asset.is_raw or ctx.job.payload.get("raw"))},
+            # A rerun of the whole library stays behind new uploads with its previews as well.
+            priority=max(queue.PRIORITY_PREVIEW, ctx.job.priority),
+            force=True,
+        )
+    # Deep zoom (OP-039) for large photos.
+    await queue_tiles(
+        ctx.session,
+        ctx.settings,
+        library_id=asset.library_id,
+        asset_id=asset.id,
+        kind=asset.kind,
+        width=derived.width,
+        height=derived.height,
     )
 
 
