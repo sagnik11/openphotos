@@ -101,3 +101,44 @@ test.describe('no bucket', () => {
     await expect(page.getByRole('heading', { name: 'No bucket is connected' })).toBeVisible()
   })
 })
+
+test.describe('what counts as "no server"', () => {
+  const answers: Array<[string, (route: Route) => Promise<void>]> = [
+    ['503, starting', (route) => route.fulfill({ status: 503, headers: { 'Retry-After': '10' }, body: '' })],
+    ['502 from a proxy', (route) => route.fulfill({ status: 502, contentType: 'text/plain', body: '' })],
+    ['500 with a page', (route) => route.fulfill({ status: 500, contentType: 'text/html', body: '<h1>Error</h1>' })],
+    ['403 from something in front', (route) => route.fulfill({ status: 403, contentType: 'text/html', body: '<h1>Blocked</h1>' })],
+    ['no answer', (route) => route.abort('connectionrefused')],
+  ]
+  for (const [name, answer] of answers) {
+    test(`${name}: waits, gives up with Try again, and never opens the browser-only library`, async ({ page }) => {
+      await page.clock.install()
+      await mockServer(page, newWorld())
+      let asked = 0
+      let up = false
+      await page.route('**/api/health', (route) => (asked++, up ? route.fallback() : answer(route)))
+      await page.goto('/')
+      const failed = page.getByRole('heading', { name: /Cannot reach your server|Your server has not started/ })
+      // The app waits up to four minutes for a server that says it is starting: the clock runs ahead of the test's.
+      await expect(async () => {
+        await expect(localLibrary(page)).toHaveCount(0, { timeout: 100 })
+        await page.clock.fastForward(10_000)
+        await expect(failed).toBeVisible({ timeout: 100 })
+      }).toPass({ timeout: 25_000, intervals: [20] })
+      expect(asked).toBeGreaterThan(1)
+      await expect(localLibrary(page)).toHaveCount(0)
+      await expect(page.locator('input[type=file]')).toHaveCount(0)
+      up = true
+      await page.getByRole('button', { name: 'Try again' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
+    })
+  }
+
+  for (const [name, status, body] of [['a 404', 404, 'Not found'], ['the app itself, from a static host', 200, '<!doctype html><title>OpenPhotos</title>']] as const) {
+    test(`${name}: the browser-only library opens`, async ({ page }) => {
+      await page.route('**/api/health', (route) => route.fulfill({ status, contentType: 'text/html', body }))
+      await page.goto('/')
+      await expect(page.getByRole('button', { name: 'Add photos' }).first()).toBeVisible()
+    })
+  }
+})

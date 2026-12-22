@@ -56,7 +56,7 @@ npm test
 
 ## Uploading
 
-When the page is served next to an OpenPhotos server, the top bar shows an **Upload** menu (files, or a whole folder where the browser allows it) and files can also be dropped anywhere on the window. Without a server the button is the old **Add photos**, which keeps photos in this browser only. At startup the app asks `GET /api/health`; a JSON `{"status": "ok"}` means a server is there. Set `VITE_OPENPHOTOS_UPLOADS=on` or `off` at build time to force the answer.
+When the page is served next to an OpenPhotos server, the top bar shows an **Upload** menu (files, or a whole folder where the browser allows it) and files can also be dropped anywhere on the window. Without a server the button is the old **Add photos**, which keeps photos in this browser only. At startup the app asks `GET /api/health`; a JSON `{"status": "ok"}` means a server is there, and a 404 or a web page means there is none. Anything else (a 5xx, no answer) is a server that is not up: the app waits for it and never opens the browser-only library. `npm run dev` and `npm run preview` answer 404 when nothing listens on port 8080. Set `VITE_OPENPHOTOS_UPLOADS=on` or `off` at build time to force the answer.
 
 - **Queue.** Three files upload at once, each sending two 8 MiB parts at a time (`UploadEngine` options `maxFiles`, `partsPerFile`, `maxParts`). Photos (including HEIC, AVIF and RAW) and videos are accepted; other files are skipped and listed.
 - **Duplicates.** Each file is hashed (SHA-256, in a Web Worker) and checked with the server first, so a file already in your library is never sent. Files up to 64 MiB are hashed with Web Crypto, larger ones in 4 MiB chunks up to 4 GiB; above that no hash is sent and the server hashes alone.

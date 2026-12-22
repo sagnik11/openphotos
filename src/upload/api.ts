@@ -202,16 +202,20 @@ export type ServerProbe =
   /** No answer at all. That says nothing about whether there is a server. */
   | { kind: 'unreachable' }
 
+/** What a host without a server says to `/api/health`, besides the app's own HTML. */
+const NO_SUCH_PATH = new Set([404, 405, 410])
+
 /**
  * Decides, once at startup, whether this deployment has an OpenPhotos server behind it.
  *
  * `VITE_OPENPHOTOS_UPLOADS` (a build-time variable) can force the answer: `off` never uses a server (the
  * browser-only library stays in charge), `on` always does. Left unset, `GET /api/health` decides: a JSON answer
  * `{"status": "ok"}` means a server is there (`{"status": "key_error"}` with 503 means it is there but refusing
- * to run). A static host or `vite preview` answers that path with the app's HTML (or a 404), which is not JSON,
- * so the app stays in browser-only mode with no server to configure. Only such an answer means "no server": a server
- * that sleeps when idle answers through its proxy with an empty 502 or 503 while it starts, and a request that got no
- * answer proves nothing.
+ * to run). A static host answers that path with the app's HTML or a 404, and so do `npm run dev` and `npm run preview`
+ * when nothing listens on the server's port (vite.config.ts): the app stays in browser-only mode with no server to
+ * configure. Only such an answer means "no server", because browser-only mode looks like an empty library to someone
+ * whose photos are on a server. A server that sleeps when idle answers through its proxy with an empty 502 or 503
+ * while it starts; no answer, or a refusal by something in front of the server (a 403, say), proves nothing.
  */
 export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<ServerProbe> {
   const forced = import.meta.env.VITE_OPENPHOTOS_UPLOADS
@@ -220,12 +224,10 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
   try {
     const response = await fetchImpl('/api/health', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
     if (!(response.headers.get('Content-Type') ?? '').includes('json')) {
-      // `npm run dev` without a server beside it: Vite's proxy answers 500 for the port nobody listens on.
-      if (import.meta.env.DEV && response.status === 500) return { kind: 'none' }
       if (response.status >= 500 || response.status === 429) {
         return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
       }
-      return { kind: 'none' }
+      return response.ok || NO_SUCH_PATH.has(response.status) ? { kind: 'none' } : { kind: 'unreachable' }
     }
     const body = (await response.json()) as Json
     if (response.ok && body.status === 'ok') return { kind: 'ok' }
@@ -237,7 +239,7 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
       }
     }
     if (response.status >= 500) return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
-    return { kind: 'none' }
+    return response.ok || NO_SUCH_PATH.has(response.status) ? { kind: 'none' } : { kind: 'unreachable' }
   } catch {
     return { kind: 'unreachable' }
   }

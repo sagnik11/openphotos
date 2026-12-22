@@ -170,6 +170,17 @@ describe('detectServer', () => {
     expect(await probeServer(edge(404))).toEqual({ kind: 'none' })
     expect(await probeServer(origin(new TypeError('x')))).toEqual({ kind: 'unreachable' })
   })
+  it('takes only a missing path or the app itself for "no server"', async () => {
+    const html = (status: number) => origin(new Response('<html>', { status, headers: { 'Content-Type': 'text/html' } }))
+    expect(await probeServer(html(200))).toEqual({ kind: 'none' })
+    expect(await probeServer(html(404))).toEqual({ kind: 'none' })
+    expect(await probeServer(origin(json(404, { detail: 'Not Found' })))).toEqual({ kind: 'none' })
+    for (const status of [500, 502, 503, 504, 520, 530]) expect(await probeServer(html(status))).toMatchObject({ kind: 'starting' })
+    for (const status of [401, 403]) {
+      expect(await probeServer(html(status))).toEqual({ kind: 'unreachable' })
+      expect(await probeServer(origin(json(status, {})))).toEqual({ kind: 'unreachable' })
+    }
+  })
   it('is false when the request fails', async () => {
     expect(await detectServer(origin(new TypeError('x')))).toBe(false)
   })
