@@ -8,6 +8,7 @@ import { useAction } from '../../auth/useAction'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { AboutSection } from './AboutSection'
 import { LocalLibrarySection } from './LocalLibrarySection'
 import { StorageSection } from './StorageSection'
@@ -40,7 +41,7 @@ function ProfileSection() {
         <ErrorSummary problems={form.problems} attempt={form.attempt} />
         <TextField id="account-name" name="name" label={t('field.name')} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={form.fieldErrors['account-name']} />
         <p className="field-hint">{t('account.profile.email', { email: user.email, role: t(`role.${user.role}`) })}</p>
-        <Button type="submit" variant="primary" disabled={form.pending}>
+        <Button type="submit" variant="primary" busy={form.pending} busyText={t('busy.saving')}>
           {t('action.save')}
         </Button>
         <p role="status" className="panel-status">
@@ -94,7 +95,7 @@ function PasswordSection() {
         <TextField id="account-new" name="new-password" type="password" label={t('field.newPassword')} hint={t('field.passwordHint')} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} error={form.fieldErrors['account-new']} />
         <TextField id="account-confirm" name="confirm-password" type="password" label={t('field.confirmPassword')} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} error={form.fieldErrors['account-confirm']} />
         <p className="field-hint">{t('account.password.note')}</p>
-        <Button type="submit" variant="primary" disabled={form.pending}>
+        <Button type="submit" variant="primary" busy={form.pending} busyText={t('busy.saving')}>
           {t('account.password.submit')}
         </Button>
         <p role="status" className="panel-status">
@@ -138,13 +139,13 @@ function SessionsSection() {
   }, [load])
 
   const revoke = async (row: SessionRow) => {
-    if (await act.run(async () => void (await callAuth<unknown>((fetchOptions) => authClient.revokeSession({ token: row.token, fetchOptions }) as never)))) {
+    if (await act.run(async () => void (await callAuth<unknown>((fetchOptions) => authClient.revokeSession({ token: row.token, fetchOptions }) as never)), row.id)) {
       setStatus(t('account.sessions.revoked'))
       await load()
     }
   }
   const revokeOthers = async () => {
-    if (await act.run(async () => void (await callAuth<unknown>((fetchOptions) => authClient.revokeOtherSessions({ fetchOptions }) as never)))) {
+    if (await act.run(async () => void (await callAuth<unknown>((fetchOptions) => authClient.revokeOtherSessions({ fetchOptions }) as never)), 'others')) {
       setStatus(t('account.sessions.revokedOthers'))
       await load()
     }
@@ -153,7 +154,17 @@ function SessionsSection() {
   return (
     <Panel id="account-sessions" title={t('account.sessions.title')}>
       {reauth || act.reauth ? <ReauthPrompt /> : null}
-      {loadError && <p className="field-error" role="alert">{loadError}</p>}
+      {loadError && (
+        <LoadFailed
+          inline
+          message={t('account.sessions.loadFailed', { reason: loadError })}
+          onRetry={() => {
+            setLoadError(null)
+            void load()
+          }}
+        />
+      )}
+      {!rows && !loadError && !reauth && <Loading shape="rows" count={2} label={t('account.sessions.loading')} />}
       {act.error && <p className="field-error" role="alert">{act.error}</p>}
       {rows && (
         <ul className="row-list">
@@ -171,7 +182,7 @@ function SessionsSection() {
                 {isCurrent ? (
                   <span className="badge">{t('account.sessions.current')}</span>
                 ) : (
-                  <Button aria-label={t('account.sessions.revokeNamed', { name: describeAgent(row.userAgent, t('account.sessions.unknownDevice')) })} onClick={() => void revoke(row)} disabled={act.pending}>
+                  <Button aria-label={t('account.sessions.revokeNamed', { name: describeAgent(row.userAgent, t('account.sessions.unknownDevice')) })} onClick={() => void revoke(row)} {...act.button(row.id)} busyText={t('account.sessions.revoking')}>
                     {t('account.sessions.revoke')}
                   </Button>
                 )}
@@ -181,7 +192,7 @@ function SessionsSection() {
         </ul>
       )}
       {rows && rows.length > 1 && (
-        <Button onClick={() => void revokeOthers()} disabled={act.pending}>
+        <Button onClick={() => void revokeOthers()} {...act.button('others')} busyText={t('account.sessions.revoking')}>
           {t('account.sessions.revokeOthers')}
         </Button>
       )}
@@ -196,6 +207,7 @@ export function AccountPage() {
   const { t } = useTranslation()
   const user = useUser()
   const { signOut } = useAuth()
+  const [leaving, setLeaving] = useState(false)
   const admin = user.role === 'owner' || user.role === 'admin'
   return (
     <section className="content settings-page">
@@ -204,7 +216,16 @@ export function AccountPage() {
           <p className="eyebrow">{t('account.eyebrow')}</p>
           <h1>{t('account.title')}</h1>
         </div>
-        <Button onClick={() => void signOut()}>{t('account.signOut')}</Button>
+        <Button
+          busy={leaving}
+          busyText={t('account.signingOut')}
+          onClick={() => {
+            setLeaving(true)
+            void signOut().finally(() => setLeaving(false))
+          }}
+        >
+          {t('account.signOut')}
+        </Button>
       </div>
       <ProfileSection />
       <PasswordSection />

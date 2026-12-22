@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { useQuerySearch } from '../hooks/useQuerySearch'
@@ -10,6 +11,16 @@ type Props = {
   detailed?: boolean
 }
 
+/** An album's cover; the album icon when it has none, or when the picture did not arrive. */
+export function AlbumCover({ url }: { url: string | null | undefined }) {
+  const [failed, setFailed] = useState<string | null>(null)
+  return (
+    <span className="album-card__cover">
+      {url && failed !== url ? <img src={url} alt="" loading="lazy" decoding="async" onError={() => setFailed(url)} /> : <Icon name="album" />}
+    </span>
+  )
+}
+
 export function AlbumRow({ albums, detailed = false }: Props) {
   const search = useQuerySearch()
   const { t } = useTranslation()
@@ -19,9 +30,7 @@ export function AlbumRow({ albums, detailed = false }: Props) {
         {albums.map((album) => (
           <li key={album.id}>
             <Link to={{ pathname: `/albums/${encodeURIComponent(album.id)}`, search }} className="album-card">
-              <span className="album-card__cover">
-                {album.coverUrl ? <img src={album.coverUrl} alt="" loading="lazy" decoding="async" /> : <Icon name="album" />}
-              </span>
+              <AlbumCover url={album.coverUrl} />
               <b>{album.name}</b>
               <span className="album-card__count">{t('library.photoCount', { count: album.count })}</span>
             </Link>

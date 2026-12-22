@@ -16,7 +16,7 @@ const MILESTONES = [25, 50, 75]
 /**
  * Decides what the live region says. It speaks at milestones only, never for every percent:
  * a batch was added, overall progress crossed 25, 50 or 75 percent, the network went away or came back,
- * and the queue finished.
+ * the queue finished, and the server has the uploaded files ready.
  */
 export function createAnnouncer(t: Translate) {
   let noticeId = 0
@@ -24,8 +24,9 @@ export function createAnnouncer(t: Translate) {
   let busy = false
   let offline = false
   let blocked = false
+  let preparing = false
 
-  return function next(summary: UploadSummary, notice: UploadNotice | null): string | null {
+  return function next(summary: UploadSummary, notice: UploadNotice | null, processing = 0, settled = 0): string | null {
     const parts: string[] = []
 
     if (notice && notice.id !== noticeId) {
@@ -62,6 +63,14 @@ export function createAnnouncer(t: Translate) {
       )
     }
     busy = summary.busy
+
+    // Once, when the last of them is ready; not while more files are still going up.
+    if (processing > 0) preparing = true
+    else if (preparing && !summary.busy) {
+      preparing = false
+      // None left at all: the finished files were cleared from the list.
+      if (settled > 0) parts.push(t('upload.announce.ready'))
+    }
 
     return parts.length ? parts.join(' ') : null
   }

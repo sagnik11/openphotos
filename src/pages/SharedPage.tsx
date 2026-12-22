@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
+import { AlbumCover } from '../components/AlbumRow'
 import { Icon } from '../components/Icon'
 import { NotFound } from '../components/NotFound'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { Button } from '../ui/Button'
+import { Loading, LoadFailed } from '../ui/Loading'
 import type { LibraryContext } from './LibraryPage'
 
 /** Set once the first-visit hint was dismissed (this browser). */
@@ -52,9 +54,7 @@ export function SharedPage({ store }: Pick<LibraryContext, 'store' | 'version'>)
         {shared.albums.map((album) => (
           <li key={album.id}>
             <Link to={{ pathname: `/shared/${encodeURIComponent(album.id)}`, search }} className="album-card">
-              <span className="album-card__cover">
-                {album.coverUrl ? <img src={album.coverUrl} alt="" loading="lazy" decoding="async" /> : <Icon name="album" />}
-              </span>
+              <AlbumCover url={album.coverUrl} />
               <b>{album.name}</b>
               {album.ownerName && <span className="album-card__owner">{t('shared.by', { name: album.ownerName })}</span>}
               <span className="album-card__count">{t('library.photoCount', { count: album.count })}</span>
@@ -67,18 +67,9 @@ export function SharedPage({ store }: Pick<LibraryContext, 'store' | 'version'>)
       </ul>
     )
   } else if (shared.error) {
-    body = (
-      <div className="library-status" role="alert">
-        <p>{t('shared.loadFailed')}</p>
-        <Button onClick={() => void store.refreshShared()}>{t('error.retry')}</Button>
-      </div>
-    )
+    body = <LoadFailed message={t('shared.loadFailed')} onRetry={() => void store.refreshShared()} />
   } else if (!shared.loaded) {
-    body = (
-      <p className="library-status" role="status">
-        {t('shared.loading')}
-      </p>
-    )
+    body = <Loading shape="cards" label={t('shared.loading')} />
   } else {
     body = (
       <div className="empty">

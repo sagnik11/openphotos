@@ -5,6 +5,7 @@ import { createAnnouncer, type UploadNotice } from '../upload/announce'
 import type { UploadError, UploadItemView, UploadSnapshot } from '../upload/engine'
 import { useStorageText } from '../storage/storageText'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
+import type { Processing } from '../upload/useProcessing'
 import type { UploadActions } from '../upload/useUploads'
 import { Button, IconButton } from '../ui/Button'
 import { cx } from '../ui/cx'
@@ -18,7 +19,11 @@ type PanelProps = {
   onDismissNotice: () => void
   /** Opens the file picker, for resuming interrupted uploads. */
   onSelectFiles: () => void
+  /** What the server is doing with the uploaded files, by asset id (`useProcessing`). */
+  processing?: ReadonlyMap<string, Processing>
 }
+
+const NOTHING_PROCESSING: ReadonlyMap<string, Processing> = new Map()
 
 /** Rows past this many get no thumbnail: decoding hundreds of images for a progress list is not worth it. */
 const THUMBNAIL_ROWS = 40
@@ -28,11 +33,14 @@ const THUMBNAIL_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/
 function Thumbnail({ item, enabled }: { item: UploadItemView; enabled: boolean }) {
   const { file } = item
   const [url, setUrl] = useState<string | null>(null)
+  // A file the browser cannot show after all gets the icon, not a broken picture.
+  const [broken, setBroken] = useState(false)
   const eligible = enabled && !!file && THUMBNAIL_TYPES.has(file.type) && file.size <= THUMBNAIL_MAX_BYTES
   useEffect(() => {
     if (!eligible || !file) return
     const objectUrl = URL.createObjectURL(file)
     setUrl(objectUrl)
+    setBroken(false)
     return () => {
       URL.revokeObjectURL(objectUrl)
       setUrl(null)
@@ -40,7 +48,7 @@ function Thumbnail({ item, enabled }: { item: UploadItemView; enabled: boolean }
   }, [eligible, file])
   return (
     <span className="upload-thumb" aria-hidden="true">
-      {url ? <img src={url} alt="" decoding="async" /> : <Icon name={item.type.startsWith('video/') ? 'video' : 'photos'} />}
+      {url && !broken ? <img src={url} alt="" decoding="async" onError={() => setBroken(true)} /> : <Icon name={item.type.startsWith('video/') ? 'video' : 'photos'} />}
     </span>
   )
 }
@@ -81,22 +89,26 @@ function useErrorText() {
   }
 }
 
-function UploadRow({ item, actions, thumbnail }: { item: UploadItemView; actions: UploadActions; thumbnail: boolean }) {
+function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; actions: UploadActions; thumbnail: boolean; stage: Processing | undefined }) {
   const { t } = useTranslation()
   const errorText = useErrorText()
   const name = item.name
   const moving = item.state === 'queued' || item.state === 'hashing' || item.state === 'uploading' || item.state === 'finishing'
-  const showBar = item.state !== 'done' && item.state !== 'duplicate' && item.state !== 'interrupted'
-  const indeterminate = (item.state === 'hashing' || item.state === 'finishing') && item.waiting === null
+  const showBar = item.state !== 'failed' && item.state !== 'done' && item.state !== 'duplicate' && item.state !== 'interrupted'
+  // Every byte is there and the server has not answered yet: it is putting the file away.
+  const saving = item.state === 'finishing' || (item.state === 'uploading' && item.partsTotal > 0 && item.partsDone === item.partsTotal)
+  const indeterminate = (item.state === 'hashing' || saving) && item.waiting === null
 
   let chip: string = t(`upload.status.${item.state}`)
-  if (moving && item.waiting === 'storage') chip = t('upload.status.waitingStorage')
+  if (item.state === 'done' && stage) chip = t(`upload.status.${stage === 'failed' ? 'noPreview' : stage}`)
+  else if (moving && item.waiting === 'storage') chip = t('upload.status.waitingStorage')
   else if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
   else if (item.state === 'uploading' && item.waiting === 'server') chip = t('upload.status.waitingServer')
   else if (item.state === 'uploading' && item.waiting === 'retry') chip = t('upload.status.retrying')
+  else if (saving) chip = t('upload.status.finishing')
 
   const detail: string[] = []
-  if (item.state === 'uploading' && !item.waiting) {
+  if (item.state === 'uploading' && !item.waiting && !saving) {
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
     if (item.speed > 0) detail.push(formatSpeed(item.speed))
     if (item.etaSeconds !== null) detail.push(formatEta(item.etaSeconds))
@@ -111,14 +123,17 @@ function UploadRow({ item, actions, thumbnail }: { item: UploadItemView; actions
     : t('upload.row.valueText', { percent: item.percent, done: formatBytes(item.bytesDone), total: formatBytes(item.size) })
 
   return (
-    <li className="upload-row" data-state={item.state}>
+    <li className="upload-row" data-state={item.state} data-stage={item.state === 'done' ? stage : undefined}>
       <Thumbnail item={item} enabled={thumbnail} />
       <div className="upload-row__main">
         <p className="upload-row__name" title={item.relativePath ?? name}>
           {name}
         </p>
         <p className="upload-row__meta">
-          <span className={cx('upload-status', `upload-status--${item.state}`)}>{chip}</span>
+          <span className={cx('upload-status', `upload-status--${item.state}`, item.state === 'done' && stage && `is-${stage}`)}>
+            {item.state === 'done' && stage === 'processing' && <span className="spinner" aria-hidden="true" />}
+            {chip}
+          </span>
           {detail.length > 0 && <span>{formatList(detail)}</span>}
         </p>
         {showBar && (
@@ -176,7 +191,7 @@ function UploadRow({ item, actions, thumbnail }: { item: UploadItemView; actions
  * The upload list: bottom-right on desktop, a sheet above the tab bar on small screens, a compact pill when
  * collapsed. Nothing renders while there is nothing to show.
  */
-export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSelectFiles }: PanelProps) {
+export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSelectFiles, processing = NOTHING_PROCESSING }: PanelProps) {
   const { t } = useTranslation()
   const storageText = useStorageText()
   const bodyId = useId()
@@ -201,6 +216,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
 
   const live = summary.total - summary.failed - summary.interrupted
   const finished = summary.done + summary.duplicate
+  const preparing = [...processing.values()].filter((stage) => stage === 'processing').length
   // Finished and failed files need no bucket, so the queue is only "waiting" while some are left to send.
   const blocked = summary.storage !== null && (summary.busy || summary.paused > 0) ? summary.storage : null
   let title: string
@@ -209,6 +225,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
   else if (summary.paused > 0) title = t('upload.head.paused')
   else if (summary.interrupted > 0 && live === 0 && summary.failed === 0) title = t('upload.head.interrupted', { count: summary.interrupted })
   else if (summary.failed > 0) title = t('upload.head.doneErrors')
+  else if (preparing > 0) title = t('upload.head.processing', { count: preparing })
   else if (items.length > 0) title = t('upload.head.done')
   else title = t('upload.head.skipped')
 
@@ -338,11 +355,18 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
           {items.length > 0 && (
             <ul className="upload-list">
               {items.map((item, index) => (
-                <UploadRow key={item.id} item={item} actions={actions} thumbnail={index < THUMBNAIL_ROWS} />
+                <UploadRow
+                  key={item.id}
+                  item={item}
+                  actions={actions}
+                  thumbnail={index < THUMBNAIL_ROWS}
+                  stage={item.assetId ? processing.get(item.assetId) : undefined}
+                />
               ))}
             </ul>
           )}
           {summary.busy && !blocked && <p className="upload-keepopen">{t('upload.keepOpen')}</p>}
+          {!summary.busy && preparing > 0 && <p className="upload-keepopen">{t('upload.processingNote')}</p>}
         </div>
       )}
     </section>
@@ -353,7 +377,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
  * The polite live region for uploads. It stays mounted so assistive technology is already watching when text
  * arrives, and it speaks only at milestones (see `createAnnouncer`), never for every percent.
  */
-export function UploadAnnouncer({ snapshot, notice }: { snapshot: UploadSnapshot; notice: UploadNotice | null }) {
+export function UploadAnnouncer({ snapshot, notice, processing = NOTHING_PROCESSING }: { snapshot: UploadSnapshot; notice: UploadNotice | null; processing?: ReadonlyMap<string, Processing> }) {
   const { t } = useTranslation()
   const [message, setMessage] = useState('')
   const announcer = useMemo(
@@ -361,9 +385,10 @@ export function UploadAnnouncer({ snapshot, notice }: { snapshot: UploadSnapshot
     [t],
   )
   useEffect(() => {
-    const next = announcer(snapshot.summary, notice)
+    const preparing = [...processing.values()].filter((stage) => stage === 'processing').length
+    const next = announcer(snapshot.summary, notice, preparing, processing.size - preparing)
     if (next) setMessage(next)
-  }, [announcer, snapshot.summary, notice])
+  }, [announcer, snapshot.summary, notice, processing])
   return (
     <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="upload-live">
       {message}

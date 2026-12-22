@@ -11,6 +11,7 @@ import { useAction } from '../../auth/useAction'
 import { Button } from '../../ui/Button'
 import { Dialog } from '../../ui/Dialog'
 import { TextField } from '../../ui/Form'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { Panel, ReauthPrompt } from './shared'
 import { formatDate } from './format'
 
@@ -86,10 +87,16 @@ export function PasskeysSection() {
     <Panel id="account-passkeys" title={t('passkeys.title')}>
       <p className="panel-lead">{t('passkeys.lead')}</p>
       {loadError && (
-        <p className="field-error" role="alert">
-          {loadError}
-        </p>
+        <LoadFailed
+          inline
+          message={t('passkeys.loadFailed', { reason: loadError })}
+          onRetry={() => {
+            setLoadError(null)
+            void load()
+          }}
+        />
       )}
+      {!rows && !loadError && <Loading shape="rows" count={1} label={t('passkeys.loading')} />}
       {rows && rows.length === 0 && <p>{t('passkeys.none')}</p>}
       {rows && rows.length > 0 && (
         <ul className="row-list">
@@ -105,7 +112,7 @@ export function PasskeysSection() {
                 >
                   <TextField id={`passkey-name-${row.id}`} label={t('passkeys.nameLabel')} value={renameValue} maxLength={64} onChange={(e) => setRenameValue(e.target.value)} autoComplete="off" />
                   <div className="row-actions">
-                    <Button type="submit" variant="primary" disabled={rename.pending || !renameValue.trim()}>
+                    <Button type="submit" variant="primary" busy={rename.pending} busyText={t('busy.saving')} disabled={!renameValue.trim()}>
                       {t('action.save')}
                     </Button>
                     <Button onClick={() => setRenaming(null)}>{t('action.cancel')}</Button>
@@ -153,7 +160,7 @@ export function PasskeysSection() {
           }}
         >
           <TextField ref={addInput} id="passkey-new-name" label={t('passkeys.newName')} hint={t('passkeys.newNameHint')} value={name} maxLength={64} onChange={(e) => setName(e.target.value)} autoComplete="off" />
-          <Button type="submit" variant="primary" disabled={add.pending}>
+          <Button type="submit" variant="primary" busy={add.pending} busyText={t('passkeys.adding')}>
             {t('passkeys.add')}
           </Button>
         </form>
@@ -170,7 +177,7 @@ export function PasskeysSection() {
         <p>{t('passkeys.removeBody', { name: removing?.name || t('passkeys.unnamed') })}</p>
         <div className="row-actions">
           <Button onClick={() => setRemoving(null)}>{t('action.cancel')}</Button>
-          <Button variant="danger" onClick={() => void onRemove()} disabled={remove.pending}>
+          <Button variant="danger" onClick={() => void onRemove()} busy={remove.pending} busyText={t('busy.removing')}>
             {t('passkeys.remove')}
           </Button>
         </div>

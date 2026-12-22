@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { isApiError } from '../../api/http'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { acceptInvite, hasSharedAlbums, inspectLink, resetPassword, type LinkInfo } from '../../auth/api'
@@ -7,6 +8,7 @@ import { useAuth } from '../../auth/session'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { CheckField, ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { AuthLayout } from './AuthLayout'
 
 /** The token is `/invite/:token`, or the fragment of the link the server issues (`/invite#token`, never logged). */
@@ -17,11 +19,16 @@ function useLinkToken(): string {
   return token ?? fromHash
 }
 
-type Inspect = { status: 'loading' } | { status: 'ready'; info: LinkInfo } | { status: 'invalid'; message: string }
+type Inspect = { status: 'loading' } | { status: 'ready'; info: LinkInfo } | { status: 'invalid'; message: string } | { status: 'failed'; message: string; retry: () => void }
 
 function useInspect(token: string, purpose: LinkInfo['purpose']): Inspect {
   const { t } = useTranslation()
   const [result, setResult] = useState<Inspect>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => {
+    setResult({ status: 'loading' })
+    setAttempt((n) => n + 1)
+  }, [])
   useEffect(() => {
     let live = true
     if (!token) {
@@ -35,14 +42,27 @@ function useInspect(token: string, purpose: LinkInfo['purpose']): Inspect {
         else setResult({ status: 'ready', info })
       },
       (error: unknown) => {
-        if (live) setResult({ status: 'invalid', message: errorText(t, error) })
+        if (!live) return
+        // No answer says nothing about the link: only the server can call it invalid.
+        const unanswered = isApiError(error) && (error.network || error.status >= 500 || error.status === 429)
+        setResult(unanswered ? { status: 'failed', message: errorText(t, error), retry } : { status: 'invalid', message: errorText(t, error) })
       },
     )
     return () => {
       live = false
     }
-  }, [token, purpose, t])
+  }, [token, purpose, t, attempt, retry])
   return result
+}
+
+/** While the server looks the link up, or when it did not answer. */
+function CheckingLink({ title, inspect }: { title: string; inspect: Extract<Inspect, { status: 'loading' | 'failed' }> }) {
+  const { t } = useTranslation()
+  return (
+    <AuthLayout title={title}>
+      {inspect.status === 'loading' ? <Loading shape="rows" label={t('link.checking')} /> : <LoadFailed inline message={inspect.message} onRetry={inspect.retry} />}
+    </AuthLayout>
+  )
 }
 
 function InvalidLink({ message }: { message: string }) {
@@ -83,13 +103,7 @@ export function InvitePage() {
   const [confirm, setConfirm] = useState('')
   const [ack, setAck] = useState(false)
 
-  if (inspect.status === 'loading') {
-    return (
-      <AuthLayout title={t('invite.title')}>
-        <p role="status">{t('status.loading')}</p>
-      </AuthLayout>
-    )
-  }
+  if (inspect.status === 'loading' || inspect.status === 'failed') return <CheckingLink title={t('invite.title')} inspect={inspect} />
   if (inspect.status === 'invalid') return <InvalidLink message={inspect.message} />
 
   const onSubmit = (event: FormEvent) => {
@@ -126,7 +140,7 @@ export function InvitePage() {
         <TextField id="invite-password" name="new-password" type="password" label={t('field.newPassword')} hint={t('field.passwordHint')} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={form.fieldErrors['invite-password']} />
         <TextField id="invite-confirm" name="confirm-password" type="password" label={t('field.confirmPassword')} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} error={form.fieldErrors['invite-confirm']} />
         <CheckField id="invite-ack" label={t('invite.ack')} checked={ack} onChange={(e) => setAck(e.target.checked)} error={form.fieldErrors['invite-ack']} />
-        <Button type="submit" variant="primary" size="lg" disabled={form.pending}>
+        <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('setup.account.submitting')}>
           {t('invite.submit')}
         </Button>
       </form>
@@ -145,13 +159,7 @@ export function ResetPage() {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
 
-  if (inspect.status === 'loading') {
-    return (
-      <AuthLayout title={t('reset.title')}>
-        <p role="status">{t('status.loading')}</p>
-      </AuthLayout>
-    )
-  }
+  if (inspect.status === 'loading' || inspect.status === 'failed') return <CheckingLink title={t('reset.title')} inspect={inspect} />
   if (inspect.status === 'invalid') return <InvalidLink message={inspect.message} />
 
   const onSubmit = (event: FormEvent) => {
@@ -176,7 +184,7 @@ export function ResetPage() {
         {who && <input type="text" name="username" autoComplete="username" value={who} readOnly hidden />}
         <TextField id="reset-password" name="new-password" type="password" label={t('field.newPassword')} hint={t('field.passwordHint')} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={form.fieldErrors['reset-password']} />
         <TextField id="reset-confirm" name="confirm-password" type="password" label={t('field.confirmPassword')} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} error={form.fieldErrors['reset-confirm']} />
-        <Button type="submit" variant="primary" size="lg" disabled={form.pending}>
+        <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('busy.saving')}>
           {t('reset.submit')}
         </Button>
       </form>

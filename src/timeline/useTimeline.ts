@@ -152,7 +152,8 @@ export function useTimeline(
     const next = layoutOptions(width, mode, style, compact, headerAction)
     options.current = next
     const state = engine.current
-    if (state) state.send(state.client.layout(next), state.snapshot, { kind: 'layout' })
+    // Before the index is here the engine holds nothing: that layout is not an empty library, so it is not shown.
+    if (state) state.send(state.client.layout(next), state.snapshot, { kind: 'layout' }, state.snapshot !== EMPTY)
   }, [width, mode, style, compact, headerAction])
 
   const setWidth = useCallback((w: number) => setWidthState((old) => (Math.abs(old - w) < 0.5 ? old : Math.floor(w))), [])

@@ -33,7 +33,7 @@ import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
-import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, SharedAlbumsState, StorageState, StoreNotice } from './types'
+import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, MetaState, PhotoState, SharedAlbumsState, StorageState, StoreNotice } from './types'
 
 type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
@@ -183,6 +183,9 @@ export class ServerLibraryStore implements LibraryStore {
   private rowRequests = new Map<string, Promise<void>>()
   /** Ids the server said are gone or not readable: not asked for again until a sync brings them. */
   private missingRows = new Set<string>()
+  /** Ids whose row could not be fetched, until they are asked for again. */
+  private failedRows = new Set<string>()
+  private meta: MetaState = 'loading'
 
   constructor(api: LibraryApi, options: ServerStoreOptions = {}) {
     this.api = api
@@ -342,6 +345,8 @@ export class ServerLibraryStore implements LibraryStore {
       if (pending) waits.push(pending)
       else wanted.push(id)
     }
+    let retrying = false
+    for (const id of wanted) retrying = this.failedRows.delete(id) || retrying
     for (let at = 0; at < wanted.length; at += 500) {
       const chunk = wanted.slice(at, at + 500)
       const request = this.api.rows(chunk).then(
@@ -357,13 +362,18 @@ export class ServerLibraryStore implements LibraryStore {
           this.emit()
         },
         () => {
-          // Offline or a server error: the tiles keep their placeholders and ask again when they come back into view.
-          for (const id of chunk) this.rowRequests.delete(id)
+          // Offline or a server error: the tiles say so, and ask again when the user does or they come back into view.
+          for (const id of chunk) {
+            this.rowRequests.delete(id)
+            this.failedRows.add(id)
+          }
+          if (!this.disposed) this.emit()
         },
       )
       for (const id of chunk) this.rowRequests.set(id, request)
       waits.push(request)
     }
+    if (retrying) this.emit()
     return Promise.all(waits).then(() => undefined)
   }
 
@@ -413,6 +423,23 @@ export class ServerLibraryStore implements LibraryStore {
 
   photo(id: string) {
     return this.rows.get(id)
+  }
+
+  photoState(id: string): PhotoState {
+    if (this.rows.has(id)) return 'ready'
+    if (this.rowRequests.has(id) || this.requested.has(id)) return 'loading'
+    if (this.missingRows.has(id)) return 'missing'
+    return this.failedRows.has(id) ? 'failed' : 'unknown'
+  }
+
+  metaState() {
+    return this.meta
+  }
+
+  reloadMeta() {
+    this.meta = 'loading'
+    this.emit()
+    void this.refreshMeta()
   }
 
   albums() {
@@ -533,13 +560,20 @@ export class ServerLibraryStore implements LibraryStore {
   requestPhoto(id: string) {
     if (this.rows.has(id) || this.requested.has(id)) return
     this.requested.add(id)
+    this.failedRows.delete(id)
+    this.emit()
     void this.api
       .asset(id)
       .then((row) => {
         this.put(row)
+      })
+      .catch((error: unknown) => {
+        ;(isApiError(error) && error.status === 404 ? this.missingRows : this.failedRows).add(id)
+      })
+      .finally(() => {
+        this.requested.delete(id)
         this.emit()
       })
-      .catch(() => {})
   }
 
   private put(row: AssetRow): Photo {
@@ -555,9 +589,13 @@ export class ServerLibraryStore implements LibraryStore {
       this.takeSummary(summary)
       this.token ??= summary.syncToken
       this.setAlbums(albums)
+      this.meta = 'ready'
       this.emit()
     } catch {
-      // The lists report their own errors; counts stay as they were.
+      // What was known stays; only a first answer that never came is a failure to show. The next sync asks again.
+      if (this.disposed || this.meta === 'ready') return
+      this.meta = 'failed'
+      this.emit()
     }
   }
 
@@ -724,6 +762,7 @@ export class ServerLibraryStore implements LibraryStore {
     this.rows.clear()
     this.fetchedRows.clear()
     this.missingRows.clear()
+    this.failedRows.clear()
     for (const loader of this.timelines.values()) loader.schedule('refetch')
     for (const entry of this.entries.values()) {
       entry.ids = []

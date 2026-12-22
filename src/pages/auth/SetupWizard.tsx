@@ -26,6 +26,7 @@ import { useAuth } from '../../auth/session'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { CheckField, ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { kitParts, stepFor, type Step } from './setupSteps'
 import { StorageForm } from '../storage/StorageForm'
 import { AuthLayout } from './AuthLayout'
@@ -191,7 +192,7 @@ function AccountStep() {
         <TextField id="owner-email" name="username" type="email" label={t('field.email')} autoComplete="username" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} error={form.fieldErrors['owner-email']} />
         <TextField id="owner-password" name="new-password" type="password" label={t('field.newPassword')} hint={t('field.passwordHint')} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={form.fieldErrors['owner-password']} />
         <TextField id="owner-confirm" name="confirm-password" type="password" label={t('field.confirmPassword')} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} error={form.fieldErrors['owner-confirm']} />
-        <Button type="submit" variant="primary" size="lg" disabled={form.pending}>
+        <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('setup.account.submitting')}>
           {t('setup.account.submit')}
         </Button>
       </form>
@@ -258,7 +259,7 @@ function KitStep() {
             {t('setup.kit.keyId')}: <code>{keyId}</code>
           </p>
         )}
-        <Button variant="primary" size="lg" onClick={register} disabled={form.pending}>
+        <Button variant="primary" size="lg" onClick={register} busy={form.pending} busyText={t('setup.external.continuing')}>
           {t('setup.external.continue')}
         </Button>
       </AuthLayout>
@@ -290,7 +291,7 @@ function KitStep() {
           <li>{t('setup.kit.point2')}</li>
           <li>{t('setup.kit.point3')}</li>
         </ul>
-        <Button variant="primary" size="lg" onClick={create} disabled={form.pending}>
+        <Button variant="primary" size="lg" onClick={create} busy={form.pending} busyText={t('setup.kit.creating')}>
           {t('setup.kit.create')}
         </Button>
       </AuthLayout>
@@ -364,10 +365,14 @@ function ConfirmStep() {
   const requested = useRef(false)
 
   useEffect(() => {
-    if (challenge || requested.current) return
+    if (challenge || loadError || requested.current) return
     requested.current = true
-    fetchKitChallenge().then(setChallenge, (error: unknown) => setLoadError(errorText(t, error)))
-  }, [challenge, t])
+    fetchKitChallenge()
+      .then(setChallenge, (error: unknown) => setLoadError(errorText(t, error)))
+      .finally(() => {
+        requested.current = false
+      })
+  }, [challenge, loadError, t])
 
   const keyFile = state.status === 'signed-in' ? state.keyFile : null
   const external = state.status === 'signed-in' && state.keySource === 'environment'
@@ -409,7 +414,7 @@ function ConfirmStep() {
         ) : (
           <p className="auth-notice">{t('setup.confirm.noKit', { path: keyFile ?? t('setup.confirm.noKitPath') })}</p>
         ))}
-      {loadError && <p className="field-error">{loadError}</p>}
+      {loadError && <LoadFailed inline message={loadError} onRetry={() => setLoadError(null)} />}
       {challenge && a !== undefined && b !== undefined ? (
         <form onSubmit={onSubmit} noValidate>
           <ErrorSummary problems={form.problems} attempt={form.attempt} />
@@ -419,13 +424,13 @@ function ConfirmStep() {
             {wizard.kit && (
               <Button onClick={() => navigate('/setup/kit')}>{t('action.back')}</Button>
             )}
-            <Button type="submit" variant="primary" size="lg" disabled={form.pending}>
+            <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('setup.confirm.submitting')}>
               {t('setup.confirm.submit')}
             </Button>
           </div>
         </form>
       ) : (
-        !loadError && <p role="status">{t('status.loading')}</p>
+        !loadError && <Loading shape="rows" count={2} label={t('setup.confirm.loading')} />
       )}
     </AuthLayout>
   )
@@ -434,18 +439,26 @@ function ConfirmStep() {
 function StorageStep() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const [existing, setExisting] = useState<StorageConfig | null | 'loading'>('loading')
+  const [answer, setAnswer] = useState<StorageConfig | 'loading' | 'failed'>('loading')
   useEffect(() => {
-    fetchStorage().then(setExisting, () => setExisting(null))
-  }, [])
-  const managed = existing !== 'loading' && existing !== null && existing.source === 'environment'
-  const connected = existing !== 'loading' && existing !== null && existing.configured && existing.source === 'database'
+    if (answer === 'loading') fetchStorage().then(setAnswer, () => setAnswer('failed'))
+  }, [answer])
+  const existing = typeof answer === 'string' ? null : answer
+  const managed = existing !== null && existing.source === 'environment'
+  const connected = existing !== null && existing.configured && existing.source === 'database'
   const [edit, setEdit] = useState(false)
   return (
     <AuthLayout title={t('setup.storage.title')} lead={t('setup.storage.lead')} focusKey="storage" wide>
       <Progress step="storage" />
-      {existing === 'loading' ? (
-        <p role="status">{t('status.loading')}</p>
+      {answer === 'loading' ? (
+        <Loading shape="rows" label={t('setup.storage.loading')} />
+      ) : answer === 'failed' ? (
+        <>
+          <LoadFailed inline message={t('setup.storage.loadFailed')} onRetry={() => setAnswer('loading')} />
+          <div className="auth-skip">
+            <Link to="/setup/done">{t('setup.storage.skip')}</Link>
+          </div>
+        </>
       ) : managed || (connected && !edit) ? (
         <>
           <p className="auth-notice">

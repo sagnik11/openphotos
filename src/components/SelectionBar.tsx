@@ -15,6 +15,8 @@ export type BarAction = {
   /** Looks and answers as unavailable (kept in the toolbar so the keys still reach it); `hint` says why. */
   disabled?: boolean
   hint?: string
+  /** It is under way: a spinner takes the icon's place and more clicks do nothing. */
+  busy?: boolean
 }
 
 type Props = {
@@ -77,6 +79,7 @@ export function SelectionBar({ count, actions, onClear }: Props) {
               {...button(index)}
               variant="ghost"
               className={cx(action.primary && 'is-primary', action.danger && 'is-danger')}
+              busy={action.busy}
               aria-disabled={action.disabled || undefined}
               title={action.disabled ? action.hint : undefined}
               onClick={action.disabled ? undefined : action.onSelect}

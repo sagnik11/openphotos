@@ -304,12 +304,15 @@ export function Viewer({
     stage = <VideoView key={[photo.id, media.videoUrl].join(' ')} photo={photo} media={media} videoRef={videoRef} />
   } else {
     const sources = shown ? shown.sources : [photo.url]
-    const empty = media?.status === 'pending' ? t('viewer.processing') : t('viewer.noPreview')
+    const pending = media?.status === 'pending'
     const backdrop = media?.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
     stage =
       sources.length === 0 ? (
         <div className="lightbox-media lightbox-state" style={backdrop}>
-          <p role="status">{empty}</p>
+          <p className="lightbox-message" role="status">
+            {pending && <span className="spinner" aria-hidden="true" />}
+            {pending ? t('viewer.processing') : t('viewer.noPreview')}
+          </p>
         </div>
       ) : (
         <Suspense fallback={<StaticPicture src={sources[0]!} alt={photo.name} />}>
@@ -322,7 +325,6 @@ export function Viewer({
             size={shown?.size ?? null}
             placeholder={media?.placeholder ?? null}
             tilesUrl={shown?.tilesUrl ?? null}
-            emptyText={empty}
             onManifest={(m) => shown && setManifestSource({ key: shown.key, source: m.source })}
             onSwipe={onSwipe}
           />

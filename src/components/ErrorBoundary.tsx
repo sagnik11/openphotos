@@ -4,6 +4,13 @@ import { useLocation } from 'react-router'
 import { Button } from '../ui/Button'
 import { Icon } from './Icon'
 
+/**
+ * The page's code did not arrive (offline, or a new version replaced the files). Browsers may remember a failed module,
+ * so only a reload asks for it again.
+ */
+const isLoadFailure = (error: Error) =>
+  /dynamically imported module|importing a module script failed|unable to preload css/i.test(error.message)
+
 function Recovery({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState('')
@@ -15,6 +22,18 @@ function Recovery({ error, onRetry }: { error: Error; onRetry: () => void }) {
     } catch {
       setCopied(t('error.copyFailed'))
     }
+  }
+  if (isLoadFailure(error)) {
+    return (
+      <div className="empty" role="alert">
+        <Icon name="warning" />
+        <h2>{t('error.pageTitle')}</h2>
+        <p>{t('error.pageBody')}</p>
+        <Button variant="primary" onClick={() => window.location.reload()}>
+          {t('error.reload')}
+        </Button>
+      </div>
+    )
   }
   return (
     <div className="empty" role="alert">

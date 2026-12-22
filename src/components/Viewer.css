@@ -329,6 +329,57 @@
   background: var(--color-paper);
 }
 
+/* A message in the picture's place, with a spinner while it is a wait and a button when it can be tried again. */
+.lightbox-message {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-3);
+  /* Between the buttons to the previous and next photo. */
+  max-width: calc(100% - 2 * (3rem + var(--space-3) + var(--space-2)));
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  text-align: center;
+  color: var(--color-ink);
+  background: var(--color-paper);
+}
+
+.lightbox-message p {
+  margin: 0;
+  padding: 0;
+  background: none;
+}
+
+/* A line over the stage, above the zoom controls: the picture under it stays usable. */
+.stage-note {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(var(--space-3) + 4rem);
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  background: var(--stage-chip);
+  color: var(--stage-ink);
+}
+
+.stage-note .btn {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.stage-note .btn:hover {
+  background: transparent;
+}
+
 /* The info panel: beside the stage on wide screens. */
 .lightbox-panel {
   flex: 0 0 22rem;

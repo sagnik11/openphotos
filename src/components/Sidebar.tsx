@@ -11,7 +11,8 @@ import { cx } from '../ui/cx'
 import { Icon } from './Icon'
 
 type Props = {
-  counts: { photos: number; favorites: number }
+  /** Null until they are known. */
+  counts: { photos: number; favorites: number } | null
   mode: 'local' | 'server'
   /** Shows "Shared with me" (a server library). */
   shared?: boolean
@@ -44,7 +45,7 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
             <NavLink to={{ pathname: to, search }} end={end} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
               <Icon name={icon} />
               <span>{t(`nav.${id}`)}</span>
-              {to === '/favorites' && <b>{counts.favorites}</b>}
+              {to === '/favorites' && counts && <b>{counts.favorites}</b>}
             </NavLink>
             {id === 'albums' && albums.length > 0 && (
               <ul className="sidebar-albums" aria-label={t('albums.sidebar')}>
@@ -127,16 +128,16 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
       {mode === 'server' ? (
         <div className="storage-note">
           <span>{t('sidebar.storedOnServer')}</span>
-          <small>{t('sidebar.serverCount', { count: counts.photos })}</small>
+          {counts && <small>{t('sidebar.serverCount', { count: counts.photos })}</small>}
           {usage.usage && <small>{t('sidebar.used', { bytes: formatBytes(usage.usage.library.totalBytes) })}</small>}
         </div>
       ) : (
         <div className="storage-note">
           <span>{t('sidebar.storedOnDevice')}</span>
           <div>
-            <i style={{ width: `${Math.min(100, counts.photos * 4)}%` }} />
+            <i style={{ width: `${Math.min(100, (counts?.photos ?? 0) * 4)}%` }} />
           </div>
-          <small>{t('sidebar.localCount', { count: counts.photos })}</small>
+          <small>{t('sidebar.localCount', { count: counts?.photos ?? 0 })}</small>
         </div>
       )}
       <a

@@ -4,7 +4,8 @@ import { Icon } from '../components/Icon'
 import { formatNumber } from '../i18n/format'
 import { Button } from '../ui/Button'
 import { levelFor, levelOf, parseManifest, tileBounds, tileKey, tilesIn, tileUrlOf, type TileManifest } from './tiles'
-import { disposeTileImage, loadTileImage, TileLoader, type TileImage } from './tileLoader'
+import { disposeTileImage, loadTileImage, TileLoader, type TileImage, type TilesState } from './tileLoader'
+import { StageNote } from './StageNote'
 import {
   clampView,
   fitView,
@@ -48,8 +49,6 @@ type Props = {
   onManifest?: (manifest: TileManifest) => void
   onZoomedChange?: (zoomed: boolean) => void
   onSwipe?: (direction: SwipeDirection) => void
-  /** Shown instead of the picture when no source loads. */
-  emptyText: string
   controls?: Ref<ZoomControls>
 }
 
@@ -97,7 +96,13 @@ type State = {
  * backdrop: only the tiles on screen are fetched, at most six at a time, and requests for tiles that left the screen
  * are aborted (`TileLoader`). Lazy-loaded with the viewer, so the grid's bundle carries none of it.
  */
-export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomedChange, onSwipe, emptyText, controls }: Props) {
+export default function ZoomStage(props: Props) {
+  // Trying again is a new stage: this one measured a box that is no longer there.
+  const [attempt, setAttempt] = useState(0)
+  return <Stage key={attempt} {...props} onRetry={() => setAttempt((n) => n + 1)} />
+}
+
+function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomedChange, onSwipe, controls, onRetry }: Props & { onRetry: () => void }) {
   const { t } = useTranslation()
   const boxRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -105,6 +110,8 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
   const loaderRef = useRef<TileLoader<TileImage> | null>(null)
   const [failed, setFailed] = useState(0)
   const [natural, setNatural] = useState<Size | null>(null)
+  /** Where the full detail of the zoomed part stands. */
+  const [detail, setDetail] = useState<TilesState>('ready')
   const [percent, setPercent] = useState<number | null>(null)
   const [zoomed, setZoomed] = useState(false)
   const [atLimit, setAtLimit] = useState<'min' | 'max' | null>('min')
@@ -206,10 +213,14 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
     const s = st.current
     const loader = loaderRef.current
     if (!loader) return
-    if (!tilesActive()) return loader.want([])
+    if (!tilesActive()) {
+      if (s.manifestState !== 'failed') setDetail('ready')
+      return loader.want([])
+    }
     if (!s.manifest) {
       if (s.manifestState !== 'idle') return
       s.manifestState = 'loading'
+      setDetail('loading')
       const url = props.current.tilesUrl!
       fetch(url, { credentials: 'same-origin' })
         .then((r) => (r.ok ? r.json() : null))
@@ -219,6 +230,7 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
           if (url !== props.current.tilesUrl) return
           s.manifest = m
           s.manifestState = m ? 'ready' : 'failed'
+          if (!m) setDetail('failed')
           if (m) props.current.onManifest?.(m)
           requestTiles()
           draw()
@@ -394,6 +406,7 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
       onLoad: () => {
         if (!s.frame) s.frame = requestAnimationFrame(render)
       },
+      onState: setDetail,
     })
     loaderRef.current = loader
     return () => {
@@ -557,11 +570,23 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
   }
   useImperativeHandle(controls, () => api)
 
+  const retryDetail = () => {
+    const s = st.current
+    if (s.manifestState === 'failed') {
+      s.manifestState = 'idle'
+      requestTiles()
+    } else loaderRef.current?.retry()
+  }
+
   const backdrop = placeholder ? { backgroundImage: `url("${placeholder}")` } : undefined
   if (!src) {
     return (
-      <div className="lightbox-media lightbox-state" style={backdrop}>
-        <p role="status">{emptyText}</p>
+      // Its own element: the stage's captures the pointer, and the button would get no clicks.
+      <div key="failed" className="lightbox-media lightbox-state" style={backdrop}>
+        <div className="lightbox-message" role="alert">
+          <p>{t('viewer.loadFailed')}</p>
+          <Button onClick={onRetry}>{t('error.retry')}</Button>
+        </div>
       </div>
     )
   }
@@ -570,6 +595,7 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
   return (
     <>
       <div
+        key="stage"
         ref={boxRef}
         className="lightbox-media zoom-stage"
         data-zoomed={zoomed ? 'true' : 'false'}
@@ -597,6 +623,13 @@ export default function ZoomStage({ sources, alt, size, placeholder, tilesUrl, o
         />
         <canvas ref={canvasRef} className="zoom-tiles" aria-hidden="true" hidden />
       </div>
+      {!natural ? (
+        <StageNote key="picture" text={t('viewer.loading')} />
+      ) : detail === 'loading' ? (
+        <StageNote key="detail" text={t('viewer.loadingDetail')} />
+      ) : (
+        detail === 'failed' && <StageNote key="detail-failed" text={t('viewer.detailFailed')} onRetry={retryDetail} />
+      )}
       {sized && (
         <div className="zoom-controls" role="group" aria-label={t('viewer.zoom.group')}>
           <Button iconOnly variant="ghost" aria-label={t('viewer.zoom.out')} aria-disabled={atLimit === 'min'} onClick={() => api.zoomOut()}>

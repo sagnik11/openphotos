@@ -6,6 +6,7 @@ import { useAction } from '../../auth/useAction'
 import { StorageMeter } from '../../components/StorageMeter'
 import { useUsage } from '../../storage/useUsage'
 import { Button } from '../../ui/Button'
+import { Loading, LoadFailed } from '../../ui/Loading'
 import { Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
 import { ReportView } from '../storage/ReportView'
@@ -83,13 +84,24 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
           <h1>{t('admin.storage.title')}</h1>
         </div>
         {config?.configured && (
-          <Button variant="primary" onClick={() => void recheck()} disabled={check.pending}>
-            {check.pending ? t('admin.storage.rechecking') : t('admin.storage.recheck')}
+          <Button variant="primary" onClick={() => void recheck()} busy={check.pending} busyText={t('admin.storage.rechecking')}>
+            {t('admin.storage.recheck')}
           </Button>
         )}
       </div>
       {reauth || check.reauth ? <ReauthPrompt /> : null}
-      {loadError && <p className="field-error" role="alert">{loadError}</p>}
+      {loadError && (
+        <LoadFailed
+          inline
+          message={t('admin.storage.loadFailed', { reason: loadError })}
+          onRetry={() => {
+            setLoadError(null)
+            void load()
+          }}
+        />
+      )}
+      {check.pending && <Loading label={t('storage.form.testingNote')} />}
+      {!config && !loadError && !reauth && <Loading shape="rows" label={t('admin.storage.loading')} />}
       {check.error && <p className="field-error" role="alert">{check.error}</p>}
       {usage?.server && (
         <Panel id="storage-usage" title={t('storage.serverTitle')}>

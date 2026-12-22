@@ -1,9 +1,10 @@
-import { useRef, type CSSProperties } from 'react'
+import { useRef, type CSSProperties, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useThumb } from '../grid/thumbLoader'
+import { useThumb, type ThumbState } from '../grid/thumbLoader'
 import { clickKind, type ClickKind } from '../selection/selection'
-import { formatDate, formatDuration } from '../i18n/format'
+import { formatDate, formatDuration, formatList } from '../i18n/format'
 import type { Photo, ServerMedia } from '../types'
+import { cx } from '../ui/cx'
 import { Icon } from './Icon'
 import { useLongPress } from './useLongPress'
 
@@ -27,24 +28,23 @@ type Props = {
 }
 
 /** A server photo's picture: the placeholder at once, the thumbnail when its turn in the queue comes. */
-function ServerThumb({ photo, media, state }: { photo: Photo; media: ServerMedia; state: string | null }) {
-  const box = useRef<HTMLSpanElement>(null)
-  const thumb = useThumb(photo.id, media.thumbUrl, box)
+function ServerThumb({ photo, media, state, box, thumb }: { photo: Photo; media: ServerMedia; state: string | null; box: Ref<HTMLSpanElement>; thumb: ThumbState }) {
   const style: CSSProperties = {
     backgroundColor: media.color ?? undefined,
     backgroundImage: media.placeholder ? `url("${media.placeholder}")` : undefined,
   }
-  if (!media.thumbUrl) {
-    // Nothing to show yet (processing), nothing that can be shown (failed, unsupported).
+  if (state) {
+    // Nothing to show yet (processing), nothing that can be shown (failed, unsupported), or it did not arrive.
+    const waiting = !thumb.failed && media.status === 'pending'
     return (
-      <span ref={box} className={`photo-tile-state is-${media.status}`}>
-        <Icon name={media.kind === 'video' ? 'video' : 'photos'} />
+      <span className={`photo-tile-state is-${thumb.failed ? 'broken' : media.status}`}>
+        {waiting ? <span className="spinner" aria-hidden="true" /> : <Icon name={thumb.failed ? 'warning' : media.kind === 'video' ? 'video' : 'photos'} />}
         <span>{state}</span>
       </span>
     )
   }
   return (
-    <span ref={box} className="photo-thumb" style={style}>
+    <span ref={box} className={cx('photo-thumb', !thumb.loaded && 'is-loading')} style={style}>
       {thumb.src && (
         <img
           src={thumb.src}
@@ -78,6 +78,8 @@ export function PhotoCard({
   const { t } = useTranslation()
   const media = photo.server
   const longPress = useLongPress(() => onLongPress(photo))
+  const box = useRef<HTMLSpanElement>(null)
+  const thumb = useThumb(photo.id, media?.thumbUrl ?? null, box)
   // The tile's words, in the order they show; the tile's accessible name is all of them, so what a sighted user
   // reads on it is what a screen reader announces (and speech input can target it by any of it).
   const state =
@@ -87,7 +89,9 @@ export function PhotoCard({
         : media.status === 'failed'
           ? t('photo.failed')
           : t('photo.noPreview')
-      : null
+      : thumb.failed
+        ? t('photo.loadFailed')
+        : null
   const raw = media?.pair?.isRaw ? t('photo.raw') : null
   const video =
     media?.kind === 'video'
@@ -99,14 +103,14 @@ export function PhotoCard({
       : null
   const failed = media?.status === 'failed'
   // A tile in the Trash says how long it stays; the others say when the photo was taken.
-  const caption = failed
+  const caption = failed || thumb.failed
     ? null
     : media?.trash
       ? t('trash.daysLeft', { count: media.trash.daysRemaining })
       : media
         ? formatDate(photo.createdAt)
         : photo.album
-  const label = [state, raw, video, photo.name, caption, failed && onRetry ? t('action.retry') : null, failed ? t('action.download') : null]
+  const label = [state, raw, video, photo.name, caption, thumb.failed ? t('error.retry') : null, failed && onRetry ? t('action.retry') : null, failed ? t('action.download') : null]
     .filter(Boolean)
     .join(' ')
   return (
@@ -114,6 +118,7 @@ export function PhotoCard({
       role="gridcell"
       aria-selected={selected}
       aria-label={label}
+      aria-description={media?.thumbUrl && !thumb.loaded && !thumb.failed ? t('photo.loading') : undefined}
       tabIndex={tabbable ? 0 : -1}
       data-id={photo.id}
       data-index={index}
@@ -127,10 +132,10 @@ export function PhotoCard({
         className="photo-open"
         tabIndex={-1}
         onClick={(e) => onActivate(photo, clickKind(e))}
-        aria-label={t('photo.open', { name: photo.name })}
+        aria-label={formatList([t('photo.open', { name: photo.name }), state, raw, video].filter((part) => part !== null))}
       >
         {media ? (
-          <ServerThumb photo={photo} media={media} state={state} />
+          <ServerThumb photo={photo} media={media} state={state} box={box} thumb={thumb} />
         ) : (
           <img
             src={photo.url}
@@ -179,6 +184,13 @@ export function PhotoCard({
         {' '}
         {/* One line either way, so every server tile has the same height (the grid windows by rows). */}
         {caption !== null && <span>{caption}</span>}
+        {thumb.failed && (
+          <span className="photo-actions">
+            <button type="button" className="text-btn" onClick={thumb.retry}>
+              {t('error.retry')}
+            </button>
+          </span>
+        )}
         {failed && media && (
           <span className="photo-actions">
             {onRetry && (

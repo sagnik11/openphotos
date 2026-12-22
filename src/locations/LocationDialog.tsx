@@ -154,7 +154,7 @@ export function LocationDialog({ ids, photos, onApply, onClose }: Props) {
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" busy={busy} busyText={t('busy.saving')}>
             {t('locations.apply')}
           </Button>
         </div>

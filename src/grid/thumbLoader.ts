@@ -1,8 +1,10 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { ThumbQueue, type Rank } from './thumbQueue'
 
 /** How far ahead of the viewport a tile starts loading: about one screen above and below. */
 export const THUMB_MARGIN = '100% 0px 100% 0px'
+/** A thumbnail that did not load is asked for again after these pauses; then the tile says so and offers a retry. */
+export const THUMB_RETRY_MS = [2_000, 6_000]
 
 type NearListener = (near: boolean) => void
 
@@ -74,6 +76,10 @@ export type ThumbState = {
   /** Set once the tile's turn has come; null while it shows only the placeholder. */
   src: string | null
   loaded: boolean
+  /** It did not load, also after the retries. */
+  failed: boolean
+  /** Asks again after `failed`. */
+  retry: () => void
   priority: 'high' | 'low'
   onLoad: () => void
   onError: () => void
@@ -85,7 +91,18 @@ export function useThumb(id: string, url: string | null, ref: RefObject<Element 
   const [src, setSrc] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [priority, setPriority] = useState<'high' | 'low'>('low')
+  const [failed, setFailed] = useState(false)
   const loadedRef = useRef(false)
+  // Asking again is a new `attempt`: the same request, in its turn.
+  const [attempt, setAttempt] = useState(0)
+  const tries = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    tries.current = 0
+    setFailed(false)
+    return () => clearTimeout(timer.current)
+  }, [id, url])
 
   useEffect(() => {
     const element = ref.current
@@ -114,17 +131,31 @@ export function useThumb(id: string, url: string | null, ref: RefObject<Element 
       stop()
       if (!loadedRef.current) loader.queue.cancel(id)
     }
-  }, [loader, id, url, ref])
+  }, [loader, id, url, ref, attempt])
+
+  const retry = useCallback(() => {
+    tries.current = 0
+    setFailed(false)
+    setAttempt((n) => n + 1)
+  }, [])
 
   return {
     src,
     loaded,
+    failed,
+    retry,
     priority,
     onLoad: () => {
       loadedRef.current = true
       setLoaded(true)
       loader?.queue.done(id)
     },
-    onError: () => loader?.queue.done(id, false),
+    onError: () => {
+      loader?.queue.done(id, false)
+      setSrc(null)
+      const pause = THUMB_RETRY_MS[tries.current++]
+      if (pause === undefined) setFailed(true)
+      else timer.current = setTimeout(() => setAttempt((n) => n + 1), pause)
+    },
   }
 }

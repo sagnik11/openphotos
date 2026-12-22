@@ -47,6 +47,19 @@
   font-weight: var(--font-weight-bold);
 }
 
+/* Its work is under way (the `busy` prop). */
+.btn--busy {
+  opacity: 0.75;
+  cursor: progress;
+}
+
+.btn .spinner {
+  width: 1em;
+  height: 1em;
+  border-color: color-mix(in oklch, currentColor 30%, transparent);
+  border-block-start-color: currentColor;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .btn--primary:hover {
     filter: saturate(1.1) brightness(0.97);
@@ -61,4 +74,9 @@
   .btn--ghost:hover {
     background: var(--color-paper-2);
   }
+}
+
+/* The spinner takes the icon's place. */
+.btn .spinner ~ .icon {
+  display: none;
 }

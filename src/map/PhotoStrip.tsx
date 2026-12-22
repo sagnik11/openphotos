@@ -1,8 +1,10 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Icon } from '../components/Icon'
 import { ThumbLoaderProvider, useThumb, useThumbLoader } from '../grid/thumbLoader'
 import { formatDate } from '../i18n/format'
 import type { Photo } from '../types'
+import { cx } from '../ui/cx'
 
 function StripThumb({ photo }: { photo: Photo }) {
   const box = useRef<HTMLSpanElement>(null)
@@ -13,7 +15,8 @@ function StripThumb({ photo }: { photo: Photo }) {
     backgroundImage: media?.placeholder ? `url("${media.placeholder}")` : undefined,
   }
   return (
-    <span ref={box} className="map-strip__thumb" style={style}>
+    <span ref={box} className={cx('map-strip__thumb', media?.thumbUrl && !thumb.loaded && !thumb.failed && 'is-loading')} style={style}>
+      {(thumb.failed || !media?.thumbUrl) && <Icon name={thumb.failed ? 'warning' : 'photos'} />}
       {thumb.src && (
         <img
           src={thumb.src}

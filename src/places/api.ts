@@ -91,6 +91,8 @@ export type Loaded<T> = {
   data: T | null
   /** `error` and `missing` (404) only when there is nothing to show; a failed refresh keeps what is on screen. */
   status: 'loading' | 'ready' | 'error' | 'missing'
+  /** What is shown is the last answer to another question (the list's order), and the new one is on its way. */
+  stale: boolean
   reload: () => void
 }
 
@@ -117,6 +119,8 @@ function useLibraryAnswer<T>(path: string, store: LibraryStore): Loaded<T> {
 
   useEffect(() => {
     const abort = new AbortController()
+    // Trying again after a failure is a wait like the first one.
+    setState((s) => (s.status === 'error' ? { path, data: null, status: 'loading' } : s))
     getJson<T>(path, { signal: abort.signal }).then(
       (data) => setState({ path, data, status: 'ready' }),
       (error: unknown) => {
@@ -129,7 +133,7 @@ function useLibraryAnswer<T>(path: string, store: LibraryStore): Loaded<T> {
   }, [path, attempt])
 
   // The order of a list changes in place (the old rows stay until the new ones arrive); `PlacePage` is keyed by id.
-  return { data: state.data, status: state.status, reload }
+  return { data: state.data, status: state.status, stale: state.data !== null && state.path !== path, reload }
 }
 
 export const usePlaces = (sort: PlaceSort, store: LibraryStore) => useLibraryAnswer<PlacesAnswer>(`/api/places?sort=${sort}`, store)

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { StorageMeter } from '../../components/StorageMeter'
 import { useUsage } from '../../storage/useUsage'
+import { Loading } from '../../ui/Loading'
 import { Panel } from './shared'
 
 /** The signed-in user's space: total used with its breakdown, and the way to the Trash (the "more" menu on small screens). */
@@ -12,7 +13,7 @@ export function StorageSection() {
   return (
     <Panel id="account-storage" title={t('storage.title')}>
       {usage && <StorageMeter part={usage.library} />}
-      {!usage && !error && <p role="status">{t('storage.loading')}</p>}
+      {!usage && !error && <Loading label={t('storage.loading')} />}
       {error && <p className="field-error" role="alert">{t('storage.loadFailed')}</p>}
       <p>
         <Link className="btn btn--secondary" to="/trash">

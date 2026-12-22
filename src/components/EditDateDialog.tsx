@@ -228,7 +228,7 @@ export function EditDateDialog({ photos, count, onApply, onClose }: Props) {
           <Button variant="ghost" onClick={onClose}>
             {t('action.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" busy={busy} busyText={t('busy.saving')}>
             {t('dates.apply')}
           </Button>
         </div>

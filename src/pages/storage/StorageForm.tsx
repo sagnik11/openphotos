@@ -4,6 +4,7 @@ import { isApiError } from '../../api/http'
 import { saveStorage, testStorage, type CheckReport, type StorageSettings } from '../../auth/api'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
+import { Loading } from '../../ui/Loading'
 import { CheckField, ErrorSummary, SelectField, TextAreaField, TextField, type FormProblem } from '../../ui/Form'
 import { ReportView } from './ReportView'
 import { isR2AccountId, r2Connection, R2_JURISDICTIONS, type R2Jurisdiction } from './r2'
@@ -156,18 +157,20 @@ export function StorageForm({ onSaved }: { onSaved: () => void }) {
         <TextAreaField id="bucket-json" label={t('storage.form.serviceAccountJson')} hint={t('storage.form.serviceAccountHint')} value={json} onChange={(e) => setJson(e.target.value)} error={form.fieldErrors['bucket-json']} autoComplete="off" />
       )}
       <div className="auth-actions">
-        <Button type="submit" disabled={form.pending}>
-          {testing ? t('storage.form.testing') : t('storage.form.test')}
+        <Button type="submit" busy={testing} busyText={t('storage.form.testing')} disabled={form.pending && !testing}>
+          {t('storage.form.test')}
         </Button>
-        <Button variant="primary" onClick={save} disabled={!canSave || form.pending}>
+        <Button variant="primary" onClick={save} busy={form.pending && !testing} busyText={t('storage.form.saving')} disabled={!canSave || testing}>
           {t('storage.form.save')}
         </Button>
       </div>
       <div ref={reportRef} tabIndex={-1} className="check-focus" aria-live="polite">
-        {report && !fresh && <p className="auth-notice">{t('storage.form.changed')}</p>}
-        {report && <ReportView report={report.report} />}
-        {report && fresh && !report.report.canSave && <p className="field-error">{t('storage.form.cannotSave')}</p>}
-        {report && fresh && report.report.canSave && report.report.overall !== 'ok' && <p className="auth-notice">{t('storage.form.warnings')}</p>}
+        {/* The server answers once, with every check: say what it is doing rather than pretend to follow it. */}
+        {form.pending && <Loading quiet label={testing ? t('storage.form.testingNote') : t('storage.form.savingNote')} />}
+        {report && !form.pending && !fresh && <p className="auth-notice">{t('storage.form.changed')}</p>}
+        {report && !form.pending && <ReportView report={report.report} />}
+        {report && !form.pending && fresh && !report.report.canSave && <p className="field-error">{t('storage.form.cannotSave')}</p>}
+        {report && !form.pending && fresh && report.report.canSave && report.report.overall !== 'ok' && <p className="auth-notice">{t('storage.form.warnings')}</p>}
       </div>
     </form>
   )

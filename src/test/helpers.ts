@@ -16,7 +16,8 @@ export const seedLibrary = (items: Seed[]) => localStorage.setItem(KEY, JSON.str
 export const stored = (): Seed[] => JSON.parse(localStorage.getItem(KEY) ?? '[]')
 export const file = (name: string, type: string) => new File(['x'], name, { type, lastModified: 1_700_000_000_000 })
 export const cards = () => screen.queryAllByRole('button', { name: /^Open / })
-export const names = () => cards().map((b) => b.getAttribute('aria-label')?.replace('Open ', ''))
+/** The tiles' photo names, without the words on them ("Open DSC_1, RAW"). */
+export const names = () => cards().map((b) => b.getAttribute('aria-label')?.replace('Open ', '').replace(/, .*$/, ''))
 
 class FakeFileReader {
   result: string | null = null

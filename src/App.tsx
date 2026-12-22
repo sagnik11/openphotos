@@ -9,6 +9,7 @@ import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
 import { UploadDropZone } from './components/UploadDropZone'
 import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
+import { Loading } from './ui/Loading'
 import { useSearchShortcut } from './hooks/useSearchShortcut'
 import { useToast } from './hooks/useToast'
 import { AlbumAddPage } from './pages/AlbumAddPage'
@@ -27,6 +28,7 @@ import { useLibraryStore } from './store/useLibrary'
 import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
 import { useStorageGate } from './upload/useStorageGate'
+import { useProcessing } from './upload/useProcessing'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
 import { useAlbumAdds } from './upload/useAlbumAdds'
 import type { AlbumUploads } from './components/AlbumUpload'
@@ -62,6 +64,16 @@ function AuthRoutes() {
   )
 }
 
+/** While a page's code is on its way. */
+function PageLoading() {
+  const { t } = useTranslation()
+  return (
+    <section className="content">
+      <Loading shape="page" label={t('loading.page')} />
+    </section>
+  )
+}
+
 /** Account and admin pages exist only with a server; owners (and for users, admins) may open the admin ones. */
 function Guarded({ roles, children }: { roles?: string[]; children: React.ReactNode }) {
   const { state } = useAuth()
@@ -74,7 +86,7 @@ function Guarded({ roles, children }: { roles?: string[]; children: React.ReactN
   }
   return (
     <RouteBoundary>
-      <Suspense fallback={null}>{children}</Suspense>
+      <Suspense fallback={<PageLoading />}>{children}</Suspense>
     </RouteBoundary>
   )
 }
@@ -110,6 +122,7 @@ function Shell() {
   const addPhotos = useCallback((photos: Photo[]) => store.addPhotos(photos), [store])
   const importFiles = useImport(addPhotos, setToast)
   const uploads = useUploads(serverUploads)
+  const processing = useProcessing(store, version, uploads.snapshot)
   const storage = useStorageGate(store, uploads.engine, uploads.snapshot)
   const albumAdds = useAlbumAdds(uploads.engine, store, auth.status === 'signed-in' ? auth.user.id : null, (albumId, reason, count) =>
     setToast(reason === 'gone' ? t('albumUpload.gone', { count }) : t('albumUpload.readOnly', { count, name: store.albumName(albumId) ?? '' })),
@@ -170,14 +183,14 @@ function Shell() {
   }
   const mapPage = (view: 'photos' | 'albums' | 'shared') => (
     <RouteBoundary>
-      <Suspense fallback={null}>
+      <Suspense fallback={<PageLoading />}>
         <MapPage view={view} {...ctx} />
       </Suspense>
     </RouteBoundary>
   )
   const lazyPage = (children: React.ReactNode) => (
     <RouteBoundary>
-      <Suspense fallback={null}>{children}</Suspense>
+      <Suspense fallback={<PageLoading />}>{children}</Suspense>
     </RouteBoundary>
   )
   const page = (view: View) => (
@@ -190,7 +203,7 @@ function Shell() {
     <UsageProvider store={store}>
     <div className="app-shell">
       <Sidebar
-        counts={store.counts()}
+        counts={store.metaState() === 'ready' ? store.counts() : null}
         mode={store.mode}
         shared={store.canShare}
         albums={
@@ -272,13 +285,14 @@ function Shell() {
       {uploads.engine && uploads.actions && (
         <>
           <UploadDropZone onInputs={dropInto} albumName={dropTarget?.name ?? null} />
-          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} />
+          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} processing={processing} />
           <UploadPanel
             snapshot={uploads.snapshot}
             notice={uploads.notice}
             actions={uploads.actions}
             onDismissNotice={uploads.dismissNotice}
             onSelectFiles={() => inputRef.current?.click()}
+            processing={processing}
           />
         </>
       )}

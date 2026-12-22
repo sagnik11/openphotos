@@ -18,6 +18,7 @@ import { hasWebGL, mapStyleUrl } from '../map/support'
 import { LibraryPage, type LibraryContext } from '../pages/LibraryPage'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
+import { Loading } from '../ui/Loading'
 import { usePlace, type Place, type PlaceDetail, type PlaceEntry, type Visit } from './api'
 import { PlaceCredit } from './PlaceCredit'
 import { DeletePlaceDialog, PersonalPlaceDialog, RenamePlaceDialog } from './PlaceDialogs'
@@ -43,9 +44,7 @@ function PlaceView({ id, ...ctx }: LibraryContext & { id: string }) {
   if (status === 'loading') {
     return (
       <section className="content">
-        <p className="library-status" role="status">
-          {t('places.loading')}
-        </p>
+        <Loading shape="page" label={t('places.loadingOne')} />
       </section>
     )
   }
@@ -270,7 +269,7 @@ function PlaceMap({ detail, search }: { detail: PlaceDetail; search: string }) {
   if (!drawn) return null
   return (
     <div className="mini-map">
-      <Suspense fallback={null}>
+      <Suspense fallback={<Loading shape="stage" label={t('map.loading')} />}>
         <MiniMap styleUrl={mapStyleUrl(i18n.resolvedLanguage)} bounds={frame} points={points} circle={circle} onFail={() => setFailed(true)} />
       </Suspense>
       <Link className="mini-map__link" to={{ pathname: '/map', search }} aria-label={t('places.openOnMap', { name: placeName(place) })} />

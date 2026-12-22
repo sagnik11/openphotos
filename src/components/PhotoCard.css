@@ -261,3 +261,26 @@
     opacity: 1;
   }
 }
+
+/* The picture exists but did not arrive (the server could not be reached): Try again is on the tile. */
+.photo-tile-state.is-broken {
+  color: var(--color-ink);
+}
+
+/* On its way: a soft pulse over the placeholder, after a moment. A loaded tile, or one that says something, is still. */
+.is-loading::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-paper);
+  opacity: 0;
+  animation: tile-loading 1.6s ease-in-out 400ms infinite;
+  pointer-events: none;
+}
+
+@keyframes tile-loading {
+  50% {
+    opacity: 0.35;
+  }
+}
