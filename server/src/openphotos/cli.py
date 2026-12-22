@@ -292,6 +292,13 @@ async def keys_status(settings: Settings) -> int:
     else:
         ack = "acknowledged" if report.disk_encryption_ack else "not confirmed"
         print(f"disk encryption:  {ack}")
+    copies = report.bucket_keys
+    if copies is None:
+        print("keys in bucket:   -")
+    else:
+        why = f" ({copies.problem})" if copies.problem else ""
+        print(f"keys in bucket:   {copies.state}, {copies.missing} missing{why}")
+        print(f"keys checked:     {copies.checked_at or 'never'}")
     print(f"last backup:      {report.backup_last_success_at or 'never'}")
     print(f"backup overdue:   {'yes' if report.backup_overdue else 'no'}")
     return (
@@ -390,9 +397,9 @@ async def keys_restore_file(settings: Settings, secret_prompt: Prompt) -> int:
 
 async def keys_publish(settings: Settings) -> int:
     async with _keys_and_bucket(settings) as (repo, keyring, store):
-        if not await lifecycle.try_publish(keyring, repo, store):
-            return EXIT_ERROR
-    print("Key envelopes published.")
+        report = await lifecycle.publish_keys(keyring, repo, store)
+        report.require()
+    print(f"Key envelopes published: {len(report.confirmed)} key(s) confirmed in the bucket.")
     return EXIT_OK
 
 

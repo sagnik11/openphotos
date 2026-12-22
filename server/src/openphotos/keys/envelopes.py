@@ -15,6 +15,7 @@ instance id, format version, creation date and MKID; nothing personal.
 
 import base64
 import binascii
+import contextlib
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from typing import Any
 
 from openphotos.crypto.keks import WRAPPED_KEK_LEN, KekKind
 from openphotos.keys.errors import KeyLifecycleError
-from openphotos.storage.errors import NotFound, PreconditionFailed
+from openphotos.storage.errors import NotFound, PreconditionFailed, StorageUnavailable
 from openphotos.storage.protocol import ObjectStore
 
 KEYS_PREFIX = "keys/"
@@ -107,31 +108,6 @@ async def read_object(store: ObjectStore, key: str, limit: int = _MAX_JSON) -> b
     return b"".join(parts)
 
 
-async def put_envelope(store: ObjectStore, envelope: Envelope) -> bool:
-    """Write ``envelope`` once. Returns ``False`` if an identical one was already there.
-
-    A different envelope at the same key means the bucket and the database disagree about a
-    wrapped key; that is refused rather than overwritten.
-    """
-    data = envelope.to_bytes()
-    try:
-        await store.put(
-            envelope.key, data, size=len(data), content_type="application/json", if_absent=True
-        )
-        return True
-    except PreconditionFailed:
-        existing = await read_object(store, envelope.key)
-        if existing is not None:
-            other = Envelope.parse(existing, where=envelope.key)
-            if other == envelope:
-                return False
-        raise KeyLifecycleError(
-            "envelope_conflict",
-            f"The bucket already holds a different key envelope at {envelope.key}. The bucket and "
-            f"the database disagree; refusing to overwrite it.",
-        ) from None
-
-
 async def read_envelope(
     store: ObjectStore, kind: KekKind, owner_id: uuid.UUID, version: int, master_key_id: str
 ) -> Envelope | None:
@@ -184,18 +160,38 @@ async def read_marker(store: ObjectStore) -> InstanceMarker | None:
         ) from None
 
 
+def _other_instance(found: InstanceMarker, marker: InstanceMarker) -> KeyLifecycleError:
+    return KeyLifecycleError(
+        "bucket_instance_mismatch",
+        f"The bucket belongs to instance {found.instance_id}, not {marker.instance_id}. "
+        f"Refusing to use it.",
+    )
+
+
 async def write_marker(store: ObjectStore, marker: InstanceMarker) -> None:
     """Create or update the marker. Refuses a bucket that belongs to another instance."""
     existing = await read_marker(store)
     if existing is not None and existing.instance_id != marker.instance_id:
-        raise KeyLifecycleError(
-            "bucket_instance_mismatch",
-            f"The bucket belongs to instance {existing.instance_id}, not {marker.instance_id}. "
-            f"Refusing to use it.",
-        )
-    if existing == marker:
-        return
+        raise _other_instance(existing, marker)
     if existing is not None and existing.created_at and not marker.created_at:
         marker = InstanceMarker(marker.instance_id, marker.master_key_id, existing.created_at)
+    if existing == marker:
+        return
+    await put_marker(store, marker, if_absent=existing is None)
+
+
+async def put_marker(
+    store: ObjectStore, marker: InstanceMarker, *, if_absent: bool = False
+) -> None:
+    """Write the marker and read it back."""
     data = marker.to_bytes()
-    await store.put(META_KEY, data, size=len(data), content_type="application/json")
+    # PreconditionFailed: another process wrote one just now. The read-back says whose.
+    with contextlib.suppress(PreconditionFailed):
+        await store.put(
+            META_KEY, data, size=len(data), content_type="application/json", if_absent=if_absent
+        )
+    found = await read_marker(store)
+    if found is not None and found.instance_id != marker.instance_id:
+        raise _other_instance(found, marker)
+    if found is None or found.master_key_id != marker.master_key_id:
+        raise StorageUnavailable(f"{META_KEY} could not be read back from the bucket")

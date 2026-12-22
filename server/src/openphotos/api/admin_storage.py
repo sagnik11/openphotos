@@ -3,10 +3,11 @@
 * ``POST /test``: run the connection checks with the settings and credentials in the request.
   Nothing is stored.
 * ``PUT /``: run the checks again and save the connection, credentials sealed under ``K_secrets``,
-  only if no step failed.
+  only if no step failed and the bucket then holds a copy of every encryption key.
 * ``GET /``: the current connection. Credentials are never returned, only whether they exist and
   the last four characters of the key id.
-* ``POST /recheck``: run the checks again on the saved connection and store the report.
+* ``POST /recheck``: run the checks again on the saved connection, store the report and confirm the
+  key copies.
 
 Provider and bucket cannot change once objects exist: moving data between buckets is out of
 scope. The checks need the owner's access to the bucket and nothing else.
@@ -24,6 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
+from openphotos.api.keys import get_store
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.audit import audit
 from openphotos.auth.deps import AppSettings, Db, Owner, client_address
@@ -32,6 +34,8 @@ from openphotos.db.models import StorageConfig
 from openphotos.ids import uuid7
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring
+from openphotos.keys.lifecycle import try_publish
+from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.checks import CheckReport, run_checks
 from openphotos.storage.connection import (
@@ -287,6 +291,42 @@ async def _run(
         await connection.aclose()
 
 
+async def _publish_keys(
+    request: Request, db: AsyncSession, settings: StorageSettings, credentials: Credentials | None
+) -> None:
+    """Put a copy of every key into the bucket about to be saved, in the caller's transaction."""
+    keyring: Keyring = request.app.state.keyring
+    if not keyring.status.usable:
+        return  # no keys yet: confirming the kit publishes them, and uploads wait for that
+    master, instance_id = keyring.require_master(allow_unconfirmed=True)
+    connection: Connection = getattr(request.app.state, "connect", connect)(settings, credentials)
+    try:
+        report = await publish_envelopes(
+            master, instance_id, SqlKeyRepository(db), connection.store
+        )
+        report.require()
+    except KeyLifecycleError as exc:
+        raise api_error(exc.status, exc.code, exc.message) from None
+    except StorageError as exc:
+        log.warning("could not store the key copies in the new bucket: %s", type(exc).__name__)
+        raise api_error(
+            503,
+            "storage_keys_not_saved",
+            "The bucket works, but the copies of your encryption keys could not be stored in it, "
+            "so nothing was saved. Try again.",
+        ) from None
+    finally:
+        await connection.aclose()
+
+
+async def _recheck_keys(request: Request, db: AsyncSession) -> None:
+    """Recheck also confirms the key copies; the key status shows the outcome."""
+    keyring: Keyring = request.app.state.keyring
+    store = await get_store(request)
+    if store is not None and keyring.status.usable:
+        await try_publish(keyring, SqlKeyRepository(db), store)
+
+
 def _config_out(row: StorageConfig, *, locked: bool) -> StorageConfigOut:
     options: dict[str, Any] = row.options or {}
     kind = options.get("credentials_kind", "ambient")
@@ -429,7 +469,7 @@ async def test_config(
     return report_out(await _run(request, settings, credentials))
 
 
-@router.put("", responses=error_responses(422, 504))
+@router.put("", responses=error_responses(409, 422, 503, 504))
 async def save_config(
     body: StorageSettingsIn,
     request: Request,
@@ -442,9 +482,15 @@ async def save_config(
     Credentials are sealed with ``seal_secret`` under ``K_secrets`` and bound to the row. Fails
     with 409 ``storage_locked`` when objects exist and the provider, bucket, endpoint or prefix
     would change.
+
+    The copies of the encryption keys are written to the bucket and read back first; if that
+    fails, nothing is saved (503 ``storage_keys_not_saved``, or 409 ``bucket_instance_mismatch``
+    for a bucket another OpenPhotos server uses).
     """
     _refuse_if_environment_managed(app_settings)
     await _check_keys(request, db)
+    # The key lock first, as in a master-key rotation, which reseals the row locked below.
+    await SqlKeyRepository(db).lock()
     # Held until commit: concurrent saves queue up, so there is only ever one row.
     await db.execute(select(func.pg_advisory_xact_lock(STORAGE_LOCK_ID)))
     row = await load_row(db, lock=True)
@@ -472,6 +518,8 @@ async def save_config(
                 "report": report_out(report).model_dump(mode="json", by_alias=True),
             },
         )
+
+    await _publish_keys(request, db, settings, credentials)
 
     old_options: dict[str, Any] = (row.options or {}) if row else {}
     if row is None:
@@ -526,10 +574,13 @@ async def save_config(
 async def recheck(
     request: Request, principal: Owner, db: Db, app_settings: AppSettings
 ) -> CheckReportOut:
-    """Run the checks again on the saved connection and store the report."""
+    """Run the checks again on the saved connection and store the report. Also confirms that the
+    bucket holds a copy of every key (``bucketKeys`` in ``GET /api/admin/keys``)."""
     if is_environment_managed(app_settings):
         env_settings, env_credentials = _environment_settings(app_settings)
-        return report_out(await _run(request, env_settings, env_credentials))
+        report = await _run(request, env_settings, env_credentials)
+        await _recheck_keys(request, db)
+        return report_out(report)
     await _check_keys(request, db)
     row = await load_row(db, lock=True)
     if row is None:
@@ -556,4 +607,5 @@ async def recheck(
         ip=client_address(request),
     )
     await db.commit()
+    await _recheck_keys(request, db)
     return report_out(report)

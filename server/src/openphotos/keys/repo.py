@@ -18,6 +18,8 @@ Settings (``settings`` table, encryption design section 8):
 * ``crypto.kit_challenge``: the two group numbers the owner must type (never kit text)
 * ``crypto.rotation``: master-key rotation state, ``{"state": "prepared" | "committed", ...}``
 * ``crypto.disk_encryption_ack``: the owner ticked "this host uses disk encryption"
+* ``crypto.bucket_keys``: which keys have a confirmed copy in the bucket, when that was last
+  checked and what went wrong (``openphotos.keys.publish``); names and versions only
 * ``backup.last_success_at``: when the last database backup finished
 
 ``notify_changed`` tells other processes that the key state changed (setup, kit confirmation, a
@@ -44,6 +46,7 @@ S_KIT_REMINDED_AT = "crypto.kit_reminded_at"
 S_KIT_CHALLENGE = "crypto.kit_challenge"
 S_ROTATION = "crypto.rotation"
 S_DISK_ENCRYPTION_ACK = "crypto.disk_encryption_ack"
+S_BUCKET_KEYS = "crypto.bucket_keys"
 S_BACKUP_LAST_SUCCESS = "backup.last_success_at"
 
 # ``BackupRow`` has a field named ``bytes``, which shadows the builtin inside the class body.

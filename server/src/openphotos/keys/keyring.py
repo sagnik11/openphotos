@@ -57,6 +57,7 @@ from openphotos.crypto.master import (
     load_master_key,
 )
 from openphotos.keys import keyfile
+from openphotos.keys.copies import KeyCopies
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.repo import (
@@ -175,6 +176,8 @@ class Keyring:
         self._status = KeyStatus(UNCHECKED, "The key checks have not run yet.")
         self._check_lock = asyncio.Lock()
         self._last_check = float("-inf")
+        #: Which library keys are confirmed in the bucket (uploads need that).
+        self.copies = KeyCopies(clock=clock)
 
     def __repr__(self) -> str:
         return f"Keyring(status={self._status.code}, id={self._status.master_key_id})"
@@ -626,7 +629,7 @@ async def finish_rotation(
     await repo.lock()
     if store is not None:
         try:
-            await publish_envelopes(master, instance_id, repo, store)
+            (await publish_envelopes(master, instance_id, repo, store)).require()
         except (StorageError, KeyLifecycleError):
             await repo.rollback()
             log.warning("could not publish the new key envelopes; will retry", exc_info=True)

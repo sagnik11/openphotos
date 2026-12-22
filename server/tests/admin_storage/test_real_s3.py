@@ -91,7 +91,9 @@ async def test_save_then_use_the_bucket_with_the_unsealed_credentials(
     await store.put("o/ab/hello", b"hello")
     assert b"".join([c async for c in await store.get("o/ab/hello")]) == b"hello"
     keys = [o["Key"] for o in bucket.list_objects_v2(Bucket=bucket.bucket_name).get("Contents", [])]
-    assert keys == ["o/ab/hello"]  # and the probe objects are gone
+    copies = [k for k in keys if k.startswith("keys/")]
+    # Nothing but the instance marker and key copies: the probe objects are gone.
+    assert [k for k in keys if k not in copies] == ["meta/instance.json", "o/ab/hello"]
 
 
 async def test_a_public_bucket_is_refused(

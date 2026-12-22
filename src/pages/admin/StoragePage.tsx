@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { fetchStorage, recheckStorage, type StorageConfig } from '../../auth/api'
+import { fetchKeyStatus, fetchStorage, recheckStorage, type BucketKeys, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
 import { StorageMeter } from '../../components/StorageMeter'
@@ -16,6 +16,7 @@ import { isR2Endpoint } from '../storage/r2'
 export function StoragePage() {
   const { t } = useTranslation()
   const [config, setConfig] = useState<StorageConfig | null>(null)
+  const [keys, setKeys] = useState<BucketKeys | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reauth, setReauth] = useState(false)
   const [status, setStatus] = useState('')
@@ -24,7 +25,9 @@ export function StoragePage() {
 
   const load = useCallback(async () => {
     try {
-      setConfig(await fetchStorage())
+      const storage = await fetchStorage()
+      setConfig(storage)
+      if (storage.configured) setKeys((await fetchKeyStatus()).bucketKeys ?? null)
       setLoadError(null)
       setReauth(false)
     } catch (error) {
@@ -106,6 +109,15 @@ export function StoragePage() {
             </dl>
             {config.locked && <p className="field-hint">{t('admin.storage.locked')}</p>}
           </Panel>
+          {keys && (
+            <Panel id="storage-keys" title={t('admin.storage.keys.title')}>
+              <p className={keys.state === 'ok' ? undefined : 'field-error'}>{t(`admin.storage.keys.${keys.state}`, { count: keys.missing })}</p>
+              {keys.problem === 'envelope_conflict' && <p>{t('error.code.envelope_conflict')}</p>}
+              {keys.problem === 'bucket_instance_mismatch' && <p>{t('admin.storage.keys.otherServer')}</p>}
+              <p className="field-hint">{t('admin.storage.keys.why')}</p>
+              {keys.checkedAt && <p className="field-hint">{t('admin.storage.keys.checked', { date: formatDate(keys.checkedAt) })}</p>}
+            </Panel>
+          )}
           {config.report ? <ReportView report={config.report} headingLevel={2} /> : <p>{t('admin.storage.noReport')}</p>}
         </>
       )}

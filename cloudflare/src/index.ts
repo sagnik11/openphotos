@@ -18,7 +18,8 @@ function containerUpstreams(env: Env): Upstreams {
 /**
  * The Cron Trigger (wrangler.jsonc, `triggers.crons`): starts the worker container if it is not
  * running and checks its health port. The worker runs the periodic sweeps itself (lease reclaim,
- * trash purge, backups), so keeping it up keeps them running.
+ * trash purge, the check that the bucket holds a copy of every key), so keeping it up keeps them
+ * running. It does not back up the database yet.
  */
 export async function keepWorkerAlive(env: Pick<Env, 'WORKER'> & Partial<Env>): Promise<boolean> {
   const missing = missingSettings(env as Env, 'worker');

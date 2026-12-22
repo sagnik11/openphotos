@@ -419,6 +419,7 @@ test.describe('administration', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Storage' })).toBeVisible()
     await expect(page.getByText('warn-bucket')).toBeVisible()
     await expect(page.getByText('Passed with warnings')).toBeVisible()
+    await expect(page.getByText('The bucket has a copy of every encryption key.')).toBeVisible()
     await expectNoSeriousViolations(page)
     await page.getByRole('button', { name: 'Recheck' }).click()
     await expect.poll(() => world.requests.some((r) => r.path === '/api/admin/storage/recheck')).toBe(true)
