@@ -1817,9 +1817,9 @@ the server prove that the stored file is the one the client read.
 | `OPENPHOTOS_UPLOAD_PART_SIZE_BYTES` | 8 MiB | Part size (a multiple of 64 KiB; at least 5 MiB on S3) |
 | `OPENPHOTOS_UPLOAD_SESSION_TTL_HOURS` | 168 | How long a session can be resumed (at least 24) |
 | `OPENPHOTOS_UPLOAD_MAX_SESSIONS_PER_USER` | 32 | Open sessions per user; beyond it 429 `too_many_uploads` |
-| `OPENPHOTOS_UPLOAD_MAX_PARALLEL_PARTS` | 8 | Part requests held in memory at once per API process; the rest wait |
+| `OPENPHOTOS_UPLOAD_MAX_PARALLEL_PARTS` | 16 | Part requests held in memory at once per API process; the rest wait. The web app sends up to 8 per person. A part of 8 MiB takes 16 to 24 MiB, so 16 of them take up to about 400 MiB |
 | `OPENPHOTOS_UPLOAD_INLINE_VERIFY_MAX_BYTES` | 64 MiB | See "Whole-file hash" |
-| `OPENPHOTOS_UPLOAD_RATE_CREATE_PER_MINUTE` | 240 | Creates, checks, completes and aborts per user per minute, per process |
+| `OPENPHOTOS_UPLOAD_RATE_CREATE_PER_MINUTE` | 600 | Creates, checks, completes and aborts per user per minute, per process |
 | `OPENPHOTOS_UPLOAD_RATE_PARTS_PER_MINUTE` | 1200 | Part requests per user per minute, per process |
 
 The file extension decides the type; a declared MIME type must be generic (empty,

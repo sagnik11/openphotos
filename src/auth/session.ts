@@ -155,8 +155,8 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
   try {
     const probe = await attempt('connect', async () => {
       const found = await deps.probe()
-      if (found.kind === 'starting') throw new ApiError({ status: 503, retryAfterMs: found.retryAfterMs })
       gone = found.kind === 'none' && serverSeen()
+      if (found.kind === 'starting') throw new ApiError({ status: 503, retryAfterMs: found.retryAfterMs })
       if (found.kind === 'unreachable' || gone) throw new ApiError({ status: 0 })
       return found
     })

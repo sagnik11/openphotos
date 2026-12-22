@@ -133,12 +133,13 @@ class Settings(BaseSettings):
     )
     upload_session_ttl_hours: int = Field(default=7 * 24, ge=24)  # resumable for at least a day
     upload_max_sessions_per_user: int = Field(default=32, ge=1)  # open sessions at once
-    upload_max_parallel_parts: int = Field(default=8, ge=1)  # part requests in memory, per process
+    # Part requests in memory, per process: two people whose browsers each send eight at once.
+    upload_max_parallel_parts: int = Field(default=16, ge=1)
     # Completion hashes by reading the object back when the API process did not see every part in
     # order; up to this size inline, above it in an ``upload-verify`` job.
     upload_inline_verify_max_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
     # Per user and per API process, requests per minute.
-    upload_rate_create_per_minute: int = Field(default=240, ge=1)  # create, check, complete, abort
+    upload_rate_create_per_minute: int = Field(default=600, ge=1)  # create, check, complete, abort
     upload_rate_parts_per_minute: int = Field(default=1200, ge=1)
     # Thumbnails and previews (OP-026); see server/README.md "Thumbnails and previews". "lazy" makes
     # only the 256 px thumbnail at upload time; the 2048 px preview is made when a ``thumb`` job

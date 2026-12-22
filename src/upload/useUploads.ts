@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createHttpTransport, detectServer } from './api'
 import type { UploadNotice } from './announce'
+import { browserAdaptive } from './connection'
 import { UploadEngine, type UploadInput, type UploadSnapshot } from './engine'
 import { filterUploadable, isEmptyMedia, recheckEmpty } from './files'
 import { createWorkerHasher } from './hasher'
@@ -29,6 +30,7 @@ export function createDefaultEngine(): UploadEngine {
     transport: createHttpTransport(),
     hasher: createWorkerHasher(),
     store: createDefaultQueueStore(),
+    options: { adaptive: browserAdaptive() },
   })
 }
 
@@ -77,8 +79,11 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   const snapshot = useSyncExternalStore(engine ? engine.subscribe : noopSubscribe, engine ? engine.getSnapshot : () => EMPTY)
   const [notice, setNotice] = useState<UploadNotice | null>(null)
   const noticeId = useRef(0)
+  /** Counts up when files that are still being looked at must not be queued any more. */
+  const intake = useRef(0)
 
   useEffect(() => {
+    intake.current++ // nobody would see what the engine before this one still queued
     if (!engine) return
     const detach = engine.attach()
     void engine.restore()
@@ -89,17 +94,22 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
     (inputs: UploadInput[], albumId: string | null = null) => {
       if (!engine || inputs.length === 0) return
       const empty = new Set(inputs.filter(isEmptyMedia))
+      let first: number | null = null
       if (empty.size < inputs.length) {
         const { accepted, skipped } = filterUploadable(inputs.filter((input) => !empty.has(input)))
         const { added, resumed } = engine.add(accepted, { albumId })
-        setNotice({ id: ++noticeId.current, added, resumed, skipped })
+        first = ++noticeId.current
+        setNotice({ id: first, added, resumed, skipped })
       }
       if (empty.size === 0) return
       // The others do not wait for the second look at these.
+      const began = intake.current
       void recheckEmpty([...empty]).then(({ accepted, skipped }) => {
+        if (intake.current !== began) return
         const { added, resumed } = engine.add(accepted, { albumId })
         const id = ++noticeId.current
-        setNotice((shown) => ({ id, added, resumed, skipped: [...(shown?.skipped ?? []), ...skipped] }))
+        // The files skipped at first stay named, if that notice is still the one shown.
+        setNotice((shown) => ({ id, added, resumed, skipped: shown?.id === first ? [...shown.skipped, ...skipped] : skipped }))
       })
     },
     [engine],
@@ -114,7 +124,10 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
         retry: (id) => engine.retry(id),
         pauseAll: () => engine.pauseAll(),
         resumeAll: () => engine.resumeAll(),
-        cancelAll: () => engine.cancelAll(),
+        cancelAll: () => {
+          intake.current++
+          engine.cancelAll()
+        },
         clearFinished: () => engine.clearFinished(),
       },
     [engine],

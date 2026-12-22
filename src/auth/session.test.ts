@@ -40,6 +40,14 @@ describe('bootstrap', () => {
     expect(await bootstrap(page, { sleep })).toEqual({ status: 'local' })
   })
 
+  it('a server that is starting after all is not called gone', async () => {
+    await bootstrap(fake())
+    const answers: ServerProbe[] = [{ kind: 'none' }]
+    const probe = async (): Promise<ServerProbe> => answers.shift() ?? { kind: 'starting', retryAfterMs: 60_000 }
+    expect(await bootstrap(fake({ probe }), { sleep: async () => {} })).toEqual({ status: 'unreachable', step: 'connect', starting: true })
+    forgetServer()
+  })
+
   it('a server refusing to run is its own state', async () => {
     expect(await bootstrap(fake({ probe: async () => ({ kind: 'key_error', message: 'key missing' }) }))).toEqual({ status: 'key_error', message: 'key missing' })
   })

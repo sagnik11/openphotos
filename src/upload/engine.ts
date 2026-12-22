@@ -2,9 +2,10 @@
  * The upload engine (OP-024). Framework-free: it knows files, a transport, a hasher and a queue store, and
  * publishes immutable snapshots for a UI to render. See docs in README ("Uploading") and the PR for the design.
  *
- *  - A queue of files. `maxFiles` run at once, each with `partsPerFile` parts in flight, and never more than
- *    `maxParts` part requests across all files. Large files (`largeBytes`) never take all the places, so photos do
- *    not wait behind videos.
+ *  - A queue of files. How many are sent at once follows the connection (`adaptive`, see adaptive.ts): the limit
+ *    counts the files being sent as well as the part requests in flight. Without `adaptive` the numbers are fixed:
+ *    `maxFiles`, `partsPerFile`, `maxParts`. Large files (`largeBytes`) never take all the places, so photos do not
+ *    wait behind videos.
  *  - Per file: hash (worker) -> create session (a known hash ends here as a duplicate) -> send missing parts
  *    -> complete (poll while the server verifies).
  *  - A large file is sent at once, without its hash: reading all of it takes minutes. The hash is made meanwhile,
@@ -18,6 +19,9 @@
  *    fingerprint. After a reload the file is gone, so the item is `interrupted` until the user selects it again; `add` recognises it, checks the
  *    fingerprint, asks the server which parts it has and sends only the others.
  */
+import { start as startControl, tick, troubled, type Control } from './adaptive'
+import type { Adaptive } from './connection'
+import { Gate, type Room } from './gate'
 import { AbortedError, TransportError, type CreateRequest, type SessionInfo, type UploadTransport } from './transport'
 import { SUBTLE_MAX_BYTES } from './hashCore'
 import type { HashResult, Hasher } from './hasher'
@@ -128,6 +132,10 @@ export type UploadSummary = {
 export type UploadSnapshot = { items: UploadItemView[]; summary: UploadSummary }
 
 export type UploadOptions = {
+  /** Follow the connection. The app does; null (the default) uses the fixed numbers below. */
+  adaptive: Adaptive | null
+  /** Bytes of files read into memory at once to hash them. Default 64 MiB. */
+  hashBytes: number
   /** Files uploading at once. Default 3. */
   maxFiles: number
   /** Parts in flight per file. Default 2. */
@@ -183,6 +191,8 @@ export type EngineDeps = {
 // ---------------------------------------------------------------------------------------------------------------
 
 export const DEFAULT_OPTIONS: UploadOptions = {
+  adaptive: null,
+  hashBytes: SUBTLE_MAX_BYTES,
   maxFiles: 3,
   partsPerFile: 2,
   maxParts: 6,
@@ -195,6 +205,16 @@ export const DEFAULT_OPTIONS: UploadOptions = {
   progressThrottleMs: 150,
 }
 
+/** With `adaptive`: parts of one file in flight. More would make the server wait for the ones before them. */
+const LANES = 4
+/** With `adaptive`: how many places a file counts for at most, so that one with many parts does not go alone. */
+const WANTS = 2
+/** What a part is taken to be until the server has said so. */
+const USUAL_PART = 8 * 1024 * 1024
+const MAX_HASHING = 4
+const EARLY_MS = 500
+/** A failure asks for less only if something got through this recently. Before that, the server is simply not there. */
+const ALIVE_MS = 30_000
 const SPEED_WINDOW_MS = 5000
 const SPEED_STALL_MS = 3000
 const MAX_RETRY_AFTER_MS = 5 * 60_000
@@ -238,42 +258,6 @@ export function bytesOfParts(size: number, partSize: number, parts: Iterable<num
     if (p >= 1 && p <= count) total += Math.min(partSize, size - (p - 1) * partSize)
   }
   return total
-}
-
-class Semaphore {
-  private used = 0
-  private readonly waiters: Array<() => void> = []
-  private readonly limit: number
-  constructor(limit: number) {
-    this.limit = limit
-  }
-
-  acquire(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.reject(new AbortedError())
-    if (this.used < this.limit) {
-      this.used++
-      return Promise.resolve()
-    }
-    return new Promise<void>((resolve, reject) => {
-      const grant = () => {
-        signal.removeEventListener('abort', onAbort)
-        resolve()
-      }
-      const onAbort = () => {
-        const at = this.waiters.indexOf(grant)
-        if (at !== -1) this.waiters.splice(at, 1)
-        reject(new AbortedError())
-      }
-      this.waiters.push(grant)
-      signal.addEventListener('abort', onAbort, { once: true })
-    })
-  }
-
-  release() {
-    const next = this.waiters.shift()
-    if (next) next() // the permit passes straight to the waiter
-    else this.used--
-  }
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -350,6 +334,10 @@ export function classify(e: TransportError): Verdict {
     // The same file was deleted for good a moment ago. What was sent stays; only the last step has to wait.
     return { action: 'retry', patient: true, error: { code: 'server', ...base, retryable: true } }
   }
+  if (status === 503 && code === 'previous_part_missing') {
+    // The part before this one is still on its way. If that one fails for good, so does the file.
+    return { action: 'retry', patient: true, error: { code: 'server', ...base, retryable: true } }
+  }
   if (code !== undefined && KEY_PROBLEM.test(code)) {
     // The keys are checked soon after a start; anything else needs the owner.
     return { action: code === 'keys_not_checked' ? 'retry' : 'fatal', error: { code: 'keys', ...base, retryable: true } }
@@ -398,6 +386,12 @@ export function classify(e: TransportError): Verdict {
   return { action: 'fatal', error: { code: 'rejected', ...base, retryable: false } }
 }
 
+/** Files being sent, and the parts they want in flight. */
+type Load = Record<'small' | 'large', { files: number; parts: number }>
+
+/** Of `limit` part requests, how many large files leave to photos while there are any. */
+const keptForSmall = (limit: number) => (limit > 4 ? 2 : 1)
+
 type Item = {
   id: string
   name: string
@@ -444,7 +438,16 @@ export class UploadEngine {
   private readonly makeId: () => string
 
   private readonly items = new Map<string, Item>()
-  private readonly sem: Semaphore
+  /** Every part request goes through `parts`, every hash that a file waits for through `hashing`. */
+  private readonly parts: Gate
+  private readonly hashing: Gate
+  private control: Control | null
+  /** Since the last look at the connection: when that was, bytes sent, and how long answers took. */
+  private lastLook = 0
+  private sent = 0
+  private answers: number[] = []
+  /** When a request last succeeded. */
+  private aliveAt = -Infinity
   private readonly listeners = new Set<() => void>()
   private readonly finishListeners = new Set<(finished: FinishedUpload) => void>()
   /** Files held back by `online` or `storage`, to look again when either changes. */
@@ -482,7 +485,9 @@ export class UploadEngine {
     this.now = deps.now ?? Date.now
     this.random = deps.random ?? Math.random
     this.makeId = deps.makeId ?? randomId
-    this.sem = new Semaphore(this.options.maxParts)
+    this.parts = new Gate(() => this.room())
+    this.hashing = new Gate(() => ({ count: MAX_HASHING, bytes: this.hashBytes(), large: 0, smallFirst: 0 }))
+    this.control = this.options.adaptive && startControl(this.options.adaptive.range())
     this.online = deps.online ?? (typeof navigator === 'undefined' ? true : navigator.onLine)
   }
 
@@ -586,12 +591,14 @@ export class UploadEngine {
 
   /**
    * Queues files. A file that matches an interrupted upload (same name, size and modified time) takes that
-   * upload's place and resumes it, once its content fingerprint agrees. Returns how many were new and resumed.
+   * upload's place and resumes it, once its content fingerprint agrees. Returns how many were new and resumed, and
+   * the item id of every input, in the same order.
    * With `albumId`, each file is added to that album when it finishes (see `onFinished`); the album is kept
    * with the queue record, so an upload resumed after a reload still goes there.
    */
-  add(inputs: UploadInput[], options: { albumId?: string | null } = {}): { added: number; resumed: number } {
+  add(inputs: UploadInput[], options: { albumId?: string | null } = {}): { added: number; resumed: number; ids: string[] } {
     const albumId = options.albumId ?? null
+    const ids: string[] = []
     let added = 0
     let resumed = 0
     const interrupted = new Map<string, Item[]>()
@@ -614,6 +621,7 @@ export class UploadEngine {
         if (albumId) match.albumId = albumId
         match.state = 'queued'
         match.view = null
+        ids.push(match.id)
         resumed++
         continue
       }
@@ -629,13 +637,14 @@ export class UploadEngine {
       item.albumId = albumId
       item.state = 'queued'
       fresh.push(item)
+      ids.push(item.id)
       added++
     }
     // Saved before anything is sent, so that a reload cannot lose a file without a trace.
     void this.store.put(...fresh.map((item) => this.record(item)))
     this.bump(true)
     this.pump()
-    return { added, resumed }
+    return { added, resumed, ids }
   }
 
   pause(id: string) {
@@ -705,21 +714,102 @@ export class UploadEngine {
 
   private pump() {
     if (this.storage !== null) return this.updateTicker()
-    // A file the server is checking (`finishing`) sends nothing, so it does not take a place.
-    const sending = [...this.items.values()].filter((i) => i.running && i.state !== 'finishing')
-    let running = sending.length
-    let large = sending.filter((i) => this.isLarge(i)).length
+    const load = this.load()
     for (const item of this.items.values()) {
-      if (running >= this.options.maxFiles) break
       if (item.state !== 'queued' || item.running || !item.file) continue
-      if (this.isLarge(item)) {
-        if (large >= this.options.maxLargeFiles) continue
-        large++
+      if (!this.hasPlace(item, load)) {
+        if (!this.isLarge(item)) break // nor has any other
+        continue
       }
-      running++
+      this.count(load, item)
       void this.run(item)
     }
     this.updateTicker()
+  }
+
+  /** The files being sent. One the server is checking (`finishing`) sends nothing, so it does not take a place. */
+  private load(): Load {
+    const load: Load = { small: { files: 0, parts: 0 }, large: { files: 0, parts: 0 } }
+    for (const item of this.items.values()) if (item.running && item.state !== 'finishing') this.count(load, item)
+    return load
+  }
+
+  private count(load: Load, item: Item) {
+    const kind = this.isLarge(item) ? load.large : load.small
+    const parts = Math.ceil(item.size / (item.partSize || USUAL_PART)) - item.received.size
+    kind.files++
+    kind.parts += Math.max(1, Math.min(WANTS, parts))
+  }
+
+  private hasPlace(item: Item, { small, large }: Load): boolean {
+    const files = small.files + large.files
+    if (this.control === null) {
+      return files < this.options.maxFiles && (!this.isLarge(item) || large.files < this.options.maxLargeFiles)
+    }
+    const { limit } = this.control
+    if (this.isLarge(item)) {
+      return files < limit && large.files < Math.max(1, Math.floor(limit / 2)) && small.parts + large.parts < limit
+    }
+    // One photo is always on its way, however many videos there are.
+    if (small.files === 0) return true
+    return files < limit && small.parts + Math.min(large.parts, limit - keptForSmall(limit)) < limit
+  }
+
+  /** What the part requests share. */
+  private room(): Room {
+    if (this.control === null) {
+      const count = this.options.maxParts
+      return { count, bytes: Infinity, large: count, smallFirst: 0 }
+    }
+    const { limit } = this.control
+    const kept = this.sendingSmall() ? keptForSmall(limit) : 0
+    return { count: limit, bytes: this.options.adaptive!.bytes, large: Math.max(1, limit - kept), smallFirst: kept }
+  }
+
+  private sendingSmall(): boolean {
+    for (const item of this.items.values()) {
+      if (item.running && item.state === 'uploading' && !this.isLarge(item)) return true
+    }
+    return false
+  }
+
+  private hashBytes(): number {
+    return Math.min(this.options.hashBytes, this.options.adaptive?.bytes ?? Infinity)
+  }
+
+  /** Once a second while files are being sent: what happened since the last look decides how many go on. */
+  private look() {
+    const now = this.now()
+    const { control } = this
+    if (control && this.options.adaptive) {
+      const range = this.options.adaptive.range()
+      const { small, large } = this.load()
+      const full =
+        small.files + large.files >= control.limit || this.parts.used + this.parts.waiting >= control.limit
+      const busy = full && this.holdingBack() === null
+      const seen = { ms: now - this.lastLook, bytes: this.sent, busy, answersMs: this.answers }
+      this.steer(control.limit > range.max ? startControl(range) : tick(control, seen, range))
+    }
+    this.lastLook = now
+    this.sent = 0
+    this.answers = []
+  }
+
+  private steer(next: Control) {
+    const more = this.control !== null && next.limit > this.control.limit
+    this.control = next
+    if (!more) return
+    this.parts.wake()
+    this.pump()
+  }
+
+  /** A request failed. If that says "too much at once", send less. */
+  private notice(e: TransportError) {
+    if (!this.control || !this.online) return
+    const tooMuch = e.kind === 'network' || e.status === 408 || e.status === 429 || e.status >= 500
+    if (!tooMuch || e.code === 'asset_being_deleted' || (e.code !== undefined && KEY_PROBLEM.test(e.code))) return
+    if (e.status !== 429 && this.now() - this.aliveAt > ALIVE_MS) return
+    this.steer(troubled(this.control, this.options.adaptive!.range()))
   }
 
   private isLarge(item: Item) {
@@ -830,7 +920,11 @@ export class UploadEngine {
 
   /** Reads what identifies the file: its two ends, and all of it for the hash. */
   private async read(item: Item, signal: AbortSignal, wantSha: boolean): Promise<HashResult> {
+    // Hashing reads the file into memory: only so many bytes at once, however many files are being sent.
+    const ask = wantSha ? { size: item.size, large: false } : null
+    if (ask) await this.hashing.acquire(ask, signal)
     const slow = setTimeout(() => {
+      if (signal.aborted) return
       item.waiting = 'file'
       this.bump(true, item)
     }, SLOW_READ_MS)
@@ -840,6 +934,7 @@ export class UploadEngine {
       if (isUnreadable(e)) throw new FatalError(UNREADABLE)
       throw e
     } finally {
+      if (ask) this.hashing.release(ask)
       clearTimeout(slow)
       if (item.waiting === 'file') item.waiting = null
     }
@@ -950,15 +1045,18 @@ export class UploadEngine {
     const lane = async () => {
       while (queue.length > 0 && failure === null) {
         const part = queue.shift()!
-        await this.sem.acquire(inner.signal)
+        const size = Math.min(item.partSize, item.size - (part - 1) * item.partSize)
+        const ask = { size, large: this.isLarge(item) }
+        await this.parts.acquire(ask, inner.signal)
         try {
           await this.sendPart(item, part, inner.signal)
         } finally {
-          this.sem.release()
+          this.parts.release(ask)
         }
       }
     }
-    const lanes = Array.from({ length: Math.min(this.options.partsPerFile, queue.length) }, () =>
+    const width = this.control ? LANES : this.options.partsPerFile
+    const lanes = Array.from({ length: Math.min(width, queue.length) }, () =>
       lane().catch((e) => {
         // The first failure is the cause; the others are just the abort it triggers.
         if (failure === null) failure = e
@@ -975,19 +1073,34 @@ export class UploadEngine {
     const end = Math.min(item.size, start + item.partSize)
     const length = end - start
     const sessionId = item.sessionId!
+    // From three parts on, the server holds an answer back until it has the part before: that time says nothing.
+    const measured = item.size <= 2 * item.partSize
+    let tooEarly = false
     await this.call(item, signal, async () => {
+      // The part before is being sent too (they start in order). Sending this one again sooner would be for nothing.
+      while (tooEarly && !item.received.has(part - 1)) await sleep(EARLY_MS, signal)
+      let gone = 0
+      let goneAt = this.now()
       item.inflight.set(part, 0)
       try {
         await this.transport.putPart(sessionId, part, item.file!.slice(start, end), {
           signal,
           onProgress: (loaded) => {
-            item.inflight.set(part, Math.min(loaded, length))
+            const bytes = Math.min(loaded, length)
+            if (bytes > gone) {
+              this.sent += bytes - gone
+              gone = bytes
+              goneAt = this.now()
+            }
+            item.inflight.set(part, bytes)
             this.progress(item)
           },
         })
+        if (measured) this.answers.push(this.now() - goneAt)
         item.received.add(part)
         item.confirmed += length
       } catch (e) {
+        tooEarly = e instanceof TransportError && e.code === 'previous_part_missing'
         // A request also breaks off when the browser cannot read the file any more. Trying again would not help.
         if (e instanceof TransportError && e.kind === 'network' && !signal.aborted) {
           const unreadable = await item.file!.slice(start, start + 1).arrayBuffer().then(() => false, isUnreadable)
@@ -1007,10 +1120,13 @@ export class UploadEngine {
     for (;;) {
       await this.whenReady(item, signal)
       try {
-        return await fn()
+        const answer = await fn()
+        this.aliveAt = this.now()
+        return answer
       } catch (e) {
         if (signal.aborted) throw new AbortedError()
         if (!(e instanceof TransportError)) throw e
+        this.notice(e)
         const verdict = classify(e)
         switch (verdict.action) {
           case 'restart':
@@ -1167,7 +1283,8 @@ export class UploadEngine {
       relativePath: item.relativePath,
       sessionId: item.sessionId,
       partSize: item.partSize,
-      fingerprint: item.fingerprint,
+      // Without a session there is nothing to continue: the file is read, and looked for in the library, again.
+      fingerprint: item.sessionId ? item.fingerprint : null,
       expiresAt: item.expiresAt,
       createdAt: item.createdAt,
       albumId: item.albumId,
@@ -1241,12 +1358,16 @@ export class UploadEngine {
   private updateTicker() {
     const moving = [...this.items.values()].some((i) => i.state === 'uploading' || i.state === 'hashing')
     if (moving && !this.ticker) {
+      this.lastLook = this.now()
+      this.sent = 0
+      this.answers = []
       this.ticker = setInterval(() => {
         const any = [...this.items.values()].some((i) => i.state === 'uploading' || i.state === 'hashing')
         if (!any) {
           clearInterval(this.ticker!)
           this.ticker = null
         }
+        this.look()
         // Speed and ETA depend on the clock, so the views of moving files are rebuilt.
         for (const i of this.items.values()) if (i.state === 'uploading') i.view = null
         this.bump(true)

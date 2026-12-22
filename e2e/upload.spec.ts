@@ -17,6 +17,9 @@ type Mock = {
   /** Called for each part before it is stored: return a status to fail it, or 'hold' to never answer. */
   onPart: (s: Session, part: number) => { status: number; code: string; message?: string; extra?: object } | 'hold' | undefined
   partDelayMs: number
+  /** Part requests being answered now, and the most there were (a test may set it back). */
+  inFlight: number
+  most: number
 }
 
 const json = (route: Route, status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -46,7 +49,7 @@ function describeSession(s: Session) {
 }
 
 async function mockServer(page: Page): Promise<Mock> {
-  const mock: Mock = { sessions: new Map(), puts: [], creates: [], onPart: () => undefined, partDelayMs: 0 }
+  const mock: Mock = { sessions: new Map(), puts: [], creates: [], onPart: () => undefined, partDelayMs: 0, inFlight: 0, most: 0 }
   let next = 1
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -94,7 +97,9 @@ async function mockServer(page: Page): Promise<Mock> {
       if (verdict) {
         return json(route, verdict.status, { detail: { code: verdict.code, message: verdict.message ?? verdict.code, ...verdict.extra } })
       }
+      mock.most = Math.max(mock.most, ++mock.inFlight)
       if (mock.partDelayMs) await new Promise((r) => setTimeout(r, mock.partDelayMs))
+      mock.inFlight--
       s.received.add(n)
       const size = Math.min(PART, s.size - (n - 1) * PART)
       return json(route, 200, { partNumber: n, size, sha256: 'x', alreadyStored: false })
@@ -165,6 +170,31 @@ test('uploads several files in parallel with progress, then finishes', async ({ 
 
   await done.getByRole('button', { name: 'Clear finished' }).click()
   await expect(page.getByRole('region', { name: /Upload/ })).toHaveCount(0)
+})
+
+test('sends more files at once while that is faster, and loses none when the server is busy', async ({ page, browserName }) => {
+  // Everything is mocked before it reaches a connection, except that other browsers still count to six.
+  test.skip(browserName !== 'chromium', 'one browser is enough for the timing')
+  test.setTimeout(90_000)
+  await page.addInitScript(() => {
+    Object.defineProperty(PerformanceResourceTiming.prototype, 'nextHopProtocol', { get: () => 'h2' })
+  })
+  const mock = await mockServer(page)
+  mock.partDelayMs = 700
+  await openApp(page)
+  await page.locator('input[type=file]').first().setInputFiles(Array.from({ length: 150 }, (_, i) => jpeg(`p${i}.jpg`, 20_000 + i)))
+
+  await expect.poll(() => mock.puts.length).toBeGreaterThan(8)
+  expect(mock.most).toBe(4)
+  await expect.poll(() => mock.most, { timeout: 30_000 }).toBeGreaterThanOrEqual(6)
+
+  // Now the server is busy for a moment: every file arrives all the same.
+  mock.partDelayMs = 100
+  let refused = 0
+  mock.onPart = () => (mock.inFlight >= 3 && refused < 12 ? (refused++, { status: 429, code: 'too_many_requests' }) : undefined)
+  await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('upload-live')).toContainText('Uploads finished: 150 uploaded')
+  expect(refused).toBeGreaterThan(0)
 })
 
 test('an upload refused with 401 ends the session and asks to sign in', async ({ page }) => {
