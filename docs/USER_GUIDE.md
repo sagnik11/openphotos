@@ -80,6 +80,13 @@ When the wizard finishes you land in your empty library, ready to upload.
 
 **If you close or reload the tab,** the panel remembers what was interrupted. Choose the same files again and only the parts still missing are sent.
 
+**Very large videos** (many gigabytes) upload like any other file, and photos you add at the same time do not wait for them.
+
+- Keep the tab open and the computer awake until the panel says the video is done. It can take hours: 10 GB at 20 Mbit/s is a bit over one.
+- If the tab closes anyway, open OpenPhotos again and choose the same file. It goes on where it stopped.
+- If the panel says the browser sees an empty file, or cannot read it, the video is probably on a phone, a camera or a memory card, only in the cloud (OneDrive, iCloud), or still being copied. Copy it to a folder on your computer first and upload it from there.
+- Every video is stored in full and can be downloaded, whatever its size. One that is too large for the server to open has no picture or converted version; it plays only if your browser can play the original.
+
 On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks.
 
 **To upload straight into an album,** open the album and click **Upload to this album**, or drop files onto the album page. See [Albums](#7-albums).
@@ -293,6 +300,8 @@ On **Account** you can:
 | An invite link says it has expired | Ask the person who invited you to share again or send a new invite. Links last 7 days by default. |
 | Someone can't see an album I shared | Check the email address in the **Share** dialog. A pending badge means they haven't created their account yet; use **Copy link again** to send a fresh link. |
 | The browser asks to allow multiple downloads | Allow it, or download several photos as a ZIP using **Download** on a selection. |
+| A file is listed as "not being uploaded" | The upload panel names each such file and says why. Files a camera writes next to its videos (XML, THM, LRF, SRT) are not needed. For a video with 0 bytes, see [Uploading photos](#4-uploading-photos). |
+| "Cannot reach your server" says no server was found | The address answers, but not with OpenPhotos. Try again in a few minutes; if it stays, tell the owner. Your photos on the server are not affected. |
 | Uploads stopped on my iPhone | iOS stops uploads when the screen locks. Reopen the page, select the same files again, and only the missing parts are sent. |
 | I lost my recovery kit | If the server still has its key file, everything keeps working. Ask the owner to make a fresh backup of the key. Without both the key file and the kit, photos cannot be decrypted. |
 

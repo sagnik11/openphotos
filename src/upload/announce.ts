@@ -1,12 +1,12 @@
 import type { UploadSummary } from './engine'
-import type { SkipReason } from './files'
+import type { SkippedFile } from './files'
 
 export type UploadNotice = {
   /** Changes with every batch the user adds, so the live region speaks each one. */
   id: number
   added: number
   resumed: number
-  skipped: Array<{ name: string; reason: SkipReason }>
+  skipped: SkippedFile[]
 }
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
@@ -32,7 +32,11 @@ export function createAnnouncer(t: Translate) {
     if (notice && notice.id !== noticeId) {
       noticeId = notice.id
       parts.push(
-        t('upload.notice.summary', { added: notice.added, resumed: notice.resumed, skipped: notice.skipped.length }),
+        t('upload.notice.summary', {
+          added: notice.added,
+          resumed: notice.resumed,
+          skipped: notice.skipped.filter((s) => s.reason !== 'side-file').length,
+        }),
       )
     }
 

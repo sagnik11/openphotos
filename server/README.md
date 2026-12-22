@@ -1598,7 +1598,7 @@ kept as it is. An HDR video is tone mapped to BT.709.
 | `ready` | | the proxy (`video720`) |
 | `direct` | `browser_playable` | the **original**: an MP4 (not QuickTime) of 8-bit H.264 (baseline, main or high) with AAC or no audio, not HDR, 1920 px or less on the long edge, index first (`moov` before `mdat`), at most `OPENPHOTOS_VIDEO_DIRECT_MAX_BYTES` (1 GiB) and `OPENPHOTOS_VIDEO_DIRECT_MAX_KBPS` (8000) |
 | `off` | `disabled` | the original (`OPENPHOTOS_VIDEO_PROXY=off`; the poster and facts are still made). Not every browser plays an HEVC or MOV original: that is the operator's choice. |
-| `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB; then nothing is read, `preview_status` is `failed` with `too_large`) |
+| `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or too large: over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB) or than the scratch directory can hold (then nothing is read, `preview_status` is `unsupported` with `too_large`, and the job succeeds). One that fits the scratch directory only without a proxy gets its poster |
 | `pending` | | nothing yet, or the previous proxy while a rerun makes a new one |
 | `failed` | `timeout`, `memory`, `crashed`, `corrupt`, `failed` | 404: no proxy could be made; the client offers the original as a download |
 
@@ -1651,7 +1651,11 @@ writes decrypted user content to a file system. The rules, in `jobs/scratch.py`:
 
 * one directory per job (mode 0700, files 0600), a fixed file name, so nothing user-supplied
   reaches the file system;
-* the free space is checked before anything is written (`original + min(original, 4 GiB) + 64 MiB`);
+* the free space is checked before anything is written (`original + min(original, 4 GiB) + 64 MiB`).
+  Jobs that run at the same time count with all the space they asked for, and 1 GiB (or a
+  sixteenth of a smaller disk) always stays free, so a video cannot fill the disk under the other
+  jobs. A job that has to wait for space is retried; a video that would never fit is not tried
+  (see `skipped` above);
 * the directory is removed in a `finally`: after success, failure, timeout, cancellation and
   shutdown. If the whole worker is killed, the next video job removes `job-*` directories older
   than two days;

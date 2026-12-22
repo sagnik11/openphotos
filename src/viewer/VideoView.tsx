@@ -17,6 +17,8 @@ export function VideoView({ photo, media, videoRef }: { photo: Photo; media: Ser
   const [refused, setRefused] = useState<string | null>(null)
   const [broken, setBroken] = useState<HTMLVideoElement | null>(null)
   const url = media.videoUrl
+  // The original itself is played: the server could not, or did not have to, make a version for browsers.
+  const unconverted = url !== null && url.split('?')[1] === media.originalUrl.split('?')[1]
   const backdrop = media.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
   if (media.videoStatus === 'ready' && url && refused !== url) {
     return (
@@ -48,7 +50,7 @@ export function VideoView({ photo, media, videoRef }: { photo: Photo; media: Ser
         />
         {broken && (
           <StageNote
-            text={t('viewer.videoLoadFailed')}
+            text={unconverted ? t('viewer.videoOriginalFailed') : t('viewer.videoLoadFailed')}
             onRetry={() => {
               setBroken(null)
               broken.load()

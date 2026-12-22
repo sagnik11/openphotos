@@ -88,7 +88,7 @@ export function PhotoCard({
         ? t('photo.processing')
         : media.status === 'failed'
           ? t('photo.failed')
-          : t('photo.noPreview')
+          : media.error === 'too_large' ? t('photo.tooLarge') : t('photo.noPreview')
       : thumb.failed
         ? t('photo.loadFailed')
         : null

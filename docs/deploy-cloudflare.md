@@ -447,7 +447,10 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
 writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the
-container's disk, wiped when it stops). A transcode needs about twice the original's size on disk.
+container's disk, wiped when it stops). A transcode needs about twice the original's size on disk
+(at most 4 GiB more than the original). A video that does not fit gets only its poster, or is
+stored as it is with a note that it is too large; it can always be downloaded, and it does not
+hold up the photos.
 The default, `standard-4` (4 vCPU, 12 GiB memory, 20 GB disk), handles multi-gigabyte videos and
 large RAW files three at a time. `standard-3` (2 vCPU, 8 GiB, 16 GB) suits a library of photos with
 some short videos; below that, very large files can fail with out-of-memory or out-of-disk errors

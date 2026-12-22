@@ -227,7 +227,7 @@ test('skips unsupported files and says so', async ({ page }) => {
     jpeg('ok.jpg', PART),
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') },
   ])
-  await expect(page.getByText('1 file was skipped: 1 is not a photo or video.')).toBeVisible()
+  await expect(page.getByText('notes.txt: TXT files are not supported')).toBeVisible()
   await expect(page.getByTestId('upload-live')).toContainText('1 file added, 1 skipped')
 })
 

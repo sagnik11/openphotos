@@ -332,15 +332,50 @@ async def test_a_video_over_the_duration_limit_keeps_its_poster_but_gets_no_prox
     assert (await world.asset(asset_id)).preview_status == "ready"
 
 
-async def test_a_video_over_the_size_limit_is_recorded_and_fails_permanently(
+async def _assert_stored_only(world: World, asset_id: uuid.UUID) -> None:
+    asset = await world.asset(asset_id)
+    assert (asset.preview_status, asset.preview_error) == ("unsupported", "too_large")
+    facts = await world.facts(asset_id)
+    assert (facts.proxy_status, facts.proxy_reason) == ("skipped", "size")  # the original plays
+    assert await world.derivatives(asset_id) == {}
+    assert world.leftovers() == []
+
+
+async def test_a_video_over_the_size_limit_is_stored_with_a_reason_and_no_failure(
     world: World, clips: dict[str, Path]
 ) -> None:
     asset_id = await world.add(clips["plain"].read_bytes())
-    with pytest.raises(PermanentError, match="too_large"):
-        await world.run(asset_id, world.settings(video_max_original_bytes=100))
-    asset = await world.asset(asset_id)
-    assert (asset.preview_status, asset.preview_error) == ("failed", "too_large")
-    assert (await world.facts(asset_id)).proxy_status == "skipped"
+    await world.run(asset_id, world.settings(video_max_original_bytes=100))
+    await _assert_stored_only(world, asset_id)
+
+
+async def test_a_video_that_can_never_fit_the_scratch_disk_is_not_downloaded(
+    world: World, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asset_id = await world.add(clips["plain"].read_bytes())
+    monkeypatch.setattr("openphotos.jobs.video.capacity", lambda _settings: 1024 * 1024)
+
+    async def never(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("it must not be written to the disk")
+
+    monkeypatch.setattr("openphotos.jobs.video.write_stream", never)
+    await world.run(asset_id)
+    await _assert_stored_only(world, asset_id)
+
+
+async def test_a_video_that_fits_without_a_proxy_gets_its_poster_only(
+    world: World, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = clips["long"].read_bytes()
+    asset_id = await world.add(data)
+    room = 64 * 1024 * 1024 + len(data) + len(data) // 2
+    monkeypatch.setattr("openphotos.jobs.video.capacity", lambda _settings: room)
+    await world.run(asset_id)
+    asset, facts = await world.asset(asset_id), await world.facts(asset_id)
+    assert (asset.preview_status, asset.preview_error) == ("ready", None)
+    assert (facts.proxy_status, facts.proxy_reason) == ("skipped", "size")
+    assert "poster" in await world.derivatives(asset_id)
+    assert "video720" not in await world.derivatives(asset_id)
     assert world.leftovers() == []
 
 
