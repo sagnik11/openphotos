@@ -105,12 +105,12 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		}
 	}
 
-	# Upload parts are the only large request bodies: 8 MiB by default
+	# Upload parts, and small files sent as a whole, are the only large request bodies: 8 MiB by default
 	# (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES), with headroom. The server rejects anything larger
 	# than the part size itself; this limit only stops oversized bodies before they reach it.
 	@uploadPart {
 		method PUT
-		path_regexp ^/api/uploads/[^/]+/parts/[0-9]+$
+		path_regexp ^/api/uploads/(?:file|[^/]+/parts/[0-9]+)$
 	}
 	handle @uploadPart {
 		request_body {

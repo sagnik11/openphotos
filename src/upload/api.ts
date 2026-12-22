@@ -1,6 +1,7 @@
 /**
  * The only place the upload client talks HTTP. It follows the contract in server/README.md ("Uploads", OP-023):
  *
+ *   PUT    /api/uploads/file             a small file as a whole; {fileName, ...} in a header    -> {assetId, duplicate}
  *   POST   /api/uploads                  {fileName, size, mime, sha256, lastModified, hints}  -> 201 | 200 duplicate
  *   PUT    /api/uploads/{id}/parts/{n}   raw bytes (n is 1-based)                              -> {partNumber, size, ...}
  *   GET    /api/uploads/{id}                                                                    -> Upload
@@ -15,10 +16,12 @@
 import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse, parseRetryAfter } from '../api/http'
 import {
   AbortedError,
+  NEEDS_SESSION,
   TransportError,
   type CompleteResult,
   type CreateRequest,
   type CreateResult,
+  type RequestOptions,
   type ServerUploadState,
   type SessionInfo,
   type UploadTransport,
@@ -71,6 +74,81 @@ function toSession(raw: Json): SessionInfo {
   }
 }
 
+/** What `POST /api/uploads` takes. */
+const toJson = (request: CreateRequest) =>
+  JSON.stringify({
+    fileName: request.fileName,
+    size: request.size,
+    mime: request.mime || undefined,
+    sha256: request.sha256,
+    lastModified: request.lastModified,
+    hints: request.relativePath ? { relativePath: request.relativePath } : undefined,
+  })
+
+/** A header holds ASCII only, and names may have any letter. */
+function toBase64(text: string): string {
+  let bytes = ''
+  for (const byte of new TextEncoder().encode(text)) bytes += String.fromCharCode(byte)
+  return btoa(bytes)
+}
+
+type Sending = RequestOptions & { onProgress: (loaded: number) => void }
+
+/** PUTs a body and reports its progress, which `fetch` cannot. Resolves with the JSON of a 2xx answer. */
+function putBody(path: string, body: Blob, headers: Record<string, string>, { signal, onProgress }: Sending): Promise<Json | null> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    let stall: ReturnType<typeof setTimeout> | undefined
+    const finish = () => {
+      clearTimeout(stall)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const armStall = () => {
+      clearTimeout(stall)
+      stall = setTimeout(() => {
+        finish()
+        xhr.abort()
+        reject(new TransportError('network', { message: 'upload stalled' }))
+      }, PART_STALL_MS)
+    }
+    const onAbort = () => {
+      finish()
+      xhr.abort()
+      reject(new AbortedError())
+    }
+    if (signal.aborted) return reject(new AbortedError())
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    xhr.open('PUT', path)
+    xhr.setRequestHeader(CSRF_HEADER, '1')
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('Accept', 'application/json')
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
+    xhr.responseType = 'text'
+    xhr.upload.onprogress = (event) => {
+      armStall()
+      onProgress(event.loaded)
+    }
+    xhr.onerror = () => {
+      finish()
+      reject(new TransportError('network'))
+    }
+    xhr.ontimeout = xhr.onerror
+    xhr.onload = () => {
+      finish()
+      const answer = parseJson(xhr.responseText) as Json | null
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(body.size)
+        resolve(answer)
+      } else {
+        reject(httpError(xhr.status, answer, xhr.getResponseHeader('Retry-After')))
+      }
+    }
+    armStall()
+    xhr.send(body)
+  })
+}
+
 export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch(...args)): UploadTransport {
   async function send(path: string, init: RequestInit & { signal?: AbortSignal }): Promise<{ status: number; body: Json }> {
     try {
@@ -90,74 +168,28 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
 
   return {
     async create(request: CreateRequest, { signal }): Promise<CreateResult> {
-      const hints = request.relativePath ? { relativePath: request.relativePath } : undefined
-      const { body } = await send('/api/uploads', {
-        method: 'POST',
-        signal,
-        body: JSON.stringify({
-          fileName: request.fileName,
-          size: request.size,
-          mime: request.mime || undefined,
-          sha256: request.sha256,
-          lastModified: request.lastModified,
-          hints,
-        }),
-      })
+      const { body } = await send('/api/uploads', { method: 'POST', signal, body: toJson(request) })
       if (body.duplicate === true) return { duplicate: true, assetId: String(body.assetId) }
       return { duplicate: false, session: toSession(body.upload as Json) }
     },
 
-    putPart(id, part, blob, { signal, onProgress }) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
-        let stall: ReturnType<typeof setTimeout> | undefined
-        const finish = () => {
-          clearTimeout(stall)
-          signal.removeEventListener('abort', onAbort)
-        }
-        const armStall = () => {
-          clearTimeout(stall)
-          stall = setTimeout(() => {
-            finish()
-            xhr.abort()
-            reject(new TransportError('network', { message: 'upload stalled' }))
-          }, PART_STALL_MS)
-        }
-        const onAbort = () => {
-          finish()
-          xhr.abort()
-          reject(new AbortedError())
-        }
-        if (signal.aborted) return reject(new AbortedError())
-        signal.addEventListener('abort', onAbort, { once: true })
+    async putPart(id, part, blob, options) {
+      const answer = await putBody(`/api/uploads/${encodeURIComponent(id)}/parts/${part}`, blob, {}, options)
+      return { size: typeof answer?.size === 'number' ? answer.size : blob.size }
+    },
 
-        xhr.open('PUT', `/api/uploads/${encodeURIComponent(id)}/parts/${part}`)
-        xhr.setRequestHeader(CSRF_HEADER, '1')
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream')
-        xhr.setRequestHeader('Accept', 'application/json')
-        xhr.responseType = 'text'
-        xhr.upload.onprogress = (event) => {
-          armStall()
-          onProgress(event.loaded)
-        }
-        xhr.onerror = () => {
-          finish()
-          reject(new TransportError('network'))
-        }
-        xhr.ontimeout = xhr.onerror
-        xhr.onload = () => {
-          finish()
-          const body = parseJson(xhr.responseText) as Json | null
-          if (xhr.status >= 200 && xhr.status < 300) {
-            onProgress(blob.size)
-            resolve({ size: typeof body?.size === 'number' ? body.size : blob.size })
-          } else {
-            reject(httpError(xhr.status, body, xhr.getResponseHeader('Retry-After')))
-          }
-        }
-        armStall()
-        xhr.send(blob)
-      })
+    async sendWhole(request, blob, options) {
+      try {
+        const answer = await putBody('/api/uploads/file', blob, { 'X-OpenPhotos-File': toBase64(toJson(request)) }, options)
+        // Something else than the server answered (a proxy's page, say): do not take the file for stored.
+        if (typeof answer?.assetId !== 'string') throw new TransportError('http', { status: 502 })
+        return { assetId: answer.assetId, duplicate: answer.duplicate === true }
+      } catch (error) {
+        // An older server does not know the address, and a proxy with an older configuration stops the body.
+        const unknown =
+          error instanceof TransportError && ([404, 405].includes(error.status) || (error.status === 413 && error.code !== 'file_too_large'))
+        throw unknown ? new TransportError('http', { status: error.status, code: NEEDS_SESSION }) : error
+      }
     },
 
     async check(hashes, { signal }) {

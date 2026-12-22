@@ -38,6 +38,8 @@ describe('classify (the routes of deploy/Caddyfile)', () => {
 
   it('gives upload parts 16 MiB and everything else 1 MiB', () => {
     expect(classify('PUT', '/api/uploads/u1/parts/3')).toMatchObject({ kind: 'api', bodyLimit: BODY_LIMITS.uploadPart });
+    expect(classify('PUT', '/api/uploads/file')).toMatchObject({ kind: 'api', bodyLimit: BODY_LIMITS.uploadPart });
+    expect(classify('PUT', '/api/uploads/file/x')).toMatchObject({ bodyLimit: BODY_LIMITS.default });
     expect(classify('POST', '/api/uploads/u1/parts/3')).toMatchObject({ bodyLimit: BODY_LIMITS.default });
     expect(classify('PUT', '/api/uploads/u1/parts/x')).toMatchObject({ bodyLimit: BODY_LIMITS.default });
     expect(classify('PUT', '/api/uploads/u1/parts/3/x')).toMatchObject({ bodyLimit: BODY_LIMITS.default });
