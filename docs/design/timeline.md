@@ -135,6 +135,26 @@ Photos, Favorites, albums and shared albums show the timeline; the Trash and the
 
 **Viewer.** Previous and next go through the whole index; the rows three either side of the open photo are fetched ahead, and a far step (Home, End, a deep link) fetches its row first.
 
+## Views: timeline, list and bento (OP-038)
+
+The three views are layouts of one index, drawn by one component (`Timeline.tsx`), so the window of rendered rows, row fetching, the scroll anchor, selection, live patches and the viewer's order exist once. The layout options carry a `style` beside the grouping `mode`:
+
+| Style | Layout | Grouping | Drawn as |
+|---|---|---|---|
+| `justified` | rows of equal height (above) | day, month, year, or `flat` | tiles |
+| `list` | one row per item: 48 px, 36 px compact, 56 px with two lines below 720 px of content | `flat` | `ListView.tsx` rows under a sticky column header |
+| `bento` | tiles of 1x1, 2x1, 1x2 and 2x2 square cells | month for date orders, else `flat` | tiles, cropped |
+
+**State.** `view=list` or `view=bento` in the URL (nothing for the timeline) wins (`filters/viewMode.ts`). The last view chosen is remembered per page type in `localStorage` (`openphotos.view.<destination>`) and written into the address on arrival; Back to an address without `view` shows the timeline. Map is its own route (`/map`, `/albums/:id/map`), so the switcher navigates there with the filters.
+
+**Switching.** The first visible photo stays where it was; if that row was partly above the headers it is brought below them, and the same photo stays the anchor until the page is scrolled, so going back and forth does not drift.
+
+**Bento packing** (in the worker, `layout.ts`). Columns: 2 below 480 px of content, 4 below 768, 6 below 1280, else 8; gap 8 px. An item asks for a size from itself alone: favorite 2x2; video 2x2 if it is the first of its group, else 2x1; aspect at least 1.8, 2x1; at most 0.7, 1x2 (1x1 at two columns); otherwise 1x1, with one in seven (FNV-1a of the id) 2x2. Items are placed in one pass, each at the first free cell at or after the one before it, so reading, DOM and keyboard order are the timeline's order and there are no holes before a group's last item. Where a two-column tile does not fit, the one-column tile to its left takes the free cell; where there is none, the large tile is one column wide. This differs from the spec's dense packing, which moves an item up to a row earlier and so shows items out of order. A tile taller than `thumb_m` can fill (over 400 px each way) loads the preview; originals are never loaded.
+
+**List.** An ARIA `grid`: `columnheader`s with `aria-sort`, rows named by file name and date, one tab stop that moves by cell. Columns that do not fit are left out, the least needed first. Column widths, hidden columns and compact rows are kept in `localStorage` (`openphotos.list`). The columns come from the rows (`bytes`, `cameraMake`, `cameraModel`), which the client has only for items near the screen. No location is shown.
+
+**Not done.** The view and the list's choices are not stored on the server (there is no settings endpoint), there is no `at=` anchor in the URL, and the list has no Place, Lens or Tags columns (rows do not carry them), sorting by length or type (the server has no such order) or day separators.
+
 ### Measured
 
 `e2e/timeline.perf.spec.ts` (`npm run e2e:perf`, one browser at a time) mocks the server with the 100 000-item library of the layout benchmark and scrolls 120 px a frame for 240 frames. Frame time is each frame's main-thread work, from its `requestAnimationFrame` callback to the first task after it (by then style, layout and paint are done), so it does not depend on the display's refresh rate. The spec also scrolls a plain tall page in the same tab, to show the engine's own floor on the machine, and asserts p95 of at most 16.7 ms (where the floor itself is over that, the timeline may add at most 8 ms to it). During a fling (two screens every 16 ms with wheel events, 1.5 s) it counts thumbnail and row requests; then it clicks the scrubber and times until the target month's tiles are on screen.
@@ -146,6 +166,13 @@ On the laptop (Windows 11), in ms:
 | Chromium | 0.7 / 4.8 | 0.5 | 54 | 0 / 0 | 39 ms |
 | Firefox | 1 / 12 | 1 | 54 | 0 / 34 | 1 ms |
 | WebKit | 29 / 41 | 16 to 33 | 54 | 0 / 34 | 63 ms |
+
+The same spec runs the list and the bento grid (OP-038) with the same budgets. Chromium on the same laptop:
+
+| View | Frame work p50 / p95 | Items in the DOM (max) | Fling: thumbnails / row ids | Scrubber jump |
+|---|---|---|---|---|
+| List | 0.9 / 9.7 | 46 | 0 / 0 | none (plain scrollbar) |
+| Bento | 1 / 9.7 | 60 | 0 / 0 | 50 ms |
 
 On the CI runner (GitHub's ubuntu-latest, the `e2e:perf` step of `ci.yml`, which prints `timeline perf {...}`):
 

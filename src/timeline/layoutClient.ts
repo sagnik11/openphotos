@@ -33,8 +33,8 @@ export class TimelineLayoutClient {
   }
 
   /** Gives the engine the items (copies: the caller keeps its arrays). Resolves with a layout once options are set. */
-  load(keys: Float64Array, aspects: Uint16Array): Promise<LayoutResult | null> {
-    return this.send({ id: 0, op: 'load', keys: keys.slice(), aspects: aspects.slice() })
+  load(keys: Float64Array, aspects: Uint16Array, traits?: Uint8Array): Promise<LayoutResult | null> {
+    return this.send({ id: 0, op: 'load', keys: keys.slice(), aspects: aspects.slice(), traits: traits?.slice() })
   }
 
   /** Lays everything out for a width, row height and mode. */

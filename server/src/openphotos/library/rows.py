@@ -10,7 +10,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.schemas import ApiModel
-from openphotos.db.models import Asset, AssetVideo, StoredObject
+from openphotos.db.models import Asset, AssetVideo, Camera, StoredObject
 from openphotos.library.pairs import displayed
 from openphotos.media.access import ORIGINAL_PLAYS
 from openphotos.media.delivery import VARIANTS, etag_of
@@ -94,6 +94,10 @@ class AssetRow(ApiModel):
     # files: a row of another person's file in a shared album carries none (07 section 8, "Between
     # members").
     location: Location | None = None
+    # The original's size and the camera that took it, for the list view's columns (OP-038).
+    bytes: int = 0
+    camera_make: str | None = None
+    camera_model: str | None = None
 
 
 def _original(value: dict[str, Any] | None) -> TakenAt | None:
@@ -161,6 +165,7 @@ def to_row(
     proxy_status: str | None,
     versions: dict[str, str],
     pair: PairRef | None = None,
+    camera: tuple[str | None, str | None] = (None, None),
 ) -> AssetRow:
     variants = dict(versions)
     video_status: VideoStatus | None = None
@@ -204,6 +209,9 @@ def to_row(
         location=Location(lat=asset.gps_lat, lon=asset.gps_lon)
         if asset.gps_lat is not None and asset.gps_lon is not None
         else None,
+        bytes=asset.bytes or 0,  # unset on an asset that was never saved
+        camera_make=camera[0],
+        camera_model=camera[1],
     )
 
 
@@ -244,6 +252,19 @@ async def _pairs(db: AsyncSession, assets: Sequence[Asset]) -> dict[uuid.UUID, P
     return out
 
 
+async def _cameras(
+    db: AsyncSession, assets: Sequence[Asset]
+) -> dict[uuid.UUID | None, tuple[str | None, str | None]]:
+    """Camera id -> (make, model), for the cameras of these assets."""
+    ids = {a.camera_id for a in assets if a.camera_id is not None}
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(Camera.id, Camera.make, Camera.model).where(Camera.id.in_(list(ids)))
+    )
+    return {camera_id: (make, model) for camera_id, make, model in rows}
+
+
 async def build_rows(
     db: AsyncSession,
     found: Sequence[tuple[Asset, str | None]],
@@ -256,8 +277,16 @@ async def build_rows(
     where the photo was taken nor whether the file knows (07 section 8)."""
     versions = await variant_versions(db, [a.id for a, _ in found])
     pairs = await _pairs(db, [a for a, _ in found])
+    cameras = await _cameras(db, [a for a, _ in found])
     rows = [
-        to_row(asset, status, versions[asset.id], pairs.get(asset.id)) for asset, status in found
+        to_row(
+            asset,
+            status,
+            versions[asset.id],
+            pairs.get(asset.id),
+            cameras.get(asset.camera_id, (None, None)),
+        )
+        for asset, status in found
     ]
     if viewer_library is not None:
         foreign = {a.id: a.library_id for a, _ in found if a.library_id != viewer_library}

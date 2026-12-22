@@ -12,6 +12,8 @@ export type MenuItem = {
   danger?: boolean
   /** Makes the item a radio-style choice (e.g. the current sort order). */
   checked?: boolean
+  /** With `checked`: an on/off choice of its own (a column shown or not) rather than one of a set. */
+  multiple?: boolean
 }
 
 type Props = {
@@ -144,7 +146,7 @@ export function Menu({ label, items, icon, hideLabel = false, variant = 'seconda
             itemRefs.current[index] = el
           }}
           type="button"
-          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+          role={item.checked === undefined ? 'menuitem' : item.multiple ? 'menuitemcheckbox' : 'menuitemradio'}
           aria-checked={item.checked}
           disabled={item.disabled}
           tabIndex={index === active ? 0 : -1}

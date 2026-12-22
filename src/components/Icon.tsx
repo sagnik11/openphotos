@@ -17,10 +17,35 @@ const paths: Record<string, ReactNode> = {
       <path d="M7 5V3h10v2M3 10h18" />
     </>
   ),
+  'view-timeline': (
+    <>
+      <rect x="3" y="4" width="8" height="7" rx="1" />
+      <rect x="13" y="4" width="8" height="7" rx="1" />
+      <rect x="3" y="13" width="12" height="7" rx="1" />
+      <rect x="17" y="13" width="4" height="7" rx="1" />
+    </>
+  ),
+  'view-list': <path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01" />,
+  'view-bento': (
+    <>
+      <rect x="3" y="3" width="10" height="11" rx="1" />
+      <rect x="15" y="3" width="6" height="6" rx="1" />
+      <rect x="15" y="11" width="6" height="10" rx="1" />
+      <rect x="3" y="16" width="10" height="5" rx="1" />
+    </>
+  ),
   map: (
     <>
       <path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z" />
       <path d="M9 4v14M15 6v14" />
+    </>
+  ),
+  'view-graph': (
+    <>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="9" r="2.5" />
+      <circle cx="10" cy="18" r="2.5" />
+      <path d="m8.4 6.5 7.2 1.9M7 8.3l2.3 7.4M16.3 11l-4.6 5.3" />
     </>
   ),
   search: (

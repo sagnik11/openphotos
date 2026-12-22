@@ -116,6 +116,36 @@
     "scrubber": "Jump to date",
     "uploadedOn": "Uploaded {date}"
   },
+  "views": {
+    "label": "View",
+    "current": "View: {view}",
+    "timeline": "Timeline",
+    "list": "List",
+    "bento": "Bento",
+    "map": "Map",
+    "graph": "Graph",
+    "later": "Not available yet",
+    "noMap": "Favorites have no map"
+  },
+  "list": {
+    "columns": "Columns",
+    "compact": "Compact rows",
+    "selectAll": "Select all",
+    "rowName": "{name}, {date}",
+    "you": "You",
+    "filterCamera": "Show only photos from {camera}",
+    "column": {
+      "name": "Name",
+      "date": "Date taken",
+      "type": "Type",
+      "size": "Size",
+      "dimensions": "Dimensions",
+      "length": "Length",
+      "camera": "Camera",
+      "uploaded": "Uploaded",
+      "addedBy": "Added by"
+    }
+  },
   "filters": {
     "toolbar": "Filters",
     "title": "Filters",

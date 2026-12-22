@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ThumbLoaderProvider, useThumbLoader } from '../grid/thumbLoader'
 import { GRID_KEYS, type ClickKind, type GridKey } from '../selection/selection'
@@ -10,7 +10,10 @@ import { moveInLayout } from '../timeline/navigation'
 import type { TimelineSnapshot } from '../timeline/snapshot'
 import type { TimelineData } from '../timeline/useTimeline'
 import { groupAtY, rowsIn, tilesOfRows } from '../timeline/viewport'
+import { LIST_TWO_LINE_WIDTH } from '../timeline/useTimeline'
 import { cx } from '../ui/cx'
+import { gridTemplate, nextSort, RESIZE_STEP, visibleColumns, widthOf, clampWidth, type ColumnKey, type DataColumn } from './listColumns'
+import { ListHeader, ListRow, type ListConfig } from './ListView'
 import { Scrubber } from './Scrubber'
 import { TimelineTile, type TileActions } from './TimelineTile'
 
@@ -41,7 +44,12 @@ type Props = {
   toolbar?: ReactNode
   /** The index keys are upload times (an `uploaded-*` order): headers say "Uploaded …". */
   uploaded?: boolean
+  /** The list view's columns and order; needed once the layout is a list's. */
+  list?: ListConfig
 }
+
+/** The grid's focused cell in the list: a column of a row, or of the header. */
+type ListCell = { header: boolean; column: ColumnKey }
 
 type Band = { top: number; bottom: number }
 
@@ -85,6 +93,10 @@ function scrolledSince(scrollY: number): boolean {
 const instant = 'instant' as ScrollBehavior
 
 /**
+ * The library's grid in all three views (OP-038): the timeline, the list and the bento grid are layouts of the same
+ * index, so they share the window of rendered rows, row fetching, the scroll anchor (switching views keeps the first
+ * visible photo at the top), selection, live updates and the viewer's order.
+ *
  * The timeline (OP-035): justified rows from the layout worker, grouped by day, month or year under sticky headers,
  * with a scrubber. Only the rows within a screen of the viewport are in the DOM; each tile is its index colour until
  * its row is fetched (for the tiles within a screen, and only once fast scrolling stops), then its ThumbHash and its
@@ -93,11 +105,22 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
   const mode = layout ? layout.options.mode : data.mode
+  const style = layout ? layout.options.style : 'justified'
+  const isList = style === 'list' && !!list
+  const narrow = !!layout && layout.options.width < LIST_TWO_LINE_WIDTH
+  const listData = useMemo<DataColumn[]>(
+    () => (list && layout ? visibleColumns(list.prefs, list.shared, layout.options.width, LIST_TWO_LINE_WIDTH) : []),
+    [list, layout],
+  )
+  const columnKey = listData.join()
+  const columns = useMemo<ColumnKey[]>(() => ['select', 'name', ...(columnKey ? (columnKey.split(',') as DataColumn[]) : [])], [columnKey])
+  const [listCell, setListCell] = useState<ListCell>({ header: false, column: 'name' })
+  const focusColumn: ColumnKey = columns.includes(listCell.column) ? listCell.column : 'name'
   const loader = useThumbLoader()
   const queue = loader.queue
   const root = useRef<HTMLDivElement>(null)
@@ -154,6 +177,9 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
         return { top: viewTop - OVERSCAN_SCREENS * screen, bottom: viewTop + (1 + OVERSCAN_SCREENS) * screen }
       })
       if (keepAnchor && seen.current) return
+      // Nothing moved: the anchor stays. (After a switch of views it is the photo that was kept, which need not
+      // start a row in the new one; switching again keeps the same photo.)
+      if (!force && seen.current?.layout === layout && Math.abs(seen.current.scrollY - window.scrollY) <= 0.5) return
       seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, layout, snapshot, source }
     },
     [layout, snapshot, source],
@@ -166,6 +192,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     const last = seen.current
     const el = root.current
     if (last && el && last.layout !== layout) {
+      const switched = last.layout.options.style !== layout.options.style
       // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
       // now, in the layout that was on screen. The old one would undo the scroll.
       const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, -el.getBoundingClientRect().top) : last.anchor
@@ -177,8 +204,15 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       if (a && index >= 0) {
         const gridTop = el.getBoundingClientRect().top + window.scrollY
         const y = layout.rowTop[layout.tileRow[index]]
-        const target = gridTop + y - a.offset
+        // Views have rows of different heights: a row that was partly above the headers is brought below them.
+        const offset = switched ? Math.max(a.offset, topInset() + layout.options.headerHeight) : a.offset
+        const target = gridTop + y - offset
         if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo({ top: target, behavior: instant })
+        if (switched) {
+          seen.current = { anchor: { id: a.id, index, offset }, scrollY: window.scrollY, layout, snapshot, source }
+          measure(true, true)
+          return
+        }
       }
     }
     measure(true)
@@ -253,7 +287,11 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const firstRendered = view.length && layout && view[0].rows.length ? snapshot.idAt(layout.rowFirst[view[0].rows[0]]) : null
   const tabStop = focusId !== null && renderedIds.has(focusId) ? focusId : firstRendered
 
-  const cellOf = (id: string) => root.current?.querySelector<HTMLElement>(`[role="gridcell"][data-id="${CSS.escape(id)}"]`) ?? null
+  /** The element that takes focus for an item: its tile, or the focused column's cell of its row. */
+  const cellOf = (id: string, column: ColumnKey = focusColumn) =>
+    root.current?.querySelector<HTMLElement>(
+      isList ? `[role="row"][data-id="${CSS.escape(id)}"] [data-col="${column}"]` : `[role="gridcell"][data-id="${CSS.escape(id)}"]`,
+    ) ?? null
 
   // A move to a tile that was not rendered yet lands here once the window has caught up.
   useEffect(() => {
@@ -268,9 +306,10 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   })
 
   // The handlers tiles call, through one stable object so a tile re-renders only when its own props change.
-  const latest = useRef({ selection, selecting, onOpen, onToggleFavorite, onRetry })
+  const onFilterCamera = list?.onFilterCamera
+  const latest = useRef({ selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera })
   useEffect(() => {
-    latest.current = { selection, selecting, onOpen, onToggleFavorite, onRetry }
+    latest.current = { selection, selecting, onOpen, onToggleFavorite, onRetry, onFilterCamera }
   })
   const hasFavorite = !!onToggleFavorite
   const hasRetry = !!onRetry
@@ -291,16 +330,18 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       focus: (id: string) => setFocusId(id),
       favorite: hasFavorite ? (id: string) => latest.current.onToggleFavorite?.(id) : undefined,
       retry: hasRetry ? (id: string) => latest.current.onRetry?.(id) : undefined,
+      filterCamera: (model: string) => latest.current.onFilterCamera?.(model),
     }),
     [hasFavorite, hasRetry],
   )
 
-  function focusIndex(index: number, extend: boolean) {
+  function focusIndex(index: number, extend: boolean, column: ColumnKey = focusColumn) {
     if (!layout || index < 0 || index >= snapshot.count) return
     const id = snapshot.idAt(index)
     setFocusId(id)
+    if (isList) setListCell({ header: false, column })
     if (extend) selection.extendTo(id)
-    const el = cellOf(id)
+    const el = cellOf(id, column)
     if (el) {
       el.focus({ preventScroll: true })
       el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
@@ -316,7 +357,83 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     window.scrollTo({ top: Math.max(0, top), behavior: instant })
   }
 
+  const selectAll = () => (selection.count === snapshot.count && snapshot.count > 0 ? selection.clear() : selection.selectAll())
+
+  function focusHeader(column: ColumnKey) {
+    setListCell({ header: true, column })
+    root.current?.querySelector<HTMLElement>(`[role="columnheader"][data-col="${column}"]`)?.focus()
+  }
+
+  /**
+   * The list's keys (04 section 9): arrows move by cell, Home and End along the row (with Ctrl or Cmd, to the first
+   * and last row), PageUp and PageDown a screen; Enter on a row opens it and on a header sorts; Alt with left or
+   * right on a header resizes its column; Space selects, Shift extends.
+   */
+  function onListKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement
+    const cell = target.closest<HTMLElement>('[data-col]')
+    if (!cell || !layout || !list) return
+    const column = cell.dataset.col as ColumnKey
+    const at = columns.indexOf(column)
+    const row = cell.closest<HTMLElement>('.list-row')
+    const mod = e.ctrlKey || e.metaKey
+    const onCell = target === cell
+    const activate = e.key === 'Enter' || e.key === ' '
+    if (e.altKey) {
+      if (row || column === 'select' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+      e.preventDefault()
+      const measured = cell.getBoundingClientRect().width || widthOf(list.prefs, column as 'name')
+      const width = clampWidth(measured + (e.key === 'ArrowRight' ? RESIZE_STEP : -RESIZE_STEP))
+      return list.onPrefs((p) => ({ ...p, widths: { ...p.widths, [column]: width } }))
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || ((e.key === 'Home' || e.key === 'End') && !mod)) {
+      e.preventDefault()
+      const next =
+        e.key === 'Home' ? columns[0]! : e.key === 'End' ? columns.at(-1)! : columns[Math.max(0, Math.min(columns.length - 1, at + (e.key === 'ArrowRight' ? 1 : -1)))]!
+      return row ? focusIndex(Number(row.dataset.index), false, next) : focusHeader(next)
+    }
+    if (!row) {
+      if (activate && onCell) {
+        e.preventDefault()
+        if (column === 'select') return selectAll()
+        const next = nextSort(column, list.sort)
+        if (next) list.onSort(next)
+      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault()
+        const el = root.current!
+        focusIndex(anchorAt(layout, snapshot, -el.getBoundingClientRect().top)?.index ?? 0, false, column)
+      }
+      return
+    }
+    const index = Number(row.dataset.index)
+    const id = row.dataset.id!
+    if (activate) {
+      // A control inside the cell that has focus keeps its own keys.
+      if (!onCell || mod) return
+      e.preventDefault()
+      if (e.key === ' ') return e.shiftKey ? selection.extendTo(id) : selection.toggle(id)
+      if (column === 'select' || selecting) return selection.toggle(id)
+      const link = column === 'camera' ? cell.querySelector<HTMLElement>('.list-link') : null
+      return link ? link.click() : onOpen(id)
+    }
+    const page = Math.max(1, Math.floor((window.innerHeight - topInset() - layout.options.headerHeight) / (layout.rowHeight[0] || 48)))
+    const last = snapshot.count - 1
+    const to =
+      e.key === 'ArrowUp' ? index - 1
+      : e.key === 'ArrowDown' ? index + 1
+      : e.key === 'PageUp' ? Math.max(0, index - page)
+      : e.key === 'PageDown' ? Math.min(last, index + page)
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? last
+      : null
+    if (to === null) return
+    e.preventDefault()
+    if (to < 0) return focusHeader(column)
+    if (to !== index && to <= last) focusIndex(to, e.shiftKey, column)
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (isList) return onListKeyDown(e)
     const target = e.target as HTMLElement
     const cell = target.closest<HTMLElement>('[role="gridcell"][data-index]')
     if (!cell || !layout) return
@@ -359,14 +476,72 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
           role="grid"
           aria-label={label}
           aria-multiselectable="true"
-          aria-rowcount={mode === 'flat' ? rows : rows + groups}
+          aria-rowcount={isList ? snapshot.count + 1 : mode === 'flat' ? rows : rows + groups}
+          aria-colcount={isList ? columns.length : undefined}
           aria-busy={!layout || data.pending || undefined}
-          className={cx('timeline', `timeline--${mode}`, selecting && 'is-selecting')}
-          style={{ height: layout ? layout.totalHeight : undefined }}
+          className={cx(
+            'timeline',
+            isList ? 'timeline--list' : `timeline--${mode}`,
+            style === 'bento' && 'timeline--bento',
+            isList && narrow && 'timeline--narrow',
+            isList && list.prefs.compact && !narrow && 'timeline--compact',
+            selecting && 'is-selecting',
+          )}
+          style={{
+            height: layout ? layout.totalHeight : undefined,
+            ...(isList ? ({ '--list-columns': gridTemplate(list.prefs, listData) } as CSSProperties) : null),
+          }}
           data-count={snapshot.count}
+          data-view={style}
           onKeyDown={onKeyDown}
+          onFocus={(e) => {
+            const cell = isList ? (e.target as HTMLElement).closest<HTMLElement>('[data-col]') : null
+            if (cell) setListCell({ header: !cell.closest('.list-row'), column: cell.dataset.col as ColumnKey })
+          }}
         >
+          {isList && layout && (
+            <>
+              <ListHeader
+                columns={columns}
+                prefs={list.prefs}
+                onPrefs={list.onPrefs}
+                sort={list.sort}
+                onSort={list.onSort}
+                focused={listCell.header ? focusColumn : null}
+                selected={selection.count === 0 ? 'none' : selection.count === snapshot.count ? 'all' : 'some'}
+                onSelectAll={selectAll}
+                height={layout.options.headerHeight}
+              />
+              {view.flatMap(({ rows: listRows }) =>
+                listRows.map((r) => {
+                  const i = layout.rowFirst[r]
+                  const id = snapshot.idAt(i)
+                  return (
+                    <ListRow
+                      key={id}
+                      id={id}
+                      index={i}
+                      top={layout.rowTop[r]}
+                      height={layout.rowHeight[r]}
+                      columns={columns}
+                      color={snapshot.colors[i]}
+                      flags={snapshot.flags[i]}
+                      durationMs={snapshot.durations[i]}
+                      date={uploaded ? '' : tileDate(snapshot.keys[i])}
+                      photo={store.photo(id)}
+                      selected={selection.has(id)}
+                      focused={!listCell.header && id === tabStop ? focusColumn : null}
+                      canFavorite={hasFavorite}
+                      actions={actions}
+                      onFilterCamera={actions.filterCamera!}
+                    />
+                  )
+                }),
+              )}
+            </>
+          )}
           {layout &&
+            !isList &&
             view.map(({ group, rows: groupRows }) => (
               <TimelineGroup
                 key={`${mode}-${layout.groupKey[group]}`}
@@ -497,7 +672,8 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
               index={i}
               x={layout.tileX[i]}
               width={layout.tileWidth[i]}
-              height={height}
+              height={layout.tileHeight[i]}
+              bento={layout.options.style === 'bento'}
               color={snapshot.colors[i]}
               flags={snapshot.flags[i]}
               durationMs={snapshot.durations[i]}

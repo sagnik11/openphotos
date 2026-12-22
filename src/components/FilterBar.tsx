@@ -43,6 +43,8 @@ type Props = {
   uploaders: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
   map?: boolean
+  /** The view switcher, next to the sort menu. */
+  views?: ReactNode
 }
 
 type Data = FacetsAnswer['facets'] | null
@@ -53,7 +55,7 @@ type Data = FacetsAnswer['facets'] | null
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, map = false }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, views, map = false }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -121,14 +123,17 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
         <Button className="filter-bar__sheet-btn" aria-haspopup="dialog" onClick={() => setSheet(true)}>
           {t('filters.open', { count: filtered })}
         </Button>
-        {!map && (
+        <div className="filter-bar__end">
+          {views}
+          {!map && (
           <Menu
             className="filter-bar__sort"
             label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
             align="end"
             items={sortItems}
           />
-        )}
+          )}
+        </div>
       </div>
       {chips.length > 0 && (
         <div className="filter-chips" role="group" aria-label={t('filters.active')}>

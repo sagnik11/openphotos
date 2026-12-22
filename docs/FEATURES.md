@@ -115,11 +115,11 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Search by file name or album with `/` or Ctrl+K | Available |
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
-| Justified timeline with day, month and year groups and a date scrubber | Planned (foundation in progress) |
+| Justified timeline with day, month and year groups and a date scrubber | Available |
 | Filter bar with live counts: date (years, months, a range, On this day), type, camera, lens, location (has or has not), orientation, file type, and who added it in shared albums | Available |
 | Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
 | Filter by place, people and tags | Planned |
-| List view and bento layout | Planned |
+| List view with sortable, resizable columns, and a bento grid of mixed tile sizes. Selection, filters, the viewer and live updates work the same in every view | Available |
 | Deep zoom for very large DSLR images, and an info panel | Planned |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names and place pages; setting a location by hand | Planned |

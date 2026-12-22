@@ -18,8 +18,11 @@
  * Patches (insert, remove, update one item) lay out only the group they touch and then rebuild the flat arrays, which
  * is a copy, not a layout. More than `BULK_PATCH` operations at once lay everything out again.
  */
-import { aspectOf } from './format'
+import { aspectOf, TRAIT_FAVORITE, TRAIT_FEATURE, TRAIT_VIDEO } from './format'
 import { civilFromDays, dayOf, groupKeyFn, monthKey, monthOfGroup, type LayoutMode } from './groups'
+
+/** How a group's items are placed: justified rows (the timeline), one row each (the list) or bento tiles. */
+export type LayoutStyle = 'justified' | 'list' | 'bento'
 
 export type LayoutOptions = {
   /** Content width in CSS px. */
@@ -27,6 +30,8 @@ export type LayoutOptions = {
   /** Target row height in px (day, month); the square tile size in year mode. */
   targetRowHeight: number
   mode: LayoutMode
+  /** `list` rows are `targetRowHeight` high; `bento` takes its cell size from the width. Default `justified`. */
+  style?: LayoutStyle
   /** Space between tiles and between rows (px). */
   gap?: number
   /** Height reserved for each group's header, at the top of the group (px). */
@@ -58,9 +63,9 @@ export const MAX_ROW_ITEMS = 64
 export const BULK_PATCH = 256
 
 export type PatchOp =
-  | { type: 'insert'; position: number; key: number; aspect: number }
+  | { type: 'insert'; position: number; key: number; aspect: number; traits?: number }
   | { type: 'remove'; position: number }
-  | { type: 'update'; position: number; key: number; aspect: number }
+  | { type: 'update'; position: number; key: number; aspect: number; traits?: number }
 
 export type LayoutResult = {
   /** Increases with every result from one engine. */
@@ -70,6 +75,8 @@ export type LayoutResult = {
   totalHeight: number
   tileX: Float32Array
   tileWidth: Float32Array
+  /** The row's height, except in bento, where a tile may be two cells tall. */
+  tileHeight: Float32Array
   tileRow: Uint32Array
   rowTop: Float64Array
   rowHeight: Float32Array
@@ -91,7 +98,7 @@ export type LayoutResult = {
 /** The buffers of a result, for `postMessage` transfer lists. */
 export function transferables(r: LayoutResult): ArrayBuffer[] {
   return [
-    r.tileX, r.tileWidth, r.tileRow, r.rowTop, r.rowHeight, r.rowFirst, r.rowCount, r.rowGroup, r.groupKey,
+    r.tileX, r.tileWidth, r.tileHeight, r.tileRow, r.rowTop, r.rowHeight, r.rowFirst, r.rowCount, r.rowGroup, r.groupKey,
     r.groupStart, r.groupCount, r.groupTop, r.groupHeight, r.groupFirstRow, r.groupRowCount, r.monthKey, r.monthTop,
     r.monthCount,
   ].map((a) => a.buffer as ArrayBuffer)
@@ -102,6 +109,8 @@ type GroupLayout = {
   count: number
   tileX: Float32Array
   tileW: Float32Array
+  /** Only where tiles differ from their row's height (bento). */
+  tileH?: Float32Array
   /** Row of each tile, within the group. */
   tileRow: Uint32Array
   /** Row tops relative to the group's top (the header comes first). */
@@ -123,6 +132,7 @@ export function resolveOptions(options: LayoutOptions): ResolvedLayoutOptions {
     width,
     targetRowHeight,
     mode: options.mode === 'month' || options.mode === 'year' || options.mode === 'flat' ? options.mode : 'day',
+    style: options.style === 'list' || options.style === 'bento' ? options.style : 'justified',
     gap: pick(options.gap, LAYOUT_DEFAULTS.gap),
     headerHeight: pick(options.headerHeight, LAYOUT_DEFAULTS.headerHeight),
     groupGap: pick(options.groupGap, LAYOUT_DEFAULTS.groupGap),
@@ -294,9 +304,157 @@ function squares(keys: ArrayLike<number>, offset: number, n: number, o: Resolved
   }
 }
 
+/** The list view: one row per item, all the same height. */
+function lines(n: number, o: ResolvedLayoutOptions, key: number): GroupLayout {
+  const height = Math.max(1, Math.round(o.targetRowHeight))
+  const rowTop: number[] = new Array<number>(n)
+  const rowHeight: number[] = new Array<number>(n).fill(height)
+  const rowFirst: number[] = new Array<number>(n)
+  const rowCount: number[] = new Array<number>(n).fill(1)
+  const tileRow = new Uint32Array(n)
+  for (let i = 0; i < n; i++) {
+    rowTop[i] = o.headerHeight + i * (height + o.gap)
+    rowFirst[i] = i
+    tileRow[i] = i
+  }
+  const rowsHeight = n ? n * (height + o.gap) - o.gap : 0
+  return {
+    key,
+    count: n,
+    tileX: new Float32Array(n),
+    tileW: new Float32Array(n).fill(o.width),
+    tileRow,
+    rowTop,
+    rowHeight,
+    rowFirst,
+    rowCount,
+    height: o.headerHeight + rowsHeight + o.groupGap,
+    months: null,
+  }
+}
+
+/** Bento columns for a content width (04 section 3.4). */
+export function bentoColumns(width: number): number {
+  return width < 480 ? 2 : width < 768 ? 4 : width < 1280 ? 6 : 8
+}
+
+/** Pictures this wide get a two-column tile, and this tall a two-row one. */
+const BENTO_WIDE = 1.8
+const BENTO_TALL = 0.7
+
+/**
+ * Lays out one group as bento tiles of 1x1, 2x1, 1x2 and 2x2 square cells, in one pass. Every item starts at the
+ * first free cell at or after the item before it, so reading order (and DOM and keyboard order) is the timeline's
+ * order, and no cell is left empty before the last item. The size an item asks for depends on the item alone
+ * (favorite, video, shape, a hash of its id). Where a two-column tile does not fit, the one-column tile to its left
+ * takes the free cell and the large one moves down; where there is none, the large tile is one column wide.
+ */
+function bento(aspects: ArrayLike<number>, traits: ArrayLike<number>, offset: number, n: number, o: ResolvedLayoutOptions, key: number): GroupLayout {
+  const g = o.gap
+  const cols = bentoColumns(o.width)
+  const side = Math.max(1, (o.width - g * (cols - 1)) / cols)
+  const cell = Math.max(1, Math.round(side))
+  /** Taken columns of each grid row, as bits. */
+  const taken: number[] = []
+  const isFree = (r: number, c: number) => ((taken[r] ?? 0) & (1 << c)) === 0
+  const take = (r: number, c: number, w: number, h: number) => {
+    const bits = ((1 << w) - 1) << c
+    for (let y = r; y < r + h; y++) taken[y] = (taken[y] ?? 0) | bits
+  }
+  const atRow = new Int32Array(n)
+  const atCol = new Uint8Array(n)
+  const spanW = new Uint8Array(n)
+  const spanH = new Uint8Array(n)
+  let row = 0
+  let col = 0
+  let videos = 0
+  const nextFree = () => {
+    while (!isFree(row, col)) {
+      if (++col === cols) {
+        col = 0
+        row++
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const trait = traits[offset + i] ?? 0
+    const aspect = aspectOf(aspects[offset + i]) ?? UNKNOWN_ASPECT
+    let w = 1
+    let h = 1
+    if (trait & TRAIT_FAVORITE) w = h = 2
+    else if (trait & TRAIT_VIDEO) {
+      w = 2
+      h = videos === 0 ? 2 : 1
+    } else if (aspect >= BENTO_WIDE) w = 2
+    else if (aspect <= BENTO_TALL) h = cols > 2 ? 2 : 1
+    else if (trait & TRAIT_FEATURE) w = h = 2
+    if (trait & TRAIT_VIDEO) videos++
+    nextFree()
+    if (w === 2 && !(col + 1 < cols && isFree(row, col + 1))) {
+      const p = i - 1
+      if (p >= 0 && atRow[p] === row && spanW[p] === 1 && atCol[p] === col - 1) {
+        spanW[p] = 2
+        take(row, col, 1, spanH[p])
+        nextFree()
+      }
+      if (!(col + 1 < cols && isFree(row, col + 1))) {
+        w = 1
+        if (h === 2 && aspect >= 1) h = 1
+      }
+    }
+    atRow[i] = row
+    atCol[i] = col
+    spanW[i] = w
+    spanH[i] = h
+    take(row, col, w, h)
+  }
+
+  const tileX = new Float32Array(n)
+  const tileW = new Float32Array(n)
+  const tileH = new Float32Array(n)
+  const tileRow = new Uint32Array(n)
+  const rowTop: number[] = []
+  const rowHeight: number[] = []
+  const rowFirst: number[] = []
+  const rowCount: number[] = []
+  const edge = (c: number) => (c === cols ? Math.round(o.width) + g : Math.round(c * (side + g)))
+  for (let i = 0; i < n; i++) {
+    const height = spanH[i] * cell + (spanH[i] - 1) * g
+    if (i === 0 || atRow[i] !== atRow[i - 1]) {
+      rowTop.push(o.headerHeight + atRow[i] * (cell + g))
+      rowHeight.push(height)
+      rowFirst.push(i)
+      rowCount.push(0)
+    }
+    const r = rowTop.length - 1
+    rowHeight[r] = Math.max(rowHeight[r], height)
+    rowCount[r]++
+    tileRow[i] = r
+    tileX[i] = edge(atCol[i])
+    tileW[i] = Math.max(1, edge(atCol[i] + spanW[i]) - tileX[i] - g)
+    tileH[i] = height
+  }
+  const rowsHeight = taken.length ? taken.length * (cell + g) - g : 0
+  return {
+    key,
+    count: n,
+    tileX,
+    tileW,
+    tileH,
+    tileRow,
+    rowTop,
+    rowHeight,
+    rowFirst,
+    rowCount,
+    height: o.headerHeight + rowsHeight + o.groupGap,
+    months: null,
+  }
+}
+
 export class LayoutEngine {
   private keys: number[] = []
   private aspects: number[] = []
+  private traits: number[] = []
   private options: ResolvedLayoutOptions | null = null
   private groups: GroupLayout[] = []
   /** First item of each group; kept in step with `groups`. */
@@ -309,10 +467,11 @@ export class LayoutEngine {
   }
 
   /** Replaces the items. Returns a layout when options are set, else null. */
-  load(keys: ArrayLike<number>, aspects: ArrayLike<number>): LayoutResult | null {
+  load(keys: ArrayLike<number>, aspects: ArrayLike<number>, traits?: ArrayLike<number>): LayoutResult | null {
     if (keys.length !== aspects.length) throw new Error('keys and aspects differ in length')
     this.keys = Array.from(keys)
     this.aspects = Array.from(aspects)
+    this.traits = traits ? Array.from(traits) : new Array<number>(keys.length).fill(0)
     return this.options ? this.relayout() : null
   }
 
@@ -365,6 +524,8 @@ export class LayoutEngine {
 
   private layoutGroup(start: number, count: number, key: number): GroupLayout {
     const o = this.requireOptions()
+    if (o.style === 'list') return lines(count, o, key)
+    if (o.style === 'bento') return bento(this.aspects, this.traits, start, count, o, key)
     if (o.mode === 'year') return squares(this.keys, start, count, o, key)
     const maxAspect = Math.max(MIN_ASPECT, o.width / (o.targetRowHeight * MIN_ROW_RATIO))
     const a = new Float64Array(count)
@@ -379,12 +540,15 @@ export class LayoutEngine {
     if (op.type === 'insert') {
       this.keys.splice(op.position, 0, op.key)
       this.aspects.splice(op.position, 0, op.aspect)
+      this.traits.splice(op.position, 0, op.traits ?? 0)
     } else if (op.type === 'remove') {
       this.keys.splice(op.position, 1)
       this.aspects.splice(op.position, 1)
+      this.traits.splice(op.position, 1)
     } else {
       this.keys[op.position] = op.key
       this.aspects[op.position] = op.aspect
+      if (op.traits !== undefined) this.traits[op.position] = op.traits
     }
   }
 
@@ -423,7 +587,7 @@ export class LayoutEngine {
         return true
       }
       return this.applyOne({ type: 'remove', position: op.position }) &&
-        this.applyOne({ type: 'insert', position: op.position, key: op.key, aspect: op.aspect })
+        this.applyOne({ type: 'insert', position: op.position, key: op.key, aspect: op.aspect, traits: op.traits })
     }
     if (op.type === 'remove') {
       const g = this.groupAt(op.position)
@@ -487,6 +651,7 @@ export class LayoutEngine {
     }
     const tileX = new Float32Array(n)
     const tileWidth = new Float32Array(n)
+    const tileHeight = new Float32Array(n)
     const tileRow = new Uint32Array(n)
     const rowTop = new Float64Array(R)
     const rowHeight = new Float32Array(R)
@@ -523,6 +688,8 @@ export class LayoutEngine {
       }
       tileX.set(group.tileX, tile)
       tileWidth.set(group.tileW, tile)
+      if (group.tileH) tileHeight.set(group.tileH, tile)
+      else for (let t = 0; t < group.count; t++) tileHeight[tile + t] = group.rowHeight[group.tileRow[t]]
       for (let t = 0; t < group.count; t++) tileRow[tile + t] = row + group.tileRow[t]
       if (group.months) {
         for (const m of group.months) months.push({ key: m.key, top: top + group.rowTop[m.row], count: m.count })
@@ -545,6 +712,7 @@ export class LayoutEngine {
       totalHeight: top,
       tileX,
       tileWidth,
+      tileHeight,
       tileRow,
       rowTop,
       rowHeight,

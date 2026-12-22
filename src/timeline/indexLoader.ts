@@ -398,7 +398,7 @@ export class TimelineIndexLoader {
         const target = index.insertPosition(entry.key, entry.id)
         if (entry.key === prev.key || target === position || target === position + 1) {
           index.set(position, entry)
-          ops.push({ type: 'update', position, key: entry.key, aspect: entry.aspect })
+          ops.push({ type: 'update', position, key: entry.key, aspect: entry.aspect, traits: index.traitsAt(position) })
           continue
         }
         remove(position)
@@ -407,7 +407,7 @@ export class TimelineIndexLoader {
       }
       const at = index.insertPosition(entry.key, entry.id)
       index.insert(at, entry)
-      ops.push({ type: 'insert', position: at, key: entry.key, aspect: entry.aspect })
+      ops.push({ type: 'insert', position: at, key: entry.key, aspect: entry.aspect, traits: index.traitsAt(at) })
     }
     return ops
   }

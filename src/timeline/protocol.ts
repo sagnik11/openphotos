@@ -5,7 +5,7 @@
 import { LayoutEngine, transferables, type LayoutOptions, type LayoutResult, type PatchOp } from './layout'
 
 export type LayoutRequest =
-  | { id: number; op: 'load'; keys: Float64Array; aspects: Uint16Array }
+  | { id: number; op: 'load'; keys: Float64Array; aspects: Uint16Array; traits?: Uint8Array }
   | { id: number; op: 'layout'; options: LayoutOptions }
   | { id: number; op: 'patch'; ops: PatchOp[] }
 
@@ -18,7 +18,7 @@ export function createLayoutHandler(engine = new LayoutEngine()) {
   return (request: LayoutRequest): { reply: LayoutReply; transfer: ArrayBuffer[] } => {
     try {
       let result: LayoutResult | null
-      if (request.op === 'load') result = engine.load(request.keys, request.aspects)
+      if (request.op === 'load') result = engine.load(request.keys, request.aspects, request.traits)
       else if (request.op === 'layout') result = engine.setOptions(request.options)
       else result = engine.apply(request.ops)
       return { reply: { id: request.id, ok: true, result }, transfer: result ? transferables(result) : [] }
