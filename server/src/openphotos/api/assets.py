@@ -50,7 +50,8 @@ from openphotos.db.models import (
 )
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.library.rows import AssetRow, load_rows, to_row
+from openphotos.library.locations import originals
+from openphotos.library.rows import AssetRow, Location, load_rows, to_row
 from openphotos.media import access
 from openphotos.media.delivery import (
     TILE_MIMES,
@@ -374,6 +375,12 @@ class MetadataOut(ApiModel):
     altitude: float | None
 
 
+class LocationEditOut(ApiModel):
+    """The user set or removed this photo's location (OP-047)."""
+
+    original: Location | None  # what the file says, which "Reset to original" restores
+
+
 class AlbumRefOut(ApiModel):
     id: uuid.UUID
     name: str
@@ -410,6 +417,9 @@ class AssetOut(ApiModel):
     # location, far from any place, and for the moment after an upload before it was looked up.
     place: PlaceOut | None = None
     personal_places: list[PersonalPlaceRef] = []
+    # Only ever on the reader's own files: whether the location is theirs or the file's is not
+    # for anyone else, whatever the album includes.
+    location_edit: LocationEditOut | None = None
 
 
 @router.get("/{asset_id}", response_model=AssetOut)
@@ -471,6 +481,11 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db, gazetteer: Places
         out.albums = [AlbumRefOut(id=a.id, name=a.name) for a in albums]
     if located and viewer_library is not None:
         out.place, out.personal_places = await asset_place(db, viewer_library, gazetteer, asset)
+    if own and asset.gps_source == "user":
+        original = (await originals(db, [asset.id])).get(asset.id)
+        out.location_edit = LocationEditOut(
+            original=Location(lat=original.lat, lon=original.lon) if original else None
+        )
     return out
 
 
