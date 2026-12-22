@@ -96,6 +96,10 @@ test('global: search, the filter bar, regions, going places, views, grouping, a 
   await press(page, 'ControlOrMeta+a', 'Backspace')
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBeNull()
   await expect.poll(() => loaded(page)).toBe(40)
+  // The whole list is back and drawn: nothing of the search is still on its way.
+  await expect(page.getByRole('status').filter({ hasText: /results|Updating/ })).toHaveCount(0)
+  await expect(page.locator('.timeline.is-stale')).toHaveCount(0)
+  await expect(page.locator('[role="gridcell"][data-id="' + idOf(40) + '"]')).toBeVisible()
 
   // regions: from the search box (in the top bar) to the filter bar, the content, and back.
   await press(page, 'F6')

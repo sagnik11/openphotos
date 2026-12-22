@@ -158,7 +158,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const pendingFocus = useRef<string | null>(null)
   // The item focus was on last, and where: a Shift+click selects from it, and focus returns there (or next to it)
   // when a new layout takes its element away. `el` is null once it left the page for another reason (scrolling).
-  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null } | null>(null)
+  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean } | null>(null)
   const laidOut = useRef(layout)
   const clickFrom = useRef<string | null>(null)
 
@@ -405,9 +405,14 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     laidOut.current = layout
     const last = lastFocus.current
     if (!last?.el || last.el.isConnected) return
-    last.el = null
-    if (!relaid || !layout?.count || !snapshot.count) return
-    if (document.activeElement && document.activeElement !== document.body) return
+    const elsewhere = document.activeElement && document.activeElement !== document.body
+    if (elsewhere || (!relaid && !last.lost)) {
+      last.el = null
+      return
+    }
+    // The new rows may come a render or two after the layout: it stays owed until its tile is there.
+    last.lost = true
+    if (!layout?.count || !snapshot.count) return
     const at = snapshot.find(last.id)
     const id = snapshot.idAt(at >= 0 ? at : Math.min(last.index, snapshot.count - 1, layout.count - 1))
     // The page stays where it is: the user may have scrolled, and the layout keeps its own anchor.
