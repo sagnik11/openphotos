@@ -55,6 +55,7 @@ it the first time you go through the step, and tell us if it differs. They are c
 20. [Troubleshooting](#20-troubleshooting)
 21. [What CI tests without a Cloudflare account](#21-what-ci-tests-without-a-cloudflare-account)
 22. [Backups and restore](#22-backups-and-restore)
+23. [Get your files back without the site](#23-get-your-files-back-without-the-site)
 
 ## 1. How it fits together
 
@@ -739,3 +740,89 @@ Everything is as it was when the backup was made. Photos uploaded after it are s
 site does not show them; it never deletes them. If you still have the original files, upload them again.
 
 To practise, do steps 1 to 6 with a scratch database and stop there: the live site is not touched.
+
+## 23. Get your files back without the site
+
+This downloads every original photo and video to a folder on your computer, decrypted, with its real name
+and date. It works when the site, the database and your Cloudflare deployment are gone: all it needs is
+the R2 bucket and your recovery kit. To get the site itself back, see [section 22](#22-backups-and-restore).
+
+It never changes or deletes anything in the bucket, so you can also try it while the site is running.
+
+You need:
+
+* a Windows, macOS or Linux computer with [Docker](https://docs.docker.com/get-started/get-docker/)
+  installed and running;
+* enough free disk space for all your originals (the R2 dashboard shows the size of the bucket; the
+  originals are most of it);
+* your recovery kit (it starts with `OPK1-`);
+* access to the Cloudflare dashboard, or an R2 API token you kept.
+
+**Steps:**
+
+1. Build the image from your copy of the fork, as in step 6: `docker build -t openphotos-server server`.
+2. In the Cloudflare dashboard, create an R2 API token as in step 5, but with the permission **Object Read
+   only**. That is enough here.
+3. Open a terminal (on Windows: **PowerShell**) and go to the disk that has the space, for example
+   `cd D:\` or `cd ~`.
+4. With a text editor, make a file `recover.env` there, one value per line and without quotes:
+
+   ```
+   OPENPHOTOS_STORAGE_PROVIDER=s3
+   OPENPHOTOS_STORAGE_S3_BUCKET=<bucket>
+   OPENPHOTOS_STORAGE_S3_ENDPOINT_URL=https://<account id>.r2.cloudflarestorage.com
+   OPENPHOTOS_STORAGE_S3_REGION=auto
+   OPENPHOTOS_STORAGE_S3_PATH_STYLE=true
+   OPENPHOTOS_STORAGE_S3_ACCESS_KEY_ID=<access key id>
+   OPENPHOTOS_STORAGE_S3_SECRET_ACCESS_KEY=<secret access key>
+   ```
+
+   For a bucket in the EU jurisdiction the endpoint is
+   `https://<account id>.eu.r2.cloudflarestorage.com`. If you set a key prefix in the wizard, add
+   `OPENPHOTOS_STORAGE_S3_PREFIX=<prefix>`. Do not put the recovery kit in this file.
+5. Make an empty folder for the photos:
+
+   ```sh
+   mkdir recovered
+   ```
+
+6. Start the recovery. **On Windows and macOS:**
+
+   ```sh
+   docker run --rm -it --env-file recover.env -v "${PWD}/recovered:/recovered" openphotos-server openphotos recover --out /recovered
+   ```
+
+   **On Linux** (the files then belong to you):
+
+   ```sh
+   docker run --rm -it --user "$(id -u):$(id -g)" --env-file recover.env -v "${PWD}/recovered:/recovered" openphotos-server openphotos recover --out /recovered
+   ```
+
+7. It asks for the recovery kit. Type or paste it and press Enter. You see nothing while you type; that is
+   on purpose.
+8. Wait. It shows how far it is every few seconds. A large library takes hours. You can stop it with
+   Ctrl+C, and it does not matter if the internet connection breaks or the computer restarts: **run the
+   same command again, and it goes on where it stopped.**
+9. Read the last lines. They say which backup the names came from, how many files were recovered, and
+   whether anything is missing. The same is in `recovered/RECOVERY-REPORT.txt`, with the name of every
+   file that could not be recovered and the reason.
+10. Delete `recover.env`, and delete the API token in the Cloudflare dashboard. The recovered files are
+    not encrypted any more, so keep the folder somewhere safe.
+
+**What you get:** a folder for each person, and in it `photos/2024-07/IMG_1234.JPG` and so on, by the month
+the photo was taken. Next to each file are its details (`.json`, and `.xmp` for other photo programs), and
+albums are lists in `albums/`. This is the same layout as an export. What was in the trash is in the
+folder `trash/`.
+
+| It says | What it means |
+|---|---|
+| `Names, dates and albums come from the database backup of ...` | The best case. Photos uploaded after that time are there too, but are named by their content, like `3f2a9c0d11e84b7a.jpg` |
+| `Names and albums are not restored: there is no database backup in the bucket` | You still get every file, sorted by the date the camera noted in it. Names and albums were only in the database. Nobody can tell whether files are missing |
+| `NOT RECOVERED: 2 files` | These are missing from the bucket or damaged. The report names them. Everything else is fine |
+| `error (master_key_mismatch)` | The kit is for another OpenPhotos server, or an old one from before the master key was changed |
+| `error (no_keys_in_bucket)` | Usually the bucket name, the endpoint or the prefix in `recover.env` is wrong |
+| `error (access_denied)` | R2 refuses the token: check the two keys, and that the token covers this bucket |
+| `error (output_not_writable)` | On Linux, use the second command |
+
+When it is done, the command exits with 0 if nothing is missing and 1 if something is; with 2 it had to stop
+before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).

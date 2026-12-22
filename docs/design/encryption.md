@@ -458,7 +458,14 @@ Crash recovery at startup: if the DB says `committed` and `<keyfile>.next` match
 4. **Reconcile keys.** If the dump's `crypto.master_key_id` differs from the kit's (the dump predates a rotation), replace the dump's wrapped KEK rows with the `keys/` envelopes for the current MKID. The bucket envelopes are authoritative for the current master key.
 5. Start normally. The startup checks in 5.3 must pass.
 
-**Recovery without any backup** (`openphotos recover`, [03 section 5.5](../product-plan/03-architecture.md#55-key-management-backup-and-rotation)): walk `o/`, parse each header, check that the object id equals the key name, unwrap the library key from `keys/lib/…`, decrypt, and write originals to a directory named by library and object id. Albums, tags and hand edits are lost; the files are not.
+**Recovery of the files alone** (`openphotos recover`, OP-065, [03 section 5.5](../product-plan/03-architecture.md#55-key-management-backup-and-rotation)), with or without a backup, needing only read access to the bucket and the kit. It writes nothing to the bucket. Another tool can do the same with these steps:
+
+1. Decode the kit to MK and compute its MKID (5.1). List `keys/lib/` and `keys/sys/` and unwrap every envelope for this MKID with the instance id in it. `meta/instance.json` holds the MKID in use, for a clear message when the kit is wrong; it is not needed for decryption.
+2. List `backups/`, newest first (the names are UUIDv7, so the last in order is the newest). Decrypt each as in "Restore" until one is good. It is a `pg_dump` custom-format archive: `pg_restore --data-only --file=-` turns it into text without a database. `assets` has the names, dates and SHA-256; `stored_objects` ties them to the keys under `o/`; `libraries` and `users` say whose they are. Its `crypto_header` and `library_keys` are second copies of the object headers and wrapped library keys.
+3. List `o/`. For each object, read the 108-byte header, check that its role is 0x01 and its object id equals the key name, take the library key for its owner id and key version, unwrap the DEK, and decrypt chunk by chunk (sections 3 and 4). Only a stream whose last chunk is authenticated is complete: write to a temporary name first.
+4. Compare the SHA-256 of the plaintext with the backup's. Without a backup there is nothing to compare with, but the chunks are authenticated.
+
+Without a backup, names, albums, tags and hand edits are lost, and nobody can tell whether an object is missing; the files are not lost.
 
 **Restore drill.** CI runs the full drill (OP-019): create an instance, upload the fixture library, back up, destroy the database, restore from bucket plus kit, compare. The release checklist repeats it by hand.
 
