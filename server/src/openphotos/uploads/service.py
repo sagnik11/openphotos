@@ -71,6 +71,7 @@ from openphotos.jobs.stages import (
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import trash
 from openphotos.storage.errors import StorageError
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.types import PartRef
@@ -217,15 +218,45 @@ async def find_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> uu
     )
 
 
+async def existing_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> uuid.UUID | None:
+    """``find_asset`` for a file the user is adding: one in the trash comes back out of it, with
+    the other file of its pair. Adding a file again means they want it in the library. Does not
+    commit."""
+    found = await find_asset(db, library_id, sha256)
+    if found is None:
+        return None
+    await trash.restore(db, library_id, [found])  # does nothing when it is not in the trash
+    # Look again: the restore may have waited for a purge request that took the file.
+    return await find_asset(db, library_id, sha256)
+
+
+async def being_deleted(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> bool:
+    """The file was deleted for good and the purge job has not removed it yet."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    Asset.library_id == library_id,
+                    Asset.sha256 == sha256,
+                    Asset.purge_requested_at.is_not(None),
+                )
+            )
+        )
+    )
+
+
 async def known_hashes(
     db: AsyncSession, user_id: uuid.UUID, hashes: Sequence[str]
 ) -> dict[str, uuid.UUID]:
-    """Which of ``hashes`` (lower-case hex) the user's library already has (POST /check)."""
+    """Which of ``hashes`` (lower-case hex) the user's library already has (POST /check). A file
+    in the trash is not one of them, so the client goes on to create an upload, which takes it
+    out of the trash instead of sending it again."""
     library_id = await library_for(db, user_id)
     rows = await db.execute(
         select(Asset.sha256, Asset.id).where(
             Asset.library_id == library_id,
             Asset.sha256.in_(sorted(set(hashes))),
+            Asset.trashed_at.is_(None),
             Asset.purge_requested_at.is_(None),
         )
     )
@@ -326,9 +357,18 @@ async def create_upload(
         )
     library_id = await library_for(db, user_id)
     if request.sha256 is not None:
-        existing = await find_asset(db, library_id, request.sha256)
+        existing = await existing_asset(db, library_id, request.sha256)
         if existing is not None:
+            await db.commit()  # it may have come out of the trash
             return CreateResult(duplicate_of=existing)
+        if await being_deleted(db, library_id, request.sha256):
+            # Completing fails while the old row holds the hash: wait before sending it all.
+            raise UploadError(
+                503,
+                "asset_being_deleted",
+                "This file is still being deleted; try again in a moment.",
+                headers={"Retry-After": "15"},
+            )
     try:
         kek = await keyring.library_kek(SqlKeyRepository(db), library_id)
     except KeyLifecycleError as exc:
@@ -745,7 +785,7 @@ async def finalize(db: AsyncSession, upload: Upload, sha256: str, *, now: dateti
     if upload.declared_sha256 is not None and upload.declared_sha256 != sha256:
         upload.state, upload.failure = "failed", "hash_mismatch"
         return Outcome("failed", failure="hash_mismatch", clean_up=True)
-    existing = await find_asset(db, upload.library_id, sha256)
+    existing = await existing_asset(db, upload.library_id, sha256)
     asset_id: uuid.UUID | None = None
     if existing is None:
         asset_id = await db.scalar(
@@ -766,7 +806,7 @@ async def finalize(db: AsyncSession, upload: Upload, sha256: str, *, now: dateti
             .returning(Asset.id)
         )
         if asset_id is None:  # another upload of the same file won the race
-            existing = await find_asset(db, upload.library_id, sha256)
+            existing = await existing_asset(db, upload.library_id, sha256)
             if existing is None:  # ... or the asset of the same file is being purged (OP-031)
                 upload.state, upload.failure = "failed", "asset_being_deleted"
                 return Outcome("failed", failure="asset_being_deleted", clean_up=True)
