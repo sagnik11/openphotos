@@ -43,7 +43,7 @@ function serveOwner(answer: (body: { email: string; role: string }) => { status:
       return reply
     },
     'PATCH /api/albums/al1/shares/s1': ({ body }) => {
-      shares[0] = { ...shares[0]!, role: (body as { role: Share['role'] }).role }
+      shares[0] = { ...shares[0]!, ...(body as Partial<Share>) }
       return { body: shares[0] }
     },
     'DELETE /api/albums/al1/shares/s1': () => {
@@ -75,7 +75,7 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     await user.click(within(dialog).getByRole('radio', { name: 'Can add photos' }))
     await user.click(within(dialog).getByRole('button', { name: 'Share' }))
     await waitFor(() => expect(within(dialog).getAllByText('Shared with Max Mustermann').length).toBeGreaterThan(0))
-    expect(server.find('POST', '/api/albums/al1/shares')[0]!.body).toEqual({ email: 'Max@Example.com', role: 'contributor' })
+    expect(server.find('POST', '/api/albums/al1/shares')[0]!.body).toEqual({ email: 'Max@Example.com', role: 'contributor', includeLocation: false, sendUncleaned: false })
     expect(server.find('POST', '/api/albums/al1/shares')[0]!.headers['x-openphotos-csrf']).toBe('1')
     const people = within(dialog).getByRole('region', { name: 'People with access' })
     expect(await within(people).findByText('Max Mustermann')).toBeInTheDocument()
@@ -89,6 +89,40 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     await user.click(within(confirm).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(server.find('DELETE', '/api/albums/al1/shares/s1')).toHaveLength(1))
     expect(await within(dialog).findByText('Not shared with anyone yet.')).toBeInTheDocument()
+  })
+
+  it('includes locations only when switched on, and asks about files they cannot be removed from', async () => {
+    const { server } = serveOwner(({ email, role, ...location }) => ({
+      status: 201,
+      body: { status: 'shared', share: share({ email, role: role as Share['role'], ...location }), inviteUrl: null, inviteExpiresAt: null, emailSent: true },
+    }))
+    server.routes['GET /api/albums/al1/location'] = { body: { files: 5, notRemovable: 2, unchecked: 0, includeLocation: null, sendUncleaned: null } }
+    const user = userEvent.setup()
+    const dialog = await openDialog(user)
+    const include = within(dialog).getByRole('checkbox', { name: 'Include location' })
+    expect(include).not.toBeChecked()
+    expect(include).toHaveAccessibleDescription(/not where they were taken: it isn’t shown, and it is removed from the files they download/)
+    const anyway = await within(dialog).findByRole('checkbox', { name: 'Allow those downloads anyway, location included' })
+    expect(anyway).toHaveAccessibleDescription(/can’t be removed from 2 of your files here/)
+    // Including locations covers those files too, so there is nothing left to ask.
+    await user.click(include)
+    expect(include).toHaveAccessibleDescription(/They see where each of your photos was taken/)
+    expect(anyway).not.toBeInTheDocument()
+    await user.type(within(dialog).getByLabelText('Email address'), 'max@example.com')
+    await user.click(within(dialog).getByRole('button', { name: 'Share' }))
+    await waitFor(() =>
+      expect(server.find('POST', '/api/albums/al1/shares')[0]?.body).toEqual({ email: 'max@example.com', role: 'viewer', includeLocation: true, sendUncleaned: false }),
+    )
+    // The next person starts without again.
+    await waitFor(() => expect(include).not.toBeChecked())
+
+    const people = within(dialog).getByRole('region', { name: 'People with access' })
+    const forMax = await within(people).findByRole('checkbox', { name: 'Include location for Max Mustermann' })
+    expect(forMax).toBeChecked()
+    await user.click(forMax)
+    await waitFor(() => expect(server.find('PATCH', '/api/albums/al1/shares/s1')[0]?.body).toEqual({ includeLocation: false }))
+    await user.click(await within(people).findByRole('checkbox', { name: 'Allow those downloads anyway, location included, for Max Mustermann' }))
+    await waitFor(() => expect(server.find('PATCH', '/api/albums/al1/shares/s1')[1]?.body).toEqual({ sendUncleaned: true }))
   })
 
   it('invites a new email: the link to copy, its expiry, and a fresh link from Copy link again', async () => {
@@ -118,7 +152,7 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     await waitFor(() => expect(people).toHaveTextContent('Invited'))
     expect(people).toHaveTextContent('Link expires Dec 28, 2026.')
 
-    await user.click(within(people).getByRole('button', { name: 'Copy a new sign-up link for new@example.com' }))
+    await user.click(within(people).getByRole('button', { name: 'Copy link again for new@example.com' }))
     await waitFor(() => expect(within(people).getByLabelText('Sign-up link for new@example.com')).toHaveValue('https://photos.example/invite#tok2'))
     expect(people).toHaveTextContent('This is a new link; the one you sent before no longer works.')
   })
@@ -165,7 +199,7 @@ describe('sharing an album (owner)', { timeout: 20_000 }, () => {
     await user.click(within(dialog).getByRole('button', { name: 'Share' }))
     const alert = await within(dialog).findByText(/Inviting someone new needs a recent sign-in/)
     await user.click(within(alert.closest('.inline-alert') as HTMLElement).getByRole('button', { name: 'Sign in again' }))
-    expect(JSON.parse(sessionStorage.getItem('openphotos.pendingShare')!)).toEqual({ albumId: 'al1', email: 'new@example.com', role: 'viewer' })
+    expect(JSON.parse(sessionStorage.getItem('openphotos.pendingShare')!)).toEqual({ albumId: 'al1', email: 'new@example.com', role: 'viewer', location: { includeLocation: false, sendUncleaned: false } })
     await waitFor(() => expect(where().pathname).toBe('/sign-in'))
     expect(where().search).toBe(`?next=${encodeURIComponent('/albums/al1')}`)
   })
@@ -292,6 +326,34 @@ describe('Shared with me (recipient)', { timeout: 20_000 }, () => {
 
     await user.click(screen.getByRole('checkbox', { name: 'Select OTHER_12' }))
     expect(within(bar).getByRole('button', { name: 'Remove from album' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('a contributor decides about the location of the photos they added', async () => {
+    const server = serveRecipient('contributor')
+    let mine = { files: 1, notRemovable: 0, unchecked: 0, includeLocation: false, sendUncleaned: false }
+    server.routes['GET /api/albums/sh1/location'] = () => ({ body: mine })
+    server.routes['PATCH /api/shared-albums/sh1'] = ({ body }) => ({ body: (mine = { ...mine, ...(body as object) }) })
+    const user = userEvent.setup()
+    renderApp('/shared/sh1')
+    await user.click(await screen.findByRole('button', { name: 'Location of your photos' }))
+    const dialog = screen.getByRole('dialog', { name: 'Location of your photos in “Wedding”' })
+    const include = within(dialog).getByRole('checkbox', { name: 'Include location' })
+    expect(include).not.toBeChecked()
+    await user.click(include)
+    await waitFor(() => expect(include).toBeChecked())
+    expect(server.find('PATCH', '/api/shared-albums/sh1')[0]!.body).toEqual({ includeLocation: true })
+    expect(include).toHaveAccessibleDescription(/Everyone in this album, its owner included/)
+  })
+
+  it('says why a file is not downloaded', async () => {
+    const server = serveRecipient('viewer')
+    server.routes['GET /api/assets/p11/original'] = { status: 403, body: { detail: { code: 'location_not_removable', message: 'x' } } }
+    const user = userEvent.setup()
+    renderApp('/shared/sh1')
+    await user.click(await screen.findByRole('button', { name: 'Open OTHER_11' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'OTHER_11' })).getByRole('link', { name: 'Download original' }))
+    expect(await screen.findByText(/The location can’t be removed from this file type, so the file isn’t shared/)).toBeInTheDocument()
+    expect(server.find('GET', '/api/assets/p11/original')[0]!.headers.range).toBe('bytes=0-0')
   })
 
   it('leaves an album after a confirmation', async () => {

@@ -6,12 +6,18 @@ Owner side (only the album's owner; a recipient gets 403 ``owner_only``, anyone 
   share. ``status`` "shared" (the email has an account: active now) or "invited" (pending, with
   ``inviteUrl`` for the sharer to pass on). Rate-limited per user.
 * ``GET /api/albums/{id}/shares``: the shares, pending ones included.
-* ``PATCH /api/albums/{id}/shares/{shareId}`` ``{role}`` and ``DELETE`` (revoke).
+* ``PATCH /api/albums/{id}/shares/{shareId}`` ``{role?, includeLocation?, sendUncleaned?}`` and
+  ``DELETE`` (revoke).
 
 Recipient side:
 
 * ``GET /api/shared-albums``: albums shared with the signed-in user.
+* ``PATCH /api/shared-albums/{id}`` ``{includeLocation?, sendUncleaned?}``: whether others get the
+  locations of the photos this user added.
 * ``DELETE /api/shared-albums/{id}``: leave a shared album.
+
+Both: ``GET /api/albums/{id}/location``, how many of one's own files cannot be sent without their
+location (OP-063).
 
 Album and asset listing for recipients is the library API (``openphotos.api.library``); reading
 media is ``can_read_filter`` (``openphotos.media.access``).
@@ -32,6 +38,8 @@ from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, client_addre
 from openphotos.db.models import AlbumShare
 from openphotos.library.albums import AlbumOut
 from openphotos.sharing import shares as service
+from openphotos.sharing.access import album_access
+from openphotos.sharing.cleaning import album_files
 from openphotos.sharing.invites import invite_link
 from openphotos.sharing.mail import queue_share_email
 from openphotos.sharing.shares import ShareError, Sharer, ShareRole, ShareStatus, ShareView
@@ -67,10 +75,25 @@ Email = Annotated[
 class ShareCreate(RequestModel):
     email: Email
     role: ShareRole = "viewer"
+    # See ``LocationChoice``. Left out: off for a new share, unchanged for an existing one.
+    include_location: bool | None = None
+    send_uncleaned: bool | None = None
 
 
-class SharePatch(RequestModel):
-    role: ShareRole
+class LocationChoice(RequestModel):
+    """What others get to know about where one's own photos in the album were taken. Fields left
+    out stay as they are."""
+
+    # They see the photos' locations and download the files as they are. Off: they see none, and
+    # the location is taken out of what they download.
+    include_location: bool | None = None
+    # With ``include_location`` off: files whose location cannot be taken out may be downloaded
+    # as they are, location included. Off: those files are not sent.
+    send_uncleaned: bool | None = None
+
+
+class SharePatch(LocationChoice):
+    role: ShareRole | None = None
 
 
 class ShareOut(ApiModel):
@@ -79,6 +102,9 @@ class ShareOut(ApiModel):
     name: str | None  # the recipient's display name once the share is active
     user_id: uuid.UUID | None  # null while pending
     role: ShareRole
+    # The owner's choice for this person, about the owner's photos (see ``LocationChoice``).
+    include_location: bool
+    send_uncleaned: bool
     status: ShareStatus  # active: the recipient has access; pending: waiting for sign-up
     created_at: datetime
     accepted_at: datetime | None
@@ -98,6 +124,18 @@ class ShareResult(ApiModel):
     email_sent: bool
 
 
+class AlbumLocationOut(ApiModel):
+    """The signed-in user's own files in an album, and what others get of them."""
+
+    files: int  # both files of a RAW+JPEG pair count
+    not_removable: int  # the location cannot be taken out of these
+    unchecked: int  # not looked at yet (a background job does it once the album is shared)
+    # A recipient's choice about the photos they added; null for the album's owner, who chooses
+    # per person (``ShareOut``).
+    include_location: bool | None
+    send_uncleaned: bool | None
+
+
 def _share_out(share: AlbumShare, name: str | None, invite_expires_at: datetime | None) -> ShareOut:
     role: ShareRole = "contributor" if share.role == "contributor" else "viewer"
     return ShareOut(
@@ -106,6 +144,8 @@ def _share_out(share: AlbumShare, name: str | None, invite_expires_at: datetime 
         name=name,
         user_id=share.user_id,
         role=role,
+        include_location=share.include_location,
+        send_uncleaned=share.send_uncleaned,
         status="active" if share.user_id is not None else "pending",
         created_at=share.created_at,
         accepted_at=share.accepted_at,
@@ -175,7 +215,14 @@ async def create_share(
     )
     try:
         outcome = await service.share_album(
-            db, settings, album=album, sharer=sharer, email=body.email, role=body.role
+            db,
+            settings,
+            album=album,
+            sharer=sharer,
+            email=body.email,
+            role=body.role,
+            include_location=body.include_location,
+            send_uncleaned=body.send_uncleaned,
         )
     except ShareError as exc:
         await db.rollback()
@@ -210,12 +257,21 @@ async def list_shares(album_id: str, lib: Lib, db: Db) -> list[ShareOut]:
 async def update_share(
     album_id: str, share_id: str, body: SharePatch, lib: Lib, db: Db
 ) -> ShareOut:
-    """Changes the role. A contributor made a viewer keeps what they already added."""
+    """Changes the role or what this person gets to know about locations. A contributor made a
+    viewer keeps what they already added."""
     album = await _album(db, lib, album_id)
     share = await service.get_share(db, album.id, _parse_id(share_id, "share"))
     if share is None:
         raise api_error(404, "not_found", "No such share.")
-    await service.set_role(db, share, body.role, actor_id=lib.user_id)
+    if body.role is not None:
+        await service.set_role(db, share, body.role, actor_id=lib.user_id)
+    await service.set_location(
+        db,
+        share,
+        include_location=body.include_location,
+        send_uncleaned=body.send_uncleaned,
+        actor_id=lib.user_id,
+    )
     await db.commit()
     return _view_out(await _view(db, album.id, share.id))
 
@@ -243,6 +299,52 @@ async def list_shared_albums(lib: Lib, db: Db) -> list[AlbumOut]:
     """Albums other people shared with the signed-in user, newest share first, with ``role``,
     ``ownerName`` and ``sharedAt``. Pending shares (no account yet) do not appear anywhere."""
     return await shared_with_me(db, lib.user_id)
+
+
+@router.get("/albums/{album_id}/location", response_model=AlbumLocationOut)
+async def album_location(album_id: str, lib: Lib, db: Db) -> AlbumLocationOut:
+    """How many of the signed-in user's own files in the album cannot be sent without their
+    location, and for a recipient their choice about their own photos."""
+    access = await album_access(db, lib.user_id, lib.library_id, _parse_id(album_id, "album"))
+    if access is None:
+        raise api_error(404, "not_found", "No such album.")
+    return await _album_location(db, lib, access.album.id, access.share)
+
+
+async def _album_location(
+    db: Db, lib: Lib, album_id: uuid.UUID, share: AlbumShare | None
+) -> AlbumLocationOut:
+    files = await album_files(db, album_id, lib.library_id)
+    return AlbumLocationOut(
+        files=files.files,
+        not_removable=files.not_removable,
+        unchecked=files.unchecked,
+        include_location=share.own_location if share else None,
+        send_uncleaned=share.own_uncleaned if share else None,
+    )
+
+
+@router.patch("/shared-albums/{album_id}", response_model=AlbumLocationOut)
+async def set_own_location(
+    album_id: str, body: LocationChoice, lib: Lib, db: Db
+) -> AlbumLocationOut:
+    """A recipient's choice about the photos they added to the album: whether everyone else in it
+    (its owner too) gets their locations. The album's owner cannot make it for them."""
+    access = await album_access(db, lib.user_id, lib.library_id, _parse_id(album_id, "album"))
+    if access is None or access.share is None:
+        raise api_error(404, "not_found", "No such album.")
+    share = await service.get_share(db, access.album.id, access.share.id)
+    if share is None:
+        raise api_error(404, "not_found", "No such album.")
+    await service.set_own_location(
+        db,
+        share,
+        include_location=body.include_location,
+        send_uncleaned=body.send_uncleaned,
+        actor_id=lib.user_id,
+    )
+    await db.commit()
+    return await _album_location(db, lib, share.album_id, share)
 
 
 @router.delete("/shared-albums/{album_id}", status_code=204, response_class=Response)

@@ -19,6 +19,8 @@ import { NotFound } from '../components/NotFound'
 import { Viewer } from '../components/Viewer'
 import { ViewSwitcher } from '../components/ViewSwitcher'
 import { VIEW_PARAM, writeViewMode, type ViewMode } from '../filters/viewMode'
+import { clickDownload } from '../download'
+import { downloadForeign } from '../download/foreign'
 import { useFacets } from '../filters/facets'
 import { activeFilterCount, clearAll, toServerFilter, writeFilters, type ServerFilter } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
@@ -125,6 +127,7 @@ function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; 
             }
           : undefined
       }
+      onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
       onShare={async (p) => {
         try {
           if ((await sharePhoto(p)) === 'downloaded') setToast(t('toast.saved', { name: p.name }))
@@ -309,11 +312,14 @@ function MapView({ view, store, query, setToast }: Props) {
   const albumName = albumId !== null ? store.albumName(albumId) : null
   const title = albumName ?? t('nav.map')
   const withoutLocation = counts?.withoutLocation ?? 0
+  // Another person's photo without a location may have one that its owner does not share (OP-063), so where there can
+  // be such photos the page does not claim to know.
+  const others = albumId !== null && (view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1)
   const unlocated = writeFilters(new URLSearchParams(), { ...filters.state, location: 'without' })
   const unlocatedLink = (
     <Link className="map-unlocated" to={{ pathname: timelinePath(view, albumId), search: unlocated.toString() }}>
       <Icon name="photos" />
-      {t('map.withoutLocation', { count: withoutLocation })}
+      {others ? t('map.withoutLocationShared', { count: withoutLocation }) : t('map.withoutLocation', { count: withoutLocation })}
     </Link>
   )
 
@@ -346,11 +352,7 @@ function MapView({ view, store, query, setToast }: Props) {
         <Icon name="map" />
         <h2>{t('map.empty.title')}</h2>
         <p>
-          {!facets.busy && (counts?.withLocation ?? 0) > 0
-            ? t('map.empty.others')
-            : query
-              ? t('map.empty.search', { query })
-              : t('map.empty.body')}
+          {others ? t('map.empty.others') : query ? t('map.empty.search', { query }) : t('map.empty.body')}
         </p>
       </div>
     )

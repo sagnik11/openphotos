@@ -59,6 +59,7 @@ from openphotos.library.listing import (
 from openphotos.library.pairs import album_scope, display_ids, with_partners
 from openphotos.library.rows import AssetRow, load_rows
 from openphotos.sharing.access import AlbumAccess, album_access
+from openphotos.sharing.cleaning import enqueue_album_check
 from openphotos.sharing.views import album_view
 
 router = APIRouter(
@@ -495,6 +496,8 @@ async def add_to_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Count
     album = (await _contributable(db, lib, album_id)).album
     ids = await _checked_assets(db, lib, body.asset_ids)
     count = await album_service.add_assets(db, album.library_id, album.id, ids)
+    if count:
+        await enqueue_album_check(db, album.id)  # if it is shared (OP-063)
     await db.commit()
     return Counted(count=count)
 

@@ -271,10 +271,12 @@ def make_cr3(
         if track_jpeg is not None:
             stbl = (
                 _box(b"stsd", struct.pack(">II", 0, 1) + _box(b"CRAW", bytes(78)))
+                + _box(b"stsc", struct.pack(">IIIII", 0, 1, 1, 1, 1))
                 + _box(b"stsz", struct.pack(">IIII", 0, 0, 1, len(track_jpeg)))
                 + _box(b"stco", struct.pack(">III", 0, 1, sample_at))
             )
-            parts += _box(b"trak", _box(b"mdia", _box(b"minf", _box(b"stbl", stbl))))
+            hdlr = mk.full(b"hdlr", b"\x00" * 4 + b"vide" + b"\x00" * 12 + b"\x00")
+            parts += _box(b"trak", _box(b"mdia", hdlr + _box(b"minf", _box(b"stbl", stbl))))
         return _box(b"moov", parts)
 
     moov_len = len(moov(0))

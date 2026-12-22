@@ -158,7 +158,8 @@ Everyone needs an account to see anything. There are no public links.
 | Optional email notifications through your own SMTP server | Available |
 | Share a single photo to another app with the system share sheet | Available |
 | Where a photo was taken is hidden from the other people in a shared album: photo info, map, filters and counts | Available |
-| Remove location and other metadata from shared downloads | Planned |
+| The location is removed from files other people download from a shared album, without touching the picture or your original. Each person chooses to include it for their own photos; files it can't be removed from are held back unless they allow it | Available |
+| Remove other metadata (camera, date) from shared downloads; private zones | Planned |
 
 ## 9. Downloading and getting out
 

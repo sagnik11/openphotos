@@ -11,6 +11,8 @@ import {
   isEmail,
   savePendingShare,
   sharingApi,
+  type AlbumLocation,
+  type LocationSettings,
   type PendingShare,
   type Share,
   type ShareResult,
@@ -21,8 +23,10 @@ import type { AlbumSummary } from '../types'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { TextField } from '../ui/Form'
+import { LocationChoice } from './LocationChoice'
 
 const ROLES: ShareRole[] = ['viewer', 'contributor']
+const NO_LOCATION: LocationSettings = { includeLocation: false, sendUncleaned: false }
 
 /** A fresh sign-up link for one person, shown under them: from creating the share or from "Copy link again". */
 type Link = { url: string; expiresAt: string | null; emailSent: boolean; renewed: boolean }
@@ -63,6 +67,9 @@ function shareErrorText(t: TFunction, error: unknown): string {
  * first). A share with someone new answers with a sign-up link to copy; the server shows it only once, so "Copy link
  * again" shares again, which makes a new link and retires the old one. Creating an invite needs a recent sign-in:
  * on `reauth_required` the dialog offers to sign in again, remembers the share, and retries it when the user is back.
+ *
+ * "Include location" (OP-063) is off for everyone until the owner switches it on, for a new share or for a person in
+ * the list. The dialog says what people get, and how many files cannot be sent without their location.
  */
 export function ShareDialog({ album, onClose, onChange, retry = null, revision = 0, api = sharingApi }: Props) {
   const { t } = useTranslation()
@@ -72,6 +79,8 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
   const emailRef = useRef<HTMLInputElement>(null)
   const [email, setEmail] = useState(retry?.email ?? '')
   const [role, setRole] = useState<ShareRole>(retry?.role ?? 'viewer')
+  const [location, setLocation] = useState<LocationSettings>(retry?.location ?? NO_LOCATION)
+  const [files, setFiles] = useState<AlbumLocation | null>(null)
   const [emailError, setEmailError] = useState<string | undefined>()
   const [formError, setFormError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -116,9 +125,17 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
     void load()
   }, [load, revision])
 
+  // How many files cannot be sent without their location. Without the answer (an older server) nothing is said.
+  useEffect(() => {
+    api.ownLocation(album.id).then(
+      (found) => mounted.current && setFiles(found),
+      () => {},
+    )
+  }, [api, album.id, revision])
+
   /** Sends a share. `again` is "Copy link again" for a pending person: the answer's link goes under them. */
   const send = useCallback(
-    async (target: { email: string; role: ShareRole }, again?: Share) => {
+    async (target: { email: string; role: ShareRole; location?: LocationSettings }, again?: Share) => {
       if (again) {
         setRowBusy(again.id)
         setRowError(null)
@@ -129,7 +146,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
       }
       setReauth(null)
       try {
-        const answer = await api.share(album.id, target.email, target.role)
+        const answer = await api.share(album.id, target.email, target.role, target.location)
         if (!mounted.current) return
         if (answer.inviteUrl) {
           setLinks((all) => ({
@@ -140,6 +157,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
         if (!again) {
           setResult(answer)
           setEmail('')
+          setLocation(NO_LOCATION)
           setStatus(answer.status === 'shared' ? t('share.shared', { who: whoOf(answer.share) }) : t('share.invited', { email: answer.share.email }))
         } else {
           // The new link shows under the person, with a note that the old one stopped working.
@@ -150,7 +168,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
       } catch (error) {
         if (!mounted.current) return
         if (needsReauth(error)) {
-          setReauth({ albumId: album.id, email: target.email, role: target.role })
+          setReauth({ albumId: album.id, ...target })
         } else if (again) {
           setRowError({ id: again.id, message: shareErrorText(t, error) })
         } else {
@@ -175,7 +193,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
   useEffect(() => {
     if (!retry || retried.current) return
     retried.current = true
-    void send({ email: retry.email, role: retry.role })
+    void send({ email: retry.email, role: retry.role, location: retry.location })
   }, [retry, send])
 
   function submit(e: FormEvent) {
@@ -184,18 +202,17 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
     const value = email.trim()
     if (!value) return setEmailError(t('share.emailRequired'))
     if (!isEmail(value)) return setEmailError(t('share.emailInvalid'))
-    void send({ email: value, role })
+    void send({ email: value, role, location })
   }
 
-  async function changeRole(share: Share, next: ShareRole) {
-    if (next === share.role) return
+  async function change(share: Share, next: Partial<LocationSettings & { role: ShareRole }>, done: string) {
     setRowBusy(share.id)
     setRowError(null)
     try {
-      const changed = await api.setRole(album.id, share.id, next)
+      const changed = await api.update(album.id, share.id, next)
       if (!mounted.current) return
       update((shares ?? []).map((s) => (s.id === share.id ? changed : s)))
-      setStatus(t('share.roleChanged', { who: whoOf(share), role: t(`share.roles.${next}`) }))
+      setStatus(done)
     } catch (error) {
       if (mounted.current) setRowError({ id: share.id, message: shareErrorText(t, error) })
     } finally {
@@ -268,6 +285,13 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
               </label>
             ))}
           </fieldset>
+          <LocationChoice
+            value={location}
+            onChange={(next) => setLocation((now) => ({ ...now, ...next }))}
+            files={files}
+            explain="person"
+            disabled={busy}
+          />
           <Button type="submit" variant="primary" disabled={busy}>
             {busy ? t('share.submitting') : t('share.submit')}
           </Button>
@@ -336,7 +360,10 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
                         aria-label={t('share.accessFor', { who })}
                         value={share.role}
                         disabled={rowBusy === share.id}
-                        onChange={(e) => void changeRole(share, e.target.value as ShareRole)}
+                        onChange={(e) => {
+                          const next = e.target.value as ShareRole
+                          void change(share, { role: next }, t('share.roleChanged', { who, role: t(`share.roles.${next}`) }))
+                        }}
                       >
                         {ROLES.map((value) => (
                           <option key={value} value={value}>
@@ -358,6 +385,13 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
                         {t('share.remove')}
                       </Button>
                     </div>
+                    <LocationChoice
+                      value={{ includeLocation: share.includeLocation ?? false, sendUncleaned: share.sendUncleaned ?? false }}
+                      onChange={(next) => void change(share, next, t('share.location.changed', { who }))}
+                      files={files}
+                      who={who}
+                      disabled={rowBusy === share.id}
+                    />
                     {rowError?.id === share.id && (
                       <p className="share-dialog__error share-person__error" role="alert">
                         {rowError.message}

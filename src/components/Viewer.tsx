@@ -32,6 +32,11 @@ type Props = {
   /** Absent for photos the user cannot favorite (someone else's, in an album shared with them). */
   onFavorite?: (id: string) => void
   onShare: (photo: Photo) => void
+  /**
+   * Downloads one of another person's files: the server may refuse it (its location cannot be removed), which a plain
+   * link could not explain. Absent: a plain link.
+   */
+  onDownload?: (url: string) => void
   /** Server library, the user's own photos: opens the "Edit date" dialog (OP-042). */
   onEditDate?: (photo: Photo) => void
   /** Absent for photos the user cannot remove (someone else's). */
@@ -138,6 +143,7 @@ export function Viewer({
   position,
   onFavorite,
   onShare,
+  onDownload,
   onEditDate,
   onRemove,
   trash = false,
@@ -371,7 +377,17 @@ export function Viewer({
                 {/* Links, not buttons: the server sends the file as an attachment (Content-Disposition). */}
                 {photo.server &&
                   downloadsOf(photo.server).map((d) => (
-                    <a key={d.url} className="btn btn--secondary" href={d.url} download>
+                    <a
+                      key={d.url}
+                      className="btn btn--secondary"
+                      href={d.url}
+                      download
+                      onClick={(e) => {
+                        if (!onDownload || photo.server?.ownerName === null) return
+                        e.preventDefault()
+                        onDownload(d.url)
+                      }}
+                    >
                       <Icon name="download" />
                       <span className="lightbox-label">
                         <DownloadLabel kind={d.kind} />

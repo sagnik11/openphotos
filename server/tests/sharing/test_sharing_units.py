@@ -308,10 +308,18 @@ async def test_hub_routes_album_events_by_share() -> None:
             # A contributor's asset (another library) also reaches the owner.
             hub.dispatch_album(_album_payload(foreign=True))
             assert recipient.queue.qsize() == 3 and owner.queue.qsize() == 2
+            # Only the location changed (OP-063): for the one person named, if they see the album.
+            hub.dispatch_album(_album_payload(user=uuid.uuid4()))
+            assert recipient.queue.qsize() == 3 and owner.queue.qsize() == 2
+            hub.dispatch_album(_album_payload(user=RECIPIENT, foreign=True))
+            assert recipient.queue.qsize() == 4 and owner.queue.qsize() == 2
+            recipient.queue.get_nowait()
             # Revoke: the watch ends; later events do not reach the recipient.
             hub.dispatch_album(_album_payload(entity="share", user=RECIPIENT, op="delete"))
             assert ALBUM not in recipient.albums and recipient.queue.qsize() == 4
             hub.dispatch_album(_album_payload(entity="album", id=ALBUM))
+            assert recipient.queue.qsize() == 4
+            hub.dispatch_album(_album_payload(user=RECIPIENT))
             assert recipient.queue.qsize() == 4
             hub.dispatch_album("garbage")
             assert stranger.queue.empty()

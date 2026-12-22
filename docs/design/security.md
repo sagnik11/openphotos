@@ -101,6 +101,10 @@ link-only access, and no media URL works with a token alone.
   timeline, other albums, favorites, trash or change feed. The rule is one SQL predicate
   (`media/access.py::can_read_filter`), and the listing and download code reuses it. Favorites
   are per user, and the owner's favorite flags are not shown to recipients.
+* **Where a photo was taken is not shown to other people** in the album, and is removed from the
+  files they download, unless the person whose photo it is included it (OP-063). A file it cannot be
+  removed from is refused, not sent with its location. What this does not find is listed in
+  server/README.md, "Location in shared albums"; the date's UTC offset stays visible.
 * **Contributors** add assets of their own library. Those stay in the contributor's library and
   become readable to the album's owner and other recipients while they are in the album.
 

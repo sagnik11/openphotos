@@ -30,6 +30,7 @@ def test_expected_tables_exist() -> None:
         "asset_metadata",
         "asset_videos",
         "stored_objects",
+        "asset_location_plans",
         "asset_tiles",
         "library_keys",
         "uploads",

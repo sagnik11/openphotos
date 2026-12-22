@@ -9,6 +9,25 @@ import { apiRequest, getJson, postJson } from '../api/http'
 
 export type ShareRole = 'viewer' | 'contributor'
 
+/**
+ * What other people get to know about where one's own photos in an album were taken (OP-063). Both are off unless
+ * switched on. With `includeLocation` off, the location is taken out of what they see and download, and files it
+ * cannot be taken out of are not sent, unless `sendUncleaned` allows those as they are.
+ */
+export type LocationSettings = { includeLocation: boolean; sendUncleaned: boolean }
+
+/** The signed-in user's own files in an album. */
+export type AlbumLocation = {
+  files: number
+  /** Files whose location cannot be removed. */
+  notRemovable: number
+  /** Not looked at yet: the server does it in the background once the album is shared. */
+  unchecked: number
+  /** A recipient's choice about the photos they added; null for the album's owner, who chooses per person. */
+  includeLocation: boolean | null
+  sendUncleaned: boolean | null
+}
+
 export type Share = {
   id: string
   /** Normalised by the server: trimmed and lower-case. */
@@ -17,6 +36,9 @@ export type Share = {
   name: string | null
   userId: string | null
   role: ShareRole
+  /** The owner's choice for this person, about the owner's own photos. An older server leaves them out. */
+  includeLocation?: boolean
+  sendUncleaned?: boolean
   /** `active`: the person has an account and sees the album. `pending`: waiting for them to sign up. */
   status: 'active' | 'pending'
   createdAt: string
@@ -39,23 +61,30 @@ export type ShareResult = {
 export interface SharingApi {
   list(albumId: string): Promise<Share[]>
   /**
-   * Shares the album, or (for an email that already has a share) updates its role. For a pending share this also
+   * Shares the album, or (for an email that already has a share) updates its role and, when
+   * given, its location settings. For a pending share this also
    * makes a fresh invite link and retires the old one, which is how "copy the link again" works.
    */
-  share(albumId: string, email: string, role: ShareRole): Promise<ShareResult>
-  setRole(albumId: string, shareId: string, role: ShareRole): Promise<Share>
+  share(albumId: string, email: string, role: ShareRole, location?: LocationSettings): Promise<ShareResult>
+  update(albumId: string, shareId: string, change: Partial<LocationSettings & { role: ShareRole }>): Promise<Share>
   revoke(albumId: string, shareId: string): Promise<void>
+  ownLocation(albumId: string): Promise<AlbumLocation>
+  /** A recipient's choice about the photos they added, for everyone else in the album. */
+  setOwnLocation(albumId: string, change: Partial<LocationSettings>): Promise<AlbumLocation>
 }
 
 const enc = encodeURIComponent
 
 export const sharingApi: SharingApi = {
   list: (albumId) => getJson<Share[]>(`/api/albums/${enc(albumId)}/shares`),
-  share: (albumId, email, role) => postJson<ShareResult>(`/api/albums/${enc(albumId)}/shares`, { email, role }),
-  setRole: (albumId, shareId, role) =>
-    apiRequest<Share>(`/api/albums/${enc(albumId)}/shares/${enc(shareId)}`, { method: 'PATCH', json: { role } }).then((r) => r.data),
+  share: (albumId, email, role, location) => postJson<ShareResult>(`/api/albums/${enc(albumId)}/shares`, { email, role, ...location }),
+  update: (albumId, shareId, change) =>
+    apiRequest<Share>(`/api/albums/${enc(albumId)}/shares/${enc(shareId)}`, { method: 'PATCH', json: change }).then((r) => r.data),
   revoke: (albumId, shareId) =>
     apiRequest(`/api/albums/${enc(albumId)}/shares/${enc(shareId)}`, { method: 'DELETE' }).then(() => undefined),
+  ownLocation: (albumId) => getJson<AlbumLocation>(`/api/albums/${enc(albumId)}/location`),
+  setOwnLocation: (albumId, change) =>
+    apiRequest<AlbumLocation>(`/api/shared-albums/${enc(albumId)}`, { method: 'PATCH', json: change }).then((r) => r.data),
 }
 
 /**
@@ -86,7 +115,7 @@ export function initialsOf(name: string | null, email: string): string {
  */
 const PENDING_KEY = 'openphotos.pendingShare'
 
-export type PendingShare = { albumId: string; email: string; role: ShareRole }
+export type PendingShare = { albumId: string; email: string; role: ShareRole; location?: LocationSettings }
 
 export function savePendingShare(pending: PendingShare) {
   try {
@@ -105,7 +134,10 @@ export function takePendingShare(albumId: string): PendingShare | null {
     if (pending.albumId !== albumId) return null
     sessionStorage.removeItem(PENDING_KEY)
     if (typeof pending.email !== 'string' || (pending.role !== 'viewer' && pending.role !== 'contributor')) return null
-    return { albumId, email: pending.email, role: pending.role }
+    const location = pending.location
+      ? { includeLocation: pending.location.includeLocation === true, sendUncleaned: pending.location.sendUncleaned === true }
+      : undefined
+    return { albumId, email: pending.email, role: pending.role, location }
   } catch {
     return null
   }

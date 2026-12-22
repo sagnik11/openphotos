@@ -1,13 +1,14 @@
 """The places of a library (OP-046): names, counts, visits, nearby places, personal places.
 
-Everything here is computed from the viewer's own photos (``filters.location_visible``)
-and the public gazetteer. The ``places`` table is shared by every user of the server, and a row
+The list, its counts and visits are the viewer's own library; the facet of a shared album also
+counts photos whose owner included their location (``filters.location_visible``). Names come from
+the public gazetteer. The ``places`` table is shared by every user of the server, and a row
 exists only because somebody has a photo there, so nothing may be answered from it on its own: a
-name is taken from the gazetteer file, and from the table only for a place the viewer's own photos
-are in (``known_places``).
+name is taken from the gazetteer file, and from the table only for the place of a photo whose
+location the viewer may know (``known_places``).
 
 What a library's owner calls a place (``place_names``) and their personal places are read for that
-library alone.
+library alone. Including locations in a share does not include them.
 """
 
 import uuid
@@ -104,8 +105,8 @@ async def known_places(
     db: AsyncSession, gazetteer: Gazetteer | None, ids: Iterable[int], own: Iterable[int] = ()
 ) -> dict[int, PlaceInfo]:
     """These places and everything that contains them, by id. Unknown ids are left out. ``own``
-    are ids the viewer's own photos have: those (only) are also looked for in the database, for
-    a photo that was placed with another version of the gazetteer."""
+    are the places of photos whose location the viewer may know: those (only) are also looked for
+    in the database, for a photo that was placed with another version of the gazetteer."""
     out: dict[int, PlaceInfo] = {}
     own = set(own)
     if gazetteer is not None:

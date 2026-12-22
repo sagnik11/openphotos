@@ -84,6 +84,15 @@ describe('downloadSelection', () => {
     expect(trigger.mock.calls).toEqual([['/api/assets/x/original?download=1']])
   })
 
+  it('says how many files the ZIP leaves out (their location cannot be removed)', async () => {
+    const { deps: d, trigger } = deps([photoOf('a'), photoOf('b')])
+    const onLeftOut = vi.fn()
+    const link = vi.fn(async () => ({ url: '/api/downloads/tok', expiresAt: 'x', leftOut: 2 }))
+    await downloadSelection(['a', 'b'], { ...d, link, onLeftOut })
+    expect(trigger).toHaveBeenCalledWith('/api/downloads/tok')
+    expect(onLeftOut).toHaveBeenCalledWith(2)
+  })
+
   it('reports a refused archive (413 too_many_files) and starts nothing', async () => {
     const { deps: d, trigger } = deps([photoOf('a'), photoOf('b')])
     const link = vi.fn(async () => Promise.reject(new ApiError({ status: 413, code: 'too_many_files' })))

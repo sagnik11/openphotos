@@ -40,6 +40,7 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library, Place
 from openphotos.library.pairs import displayed
 from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
+from openphotos.sharing.location import granted_assets
 
 Sort = Literal[
     "taken-desc",
@@ -262,12 +263,13 @@ def orientation_test(name: str) -> ColumnElement[bool]:
 
 
 def location_visible(viewer_library: uuid.UUID) -> ColumnElement[bool]:
-    """May the viewer know where this photo was taken (07-map-and-places.md section 8)? The one
-    rule for every filter, facet and count that reads a place: coordinates, and anything derived
+    """May the viewer know where this photo was taken (07-map-and-places.md section 8)? Their own
+    photo, or one whose owner chose to include locations (``sharing.location``). The one rule for
+    every filter, facet and count that reads a place: coordinates, and anything derived
     from them. A photo it does not hold for is treated as one with no location, whether it has one
     or not, so no combination of filters tells the two apart. Changing the rule needs a new
     ``timeline.LOCATION_RULE``."""
-    return Asset.library_id == viewer_library
+    return or_(Asset.library_id == viewer_library, Asset.id.in_(granted_assets(viewer_library)))
 
 
 def has_gps(viewer_library: uuid.UUID) -> ColumnElement[bool]:
@@ -331,9 +333,9 @@ def in_places(place_ids: Sequence[int]) -> ColumnElement[bool]:
 
 
 def no_place(viewer_library: uuid.UUID) -> ColumnElement[bool]:
-    """A photo without a location. Unlike ``hasLocation: false``, this is only of photos whose
-    location the viewer may know: nothing about places counts or matches any other."""
-    return and_(location_visible(viewer_library), not_(has_gps(viewer_library)))
+    """No location the viewer may know of: exactly ``hasLocation: false``. A photo whose location
+    is withheld is in here with those that have none, so nothing tells which it is."""
+    return not_(has_gps(viewer_library))
 
 
 def unnamed_place(viewer_library: uuid.UUID) -> ColumnElement[bool]:
@@ -342,17 +344,20 @@ def unnamed_place(viewer_library: uuid.UUID) -> ColumnElement[bool]:
 
 
 def place_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool] | None:
-    parts: list[ColumnElement[bool]] = [in_circle(c) for c in flt.circles]
+    somewhere: list[ColumnElement[bool]] = [in_circle(c) for c in flt.circles]
     if flt.places:
-        parts.append(in_places(flt.places))
+        somewhere.append(in_places(flt.places))
+    if flt.place_unnamed:
+        somewhere.append(unnamed_place(viewer_library))
+    parts: list[ColumnElement[bool]] = []
+    if somewhere:
+        parts.append(and_(location_visible(viewer_library), or_(*somewhere)))
     if flt.place_none:
         parts.append(no_place(viewer_library))
-    if flt.place_unnamed:
-        parts.append(unnamed_place(viewer_library))
     if not parts:
         # A personal place that does not exist (or is somebody else's) matches nothing.
         return false() if flt.personal_places else None
-    return and_(location_visible(viewer_library), or_(*parts))
+    return or_(*parts)
 
 
 def _camera_in(column: InstrumentedAttribute[str], values: tuple[str, ...]) -> ColumnElement[bool]:

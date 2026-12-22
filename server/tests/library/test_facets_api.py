@@ -698,8 +698,12 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
     rng = random.Random(2036)
     checked = 0
     nonzero = 0
-    for _ in range(200):
+    for i in range(200):
         flt = random_filter(rng, world)
+        if i == 130:  # the rest with the locations of the photos shared with Alice (OP-063)
+            async with app.state.sessionmaker() as db:
+                await db.execute(update(AlbumShare).values(include_location=True))
+                await db.commit()
         async with app.state.sessionmaker() as db:
             flt = await resolve_circles(db, alice, flt)
             result = await facet_counts(db, alice, user, flt, world["gazetteer"])

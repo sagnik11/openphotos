@@ -21,6 +21,9 @@ STAGE_VIDEO = "video"
 # threshold, and for existing ones by ``tiles-backfill`` (per library, periodic, no payload).
 STAGE_TILES = "tiles"
 STAGE_TILES_BACKFILL = "tiles-backfill"
+# Photos in shared albums (OP-063, ``openphotos.jobs.location``): how to send them without their
+# location. Per library, no payload.
+STAGE_LOCATION_CHECK = "location-check"
 STAGE_UPLOAD_VERIFY = "upload-verify"  # payload: {"uploadId": str}
 STAGE_UPLOAD_CLEANUP = "upload-cleanup"  # payload: {"uploadId": str}
 

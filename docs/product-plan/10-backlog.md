@@ -858,8 +858,8 @@ Per [12 section 9](./12-graph-view.md#9-accessibility-fallback).
 Per [07 section 8](./07-map-and-places.md#8-privacy).
 
 **Acceptance criteria**
-- [ ] "Remove location" (default on for sharing) serves copies with GPS tags stripped by ExifTool; a shared JPEG has no GPS tags and identical compressed image data.
-- [ ] Formats where stripping is not safe produce a warning and an explicit choice.
+- [x] "Remove location" (default on for sharing) serves files without GPS tags; a shared JPEG has no GPS tags and identical compressed image data. Built without ExifTool: the server overwrites the location while it streams the file (server/README.md, "Location in shared albums").
+- [x] Formats where stripping is not safe produce a warning and an explicit choice.
 - [ ] "Remove all metadata" keeps only orientation and color profile.
 - [ ] Private zones force location removal for photos inside them.
 - [ ] The share dialog lists what is included and removed; sharing a photo typed "ID or card" or "document" shows a caution.

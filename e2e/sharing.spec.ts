@@ -79,14 +79,14 @@ test('share with a new email: the invite link to copy, its expiry, and a new lin
   await expect(people(page)).toContainText('Invited')
   await expect(people(page)).toContainText('Link expires Dec 28, 2026.')
   if (browserName === 'chromium') {
-    await shareDialog(page).getByRole('button', { name: 'Copy link' }).click()
+    await shareDialog(page).getByRole('button', { name: 'Copy link', exact: true }).click()
     await expect(shareDialog(page).getByText('Copied')).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('http://127.0.0.1:4173/invite#invite-1')
   }
   await expectNoSeriousViolations(page)
 
   // The server shows a link only once: copying again shares again, which makes a new link.
-  await people(page).getByRole('button', { name: 'Copy a new sign-up link for new@example.com' }).click()
+  await people(page).getByRole('button', { name: 'Copy link again for new@example.com' }).click()
   await expect(people(page).getByRole('textbox', { name: 'Sign-up link for new@example.com' })).toHaveValue('http://127.0.0.1:4173/invite#invite-2')
   await expect(people(page)).toContainText('This is a new link; the one you sent before no longer works.')
   expect(sharing.invites).toBe(2)
@@ -362,4 +362,59 @@ test('a server without the ZIP endpoint: several files download one at a time', 
   await bar(page).getByRole('button', { name: 'Download' }).click()
   await expect.poll(() => m.downloads.map((d) => d.id)).toEqual([idOf(3), idOf(2)])
   expect(m.downloads[1]!.at - m.downloads[0]!.at).toBeGreaterThanOrEqual(350)
+})
+
+test('locations are included only when the owner says so, and files that cannot be cleaned need a choice', async ({ page }) => {
+  const { sharing } = await ownerWithAlbum(page)
+  sharing.notRemovable.set('al1', 2)
+  await openShare(page)
+  const include = shareDialog(page).getByRole('checkbox', { name: 'Include location', exact: true })
+  await expect(include).not.toBeChecked()
+  await expect(include).toHaveAccessibleDescription(/not where they were taken: it isn’t shown, and it is removed from the files they download/)
+  await expect(shareDialog(page).getByText(/can’t be removed from 2 of your files here/)).toBeVisible()
+  await expectNoSeriousViolations(page)
+
+  await shareDialog(page).getByLabel('Email address').fill('ana@example.com')
+  await shareDialog(page).getByRole('button', { name: 'Share', exact: true }).click()
+  const ana = people(page).getByRole('checkbox', { name: 'Include location for Ana Lima' })
+  await expect(ana).not.toBeChecked()
+  const anyway = people(page).getByRole('checkbox', { name: 'Allow those downloads anyway, location included, for Ana Lima' })
+  // The box follows the server's answer, so `click` and look, not `check`.
+  await anyway.click()
+  await expect(anyway).toBeChecked()
+  await expect.poll(() => sharing.shares.get('al1')![0]).toMatchObject({ includeLocation: false, sendUncleaned: true })
+  await ana.click()
+  await expect(ana).toBeChecked()
+  await expect.poll(() => sharing.shares.get('al1')![0]).toMatchObject({ includeLocation: true, role: 'viewer' })
+  // Everything is sent as it is now, so there is no second question.
+  await expect(anyway).toHaveCount(0)
+  await expectNoSeriousViolations(page)
+})
+
+test('a contributor chooses for their own photos, and refused files are explained', async ({ page }) => {
+  const m = await mockLibrary(page, library(2))
+  const sharing = await mockSharing(page, m)
+  const theirs = [11, 12, 13].map((n) => makeRow(n, { fileName: `THEIRS_${n}.jpg`, mine: false, ownerName: 'Olive' }))
+  sharing.sharedWithMe.push({ id: 'sh1', name: 'Wedding', ownerName: 'Olive', role: 'contributor', rows: [...theirs, m.rows[0]!] })
+  sharing.refused.add(theirs[0]!.id)
+  await page.goto('/shared/sh1')
+
+  await page.getByRole('button', { name: 'Location of your photos' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Location of your photos in “Wedding”' })
+  const include = dialog.getByRole('checkbox', { name: 'Include location' })
+  await expect(include).not.toBeChecked()
+  await expectNoSeriousViolations(page)
+  await include.click()
+  await expect(include).toBeChecked()
+  expect(sharing.ownLocation.get('sh1')).toMatchObject({ includeLocation: true, sendUncleaned: false })
+  await dialog.getByRole('button', { name: 'Done' }).click()
+
+  await page.getByRole('button', { name: 'Open THEIRS_11' }).click()
+  await page.getByRole('dialog', { name: 'THEIRS_11' }).getByRole('link', { name: 'Download original' }).click()
+  await expect(toast(page)).toContainText('The location can’t be removed from this file type, so the file isn’t shared.')
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('button', { name: 'Download album' }).click()
+  await expect(toast(page)).toContainText('1 file is not in the ZIP')
+  await expect.poll(() => sharing.zips.length).toBe(1)
 })

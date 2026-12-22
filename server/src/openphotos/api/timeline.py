@@ -29,6 +29,7 @@ from openphotos.library.listing import last_seq
 from openphotos.library.order import ALBUM_SORT
 from openphotos.library.rows import AssetRow, build_rows, row_select
 from openphotos.media.access import can_read_filter
+from openphotos.sharing.location import grants_of
 
 router = APIRouter(
     tags=["timeline"],
@@ -104,7 +105,9 @@ async def timeline_index(
     # payload, none before it is missing.
     libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
     seqs = await timeline.sequences(db, libraries)
-    tag = timeline.index_etag(lib.library_id, flt, seqs, body.sort)
+    # Without albums the scope is the viewer's own library, where the choices change nothing.
+    grants = await grants_of(db, lib.library_id) if flt.albums else []
+    tag = timeline.index_etag(lib.library_id, flt, seqs, body.sort, grants)
     headers = {
         "Cache-Control": "private, no-cache",
         "Vary": "Accept-Encoding",

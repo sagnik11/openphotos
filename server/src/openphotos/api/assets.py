@@ -22,6 +22,7 @@ user's, or has no such variant answers 404 with the same body.
 
 import re
 import uuid
+from dataclasses import replace
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -35,6 +36,8 @@ from openphotos.api.schemas import ApiModel
 from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
 from openphotos.auth.library import library_of
+from openphotos.crypto.errors import CryptoError
+from openphotos.crypto.keks import Kek
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import (
     Album,
@@ -59,9 +62,13 @@ from openphotos.media.delivery import (
     deliver_manifest,
     deliver_tile,
     etag_of,
+    storage_failure,
 )
 from openphotos.media.sizes import thumb_entries
 from openphotos.media.tiles import FORMAT
+from openphotos.sharing import cleaning
+from openphotos.sharing.location import granted_among
+from openphotos.storage.errors import StorageError
 from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
@@ -226,6 +233,36 @@ async def get_tile(
     )
 
 
+async def _without_location(
+    request: Request, db: Db, user_id: uuid.UUID, target: Target, kek: Kek
+) -> Target:
+    """The same file as ``target`` for this reader: unchanged if it is theirs or its owner
+    included locations, else with the location taken out. 403 ``location_not_removable`` when
+    that is not possible and the owner did not allow such files."""
+
+    async def store() -> EncryptedStore:
+        return EncryptedStore(await _store(request))
+
+    try:
+        decision = await cleaning.decide(
+            db,
+            viewer_library=await library_of(db, user_id),
+            targets=[target],
+            keks={(target.library_id, target.key_version): kek},
+            store=store,
+            gate=request.app.state.location_checks,
+        )
+    except (StorageError, CryptoError) as exc:
+        raise storage_failure(exc, target) from None
+    if target.asset_id in decision.refused:
+        raise api_error(
+            403,
+            "location_not_removable",
+            "The location cannot be removed from this file, so it is not sent.",
+        )
+    return replace(target, patches=decision.patches.get(target.asset_id))
+
+
 @router.api_route(
     "/{asset_id}/{variant}",
     methods=["GET", "HEAD"],
@@ -285,6 +322,8 @@ async def get_media(
         )
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
+    if target.role == "original":  # someone else's file goes out without its location
+        target = await _without_location(request, db, user_id, target, kek)
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
     estore = EncryptedStore(await _store(request))
@@ -319,7 +358,8 @@ class ThumbOut(ApiModel):
 class MetadataOut(ApiModel):
     """What the viewer's info panel shows from the file (OP-039). Each field is null when the
     file did not say; ``latitude``/``longitude`` are the stored GPS position, on the reader's own
-    files only: for another person's file in a shared album they are always null."""
+    files and on those whose owner chose to include locations in a shared album. For any other
+    file they are null, whether it has a position or not."""
 
     camera_make: str | None
     camera_model: str | None
@@ -364,8 +404,9 @@ class AssetOut(ApiModel):
     # Albums of the reader's own library that hold the asset (a recipient of a shared album
     # sees none of the owner's albums), by name.
     albums: list[AlbumRefOut] = []
-    # Where it was taken (OP-046), only on the reader's own files: null and [] on another person's
-    # file in a shared album, whether or not it has a location. ``place`` is null without a
+    # Where it was taken (OP-046): null and [] on another person's file, whether or not it has a
+    # location, unless they included locations in the album. ``customName`` and ``personalPlaces``
+    # are always the reader's own names. ``place`` is null without a
     # location, far from any place, and for the moment after an upload before it was looked up.
     place: PlaceOut | None = None
     personal_places: list[PersonalPlaceRef] = []
@@ -416,7 +457,10 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db, gazetteer: Places
     if row is None:  # in the trash: listed nowhere, still readable by its owner until purged
         row = to_row(asset, None, {name: v.version for name, v in variants.items()})
     out = _asset_out(asset, variants, row)
-    out.metadata = await _metadata_out(db, asset, show_location=own)
+    located = own or (
+        viewer_library is not None and bool(await granted_among(db, viewer_library, [asset.id]))
+    )
+    out.metadata = await _metadata_out(db, asset, show_location=located)
     if viewer_library is not None:
         albums = await db.execute(
             select(Album.id, Album.name)
@@ -425,7 +469,7 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db, gazetteer: Places
             .order_by(Album.name, Album.id)
         )
         out.albums = [AlbumRefOut(id=a.id, name=a.name) for a in albums]
-    if own and viewer_library is not None:
+    if located and viewer_library is not None:
         out.place, out.personal_places = await asset_place(db, viewer_library, gazetteer, asset)
     return out
 

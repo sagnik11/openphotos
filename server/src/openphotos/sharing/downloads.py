@@ -1,4 +1,9 @@
-"""ZIP downloads of an album or a selection: decrypted, unmodified originals, streamed.
+"""ZIP downloads of an album or a selection: the decrypted originals, streamed.
+
+Other people's files go in without their location unless they chose otherwise, exactly as a
+single download (``openphotos.sharing.cleaning``). Taking it out does not change a file's length,
+so the archive's size is still known before the first byte. A file whose location cannot be taken
+out is left out of the archive and counted (``Planned.left_out``).
 
 What goes in:
 
@@ -18,7 +23,7 @@ import hashlib
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -31,8 +36,10 @@ from openphotos.ids import uuid7
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.pairs import album_scope
+from openphotos.media import scrub
 from openphotos.media.access import can_read_filter
 from openphotos.media.delivery import VARIANTS, Target, clean_download_name
+from openphotos.sharing.cleaning import Decision
 from openphotos.sharing.zipstream import ZipEntry
 
 
@@ -48,6 +55,7 @@ class DownloadError(Exception):
 class Planned:
     entries: list[ZipEntry]  # ``ref`` is the file's ``Target``
     keks: dict[tuple[uuid.UUID, int], Kek]
+    left_out: int = 0  # files whose location cannot be removed, so they are not sent
 
 
 def _readable(user_id: uuid.UUID):
@@ -156,17 +164,33 @@ async def plan(
     return Planned(entries=entries, keks=keks)
 
 
+def apply_decision(planned: Planned, decision: Decision) -> Planned:
+    """The archive as this reader may have it."""
+    entries: list[ZipEntry] = []
+    for entry in planned.entries:
+        target = entry.ref
+        assert isinstance(target, Target)  # noqa: S101 - set by plan()
+        if target.asset_id in decision.refused:
+            continue
+        patches = decision.patches.get(target.asset_id)
+        entries.append(replace(entry, ref=replace(target, patches=patches)) if patches else entry)
+    return replace(planned, entries=entries, left_out=len(planned.entries) - len(entries))
+
+
 def opener(estore: EncryptedStore, keks: dict[tuple[uuid.UUID, int], Kek]):
     async def open_entry(entry: ZipEntry) -> AsyncIterator[bytes]:
         target = entry.ref
         assert isinstance(target, Target)  # noqa: S101 - set by plan()
-        return await estore.get(
+        stream = await estore.get(
             target.key,
             kek=keks[(target.library_id, target.key_version)],
             expect=target.expect,
             header=target.header,
             plaintext_bytes=target.plaintext_bytes,
         )
+        if target.patches is None:
+            return stream
+        return scrub.apply(stream, scrub.decode(target.patches))
 
     return open_entry
 

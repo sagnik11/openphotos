@@ -31,7 +31,7 @@ function inScope(m: Mock, r: Row, f: Filter): boolean {
     if (!at || at.lat < south || at.lat > north) return false
     if (west <= east ? at.lon < west || at.lon > east : at.lon < west && at.lon > east) return false
   }
-  return !f.albumIds || f.albumIds.some((id) => m.albums.find((a) => a.id === id)?.members.has(r.id))
+  return !f.albumIds || f.albumIds.some((id) => m.albums.find((a) => a.id === id)?.members.has(r.id) || m.sharedAlbumRows(id)?.includes(r))
 }
 
 /** A light cut of the server's style (`maps/style.py`): land, water and country names, with its attribution. */
@@ -85,13 +85,16 @@ function archive(route: Route, mock: MapMock) {
   })
 }
 
+/** The user's photos, and for an album someone shared with them that album's. */
+const rowsFor = (m: Mock, f: Filter) => (f.albumIds?.some((id) => m.sharedAlbumRows(id)) ? f.albumIds.flatMap((id) => m.sharedAlbumRows(id) ?? []) : m.rows)
+
 export async function mockMap(page: Page, m: Mock): Promise<MapMock> {
   const mock: MapMock = { queries: [], ranges: [], brokenStyle: false }
   const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {})
   await page.route('**/api/assets/query', (route) => {
     const f = route.request().postDataJSON() as Filter
     mock.queries.push(f)
-    const all = m.rows.filter((r) => inScope(m, r, f) && matchesFilter(r, f)).sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1))
+    const all = rowsFor(m, f).filter((r) => inScope(m, r, f) && matchesFilter(r, f)).sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1))
     const start = f.cursor ? all.findIndex((r) => r.id === f.cursor) + 1 : 0
     const items = all.slice(start, start + (f.limit ?? 100))
     return json(route, { items, nextCursor: start + items.length < all.length ? items.at(-1)!.id : null, syncToken: '1' })
@@ -100,7 +103,7 @@ export async function mockMap(page: Page, m: Mock): Promise<MapMock> {
     const f = route.request().postDataJSON() as Filter
     // The map asks with `albumIds`; the filter bar's own `albumId` scope is the library mock's.
     if (f.albumId) return route.fallback()
-    return json(route, facetsOf(m.rows.filter((r) => inScope(m, r, f)), f, 1))
+    return json(route, facetsOf(rowsFor(m, f).filter((r) => inScope(m, r, f)), f, 1))
   })
   await page.route('**/api/maps/**', (route) => {
     const url = new URL(route.request().url())
