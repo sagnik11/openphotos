@@ -131,9 +131,12 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Feature | Status |
 |---|---|
 | Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A | Available |
-| Bulk actions: favorite, add to album, remove from album, set cover, download, move to Trash | Available |
+| Bulk actions: favorite, add to album, remove from album, set cover, move in album order, download, move to Trash | Available |
 | Albums: create, rename, set cover, delete (photos stay in the library), add photos | Available |
 | A photo can be in many albums | Available |
+| Add to an album by dragging photos onto it in the sidebar, or from the selection bar or viewer | Available |
+| Album filter with counts, combined with the other filters | Available |
+| Manual order inside an album, by dragging, buttons or keyboard | Available |
 | **Trash** with **Undo**, restore, delete forever and empty trash. Items are deleted for good after 30 days by default | Available |
 | Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
 | Automatic cleanup of leftover files in the bucket | Available |
@@ -149,7 +152,7 @@ Everyone needs an account to see anything. There are no public links.
 | **Share a whole album by email address** | Available |
 | Someone with an account gets the album at once, under **Shared with me** | Available |
 | A new email gets a sign-up link that only creates an account with that email. The album appears after they sign in. The link can be emailed for you, or copied and sent yourself | Available |
-| Two roles: **Can view** (see and download) and **Can add photos** (also upload into the album, ideal for colleagues and events) | Available |
+| Two roles: **Can view** (see and download) and **Can add photos** (also upload into the album and arrange its order, ideal for colleagues and events) | Available |
 | See who has access, change roles, remove people. Removal takes effect immediately | Available |
 | People you share with see only that album, never the rest of your library | Available |
 | Optional email notifications through your own SMTP server | Available |

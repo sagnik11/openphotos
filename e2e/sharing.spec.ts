@@ -172,7 +172,7 @@ test.describe('Shared with me', () => {
     await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Shared with me' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Shared with me' })).toBeVisible()
     await expect(page.getByRole('note', { name: 'Albums people share with you' })).toBeVisible()
-    const card = page.getByRole('link', { name: /Wedding/ })
+    const card = page.getByRole('main').getByRole('link', { name: /Wedding/ })
     await expect(card).toContainText('Shared by Olive Owner')
     await expect(card).toContainText('2 photos')
     await expect(card).toContainText('Can view')
@@ -274,7 +274,7 @@ test.describe('Shared with me', () => {
     await expect(ownerPage.getByRole('button', { name: 'Open TEAM_1' })).toBeVisible()
 
     await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Shared with me' }).click()
-    await page.getByRole('link', { name: /Wedding/ }).click()
+    await page.getByRole('main').getByRole('link', { name: /Wedding/ }).click()
     await expect(tiles).toHaveCount(4)
 
     // Dropping files on the album page uploads into the album.
@@ -305,8 +305,8 @@ test.describe('Shared with me', () => {
   test('a contributor adds photos from their own library; counts update', async ({ page }) => {
     const { sharing } = await recipient(page, 'contributor')
     await page.goto('/shared')
-    await expect(page.getByRole('link', { name: /Wedding/ })).toContainText('Can add photos')
-    await page.getByRole('link', { name: /Wedding/ }).click()
+    await expect(page.getByRole('main').getByRole('link', { name: /Wedding/ })).toContainText('Can add photos')
+    await page.getByRole('main').getByRole('link', { name: /Wedding/ }).click()
     await page.getByRole('link', { name: 'Add photos', exact: true }).click()
     await expect(page).toHaveURL(/\/shared\/sh1\/add$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Add photos to Wedding' })).toBeVisible()

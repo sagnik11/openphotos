@@ -123,7 +123,7 @@ export async function fetchIndex(
   return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag'), keyKind }
 }
 
-const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy'] as const
+const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'albumIds'] as const
 
 /**
  * The filter as a request body: only the fields that are set (the server refuses unknown ones). The index takes the
@@ -252,6 +252,34 @@ export class TimelineIndexLoader {
     if (ops.length) this.emit({ type: 'patch', ops })
   }
 
+  /**
+   * Moves items in front of `beforeId` (null: to the end) at once, for a move in album order; the server's answer is
+   * fetched later. The tag is dropped, so a refused move is undone by the next load. Emits one `patch`.
+   */
+  moveIds(ids: readonly string[], beforeId: string | null) {
+    const index = this.index
+    if (!index) return
+    const wanted = new Set(ids)
+    const positions = [...wanted].map((id) => index.indexOf(id)).filter((at) => at >= 0)
+    const entries = positions.sort((a, b) => a - b).map((at) => index.entryAt(at))
+    if (!entries.length || (beforeId !== null && (wanted.has(beforeId) || index.indexOf(beforeId) < 0))) return
+    const ops: PatchOp[] = []
+    for (const position of index.removeIds(wanted)) ops.push({ type: 'remove', position })
+    let at = beforeId === null ? index.count : index.indexOf(beforeId)
+    for (const entry of entries) {
+      index.insert(at, entry)
+      ops.push({ type: 'insert', position: at, key: entry.key, aspect: entry.aspect, traits: index.traitsAt(at) })
+      at++
+    }
+    this.etag = null
+    this.emit({ type: 'patch', ops })
+  }
+
+  /** Whether the list holds the members of this album. */
+  private ofAlbum(albumId: string): boolean {
+    return this.filter.albumId === albumId || !!this.filter.albumIds?.includes(albumId)
+  }
+
   /** Opens the live stream; events schedule a sync (or a refetch). */
   start() {
     this.disposed = false
@@ -259,7 +287,7 @@ export class TimelineIndexLoader {
     this.closeEvents = this.events({
       onChange: () => this.schedule('sync'),
       onAlbum: (albumId) => {
-        if (this.filter.albumId === albumId) this.schedule('refetch')
+        if (this.ofAlbum(albumId)) this.schedule('refetch')
       },
       onReset: () => this.schedule('refetch'),
     })
@@ -319,8 +347,7 @@ export class TimelineIndexLoader {
         assets.delete(id)
         removed.add(id)
       }
-      const album = this.filter.albumId
-      if (album && (changes.albums.some((a) => a.id === album) || changes.removedAlbums.includes(album))) albumTouched = true
+      if (changes.albums.some((a) => this.ofAlbum(a.id)) || changes.removedAlbums.some((id) => this.ofAlbum(id))) albumTouched = true
       since = changes.next
       if (!changes.more) break
       if (page >= 3 || assets.size + removed.size > this.bulkThreshold) return void (await this.load())
@@ -356,7 +383,8 @@ export class TimelineIndexLoader {
       f.placeIds?.length ||
       typeof f.hasLocation === 'boolean' ||
       f.orientations?.length ||
-      f.uploadedBy?.length
+      f.uploadedBy?.length ||
+      f.albumIds?.length
     )
   }
 

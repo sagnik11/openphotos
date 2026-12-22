@@ -1,10 +1,13 @@
+import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, NavLink } from 'react-router'
 import { useAuth } from '../auth/session'
+import { endPhotoDrag, photoDrag, type PhotoDrag } from '../dnd/photoDrag'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
 import { useUsage } from '../storage/useUsage'
 import { formatBytes } from '../upload/format'
+import { cx } from '../ui/cx'
 import { Icon } from './Icon'
 
 type Props = {
@@ -12,9 +15,13 @@ type Props = {
   mode: 'local' | 'server'
   /** Shows "Shared with me" (a server library). */
   shared?: boolean
+  /** The albums photos can be added to (a server library), listed under Albums as drop targets. */
+  albums?: Array<{ id: string; name: string; to: string }>
+  onDropPhotos?: (albumId: string, drag: PhotoDrag) => void
 }
 
-export function Sidebar({ counts, mode, shared = false }: Props) {
+export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhotos }: Props) {
+  const [over, setOver] = useState<string | null>(null)
   const search = useQuerySearch()
   const mapSearch = useMapSearch()
   const { t } = useTranslation()
@@ -33,16 +40,43 @@ export function Sidebar({ counts, mode, shared = false }: Props) {
       </Link>
       <nav aria-label={t('landmark.library')}>
         {navItems.map(({ to, icon, id, end }) => (
-          <NavLink
-            key={to}
-            to={{ pathname: to, search }}
-            end={end}
-            className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}
-          >
-            <Icon name={icon} />
-            <span>{t(`nav.${id}`)}</span>
-            {to === '/favorites' && <b>{counts.favorites}</b>}
-          </NavLink>
+          <Fragment key={to}>
+            <NavLink to={{ pathname: to, search }} end={end} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+              <Icon name={icon} />
+              <span>{t(`nav.${id}`)}</span>
+              {to === '/favorites' && <b>{counts.favorites}</b>}
+            </NavLink>
+            {id === 'albums' && albums.length > 0 && (
+              <ul className="sidebar-albums" aria-label={t('albums.sidebar')}>
+                {albums.map((album) => (
+                  <li key={album.id}>
+                    <NavLink
+                      to={{ pathname: album.to, search }}
+                      draggable={false}
+                      className={({ isActive }) => cx('nav-item', isActive && 'active', over === album.id && 'is-drop')}
+                      onDragOver={(e) => {
+                        if (!photoDrag(e.dataTransfer)) return
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'copy'
+                        setOver(album.id)
+                      }}
+                      onDragLeave={() => setOver((now) => (now === album.id ? null : now))}
+                      onDrop={(e) => {
+                        const drag = photoDrag(e.dataTransfer)
+                        setOver(null)
+                        if (!drag) return
+                        e.preventDefault()
+                        endPhotoDrag()
+                        onDropPhotos?.(album.id, drag)
+                      }}
+                    >
+                      <span>{album.name}</span>
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Fragment>
         ))}
         {mode === 'server' && (
           <NavLink to={{ pathname: '/map', search: mapSearch }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>

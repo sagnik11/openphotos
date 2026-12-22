@@ -149,7 +149,12 @@ function MapView({ view, store, query, setToast }: Props) {
   const filters = useFilters()
   const { invalid, set: setFilters } = filters
   // Every photo here has a location, so that filter (and the place "No location") is neither applied nor shown.
-  const filterState = useMemo(() => ({ ...filters.state, places: filters.state.places.filter((p) => p !== 'none'), location: null }), [filters.state])
+  // On an album's map the scope is that album: an album filter would widen it.
+  const onAlbum = useParams().albumId !== undefined && view !== 'photos'
+  const filterState = useMemo(
+    () => ({ ...filters.state, places: filters.state.places.filter((p) => p !== 'none'), location: null, albums: onAlbum ? [] : filters.state.albums }),
+    [filters.state, onAlbum],
+  )
   const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))
   // One answer for the filter bar's counts and for how many photos have no location.
   const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))

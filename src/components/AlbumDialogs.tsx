@@ -114,7 +114,10 @@ export function AlbumPicker({
               <li key={album.id}>
                 <Button variant="ghost" disabled={busy} onClick={() => void pick({ albumId: album.id })}>
                   <b>{album.name}</b>
-                  <span>{t('library.photoCount', { count: album.count })}</span>
+                  <span>
+                    {album.role === 'contributor' && album.ownerName ? `${t('albums.sharedBy', { name: album.ownerName })} · ` : ''}
+                    {t('library.photoCount', { count: album.count })}
+                  </span>
                 </Button>
               </li>
             ))}

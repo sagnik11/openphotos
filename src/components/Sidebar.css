@@ -144,3 +144,23 @@
     display: flex;
   }
 }
+
+/* The albums under "Albums": links, and where photos are dropped to add them. */
+.sidebar-albums {
+  max-height: 30vh;
+  margin: 0;
+  padding: 0 0 0 1.75rem;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sidebar-albums .nav-item span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sidebar-albums .nav-item.is-drop {
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -2px;
+}

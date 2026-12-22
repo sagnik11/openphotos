@@ -12,13 +12,15 @@ Routes (the client contract is in server/README.md, "Library API"):
 * ``POST /api/assets/trash``: moves assets to the trash (soft delete). Listing the trash, restore,
   permanent delete and the storage meter are in ``api/trash.py`` and ``api/usage.py`` (OP-031).
 * ``POST /api/assets/{id}/retry``: re-queues the failed processing of an asset.
-* ``/api/albums``: list, create, rename or set the cover, delete, add and remove assets.
+* ``/api/albums``: list, create, rename or set the cover, delete, add and remove assets, and
+  change the manual order.
 
 Every route needs a signed-in user and finished key setup, like the media routes. Everything is
 scoped to the user's library: an asset or album of another library answers 404, the same as one
 that does not exist. The exception is an album shared with the user (SHR-5, server/README.md
 "Album sharing"): ``GET /api/albums/{id}`` and the listing with ``album`` work for its recipients,
-and a ``contributor`` may add and remove assets of their own library. Changing the album itself
+and a ``contributor`` may add and remove assets of their own library and change the album's
+manual order. Changing the album itself
 stays with its owner (403 ``owner_only``); a ``viewer`` adding or removing gets 403 ``read_only``.
 """
 
@@ -42,6 +44,7 @@ from openphotos.auth.library import library_of
 from openphotos.db.models import Album, Asset, AssetVideo, Job
 from openphotos.jobs import queue
 from openphotos.library import albums as album_service
+from openphotos.library import order as album_order
 from openphotos.library.albums import AlbumOut
 from openphotos.library.changes import CursorAhead, changes_since
 from openphotos.library.filters import DEFAULT_SORT, Filter, Sort
@@ -510,4 +513,32 @@ async def remove_from_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> 
         ids = list(await album_service.own_assets(db, lib.library_id, ids))
     count = await album_service.remove_assets(db, album.library_id, album.id, ids)
     await db.commit()
+    return Counted(count=count)
+
+
+class AlbumMove(RequestModel):
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_IDS)
+    # The photo to move them in front of; null or absent: to the end.
+    before_id: uuid.UUID | None = None
+
+
+@router.post("/albums/{album_id}/order", response_model=Counted, responses=error_responses(422))
+async def reorder_album(album_id: str, body: AlbumMove, lib: Lib, db: Db) -> Counted:
+    """Moves photos of the album in front of another (or to the end). The owner or a contributor,
+    any photo of the album. Ids not in the album are skipped; ``count`` says how many moved. 409
+    ``anchor_gone`` when ``beforeId`` is no longer in the album, 422 ``anchor_moved`` when it is
+    one of the moved ones."""
+    album = (await _contributable(db, lib, album_id)).album
+    if body.before_id is not None and body.before_id in body.asset_ids:
+        raise api_error(422, "anchor_moved", "The photo to move in front of is being moved.")
+    try:
+        await _lock_timeout(db)
+        count = await album_order.move(db, album.id, body.asset_ids, body.before_id)
+        await db.commit()
+    except album_order.AnchorGone:
+        await db.rollback()
+        raise api_error(409, "anchor_gone", "The album changed. Try again.") from None
+    except DBAPIError as exc:
+        await db.rollback()
+        raise _busy(exc) or exc from None
     return Counted(count=count)

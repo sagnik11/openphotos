@@ -298,7 +298,7 @@ describe('albums on a server', () => {
     const server = serve(library(2), [album('al1', 'Goa', 3)])
     const user = userEvent.setup()
     renderApp('/albums')
-    const card = await screen.findByRole('link', { name: /Goa/ })
+    const card = await within(await screen.findByRole('main')).findByRole('link', { name: /Goa/ })
     expect(card).toHaveTextContent('3 photos')
     await user.click(screen.getByRole('button', { name: 'New album' }))
     const dialog = screen.getByRole('dialog', { name: 'New album' })

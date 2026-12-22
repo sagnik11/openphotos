@@ -44,6 +44,8 @@ type Props = {
   tabbable: boolean
   /** The user may favorite their own photos here (not in an album shared with them). */
   canFavorite: boolean
+  /** The tile can be dragged (onto an album, or to another place in album order). */
+  draggable?: boolean
   actions: TileActions
 }
 
@@ -61,6 +63,7 @@ function Thumb({ photo, media, width, height, label }: { photo: Photo; media: Se
           srcSet={srcSet ?? undefined}
           alt={label}
           decoding="async"
+          draggable={false}
           fetchPriority={thumb.priority}
           className={thumb.loaded ? 'is-loaded' : undefined}
           onLoad={thumb.onLoad}
@@ -91,6 +94,7 @@ export const TimelineTile = memo(function TimelineTile({
   selected,
   tabbable,
   canFavorite,
+  draggable,
   actions,
 }: Props) {
   const { t } = useTranslation()
@@ -119,6 +123,7 @@ export const TimelineTile = memo(function TimelineTile({
   return (
     <div
       role="gridcell"
+      draggable={draggable}
       aria-selected={selected}
       aria-label={label}
       tabIndex={tabbable ? 0 : -1}

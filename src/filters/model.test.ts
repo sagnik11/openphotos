@@ -39,6 +39,7 @@ const full: FilterState = {
   fileTypes: ['image/heic', 'image/x-canon-cr2'],
   orientations: ['portrait', 'panorama'],
   uploadedBy: ['018f0000-0000-7000-8000-0000000000a2'],
+  albums: ['0194a000-0000-7000-8000-000000000001'],
   sort: 'size-desc',
 }
 
@@ -150,6 +151,7 @@ describe('the server filter', () => {
       fileTypes: ['image/heic', 'image/x-canon-cr2'],
       orientations: ['portrait', 'panorama'],
       uploadedBy: ['018f0000-0000-7000-8000-0000000000a2'],
+      albumIds: ['0194a000-0000-7000-8000-000000000001'],
     })
     expect(toServerFilter(EMPTY_FILTERS)).toEqual({})
   })
@@ -184,7 +186,7 @@ describe('the filter model', () => {
     expect(facetCount(full, 'date')).toBe(2 + 2 + 1 + 1)
     expect(facetCount(full, 'camera')).toBe(3)
     expect(facetCount(full, 'location')).toBe(1)
-    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1)
+    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1 + 1)
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0)
   })
 

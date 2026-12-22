@@ -21,12 +21,14 @@
  * | `loc` | `yes` (has a location) or `no` | `loc=no` |
  * | `ft` | File types as MIME types (repeated) | `ft=image/heic` |
  * | `orient` | `landscape`, `portrait`, `square`, `panorama` | `orient=portrait` |
+ * | `album` | Album ids | `album=018f…` |
  * | `by` | Uploader ids in a shared album (repeated) | `by=018f…` |
  * | `sort` | A sort key; omitted for `taken-desc` | `sort=size-desc` |
  */
 
 export const SORTS = ['taken-desc', 'taken-asc', 'uploaded-desc', 'uploaded-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc'] as const
-export type SortKey = (typeof SORTS)[number]
+/** `album` is the manual order of an album (OP-041): offered on album pages only, so it is not in `SORTS`. */
+export type SortKey = (typeof SORTS)[number] | 'album'
 export const DEFAULT_SORT: SortKey = 'taken-desc'
 
 export const KINDS = ['photo', 'video', 'raw', 'screenshot'] as const
@@ -56,6 +58,7 @@ export type FilterState = {
   fileTypes: string[]
   orientations: Orientation[]
   uploadedBy: string[]
+  albums: string[]
   sort: SortKey
 }
 
@@ -75,11 +78,12 @@ export const EMPTY_FILTERS: FilterState = {
   fileTypes: [],
   orientations: [],
   uploadedBy: [],
+  albums: [],
   sort: DEFAULT_SORT,
 }
 
 /** The URL parameters this model owns (everything else in the query, such as `open`, is kept as it is). */
-export const FILTER_PARAMS = ['q', 'y', 'm', 'from', 'to', 'otd', 'type', 'make', 'cam', 'lens', 'place', 'loc', 'ft', 'orient', 'by', 'sort'] as const
+export const FILTER_PARAMS = ['q', 'y', 'm', 'from', 'to', 'otd', 'type', 'make', 'cam', 'lens', 'place', 'loc', 'ft', 'orient', 'by', 'album', 'sort'] as const
 
 /** The server's limits (server/README.md, "Validation"). */
 export const MAX_VALUES = 100
@@ -194,6 +198,7 @@ export function parseFilters(params: URLSearchParams): ParseResult {
     (v) => /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(v) && v.length <= MAX_VALUE_LENGTH,
   )
   state.uploadedBy = keep(params.getAll('by'), (v) => UUID.test(v))
+  state.albums = keep(commaList('album'), (v) => UUID.test(v))
 
   state.places = keep(commaList('place'), isPlaceId)
 
@@ -204,7 +209,7 @@ export function parseFilters(params: URLSearchParams): ParseResult {
 
   const sort = params.get('sort')
   if (sort !== null) {
-    if ((SORTS as readonly string[]).includes(sort)) state.sort = sort as SortKey
+    if (sort === 'album' || (SORTS as readonly string[]).includes(sort)) state.sort = sort as SortKey
     else invalid = true
   }
   return { state, invalid }
@@ -232,6 +237,7 @@ export function writeFilters(base: URLSearchParams, state: FilterState): URLSear
   for (const v of [...state.fileTypes].sort()) next.append('ft', v)
   if (state.orientations.length) next.set('orient', ORIENTATIONS.filter((o) => state.orientations.includes(o)).join(','))
   for (const v of [...state.uploadedBy].sort()) next.append('by', v)
+  if (state.albums.length) next.set('album', [...state.albums].sort().join(','))
   if (state.sort !== DEFAULT_SORT) next.set('sort', state.sort)
   return next
 }
@@ -252,6 +258,7 @@ export type ServerFilter = {
   fileTypes?: string[]
   orientations?: Orientation[]
   uploadedBy?: string[]
+  albumIds?: string[]
 }
 
 /** The state as the server's filter fields; only what is set, in a canonical order (it is part of a cache key). */
@@ -271,11 +278,12 @@ export function toServerFilter(state: FilterState): ServerFilter {
   if (state.fileTypes.length) out.fileTypes = [...state.fileTypes].sort()
   if (state.orientations.length) out.orientations = ORIENTATIONS.filter((o) => state.orientations.includes(o))
   if (state.uploadedBy.length) out.uploadedBy = [...state.uploadedBy].sort()
+  if (state.albums.length) out.albumIds = [...state.albums].sort()
   return out
 }
 
 /** The facets of the bar. `date` covers years, months, the range and On this day. */
-export type FacetId = 'date' | 'kind' | 'camera' | 'lens' | 'place' | 'location' | 'orientation' | 'fileType' | 'uploadedBy'
+export type FacetId = 'date' | 'kind' | 'camera' | 'lens' | 'place' | 'location' | 'orientation' | 'fileType' | 'album' | 'uploadedBy'
 
 /** How many values are chosen in a facet (the badge on its button). */
 export function facetCount(state: FilterState, facet: FacetId): number {
@@ -296,6 +304,8 @@ export function facetCount(state: FilterState, facet: FacetId): number {
       return state.orientations.length
     case 'fileType':
       return state.fileTypes.length
+    case 'album':
+      return state.albums.length
     case 'uploadedBy':
       return state.uploadedBy.length
   }
@@ -320,12 +330,14 @@ export function clearFacet(state: FilterState, facet: FacetId): FilterState {
       return { ...state, orientations: [] }
     case 'fileType':
       return { ...state, fileTypes: [] }
+    case 'album':
+      return { ...state, albums: [] }
     case 'uploadedBy':
       return { ...state, uploadedBy: [] }
   }
 }
 
-export const FACETS: readonly FacetId[] = ['date', 'kind', 'camera', 'lens', 'place', 'location', 'orientation', 'fileType', 'uploadedBy']
+export const FACETS: readonly FacetId[] = ['date', 'kind', 'camera', 'lens', 'place', 'location', 'orientation', 'fileType', 'album', 'uploadedBy']
 
 /** Filters in use, the search text included (not the sort). */
 export function activeFilterCount(state: FilterState): number {
@@ -353,7 +365,7 @@ export type ChipSpec =
   | { kind: 'many'; key: string; facet: FacetId; count: number; remove: (s: FilterState) => FilterState }
 
 /** What a chip's value is, so the bar can label it ("Year: 2024", "Make: Canon"). */
-export type ChipField = 'year' | 'month' | 'range' | 'onThisDay' | 'kind' | 'make' | 'model' | 'lens' | 'place' | 'location' | 'fileType' | 'orientation' | 'uploadedBy'
+export type ChipField = 'year' | 'month' | 'range' | 'onThisDay' | 'kind' | 'make' | 'model' | 'lens' | 'place' | 'location' | 'fileType' | 'orientation' | 'album' | 'uploadedBy'
 
 export const COLLAPSE_AFTER = 3
 
@@ -393,6 +405,7 @@ export function chipsOf(state: FilterState): ChipSpec[] {
     ORIENTATIONS.filter((o) => state.orientations.includes(o)).map((o) => value('orientation', 'orientation', o, (s) => ({ ...s, orientations: s.orientations.filter((x) => x !== o) }))),
   )
   group('fileType', state.fileTypes.map((v) => value('fileType', 'fileType', v, (s) => ({ ...s, fileTypes: s.fileTypes.filter((x) => x !== v) }))))
+  group('album', state.albums.map((v) => value('album', 'album', v, (s) => ({ ...s, albums: s.albums.filter((x) => x !== v) }))))
   group('uploadedBy', state.uploadedBy.map((v) => value('uploadedBy', 'uploadedBy', v, (s) => ({ ...s, uploadedBy: s.uploadedBy.filter((x) => x !== v) }))))
   return chips
 }

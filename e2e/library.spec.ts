@@ -120,7 +120,7 @@ test('the viewer shows the preview, and a favorite and an album are saved', asyn
   await expect(page.getByRole('status').filter({ hasText: 'Added 1 photo to Lisbon' })).toBeVisible()
   expect(m.requests.find((r) => r.method === 'POST' && r.path === '/api/albums')!.body).toEqual({ name: 'Lisbon', assetIds: [idOf(3)] })
   await page.getByRole('navigation', { name: 'Library' }).getByRole('link', { name: /Albums/ }).click()
-  await page.getByRole('link', { name: /Lisbon/ }).click()
+  await page.getByRole('main').getByRole('link', { name: /Lisbon/ }).click()
   await expect(page.getByRole('heading', { name: 'Lisbon', level: 1 })).toBeVisible()
   await expect(tiles(page)).toHaveCount(1)
 })

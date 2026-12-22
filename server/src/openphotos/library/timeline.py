@@ -54,6 +54,7 @@ from sqlalchemy.orm import aliased
 
 from openphotos.db.models import Album, AlbumShare, Asset, Library, LibrarySequence
 from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
+from openphotos.library.order import ALBUM_SORT, in_album_order
 
 MAGIC = b"OPTL"
 VERSION = 1
@@ -260,22 +261,24 @@ def index_select(viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SOR
         + _flag(paired, FLAG_PAIR)
         + _flag(foreign, FLAG_FOREIGN)
     )
-    spec = sort_spec(sort)
+    # The album's manual order keeps the capture time as its key: its items are not in key order.
+    spec = sort_spec(DEFAULT_SORT if sort == ALBUM_SORT else sort)
     # The key the client groups by: the capture wall clock, or for the upload orders the upload
     # time (UTC epoch microseconds). See "Timeline index" in server/README.md.
     key = Asset.uploaded_at if spec.kind == "uploaded" else Asset.taken_at_sort
-    return (
-        select(
-            func.uuid_send(Asset.id, type_=LargeBinary),
-            sql_cast(extract("epoch", key) * 1_000_000, BigInteger),
-            aspect,
-            color565,
-            flags,
-            func.coalesce(Asset.duration_ms, 0),
-        )
-        .where(and_(*conditions(viewer_library, flt)))
-        .order_by(*spec.order_by())
-    )
+    query = select(
+        func.uuid_send(Asset.id, type_=LargeBinary),
+        sql_cast(extract("epoch", key) * 1_000_000, BigInteger),
+        aspect,
+        color565,
+        flags,
+        func.coalesce(Asset.duration_ms, 0),
+    ).where(and_(*conditions(viewer_library, flt)))
+    if sort == ALBUM_SORT:
+        if flt.album_id is None:  # the route answers 422 before this
+            raise ValueError("album order needs exactly one album")
+        return in_album_order(query, flt.album_id)
+    return query.order_by(*spec.order_by())
 
 
 async def index_rows(

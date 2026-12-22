@@ -144,7 +144,8 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
       <>
         {dialog?.kind === 'album' && (
           <AlbumPicker
-            albums={store.albums()}
+            // The user's own, and those shared with them to add to.
+            albums={[...store.albums(), ...store.sharedAlbums().albums.filter((a) => a.role === 'contributor')]}
             count={dialog.ids.length}
             onClose={() => setDialog(null)}
             onPick={async (target) => {

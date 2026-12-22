@@ -499,7 +499,7 @@ test('album sharing: the owner shares an album by email, the member sees it unde
   // Member: Shared with me lists it with the owner's name and count; it opens read-only.
   await mp.goto('/')
   await mp.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Shared with me' }).click()
-  const card = mp.getByRole('link', { name: /Trip/ })
+  const card = mp.getByRole('main').getByRole('link', { name: /Trip/ })
   await expect(card).toContainText(`Shared by ${owner.name}`)
   await expect(card).toContainText('2 photos')
   await card.click()

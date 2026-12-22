@@ -20,6 +20,7 @@ tags, events, share links, graph edges, and the pgvector tables (``embeddings``,
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -33,6 +34,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -1023,6 +1025,8 @@ class AlbumAsset(Base):
     )
     library_id: Mapped[uuid.UUID] = _library_fk()
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # The manual order (openphotos.library.order); null until something is moved.
+    position: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
 CHANGE_ENTITIES = ("asset", "album")
