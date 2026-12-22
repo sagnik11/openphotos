@@ -2607,11 +2607,14 @@ missing, and a busy asset.
 Upload de-duplication works on the plaintext SHA-256 within a library: the second copy becomes a
 `duplicate` upload whose object the upload cleanup deletes and which never gets an asset. Purging
 is nevertheless safe against sharing: a key that a `stored_objects` row outside the batch still
-uses is not deleted. Two upload rules follow from the purge: `POST /api/uploads/check` and the
-duplicate check at create do not report an asset that is marked for purge (a client uploads the
-file again), and an upload that completes while the old asset is still being purged fails with
-409 `asset_being_deleted` (start it again after a moment). An asset that is merely in the trash
-still counts as a duplicate, as before.
+uses is not deleted.
+
+**Adding a file again.** A file that is in the trash comes out of it when it is uploaded again:
+`POST /api/uploads/check` does not report it, and creating the upload (or completing it, when no
+hash was declared) restores the asset and answers `duplicate: true` with its id. A file that was
+deleted for good but is still being purged cannot be added yet: creating the upload answers 503
+`asset_being_deleted` with `Retry-After`, and an upload without a declared hash that completes in
+that time fails with 409 `asset_being_deleted` (start it again after a moment).
 
 **Ciphertext cache.** The API evicts the derivative keys of the marked assets from its own
 cache when the purge is requested (`CiphertextCache.evict`, so its in-memory index stays right).

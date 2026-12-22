@@ -1,6 +1,6 @@
 """Trash, purge and the storage meter against real uploads (OP-031): the numbers after an upload,
 after moving it to the trash and after the purge; the orphan sweep next to upload sessions; and
-an upload of a file whose asset is being purged."""
+adding a file again that is in the trash or being purged."""
 
 import dataclasses
 import logging
@@ -154,6 +154,57 @@ async def test_the_orphan_sweep_leaves_an_open_upload_sessions_object_alone(
     assert report.deleted == 1 and not store.has(row.object_key)
 
 
+async def in_library(api: httpx.AsyncClient) -> tuple[int, int]:
+    """Photos in the library, items in the trash."""
+    trash = await api.get("/api/trash")
+    assert trash.status_code == 200, trash.text
+    return (await usage(api))["photos"], trash.json()["total"]
+
+
+async def test_adding_a_trashed_file_again_takes_it_out_of_the_trash(
+    api: httpx.AsyncClient, store: TestStore
+) -> None:
+    data = payload(PART + 11, seed=35)
+    asset_id = (await upload_file(api, data)).json()["assetId"]
+    objects = await photo_objects(store)
+    await api.post("/api/assets/trash", json={"assetIds": [asset_id]})
+    assert await in_library(api) == (0, 1)
+
+    # The client asks first. "Known" would end there and leave the photo in the trash.
+    check = await api.post("/api/uploads/check", json={"sha256": [sha(data)]})
+    assert check.json() == {"known": {}}
+    assert await in_library(api) == (0, 1)  # asking changes nothing
+
+    again = await create(api, data, name="again.jpg")
+    assert again.status_code == 200, again.text
+    assert again.json() == {"duplicate": True, "assetId": asset_id, "upload": None}
+    assert await in_library(api) == (1, 0)
+    assert await photo_objects(store) == objects  # nothing was stored twice
+
+
+async def test_a_trashed_file_sent_without_its_hash_also_comes_back(
+    api: httpx.AsyncClient, store: TestStore
+) -> None:
+    data = payload(PART + 11, seed=36)
+    asset_id = (await upload_file(api, data)).json()["assetId"]
+    objects = await photo_objects(store)
+    await api.post("/api/assets/trash", json={"assetIds": [asset_id]})
+
+    upload = await start(api, data, name="again.jpg", declare=False)
+    for n, chunk in enumerate((data[:PART], data[PART:]), start=1):
+        response = await api.put(
+            f"/api/uploads/{upload['id']}/parts/{n}",
+            content=chunk,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert response.status_code == 200, response.text
+    done = await complete(api, upload["id"])
+    assert done.status_code == 200, done.text
+    assert done.json()["duplicate"] is True and done.json()["assetId"] == asset_id
+    assert await in_library(api) == (1, 0)
+    assert await photo_objects(store) == objects  # the second copy was removed
+
+
 async def test_an_upload_of_a_file_whose_asset_is_being_purged_fails_cleanly(
     app: FastAPI, api: httpx.AsyncClient, store: TestStore
 ) -> None:
@@ -161,16 +212,15 @@ async def test_an_upload_of_a_file_whose_asset_is_being_purged_fails_cleanly(
     first = await upload_file(api, data)
     asset_id = first.json()["assetId"]
     await api.post("/api/assets/trash", json={"assetIds": [asset_id]})
-
-    # In the trash the file still counts as a duplicate, as before.
-    dup = await create(api, data, name="again.jpg")
-    assert dup.status_code == 200 and dup.json()["duplicate"] is True
-
     await api.post("/api/trash/purge", json={"assetIds": [asset_id]})
     # Marked for purge, not yet deleted: the file is not "known" any more ...
     check = await api.post("/api/uploads/check", json={"sha256": [sha(data)]})
     assert check.json() == {"known": {}}
-    # ... so a client uploads it, and completing it (the old row still holds the hash) fails
+    # ... a client that says which file it has is asked to wait before it sends a byte ...
+    wait = await create(api, data, name="again.jpg")
+    assert wait.status_code == 503 and error_code(wait) == "asset_being_deleted"
+    assert int(wait.headers["Retry-After"]) > 0
+    # ... and when another one just sends it, completing it (the old row still holds the hash) fails
     # instead of attaching the new bytes to an asset that is about to disappear.
     upload = await start(api, data, name="again.jpg", declare=False)
     for n, chunk in enumerate((data[:PART], data[PART:]), start=1):

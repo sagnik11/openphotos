@@ -70,6 +70,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 
 - A panel shows each file's progress, speed and time left. Three files upload at a time, in chunks.
 - Files already in your library are recognised and skipped, so uploading the same card twice is safe.
+- Uploading a file that is in your Trash brings it back into your library.
 - Each new photo appears in your library at once with a **Processing…** tile. Within moments it gets its thumbnail, date and camera details. Videos also get a playable version.
 - You can pause, resume, cancel or retry any file, or all of them.
 
