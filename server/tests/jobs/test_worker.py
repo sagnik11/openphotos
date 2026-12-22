@@ -378,3 +378,59 @@ async def test_more_jobs_wait_than_decode(
         for job_id in ids:
             await wait_until(status_is(sessionmaker, job_id, "succeeded"))
     assert peaks == {"flight": 6, "decode": 2}
+
+
+async def test_the_clean_up_after_a_commit_is_not_taken_for_a_lost_lease(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    cleaned: list[bool] = []
+
+    @register("noop", version="1", lease=timedelta(seconds=0.3), registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        async def slow() -> None:  # several heartbeats long, with the job already finished
+            await asyncio.sleep(0.8)
+            cleaned.append(True)
+
+        ctx.on_commit(slow)
+
+    job = await enqueue(sessionmaker, library_id, stage="noop")
+    async with running(make_worker()):
+        await wait_until(status_is(sessionmaker, job.id, "succeeded"))
+
+        async def done() -> bool:
+            return bool(cleaned)
+
+        await wait_until(done)
+    assert cleaned == [True]
+
+
+async def test_new_files_go_again_when_completing_fails(
+    sessionmaker: SM,
+    library_id: uuid.UUID,
+    registry: dict[str, StageSpec],
+    make_worker: MakeWorker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def note(what: str) -> None:
+        seen.append(what)
+
+    @register("noop", version="1", registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        ctx.on_commit(lambda: note("committed"))
+        ctx.on_rollback(lambda: note("rolled back"))
+
+    async def broken(*_args: object, **_kwargs: object) -> bool:
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(queue, "complete", broken)
+    job = await enqueue(sessionmaker, library_id, stage="noop")
+    async with running(make_worker()):
+
+        async def settled() -> bool:
+            return bool(seen)
+
+        await wait_until(settled)
+    assert seen == ["rolled back"]
+    assert (await row(sessionmaker, job.id))["status"] == "running"  # until its lease ends

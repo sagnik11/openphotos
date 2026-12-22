@@ -52,6 +52,9 @@ SM = async_sessionmaker[AsyncSession]
 _SQL = re.compile(rb"(?:SELECT|INSERT|UPDATE|DELETE|WITH|BEGIN|COMMIT|ROLLBACK|LISTEN)[^\0]{0,90}")
 
 
+_DEAD = "SELECT stage, error FROM jobs WHERE status NOT IN ('queued', 'running', 'succeeded')"
+
+
 class DistantDatabase:
     """``async with DistantDatabase(url, rtt) as far``: use ``far.url`` instead of ``url``."""
 
@@ -256,6 +259,10 @@ class PhotoLibrary:
     async def finished(self, *stages: str) -> None:
         while await self.left(*stages):  # noqa: ASYNC110 - the database has no event for it
             await asyncio.sleep(0.1)
+        async with self.sm() as db:
+            dead = (await db.execute(sa.text(_DEAD))).all()
+        if dead:  # a job that gave up is cheap and fast, and no result
+            raise AssertionError(f"jobs failed: {dead}")
 
 
 def photo(seed: int, width: int = 6000, height: int = 4000, quality: int = 88) -> bytes:

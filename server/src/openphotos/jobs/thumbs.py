@@ -244,6 +244,7 @@ async def _decode_raw(
             if exc.code not in ("corrupt", "unsupported"):
                 raise
             ctx.log.info("embedded preview unusable", extra={"code": exc.code})
+            jpeg = b""  # its part of the memory budget is given back already
         else:
             return replace(result, derived=replace(result.derived, format="raw"))
     return await _decode_whole(ctx, encrypted, source, mode="raw", want_preview=want_preview)

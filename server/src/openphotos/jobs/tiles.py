@@ -395,6 +395,7 @@ async def tiles(ctx: JobContext) -> None:
         await _delete_quietly(ctx, store, [key])
         raise
     seconds = time.monotonic() - started
+    del inp  # the original: its part of the memory budget is given back already
     ctx.on_rollback(lambda: _delete_quietly(ctx, store, [key]))
     old_keys = await _switch(ctx, asset_id, library_id, kek, header, written)
     if old_keys is None:  # purged meanwhile

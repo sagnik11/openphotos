@@ -459,9 +459,9 @@ class Worker:
         jlog.info("job started")
         outcome = "lost"
         finished = False
-        lost = asyncio.Event()
-        handler = asyncio.create_task(self._execute(job, spec, jlog))
-        beat = asyncio.create_task(self._heartbeat(job, spec, handler, lost, jlog))
+        lost, completing = asyncio.Event(), asyncio.Event()
+        handler = asyncio.create_task(self._execute(job, spec, completing, jlog))
+        beat = asyncio.create_task(self._heartbeat(job, spec, handler, lost, completing, jlog))
         try:
             outcome = await handler
             finished = True
@@ -495,9 +495,14 @@ class Worker:
             self._last_work = self._last_job
 
     async def _execute(
-        self, job: ClaimedJob, spec: StageSpec, jlog: logging.LoggerAdapter[logging.Logger]
+        self,
+        job: ClaimedJob,
+        spec: StageSpec,
+        completing: asyncio.Event,
+        jlog: logging.LoggerAdapter[logging.Logger],
     ) -> str:
-        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``."""
+        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``.
+        ``completing`` is set once the job's row says that it is done (not committed yet)."""
         error: str
         retryable = True
         waiting: str | None = None
@@ -534,10 +539,16 @@ class Worker:
                 if waiting is None:
                     jlog.warning("job failed", exc_info=True)
             else:
-                ok = await queue.complete(
-                    session, job.id, job.worker_id, version=spec.version, now=self._clock()
-                )
+                try:
+                    ok = await queue.complete(
+                        session, job.id, job.worker_id, version=spec.version, now=self._clock()
+                    )
+                except BaseException:  # certainly not committed
+                    await session.rollback()
+                    await ctx.settle(committed=False)
+                    raise
                 if ok:
+                    completing.set()  # the row is ours until the commit: the lease cannot be lost
                     await session.commit()
                     if ctx.worked:
                         self._note_activity(job, worked=True)
@@ -585,11 +596,14 @@ class Worker:
         spec: StageSpec,
         handler: "asyncio.Task[str]",
         lost: asyncio.Event,
+        completing: asyncio.Event,
         jlog: logging.LoggerAdapter[logging.Logger],
     ) -> None:
         interval = max(spec.lease.total_seconds() / 3, 0.05)
         while True:
             await asyncio.sleep(interval)
+            if completing.is_set():
+                return
             try:
                 async with self._autocommit() as db:
                     ok = await queue.heartbeat(
@@ -598,7 +612,7 @@ class Worker:
             except Exception:
                 jlog.warning("heartbeat failed; will retry", exc_info=True)
                 continue
-            if not ok:
+            if not ok and not completing.is_set():
                 jlog.warning("job lost its lease (reclaimed or cancelled); stopping the handler")
                 lost.set()
                 handler.cancel()
