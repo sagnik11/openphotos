@@ -651,7 +651,7 @@ database. Steps for users: [docs/deploy-cloudflare.md, section 23](../docs/deplo
   by the first 16 digits of their SHA-256, with an ending from their content and the month from their
   metadata.
 * Each person has a folder with the layout of an export. Trashed files are in `trash/`; those deleted for
-  good are left out. Objects the backup does not know (uploaded later) are recovered as well, and one
+  good are left out. Without a backup nobody can tell those apart, and there are no sidecars. Objects the backup does not know (uploaded later) are recovered as well, and one
   whose content is that of a missing or damaged file takes its place.
 * A file gets its name only after all of it was authenticated and, with a backup, its SHA-256 matched.
   `DIR/.openphotos-recover/` has the list of finished files and the partial ones, so a stopped run goes on

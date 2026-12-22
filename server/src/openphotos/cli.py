@@ -62,6 +62,7 @@ import os
 import sys
 import textwrap
 import uuid
+import warnings
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -528,7 +529,18 @@ async def backup_restore(
 def _ask_kit(secret_prompt: Prompt) -> MasterKey:
     for _ in range(3):
         try:
-            return parse_key_value(secret_prompt("Recovery kit (it stays hidden as you type): "))
+            with warnings.catch_warnings():
+                # Without a terminal, getpass would warn and then read the kit in plain view.
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                typed = secret_prompt("Recovery kit (it stays hidden as you type): ")
+        except (getpass.GetPassWarning, EOFError):
+            raise MasterKeyError(
+                "master_key_missing",
+                "The recovery kit cannot be typed here. Run it in a terminal, with -it after "
+                "docker run, or use --key-file.",
+            ) from None
+        try:
+            return parse_key_value(typed)
         except FormatError:
             print("That is not a whole recovery kit. It starts with OPK1-. Try again.")
     raise MasterKeyError("master_key_missing", "No valid recovery kit was given.")

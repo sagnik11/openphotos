@@ -4,6 +4,8 @@
 import errno
 import json
 import uuid
+import warnings
+from getpass import GetPassWarning
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from recoverykit import Bucket, Library, everything, files, uuid7
 
 from openphotos import cli
 from openphotos.config import Settings
+from openphotos.crypto.errors import MasterKeyError
 from openphotos.crypto.master import MasterKey
 from openphotos.recovery import bucket as recovery_bucket
 from openphotos.recovery import dump, service
@@ -205,6 +208,37 @@ async def test_backups_that_cannot_be_read_are_no_success(bucket: Bucket, out: P
     summary = await bucket.recover(out)
     assert not summary.complete and summary.recovered == 1 and summary.problems == 0
     assert "NAMES AND ALBUMS ARE NOT RESTORED" in report(out)
+
+
+async def test_strange_names_in_the_bucket(bucket: Bucket, out: Path) -> None:
+    """Ids whose time is in the year 10889."""
+    await (await bucket.library("Anna")).photo(picture(1), "one.jpg")
+    await bucket.back_up()
+    strange = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    await bucket.store.put(f"backups/{strange}", b"x" * 500)
+    await bucket.store.put(f"o/ff/{strange}", b"x" * 500)
+    summary = await bucket.recover(out)
+    assert (summary.recovered, summary.problems) == (1, 1) and summary.backup.used is not None
+    assert strange in report(out)
+
+
+async def test_a_photo_that_was_trashed_or_deleted_between_two_runs(
+    bucket: Bucket, out: Path
+) -> None:
+    anna = await bucket.library("Anna")
+    for n in range(3):
+        await anna.photo(picture(n), f"{n}.jpg")
+    await bucket.back_up()
+    await bucket.recover(out)
+    rows = bucket.tables["assets"]
+    rows[0]["trashed_at"] = rows[1]["trashed_at"] = "2024-09-01 00:00:00+00"
+    rows[1]["purge_requested_at"] = "2024-09-02 00:00:00+00"
+    await bucket.back_up()
+    summary = await bucket.recover(out)
+    assert summary.complete and summary.trashed == 0
+    assert len(files(out)) == 3  # nothing is taken away
+    manifest = json.loads((out / "Anna/openphotos-export.json").read_text("utf-8"))
+    assert [p["path"] for p in manifest["photos"]] == ["photos/2024-07/2.jpg"]
 
 
 async def test_a_header_and_a_key_that_are_lost_in_the_bucket(bucket: Bucket, out: Path) -> None:
@@ -405,6 +439,25 @@ async def test_the_command_asks_for_the_kit(
         assert bucket.kit.encode() not in data, path
     with pytest.raises(Stop, match="No bucket is set"):
         await cli.dispatch(args, Settings())
+
+
+@pytest.mark.parametrize("trouble", [GetPassWarning("no terminal"), EOFError()])
+async def test_the_kit_is_not_read_in_plain_view(
+    out: Path, monkeypatch: pytest.MonkeyPatch, trouble: BaseException
+) -> None:
+    monkeypatch.delenv("OPENPHOTOS_MASTER_KEY", raising=False)
+    monkeypatch.delenv("OPENPHOTOS_MASTER_KEY_FILE", raising=False)
+
+    def prompt(_text: str) -> str:
+        if isinstance(trouble, Warning):
+            warnings.warn(trouble, stacklevel=1)
+            pytest.fail("the kit would be read with echo")
+        raise trouble
+
+    args = cli.build_parser().parse_args(["recover", "--out", str(out)])
+    settings = Settings(storage_provider="s3", storage_s3_bucket="photos")
+    with pytest.raises(MasterKeyError, match="-it"):
+        await cli.dispatch(args, settings, secret_prompt=prompt)
 
 
 def test_the_kit_has_no_option() -> None:
