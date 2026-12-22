@@ -37,6 +37,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.ids import uuid7
+from openphotos.jobs.wake import request_wake
 
 NOTIFY_CHANNEL = "openphotos_jobs"
 
@@ -137,6 +138,12 @@ class DeadJob:
 
 
 @dataclass(frozen=True)
+class Outlook:
+    soon: int  # queued jobs that are due, or will be within the time asked about
+    running: int  # also those of a worker that is gone, until their lease is reclaimed
+
+
+@dataclass(frozen=True)
 class QueueStats:
     counts: dict[str, dict[str, int]]  # stage -> status -> count
     oldest_pending_seconds: dict[str, float]  # stage -> age of the oldest due queued job
@@ -167,7 +174,10 @@ def _rows(result: Any) -> int:
     return int(result.rowcount)
 
 
-async def _notify(db: AsyncSession, stage: str) -> None:
+async def _notify(db: AsyncSession, stage: str, *, wake: bool = True) -> None:
+    """Wakes the workers that listen; ``wake`` also starts one that sleeps (``jobs.wake``)."""
+    if wake:
+        request_wake()
     await db.execute(
         text("SELECT pg_notify(:channel, :stage)"),
         {"channel": NOTIFY_CHANNEL, "stage": stage},
@@ -274,7 +284,8 @@ async def enqueue(
             },
         )
     ).one()
-    await _notify(db, stage)
+    # A job for later is no reason to start a sleeping worker now.
+    await _notify(db, stage, wake=run_after is None or run_after <= moment)
     return EnqueueResult(id=row.id, status=row.status, created=bool(row.created))
 
 
@@ -681,6 +692,32 @@ async def rerun_stale(
     if requeued or created:
         await _notify(db, stage)
     return StaleResult(requeued=requeued, created=created)
+
+
+async def outlook(
+    db: AsyncSession,
+    *,
+    within: timedelta = timedelta(0),
+    stages: Sequence[str] | None = None,
+    now: datetime | None = None,
+) -> Outlook:
+    """Whether there is anything to stay awake for: jobs due by ``now + within`` and jobs that are
+    running, of these ``stages`` (default all)."""
+    row = (
+        await db.execute(
+            text(
+                "SELECT count(*) FILTER (WHERE status = 'queued') AS soon, "
+                "count(*) FILTER (WHERE status = 'running') AS running FROM jobs "
+                "WHERE (status = 'running' OR (status = 'queued' AND run_after <= :until)) "
+                "AND (CAST(:stages AS text[]) IS NULL OR stage = ANY(CAST(:stages AS text[])))"
+            ).bindparams(bindparam("stages", type_=ARRAY(Text))),
+            {
+                "until": (now or utcnow()) + within,
+                "stages": list(stages) if stages is not None else None,
+            },
+        )
+    ).one()
+    return Outlook(soon=row.soon, running=row.running)
 
 
 async def stats(

@@ -48,6 +48,12 @@ class JobContext:
     log: logging.LoggerAdapter[logging.Logger]
     _store: Callable[[], "ObjectStore"] = field(repr=False)
     _storage: Callable[[], Awaitable["ObjectStore"]] | None = field(default=None, repr=False)
+    worked: bool = field(default=False, init=False)
+
+    def did_work(self) -> None:
+        """For a recurring stage: this run found something to do, and the next may too. A worker
+        that sleeps when idle then stays up as after any other job (``Worker.sleep_in``)."""
+        self.worked = True
 
     @property
     def store(self) -> "ObjectStore":

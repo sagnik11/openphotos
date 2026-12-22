@@ -10,6 +10,8 @@
   "name": "openphotos",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // For `pg`, with which the Cron Trigger reads the job queue (src/lookout.ts).
+  "compatibility_flags": ["nodejs_compat"],
 
   // The workers.dev address stays on: it redirects to OPENPHOTOS_PUBLIC_URL (src/edge.ts). No
   // per-version preview URLs: they would serve the app under a second origin.
@@ -18,6 +20,10 @@
 
   // Worker logs and container logs in the dashboard (Workers & Pages > openphotos > Logs).
   "observability": { "enabled": true },
+
+  // The version id, sent with the health responses (src/policy.ts, VERSION_HEADER): the smoke test
+  // compares it to see that the deployed version runs everywhere.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
 
   // The Vite build of the web client (`npm run build` in the repository root writes ../dist).
   // Every request runs the Worker first, which serves assets through the binding and adds the
@@ -71,20 +77,23 @@
     // One open tab (its live-update stream) is enough, and the container keeps its old image as long.
     "code_update_strategy": { "mode": "immediate" }
   },
-  // The Durable Object classes (instead of `migrations`). They store nothing of the app.
+  // The Durable Object classes (instead of `migrations`). They store nothing of the app; the
+  // worker's keeps whether its container sleeps and until when.
   "exports": {
     "AuthContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-auth" },
     "ApiContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-api" },
     "WorkerContainer": { "type": "durable-object", "storage": "sqlite", "container": "openphotos-worker" }
   },
 
-  // Every 2 minutes: start the worker container if it stopped, check its /healthz
-  // (src/index.ts, keepWorkerAlive).
+  // Every 2 minutes: read the job queue, start the worker container if there is work for it, check
+  // its /healthz, put it to sleep when it is idle (src/index.ts, tendWorker). How long a job waits
+  // when its wake-up got lost, so keep it short.
   "triggers": { "crons": ["*/2 * * * *"] },
 
   // Plain settings. The deploy workflow overrides OPENPHOTOS_PUBLIC_URL with --var and adds the
   // optional repository variables it finds (docs/deploy-cloudflare.md, "Optional settings"):
   // OPENPHOTOS_MEMBERS_CAN_INVITE, OPENPHOTOS_WORKER_INSTANCE, OPENPHOTOS_WORKER_MAX_CONCURRENCY,
+  // OPENPHOTOS_WORKER_SLEEP, OPENPHOTOS_WORKER_IDLE_MINUTES, OPENPHOTOS_WORKER_WAKE_MINUTES,
   // OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_DB_MAX_OVERFLOW, OPENPHOTOS_AUTH_DB_POOL_MAX,
   // OPENPHOTOS_RESTART, OPENPHOTOS_TRASH_RETENTION_DAYS, OPENPHOTOS_DOWNLOAD_MAX_FILES,
   // OPENPHOTOS_DOWNLOAD_LINK_SECONDS, OPENPHOTOS_TILES, OPENPHOTOS_TILES_MIN_LONG_EDGE,

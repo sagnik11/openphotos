@@ -26,6 +26,14 @@ export interface Env {
   OPENPHOTOS_AUTH_DB_POOL_MAX?: string;
   /** Instance type of the worker container (standard-1 to standard-4; default standard-4). */
   OPENPHOTOS_WORKER_INSTANCE?: string;
+  /** This deployment's version (wrangler.jsonc, version_metadata). */
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
+  /** "on" (default): the worker container stops when idle. "off": it runs all the time. */
+  OPENPHOTOS_WORKER_SLEEP?: string;
+  /** Minutes without a job before it stops (default 10). */
+  OPENPHOTOS_WORKER_IDLE_MINUTES?: string;
+  /** While it sleeps, it is started for the recurring jobs at most this often (default 60). */
+  OPENPHOTOS_WORKER_WAKE_MINUTES?: string;
   /** Any new value restarts every container at the next request or cron run (src/containers.ts). */
   OPENPHOTOS_RESTART?: string;
   // Server settings passed on as they are (server/README.md has the accepted values; a container
@@ -112,6 +120,22 @@ const TILES: readonly (keyof Env)[] = [
   'OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES',
 ];
 
+/** When the worker sleeps and is woken (server/, "Sleeping when idle"): only the worker decides. */
+const SLEEP: readonly (keyof Env)[] = ['OPENPHOTOS_WORKER_IDLE_MINUTES', 'OPENPHOTOS_WORKER_WAKE_MINUTES'];
+
+/** Whether the worker container stops when idle: yes, unless OPENPHOTOS_WORKER_SLEEP is "off". */
+export function workerSleeps(env: Env): boolean {
+  const wanted = env.OPENPHOTOS_WORKER_SLEEP?.trim();
+  if (wanted && wanted !== 'on' && wanted !== 'off') console.error(`OPENPHOTOS_WORKER_SLEEP=${wanted} is not on or off; using on`);
+  return wanted !== 'off';
+}
+
+/**
+ * The api marks responses to requests that queued a job, the worker agrees to stop when idle. Off is
+ * the server's default and left out, so the containers then start exactly as they did before.
+ */
+const sleepMode = (env: Env): ContainerEnv => (workerSleeps(env) ? { OPENPHOTOS_WORKER_SLEEP: 'on' } : {});
+
 /**
  * The container port is reachable only through its Durable Object, which only this Worker calls,
  * and the Worker sets X-Forwarded-For itself from CF-Connecting-IP (client copies are dropped). So
@@ -140,6 +164,7 @@ export function apiEnv(env: Env): ContainerEnv {
   return {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
+    ...sleepMode(env),
     ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH]),
   };
 }
@@ -153,7 +178,8 @@ export const WORKER_HEALTH_PORT = 8082;
 /**
  * Instance types the worker may run on (vCPU / memory / disk): standard-1 1/2 / 4 GiB / 8 GB,
  * standard-2 1 / 6 GiB / 12 GB, standard-3 2 / 8 GiB / 16 GB, standard-4 4 / 12 GiB / 20 GB. The
- * worker runs around the clock, so this is the main cost lever (docs/deploy-cloudflare.md, "Costs").
+ * worker is the largest container, so this and how long it runs are the main cost levers
+ * (docs/deploy-cloudflare.md, "Costs").
  * Each comes with job slots that fit it: one core stays free for the decoder sandbox and ffmpeg's
  * own threads. Smaller than standard-4 means less scratch space for video (about half the disk,
  * since a transcode needs twice the original) and fewer large RAW files decoded at once.
@@ -179,6 +205,7 @@ export function workerEnv(env: Env): ContainerEnv {
     // (uid 10001, mode 0700); each job's subdirectory is removed when the job ends.
     OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
     OPENPHOTOS_WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
-    ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES]),
+    ...sleepMode(env),
+    ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES, ...SLEEP]),
   };
 }

@@ -38,6 +38,7 @@ from openphotos.crypto import EncryptedStore, Expect, Header, KekKind, Role
 from openphotos.db.models import Asset, Job, StoredObject, Upload, UploadPart
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, load_handlers
+from openphotos.jobs.wake import WAKE_HEADER
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage import ByteRange
@@ -151,6 +152,7 @@ async def test_many_parts_out_of_order(
     response = await complete(api, upload["id"])
     assert response.status_code == 200, response.text
     result = response.json()
+    assert WAKE_HEADER not in response.headers  # only for a worker that sleeps
     assert result["state"] == "complete" and result["duplicate"] is False
     asset_id = result["assetId"]
 

@@ -8,6 +8,7 @@
 // ZIP downloads, PMTiles ranges, the SSE stream) are passed on as streams, so the Worker's 128 MB
 // memory limit does not bound a transfer.
 
+import type { WorkerStatus } from './containers';
 import { missingSettings, type Env } from './env';
 import {
   CACHE_HASHED_ASSET,
@@ -15,7 +16,11 @@ import {
   DEFAULT_HEADERS,
   DROPPED_REQUEST_HEADERS,
   ENFORCED_HEADERS,
+  HEALTH_PATHS,
   REMOVED_RESPONSE_HEADERS,
+  SERVICE_VERSION_HEADER,
+  VERSION_HEADER,
+  WAKE_HEADER,
 } from './policy';
 import { classify, type Route } from './routing';
 
@@ -27,8 +32,10 @@ export interface Upstream {
 export interface Upstreams {
   auth(): Upstream;
   api(): Upstream;
-  /** Whether the worker container runs and its /healthz is OK. Must not start it. */
-  workerHealthy(): Promise<boolean>;
+  /** What the worker container is doing. Must not start it. */
+  workerStatus(): Promise<WorkerStatus>;
+  /** Starts the worker container if it sleeps: the api queued a job. Returns at once. */
+  wakeWorker(): void;
 }
 
 export async function handle(request: Request, env: Env, upstreams: Upstreams): Promise<Response> {
@@ -57,7 +64,10 @@ export async function handle(request: Request, env: Env, upstreams: Upstreams): 
       response = await serveStatic(request, url, env, route.hashedAsset);
       break;
   }
-  return finish(response, route);
+  const finished = finish(response, route);
+  const version = env.CF_VERSION_METADATA?.id;
+  if (version && HEALTH_PATHS.has(url.pathname)) finished.headers.set(VERSION_HEADER, version);
+  return finished;
 }
 
 /**
@@ -92,18 +102,20 @@ function empty(status: number, headers?: HeadersInit): Response {
 
 async function workerHealth(request: Request, upstreams: Upstreams): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return empty(405, { allow: 'GET, HEAD' });
-  let ok = false;
+  let status: WorkerStatus = { state: 'down' };
   try {
-    ok = await upstreams.workerHealthy();
+    status = await upstreams.workerStatus();
   } catch (error) {
     console.error('worker health check failed', error);
   }
-  // A bare ok/fail and nothing else: no versions, no job counts, no error text.
-  const body = request.method === 'HEAD' ? null : JSON.stringify({ status: ok ? 'ok' : 'fail' });
-  return new Response(body, {
-    status: ok ? 200 : 503,
-    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-  });
+  // Asleep because nothing is due, or starting, is as good as running. Bare words and nothing else:
+  // no job counts, no error text. (The version is Cloudflare's id of the deployment, in a header.)
+  const { version, ...shown } = status;
+  const ok = shown.state !== 'down';
+  const body = request.method === 'HEAD' ? null : JSON.stringify({ status: ok ? 'ok' : 'fail', ...shown });
+  const headers = new Headers({ 'content-type': 'application/json', 'cache-control': 'no-store' });
+  if (version) headers.set(SERVICE_VERSION_HEADER, version);
+  return new Response(body, { status: ok ? 200 : 503, headers });
 }
 
 class BodyTooLarge extends Error {}
@@ -187,7 +199,9 @@ async function forward(
   });
   const upstream = route.kind === 'auth' ? upstreams.auth() : upstreams.api();
   try {
-    return await upstream.fetch(upstreamRequest);
+    const response = await upstream.fetch(upstreamRequest);
+    if (route.kind === 'api' && response.headers.has(WAKE_HEADER)) upstreams.wakeWorker();
+    return response;
   } catch (error) {
     if (exceeded.value) return empty(413);
     console.error(`${route.kind} upstream failed`, error);
@@ -217,6 +231,7 @@ function finish(response: Response, route: Route): Response {
   const out = new Response(response.body, response);
   const headers = out.headers;
   for (const name of REMOVED_RESPONSE_HEADERS) headers.delete(name);
+  headers.delete(WAKE_HEADER);
   for (const [name, value] of Object.entries(ENFORCED_HEADERS)) headers.set(name, value);
   for (const [name, value] of Object.entries(DEFAULT_HEADERS)) {
     if (!headers.has(name)) headers.set(name, value);

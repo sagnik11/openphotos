@@ -42,6 +42,7 @@ from openphotos.crypto.errors import MasterKeyError
 from openphotos.crypto.master import check_key_config
 from openphotos.db.session import create_sessionmaker, engine_from_settings, pooler_warning
 from openphotos.jobs.runner import listen_dsn
+from openphotos.jobs.wake import WakeHeaderMiddleware
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
@@ -138,6 +139,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
+    if settings.worker_sleep == "on":
+        app.add_middleware(WakeHeaderMiddleware)
     app.include_router(health.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")

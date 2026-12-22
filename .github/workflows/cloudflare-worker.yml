@@ -1,7 +1,8 @@
 name: Cloudflare Worker
 # The Cloudflare-native edge (cloudflare/, docs/deploy-cloudflare.md), without a Cloudflare account:
 #   worker  typecheck, lint, the Vitest suite in the Workers runtime (routing, headers, client
-#           address, body limits, static fallback, streaming) and `wrangler deploy --dry-run`
+#           address, body limits, static fallback, streaming, when the worker container sleeps and
+#           wakes; reading the job queue against a real Postgres) and `wrangler deploy --dry-run`
 #           (bundles the Worker and validates wrangler.jsonc; container images are built by
 #           deploy-smoke.yml and by the real deploy, not here)
 #   parity  runs the real proxy image (deploy/web/Dockerfile, OPENPHOTOS_EDGE=direct) in front of a
@@ -57,6 +58,21 @@ jobs:
   worker:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        # Keep in step with server.yml.
+        image: pgvector/pgvector:0.8.0-pg16
+        env:
+          POSTGRES_USER: openphotos
+          POSTGRES_PASSWORD: openphotos
+          POSTGRES_DB: openphotos_edge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openphotos -d openphotos_edge_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -81,6 +97,10 @@ jobs:
         run: npm run lint
       - name: Test
         working-directory: cloudflare
+        env:
+          OPENPHOTOS_TEST_DATABASE_URL: postgresql+psycopg://openphotos:openphotos@localhost:5432/openphotos_edge_test?sslmode=disable
+          # Makes the tests of the job queue fail instead of skip without a database.
+          OPENPHOTOS_REQUIRE_DB: "1"
         run: npm test
       - name: wrangler deploy --dry-run
         working-directory: cloudflare

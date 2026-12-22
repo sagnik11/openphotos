@@ -246,7 +246,7 @@
     "close": "Close photo",
     "meta": "{album} · {date}",
     "addedBy": "Added by {name}",
-    "processing": "This photo is still being processed. It will appear here shortly.",
+    "processing": "This photo is still being processed. It will appear here by itself, usually within a minute or two.",
     "noPreview": "There is no preview of this file. You can download the original.",
     "videoLocation": "The location can’t be removed from this video’s file type, so the video isn’t shared. The person who added it can allow it.",
     "videoProcessing": "This video is still being prepared for playback.",

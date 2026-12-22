@@ -5,9 +5,15 @@
 //   node scripts/smoke.mjs https://photos.example.com
 //
 // Always:
-//   1. /api/health answers OK (waits while the containers are provisioned on a first deploy)
+//   1. /api/health and /api/auth/health answer OK (waits while the containers are provisioned on a
+//      first deploy)
 //   2. the security headers of deploy/Caddyfile are on /, a hashed asset and /api/health
-//   3. the worker container reports healthy (/api/health/worker: a bare ok/fail, nothing else)
+//   3. the worker container is healthy (/api/health/worker). It may be asleep because nothing is
+//      due; after a deploy that counts only once the new worker has been up, so a worker that
+//      cannot start fails here. The Cron Trigger must also be able to read the job queue.
+//   Checks 1 and 3 also wait until the api, auth and worker containers run the version that was
+//   deployed: the same version id at the edge and in each service (src/policy.ts), and
+//   SMOKE_VERSION if it is set (the workflow sets it). Later checks then test the new version.
 // With a test account (OPENPHOTOS_SMOKE_EMAIL and OPENPHOTOS_SMOKE_PASSWORD; a plain member
 // account made for this, never the owner's):
 //   4. an SSE stream (/api/events) stays open for SMOKE_SSE_SECONDS (180) with heartbeats.
@@ -20,7 +26,7 @@
 // values from src/policy.ts, so they cannot drift from the Worker's).
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { DEFAULT_HEADERS, ENFORCED_HEADERS } from '../src/policy.ts';
+import { DEFAULT_HEADERS, ENFORCED_HEADERS, SERVICE_VERSION_HEADER, VERSION_HEADER } from '../src/policy.ts';
 
 const base = (process.argv[2] ?? process.env.OPENPHOTOS_SMOKE_URL ?? '').replace(/\/+$/, '');
 if (!/^https:\/\/[^/]+$/.test(base)) {
@@ -31,6 +37,7 @@ const seconds = (name, fallback) => Number(process.env[name] ?? fallback);
 const SSE_SECONDS = seconds('SMOKE_SSE_SECONDS', 180);
 const WAIT_SECONDS = seconds('SMOKE_WAIT_SECONDS', 900);
 const UPLOAD_MIB = seconds('SMOKE_UPLOAD_MIB', 20);
+const VERSION = process.env.SMOKE_VERSION ?? '';
 const EMAIL = process.env.OPENPHOTOS_SMOKE_EMAIL ?? '';
 const PASSWORD = process.env.OPENPHOTOS_SMOKE_PASSWORD ?? '';
 const CSRF = { 'x-openphotos-csrf': '1' };
@@ -65,15 +72,29 @@ async function waitFor(what, test, limitSeconds = WAIT_SECONDS) {
   }
 }
 
-// --- 1. API health ------------------------------------------------------------------------------
-async function checkHealth() {
-  const result = await waitFor('/api/health', async () => {
-    const response = await get('/api/health');
+/** Why a health response is not from the deployed version, or null when it is. */
+function outdated(response) {
+  const edge = response.headers.get(VERSION_HEADER);
+  const service = response.headers.get(SERVICE_VERSION_HEADER);
+  if (!edge) return `no ${VERSION_HEADER} header: the edge Worker is an older version`;
+  if (VERSION && edge !== VERSION) return `the edge Worker is version ${edge}, deployed was ${VERSION}`;
+  if (!service) return `no ${SERVICE_VERSION_HEADER} header: the container is not up, or an older version is`;
+  if (service !== edge) return `the container still runs version ${service}, the edge is ${edge}`;
+  return null;
+}
+
+// --- 1. API and auth health -----------------------------------------------------------------------
+async function checkHealth(name, path) {
+  const result = await waitFor(path, async () => {
+    const response = await get(path);
     const body = await response.text();
-    return { ok: response.status === 200 && JSON.parse(body).status === 'ok', detail: `${response.status} ${body.slice(0, 200)}` };
+    const answer = `${response.status} ${body.slice(0, 200)}`;
+    if (response.status !== 200 || JSON.parse(body).status !== 'ok') return { ok: false, detail: answer };
+    const old = outdated(response);
+    return { ok: !old, detail: old ? `${answer}, but ${old}` : `${answer}, version ${response.headers.get(VERSION_HEADER)}` };
   });
-  if (result.ok) pass('api health', result.detail);
-  else fail('api health', `/api/health: ${result.detail}`);
+  if (result.ok) pass(`${name} health`, result.detail);
+  else fail(`${name} health`, `${path}: ${result.detail}`);
   return result.ok;
 }
 
@@ -144,10 +165,22 @@ async function checkWorker() {
   const result = await waitFor('the worker container (/api/health/worker)', async () => {
     const response = await get('/api/health/worker');
     const body = await response.text();
-    return { ok: response.status === 200 && body === '{"status":"ok"}', detail: `${response.status} ${body}` };
+    const { status, state, lookout } = JSON.parse(body);
+    const old = outdated(response);
+    const detail = `${response.status} ${body}${old ? `, but ${old}` : ''}`;
+    return { ok: response.status === 200 && status === 'ok' && lookout !== 'failing' && !old, state, lookout, detail };
   });
-  if (result.ok) pass('worker health', 'running, /healthz OK');
-  else fail('worker health', `${result.detail}. The cron starts it every 2 minutes; see the Worker logs.`);
+  if (result.ok) {
+    pass('worker health', result.state === 'asleep' ? 'asleep, nothing to do; this version has been up and healthy' : `${result.state}, /healthz OK`);
+  } else if (result.lookout === 'failing' && result.state !== 'down') {
+    fail(
+      'worker health',
+      `${result.detail}. The worker runs, but the Cron Trigger cannot read the job queue in the database, so a sleeping worker would miss jobs. ` +
+        'See "could not read the job queue" in the Worker logs; until it is solved, set the repository variable OPENPHOTOS_WORKER_SLEEP to off.',
+    );
+  } else {
+    fail('worker health', `${result.detail}. The cron starts it within 2 minutes of a deploy; see the Worker logs.`);
+  }
 }
 
 // --- 4 and 5: with a test account -------------------------------------------------------------------
@@ -312,11 +345,12 @@ async function checkUpload(cookie) {
 }
 
 log(`Smoke test of ${base}`);
-const healthy = await checkHealth();
+const authHealthy = await checkHealth('auth', '/api/auth/health');
+const healthy = (await checkHealth('api', '/api/health')) && authHealthy;
 await checkHeaders();
 await checkWorker();
 if (!healthy) {
-  log('     skipping the signed-in checks: the API is not healthy');
+  log('     skipping the signed-in checks: the api or auth service is not healthy');
 } else if (!EMAIL || !PASSWORD) {
   const note = 'OPENPHOTOS_SMOKE_EMAIL / OPENPHOTOS_SMOKE_PASSWORD not set: SSE and upload checks skipped';
   log(inActions ? `::notice title=smoke::${note}` : `skip ${note}`);

@@ -110,6 +110,14 @@ class Settings(BaseSettings):
     worker_reclaim_seconds: float = Field(default=30.0, gt=0)  # how often expired leases are swept
     worker_grace_seconds: float = Field(default=30.0, ge=0)  # running jobs get this long on SIGTERM
     worker_max_concurrency: int | None = Field(default=None, ge=1)  # default: CPU cores - 1
+    # Sleep when idle, for a platform that bills the worker while it runs and can start it again
+    # (Cloudflare; server/README.md "Sleeping when idle"). "on": after ``worker_idle_minutes``
+    # without a job the worker agrees to stop when asked (POST /sleep on the health port), and the
+    # API marks responses to requests that queued a job (``jobs.wake``). While asleep it is woken
+    # for the recurring jobs, together, at most every ``worker_wake_minutes``. "off": always on.
+    worker_sleep: Literal["on", "off"] = "off"
+    worker_idle_minutes: float = Field(default=10.0, ge=1, le=360)
+    worker_wake_minutes: float = Field(default=60.0, ge=10, le=1440)
     # Health endpoint of the worker (GET /healthz), off unless a port is set. For platforms that
     # need a listening port to start and watch a container (Cloudflare Containers); 200 while the
     # job loop runs and the database answers, else 503. Compose leaves it off.

@@ -46,10 +46,13 @@ const READERS: Record<string, Service[]> = {
   OPENPHOTOS_TILES_BACKFILL_BATCH: ['worker'],
   OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES: ['worker'],
   OPENPHOTOS_WORKER_MAX_CONCURRENCY: ['worker'],
-  // Not passed on under their own names: they pick the worker's instance type and restart the
-  // containers.
+  OPENPHOTOS_WORKER_IDLE_MINUTES: ['worker'],
+  OPENPHOTOS_WORKER_WAKE_MINUTES: ['worker'],
+  // Not passed on as they are: they pick the worker's instance type, restart the containers, and
+  // decide whether the worker sleeps (test/env.test.ts).
   OPENPHOTOS_WORKER_INSTANCE: [],
   OPENPHOTOS_RESTART: [],
+  OPENPHOTOS_WORKER_SLEEP: [],
 };
 
 describe('optional settings', () => {

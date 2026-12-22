@@ -7,36 +7,39 @@ import { missingSettings, type Env } from './env';
 
 export { ApiContainer, AuthContainer, WorkerContainer } from './containers';
 
-function containerUpstreams(env: Env): Upstreams {
+function containerUpstreams(env: Env, ctx: ExecutionContext): Upstreams {
+  const worker = () => env.WORKER.getByName(INSTANCE);
   return {
     auth: () => env.AUTH.getByName(INSTANCE),
     api: () => env.API.getByName(INSTANCE),
-    workerHealthy: () => env.WORKER.getByName(INSTANCE).healthy(),
+    workerStatus: () => worker().status(),
+    // Lost with the request if the browser hangs up first; the cron then finds the job.
+    wakeWorker: () => ctx.waitUntil(worker().wake().catch((error: unknown) => console.error('could not wake the worker', error))),
   };
 }
 
 /**
- * The Cron Trigger (wrangler.jsonc, `triggers.crons`): starts the worker container if it is not
- * running and checks its health port. The worker runs the periodic sweeps itself (lease reclaim,
- * trash purge, the check that the bucket holds a copy of every key), so keeping it up keeps them
- * running. It does not back up the database yet.
+ * The Cron Trigger (wrangler.jsonc, `triggers.crons`): starts the worker container if there is work for
+ * it, checks its health port, and puts it to sleep when it has been idle (src/containers.ts,
+ * WorkerContainer). The worker runs the periodic sweeps itself and says when they need it next
+ * (trash purge, the check that the bucket holds a copy of every key). It does not back up the database yet.
  */
-export async function keepWorkerAlive(env: Pick<Env, 'WORKER'> & Partial<Env>): Promise<boolean> {
+export async function tendWorker(env: Pick<Env, 'WORKER'> & Partial<Env>): Promise<boolean> {
   const missing = missingSettings(env as Env, 'worker');
   if (missing.length > 0) {
     console.error(`worker not started: set ${missing.join(', ')} (docs/deploy-cloudflare.md)`);
     return false;
   }
-  const healthy = await env.WORKER.getByName(INSTANCE).keepAlive();
-  if (!healthy) console.error('worker container is running but /healthz is not OK');
-  return healthy;
+  const state = await env.WORKER.getByName(INSTANCE).tend();
+  if (state === 'down') console.error('worker container is running but /healthz is not OK');
+  return state !== 'down';
 }
 
 export default {
-  fetch(request, env): Promise<Response> {
-    return handle(request, env, containerUpstreams(env));
+  fetch(request, env, ctx): Promise<Response> {
+    return handle(request, env, containerUpstreams(env, ctx));
   },
   scheduled(_controller, env, ctx): void {
-    ctx.waitUntil(keepWorkerAlive(env));
+    ctx.waitUntil(tendWorker(env));
   },
 } satisfies ExportedHandler<Env>;

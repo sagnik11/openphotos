@@ -1,8 +1,11 @@
 // The Worker under test (test/wrangler.test.jsonc): src/index.ts, plus a Durable Object that runs
 // the real ApiContainer proxy code in front of a fake container, so a test can send a download
-// through edge -> Durable Object stub -> ServiceContainer.fetch -> container port.
+// through edge -> Durable Object stub -> ServiceContainer.fetch -> container port. And one that runs
+// the real WorkerContainer over a fake worker process (test/workerSleep.test.ts).
 
-import { ApiContainer } from '../src/containers';
+import { ApiContainer, WorkerContainer } from '../src/containers';
+import type { Env } from '../src/env';
+import type { Lookup } from '../src/lookout';
 import { assertStartable } from './startLimits';
 
 export * from '../src/index';
@@ -88,5 +91,208 @@ export class FakeApiContainer extends ApiContainer {
       headers.set('content-length', String(chunks * CHUNK));
     }
     return new Response(body, { headers });
+  }
+}
+
+/** What the tests set on a FakeWorkerContainer. */
+export interface WorkerKnobs {
+  /** Another image: a deploy. */
+  image: string;
+  /** The container starts but its process dies at once (a wrong key, say). */
+  dies: boolean;
+  /** /healthz answers 503. */
+  sick: boolean;
+  /** Seconds in /healthz's sleepInSeconds, when no job runs. */
+  sleepIn: number;
+  /** What /sleep says about the next start. */
+  wakeInSeconds: number;
+  /** The worker agrees to stop, but its answer never arrives. */
+  loseAnswer: boolean;
+  /** Milliseconds between agreeing to stop, or the first SIGTERM, and the end of the process. */
+  exitTakes: number;
+  /** The database does not answer the Worker. */
+  blind: boolean;
+}
+
+/** A worker process and the database, as plain data: they outlive the Durable Object. */
+interface World {
+  knobs: WorkerKnobs;
+  process: { labels: Record<string, string>; stopping: boolean; /** When it ends. */ exitsAt: number } | null;
+  queue: string[];
+  busy: boolean;
+  done: string[];
+  starts: number;
+  signals: number;
+  lookups: Lookup[];
+}
+
+const worlds = new Map<string, World>();
+
+function worldOf(name: string): World {
+  let world = worlds.get(name);
+  if (!world) {
+    const knobs = {
+      image: 'registry.example/server@sha256:1',
+      dies: false,
+      sick: false,
+      sleepIn: 0,
+      wakeInSeconds: 3600,
+      loseAnswer: false,
+      exitTakes: 5,
+      blind: false,
+    };
+    world = { knobs, process: null, queue: [], busy: false, done: [], starts: 0, signals: 0, lookups: [] };
+    worlds.set(name, world);
+  }
+  return world;
+}
+
+/**
+ * WorkerContainer with a fake container that behaves like the real worker process: it works off
+ * `queue` when it starts and when it is notified, and decides about sleeping as
+ * server/src/openphotos/jobs/runner.py does: a last look at the queue, then it claims nothing more.
+ */
+export class FakeWorkerContainer extends WorkerContainer {
+  private readonly world: World;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, {
+      ...env,
+      CF_VERSION_METADATA: { id: 'v1', tag: '', timestamp: '' },
+      ...(ctx.id.name?.startsWith('always-on') ? { OPENPHOTOS_WORKER_SLEEP: 'off' } : {}),
+    });
+    this.world = worldOf(ctx.id.name!);
+  }
+
+  // --- For the tests ---
+
+  set(knobs: Partial<WorkerKnobs>): void {
+    Object.assign(this.world.knobs, knobs);
+  }
+
+  /** A committed job, and the NOTIFY that a running worker hears. */
+  commit(job: string): void {
+    this.world.queue.push(job);
+    this.work();
+  }
+
+  /** A handler is running until `busy(false)`. */
+  busy(busy: boolean): void {
+    this.world.busy = busy;
+  }
+
+  crash(): void {
+    this.world.process = null;
+  }
+
+  /** What a deploy does to the object at any moment: gone from memory, with all it was doing. */
+  reset(): void {
+    this.ctx.abort('reset by the test');
+  }
+
+  async seen() {
+    const alarm = await this.ctx.storage.getAlarm();
+    const { queue, busy, done, starts, signals, lookups } = this.world;
+    return { queued: queue, busy, done, starts, signals, lookups, running: this.running, alarmIn: alarm === null ? null : alarm - Date.now() };
+  }
+
+  /** Moves a time in storage into the past. */
+  async age(key: 'lookedAt' | 'startedAt', ms: number): Promise<void> {
+    await this.ctx.storage.put(key, Date.now() - ms);
+  }
+
+  /** The cron's call; an error comes back as its text (an RPC that rejects is reported as unhandled). */
+  async tendOrError(): Promise<string> {
+    try {
+      return await this.tend();
+    } catch (error) {
+      return String(error);
+    }
+  }
+
+  // --- The fake ---
+
+  private get running(): boolean {
+    const { world } = this;
+    if (world.process && Date.now() >= world.process.exitsAt) world.process = null;
+    return world.process !== null;
+  }
+
+  private work(): void {
+    const { process, knobs, queue, done } = this.world;
+    if (!this.running || !process || process.stopping || knobs.dies) return;
+    done.push(...queue.splice(0));
+  }
+
+  private leave(): void {
+    const { process, knobs } = this.world;
+    if (!process) return;
+    process.stopping = true;
+    process.exitsAt = Date.now() + knobs.exitTakes;
+  }
+
+  protected override async workIsDue(lookup: Lookup): Promise<boolean> {
+    this.world.lookups.push(lookup);
+    const due = this.world.queue.length > 0;
+    await scheduler.wait(1);
+    if (this.world.knobs.blind) throw new Error('connection refused');
+    return due;
+  }
+
+  protected override get container(): Container {
+    const { world } = this;
+    const { knobs } = world;
+    return {
+      running: this.running,
+      images: { server: knobs.image },
+      start: (options?: ContainerStartupOptions) => {
+        if (this.running) throw new Error('the container is already running');
+        assertStartable(options); // as the platform does
+        world.starts += 1;
+        world.process = { labels: options?.labels ?? {}, stopping: false, exitsAt: knobs.dies ? Date.now() + 5 : Infinity };
+      },
+      inspect: async () => (this.running ? { labels: world.process!.labels, image: knobs.image } : null),
+      monitor: async () => {
+        while (this.running) await scheduler.wait(1);
+      },
+      signal: () => {
+        world.signals += 1;
+        // server/src/openphotos/worker.py: a second SIGTERM ends the grace period of running jobs.
+        if (world.process?.stopping) world.process = null;
+        else this.leave();
+      },
+      destroy: async () => this.crash(),
+      setInactivityTimeout: async () => {},
+      getTcpPort: () => ({ fetch: (url: string, init?: RequestInit) => this.answer(new URL(url).pathname, init) }),
+    } as unknown as Container;
+  }
+
+  private async answer(path: string, init?: RequestInit): Promise<Response> {
+    const { world } = this;
+    const { knobs } = world;
+    await scheduler.wait(1);
+    const process = this.running ? world.process : null;
+    if (!process || knobs.dies) throw new Error('connection refused');
+    if (path === '/healthz') {
+      if (!knobs.sick) this.work();
+      const ok = !knobs.sick && !process.stopping;
+      const body = { phase: process.stopping ? 'stopping' : 'running', sleepInSeconds: world.busy ? null : knobs.sleepIn };
+      return Response.json(body, { status: ok ? 200 : 503 });
+    }
+    if (path !== '/sleep' || init?.method !== 'POST') return new Response(null, { status: 404 });
+    if (world.busy || process.stopping) return Response.json({ status: 'busy' }, { status: 409 });
+    if (world.queue.length > 0) {
+      this.work();
+      return Response.json({ status: 'busy' }, { status: 409 });
+    }
+    this.leave();
+    if (knobs.loseAnswer) throw new Error('connection reset');
+    return Response.json({
+      status: 'asleep',
+      wakeInSeconds: knobs.wakeInSeconds,
+      stages: ['thumb', 'upload-cleanup'],
+      patientStages: ['upload-cleanup'],
+      patienceSeconds: 3600,
+    });
   }
 }

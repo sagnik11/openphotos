@@ -14,7 +14,8 @@ name: Deploy to Cloudflare
 #   for the signed-in smoke checks).
 # Repository variables: OPENPHOTOS_DOMAIN (photos.example.com, a zone in the same account);
 #   optional OPENPHOTOS_CLOUDFLARE_DEPLOY, OPENPHOTOS_MEMBERS_CAN_INVITE, OPENPHOTOS_WORKER_INSTANCE,
-#   OPENPHOTOS_WORKER_MAX_CONCURRENCY, OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_AUTH_DB_POOL_MAX,
+#   OPENPHOTOS_WORKER_MAX_CONCURRENCY, OPENPHOTOS_WORKER_SLEEP, OPENPHOTOS_WORKER_IDLE_MINUTES,
+#   OPENPHOTOS_WORKER_WAKE_MINUTES, OPENPHOTOS_DB_POOL_SIZE, OPENPHOTOS_AUTH_DB_POOL_MAX,
 #   OPENPHOTOS_DB_MAX_OVERFLOW, OPENPHOTOS_RESTART, OPENPHOTOS_TRASH_RETENTION_DAYS,
 #   OPENPHOTOS_DOWNLOAD_MAX_FILES, OPENPHOTOS_DOWNLOAD_LINK_SECONDS, OPENPHOTOS_TILES,
 #   OPENPHOTOS_TILES_MIN_LONG_EDGE, OPENPHOTOS_TILES_MAX_TILES, OPENPHOTOS_TILES_TIMEOUT_SECONDS,
@@ -113,12 +114,16 @@ jobs:
         run: docker run --rm -e OPENPHOTOS_DATABASE_URL openphotos-server:deploy alembic upgrade head
 
       - name: Deploy the Worker and the containers
+        id: deploy
         working-directory: cloudflare
         env:
           OPENPHOTOS_DATABASE_URL: ${{ secrets.OPENPHOTOS_DATABASE_URL }}
           OPENPHOTOS_MEMBERS_CAN_INVITE: ${{ vars.OPENPHOTOS_MEMBERS_CAN_INVITE }}
           OPENPHOTOS_WORKER_INSTANCE: ${{ vars.OPENPHOTOS_WORKER_INSTANCE }}
           OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${{ vars.OPENPHOTOS_WORKER_MAX_CONCURRENCY }}
+          OPENPHOTOS_WORKER_SLEEP: ${{ vars.OPENPHOTOS_WORKER_SLEEP }}
+          OPENPHOTOS_WORKER_IDLE_MINUTES: ${{ vars.OPENPHOTOS_WORKER_IDLE_MINUTES }}
+          OPENPHOTOS_WORKER_WAKE_MINUTES: ${{ vars.OPENPHOTOS_WORKER_WAKE_MINUTES }}
           OPENPHOTOS_AUTH_DB_POOL_MAX: ${{ vars.OPENPHOTOS_AUTH_DB_POOL_MAX }}
           OPENPHOTOS_DB_POOL_SIZE: ${{ vars.OPENPHOTOS_DB_POOL_SIZE }}
           OPENPHOTOS_DB_MAX_OVERFLOW: ${{ vars.OPENPHOTOS_DB_MAX_OVERFLOW }}
@@ -137,6 +142,7 @@ jobs:
           args=(--var "OPENPHOTOS_PUBLIC_URL:https://$OPENPHOTOS_DOMAIN" --domain "$OPENPHOTOS_DOMAIN"
                 --message "deploy ${GITHUB_SHA::12} (run $GITHUB_RUN_ID)")
           for name in OPENPHOTOS_MEMBERS_CAN_INVITE OPENPHOTOS_WORKER_INSTANCE OPENPHOTOS_WORKER_MAX_CONCURRENCY \
+                      OPENPHOTOS_WORKER_SLEEP OPENPHOTOS_WORKER_IDLE_MINUTES OPENPHOTOS_WORKER_WAKE_MINUTES \
                       OPENPHOTOS_DB_POOL_SIZE OPENPHOTOS_DB_MAX_OVERFLOW OPENPHOTOS_AUTH_DB_POOL_MAX \
                       OPENPHOTOS_RESTART OPENPHOTOS_TRASH_RETENTION_DAYS OPENPHOTOS_DOWNLOAD_MAX_FILES \
                       OPENPHOTOS_DOWNLOAD_LINK_SECONDS OPENPHOTOS_TILES OPENPHOTOS_TILES_MIN_LONG_EDGE \
@@ -150,7 +156,11 @@ jobs:
           secrets="$RUNNER_TEMP/worker-secrets.json"
           (umask 077 && jq -n --arg url "$OPENPHOTOS_DATABASE_URL" '{OPENPHOTOS_DATABASE_URL: $url}' > "$secrets")
           trap 'rm -f "$secrets"' EXIT
+          export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/wrangler-output.ndjson"
           npx wrangler deploy "${args[@]}" --secrets-file "$secrets"
+          # For the smoke test: it waits until this version answers everywhere.
+          version=$(jq -rs 'map(select(.type == "deploy")) | last | .version_id // empty' "$WRANGLER_OUTPUT_FILE_PATH")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # The master key and the auth secret are set on the Worker by the owner, once it exists (after
       # the first run of this workflow). Until then the site cannot work, so say what to do instead
@@ -171,4 +181,5 @@ jobs:
         env:
           OPENPHOTOS_SMOKE_EMAIL: ${{ secrets.OPENPHOTOS_SMOKE_EMAIL }}
           OPENPHOTOS_SMOKE_PASSWORD: ${{ secrets.OPENPHOTOS_SMOKE_PASSWORD }}
+          SMOKE_VERSION: ${{ steps.deploy.outputs.version }}
         run: node cloudflare/scripts/smoke.mjs "https://$OPENPHOTOS_DOMAIN"

@@ -12,11 +12,13 @@
 // with getByName). The API keeps per-process state (SSE hub, upload rate limits, part-order
 // tracking), so spreading requests over several api instances needs sticky routing first, for
 // example by user id. More worker instances are safe (the job queue uses SKIP LOCKED): have the
-// cron call keepAlive on "main-2" and so on. Running instances count against the account's
+// cron call tend() on "main-2" and so on. Running instances count against the account's
 // Containers limits; Durable Object scheduling has no max_instances setting.
 
 import { DurableObject } from 'cloudflare:workers';
-import { apiEnv, authEnv, workerEnv, workerInstance, WORKER_HEALTH_PORT, type ContainerEnv, type Env } from './env';
+import { apiEnv, authEnv, workerEnv, workerInstance, workerSleeps, WORKER_HEALTH_PORT, type ContainerEnv, type Env } from './env';
+import { workIsDue, type Lookup } from './lookout';
+import { SERVICE_VERSION_HEADER } from './policy';
 
 export const INSTANCE = 'main';
 
@@ -85,9 +87,10 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   /** The port answered since the current container started. */
   private listening = false;
   /** A running container was checked against the wanted image and settings by this instance. */
-  private verified = false;
+  protected verified = false;
   private watching = false;
   private starting: Promise<void> | null = null;
+  private launching: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -95,7 +98,8 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     // container that keeps running: set both again, or Cloudflare stops the container soon.
     if (ctx.container?.running) {
       ctx.blockConcurrencyWhile(async () => {
-        await ctx.container!.setInactivityTimeout(this.spec.idleMs);
+        // It may be on its way out: a deploy resets the object at any moment, also during a stop.
+        await ctx.container!.setInactivityTimeout(this.spec.idleMs).catch((error: unknown) => console.warn('inactivity timeout not set', error));
         this.watch();
       });
     }
@@ -124,14 +128,39 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   }
 
   private async startIfNeeded(): Promise<void> {
+    await this.launch();
+    if (!this.listening) {
+      await this.waitForPort();
+      this.listening = true;
+    }
+    await this.container.setInactivityTimeout(this.spec.idleMs);
+  }
+
+  /** The part of a start that does not wait for the service: afterwards the container runs. */
+  protected launch(): Promise<void> {
+    this.launching ??= this.startContainer().finally(() => {
+      this.launching = null;
+    });
+    return this.launching;
+  }
+
+  /** Whether the running container has this deployment's image and settings. */
+  protected async runsCurrent(): Promise<boolean> {
+    const [options, info] = await Promise.all([this.startOptions(), this.container.inspect()]);
+    return info !== null && info.labels[CONFIG_LABEL] === options.labels?.[CONFIG_LABEL];
+  }
+
+  /** Called right before a container is started. */
+  protected async beforeStart(): Promise<void> {}
+
+  private async startContainer(): Promise<void> {
     const container = this.container;
     const options = await this.startOptions();
     // Containers outlive deploys and secret changes, and get their image and environment only at
     // start. The first call after one compares the running container with what it should be and
     // restarts it if the image or a setting changed.
     if (container.running && !this.verified) {
-      const info = await container.inspect();
-      if (info && info.labels[CONFIG_LABEL] !== options.labels?.[CONFIG_LABEL]) {
+      if (!(await this.runsCurrent())) {
         console.log(`${this.constructor.name}: image or settings changed; restarting the container`);
         await this.stop();
       }
@@ -139,14 +168,13 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     this.verified = true;
     if (!container.running) {
       this.listening = false;
+      await this.beforeStart();
       container.start(options);
       this.watch();
+      // Now already, and again when the port answers: without it the container stops soon after the
+      // call that started it has ended, and wake() does not wait for the port.
+      await container.setInactivityTimeout(this.spec.idleMs).catch((error: unknown) => console.warn('inactivity timeout not set yet', error));
     }
-    if (!this.listening) {
-      await this.waitForPort();
-      this.listening = true;
-    }
-    await container.setInactivityTimeout(this.spec.idleMs);
   }
 
   private async waitForPort(): Promise<void> {
@@ -183,15 +211,18 @@ export abstract class ServiceContainer extends DurableObject<Env> {
       });
   }
 
-  /** SIGTERM, wait for the exit up to stopGraceMs, then SIGKILL. */
-  protected async stop(): Promise<void> {
+  /**
+   * SIGTERM, wait for the exit up to stopGraceMs, then SIGKILL. Without `terminate` the process is
+   * already on its way out and is only waited for.
+   */
+  protected async stop({ terminate = true } = {}): Promise<void> {
     const container = this.container;
     if (!container.running) return;
     const exited = container.monitor().then(
       () => true,
       () => true,
     );
-    container.signal(15);
+    if (terminate) container.signal(15);
     const graceful = await Promise.race([exited, sleep(this.spec.stopGraceMs).then(() => false)]);
     if (!graceful && container.running) await container.destroy();
     this.listening = false;
@@ -208,12 +239,25 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     const url = new URL(request.url);
     url.protocol = 'http:';
     try {
-      return await this.container.getTcpPort(this.spec.port).fetch(url.href, request);
+      const response = await this.container.getTcpPort(this.spec.port).fetch(url.href, request);
+      return url.pathname === this.spec.readinessPath ? this.withVersion(response) : response;
     } catch (error) {
       console.error(`${this.constructor.name}: request to the container failed`, error);
       this.listening = false;
       return new Response(null, { status: 502 });
     }
+  }
+
+  /** Which deployment this object belongs to, and so its container: see ensureRunning. */
+  protected get version(): string | undefined {
+    return this.env.CF_VERSION_METADATA?.id;
+  }
+
+  private withVersion(response: Response): Response {
+    if (!this.version) return response;
+    const out = new Response(response.body, response);
+    out.headers.set(SERVICE_VERSION_HEADER, this.version);
+    return out;
   }
 }
 
@@ -260,15 +304,15 @@ export class ApiContainer extends ServiceContainer {
  * The job worker (server/, `worker`): thumbnails, RAW, video, the periodic sweeps. 4 vCPUs for
  * three job slots, 12 GiB for decoding (about 3 GiB) with headroom, 20 GB of disk for the scratch
  * directory. OPENPHOTOS_WORKER_INSTANCE picks a smaller type (and fewer slots) for a small library.
- * It never sleeps: the Cron Trigger calls keepAlive every 2 minutes, which also starts it again
- * after it stopped.
+ * WorkerContainer decides when it runs.
  */
 export const WORKER_SPEC: ServiceSpec = {
   image: 'server',
   instance: workerInstance,
   port: WORKER_HEALTH_PORT,
   readinessPath: '/healthz',
-  // The longest allowed. The cron's call every 2 minutes renews it, so it never runs out.
+  // The longest allowed. The cron's call every 2 minutes renews it, so it never runs out: the
+  // worker is stopped only by agreement (putToSleep), never by this timeout in the middle of a job.
   idleMs: 6 * 60 * MINUTE,
   // Running jobs get OPENPHOTOS_WORKER_GRACE_SECONDS (30) after SIGTERM.
   stopGraceMs: 45_000,
@@ -276,7 +320,59 @@ export const WORKER_SPEC: ServiceSpec = {
   env: workerEnv,
 };
 
+/** For /api/health/worker. `lookout`: whether the cron can read the job queue (only when sleeping is on). */
+export interface WorkerStatus {
+  /** `asleep`: stopped because nothing is due. `down`: it should be running and is not. */
+  state: 'running' | 'starting' | 'asleep' | 'down';
+  lookout?: 'ok' | 'failing';
+  /** The deployment the state is about: `asleep` and `running` are said only of its own image and settings. */
+  version?: string;
+}
+
+/** Kept in the Durable Object's storage while the worker sleeps by agreement, and only then. */
+interface Nap extends Lookup {
+  since: number;
+  /** Start it by then for the recurring jobs, whatever the queue says. */
+  wakeAt: number;
+}
+
+/** The worker's /healthz, as far as it matters here. */
+interface Pulse {
+  ok: boolean;
+  /** The process was asked to stop, or agreed to. Running jobs may have their grace period. */
+  stopping: boolean;
+  /** Seconds until it is worth asking it to sleep; null: a job runs, or it never sleeps. */
+  sleepIn: number | null;
+}
+
+/** The cron's interval (wrangler.jsonc). */
+const TEND_MS = 2 * MINUTE;
+/** After a start, look sooner than the cron: a start for housekeeping is over in a minute or so. */
+const FIRST_LOOK_MS = 75_000;
+/** The cron has not read the queue for this long: nobody knows whether a sleeping worker is needed. */
+const LOOKOUT_STALE_MS = 15 * MINUTE;
+
+/**
+ * Runs the worker container only while there is work (OPENPHOTOS_WORKER_SLEEP; "off" keeps it up).
+ * docs/design/cloudflare-native.md section 4.4 has the whole picture. In short:
+ *
+ * - wake(): the api queued a job (the edge saw WAKE_HEADER). Starts the container if it is stopped.
+ * - tend(): the Cron Trigger. Reads the job queue in Postgres and starts the container if something is
+ *   due, if the recurring jobs are, if it stopped without agreement (a crash), or if the image or the
+ *   settings are new. So every deploy proves that the worker still starts.
+ * - putToSleep(): once the worker says it has been idle long enough, asks it to stop. The worker
+ *   decides with a last look at the queue and claims nothing afterwards. A job committed before
+ *   that look keeps it up. One committed later comes with a wake() that is later still, and wake()
+ *   waits for the stop to finish and starts the container again.
+ *
+ * Every deploy and every change of a secret resets this object at once, at any point of all this, while
+ * the container goes on. So nothing depends on what is only in memory: the container says itself
+ * whether it is stopping (awake()), a stop or start that was cut off leaves no nap behind, which
+ * makes the next look start the worker, and the alarm is set before every start.
+ */
 export class WorkerContainer extends ServiceContainer {
+  private fallingAsleep: Promise<void> | null = null;
+
   protected get spec(): ServiceSpec {
     return WORKER_SPEC;
   }
@@ -286,27 +382,175 @@ export class WorkerContainer extends ServiceContainer {
     return new Response(null, { status: 404 });
   }
 
-  /** The Cron Trigger: start the worker if it is not running, then check /healthz. */
-  async keepAlive(): Promise<boolean> {
+  /** The Cron Trigger. Returns the state it leaves the worker in. */
+  async tend(): Promise<WorkerStatus['state']> {
+    await this.awake();
+    if (workerSleeps(this.env)) {
+      const nap = await this.nap();
+      const due = await this.look(nap);
+      const rested = nap !== undefined && !due && Date.now() < nap.wakeAt && (await this.proven());
+      // Checked last: a wake() may have started the container during the look.
+      if (rested && !this.container.running) return 'asleep';
+      await this.awake();
+    }
     await this.ensureRunning();
-    return this.probe();
+    const pulse = await this.pulse();
+    if (pulse.ok) await this.considerSleep(pulse);
+    // Stopped without a nap: it crashed, or its agreement got lost. The next look starts it.
+    if (!this.container.running) return (await this.nap()) ? 'asleep' : 'down';
+    return pulse.ok ? 'running' : 'down';
   }
 
-  /** For /api/health/worker: whether the worker runs and /healthz is OK. Never starts it. */
-  async healthy(): Promise<boolean> {
-    if (!this.container.running) return false;
-    return this.probe();
+  /** Starts the worker if it sleeps or is stopping. Returns once it is starting, not when it is up. */
+  async wake(): Promise<void> {
+    await this.awake();
+    if (this.container.running) return; // the database notifies it
+    await this.launch();
+    // The rest of the start outlives this call (and the request behind it); the cron and the alarm
+    // take over if it does not.
+    this.ctx.waitUntil(this.ensureRunning().catch((error: unknown) => console.error('worker start failed', error)));
   }
 
-  private async probe(): Promise<boolean> {
+  /** Between two cron runs: soon after a start, and when the worker expects to have been idle for long enough. */
+  override async alarm(): Promise<void> {
+    if (!workerSleeps(this.env)) return;
+    await this.tend().catch((error: unknown) => console.error('worker not tended', error));
+  }
+
+  /** For /api/health/worker. Public, so it never starts the worker or asks the database. */
+  async status(): Promise<WorkerStatus> {
+    const sleeps = workerSleeps(this.env);
+    const lookedAt = (await this.ctx.storage.get<number>('lookedAt')) ?? 0;
+    const lookout = Date.now() - lookedAt < LOOKOUT_STALE_MS ? 'ok' : 'failing';
+    return { state: await this.state(sleeps, lookout), ...(sleeps ? { lookout } : {}), ...(this.version ? { version: this.version } : {}) };
+  }
+
+  private async state(sleeps: boolean, lookout: WorkerStatus['lookout']): Promise<WorkerStatus['state']> {
+    const nap = sleeps ? await this.nap() : undefined;
+    if (nap) {
+      // Asleep is healthy only while somebody watches over it: the cron reads the queue, and
+      // started it in time for the recurring jobs.
+      const watched = lookout === 'ok' && Date.now() < nap.wakeAt + LOOKOUT_STALE_MS;
+      return watched && (await this.proven()) ? 'asleep' : 'down';
+    }
+    // An old container after a deploy proves nothing about the new image and settings.
+    if (!this.container.running || !(await this.runsCurrent())) return 'down';
+    const { ok } = await this.pulse();
+    if (ok) return 'running';
+    if (!(await this.proven())) return 'down';
+    const startedAt = (await this.ctx.storage.get<number>('startedAt')) ?? 0;
+    return Date.now() - startedAt < START_TIMEOUT_MS ? 'starting' : 'down';
+  }
+
+  /** Waits until a stop that is under way is over, also one that this object began before it was reset. */
+  private async awake(): Promise<void> {
+    if (!this.fallingAsleep && !this.verified && this.container.running) {
+      // Only until the container has been compared after a reset. No second SIGTERM: it would take
+      // the grace period from running jobs.
+      const { stopping } = await this.pulse();
+      if (stopping) this.fallAsleep(() => this.stop({ terminate: false }));
+    }
+    while (this.fallingAsleep) await this.fallingAsleep.catch(() => {});
+  }
+
+  /** One stop at a time; awake() waits for it. */
+  private fallAsleep(stop: () => Promise<void>): Promise<void> {
+    this.fallingAsleep ??= stop().finally(() => {
+      this.fallingAsleep = null;
+    });
+    return this.fallingAsleep;
+  }
+
+  private nap(): Promise<Nap | undefined> {
+    return this.ctx.storage.get<Nap>('nap');
+  }
+
+  protected override async beforeStart(): Promise<void> {
+    // From here on "not running" means it failed, not that it sleeps.
+    await this.ctx.storage.delete('nap');
+    await this.ctx.storage.put('startedAt', Date.now());
+    if (workerSleeps(this.env)) await this.ctx.storage.setAlarm(Date.now() + FIRST_LOOK_MS);
+  }
+
+  /** Whether a job is due. When the database does not answer, nap.wakeAt still starts the worker. */
+  private async look(nap: Nap | undefined): Promise<boolean> {
+    try {
+      const due = await this.workIsDue(nap ?? {});
+      await this.ctx.storage.put('lookedAt', Date.now());
+      return due;
+    } catch (error) {
+      console.error('could not read the job queue from the Worker; the worker container still wakes for new uploads and on schedule', error);
+      return false;
+    }
+  }
+
+  /** Replaced in the tests. */
+  protected workIsDue(lookup: Lookup): Promise<boolean> {
+    return workIsDue(this.env.OPENPHOTOS_DATABASE_URL ?? '', lookup);
+  }
+
+  /** Whether a worker with this deployment's image and settings has been up and healthy. */
+  private async proven(): Promise<boolean> {
+    const { labels } = await this.startOptions();
+    return (await this.ctx.storage.get<string>('proven')) === labels?.[CONFIG_LABEL];
+  }
+
+  private async recordProof(): Promise<void> {
+    const { labels } = await this.startOptions();
+    await this.ctx.storage.put('proven', labels?.[CONFIG_LABEL]);
+  }
+
+  private async pulse(): Promise<Pulse> {
     try {
       const response = await this.container
         .getTcpPort(this.spec.port)
         .fetch('http://worker/healthz', { signal: AbortSignal.timeout(5_000) });
-      await response.body?.cancel();
-      return response.ok;
+      const body = await response.json<{ phase?: string; sleepInSeconds?: number | null }>();
+      // Remember that it works, unless it is a worker from before the last deploy.
+      if (response.ok && !(await this.proven()) && (await this.runsCurrent())) await this.recordProof();
+      return { ok: response.ok, stopping: body.phase === 'stopping', sleepIn: body.sleepInSeconds ?? null };
     } catch {
-      return false;
+      return { ok: false, stopping: false, sleepIn: null };
     }
+  }
+
+  private async considerSleep({ sleepIn }: Pulse): Promise<void> {
+    if (sleepIn === null || !workerSleeps(this.env)) return;
+    if (sleepIn > 0) {
+      // Sooner than the next cron run: come back for it.
+      if (sleepIn * 1000 < TEND_MS) await this.ctx.storage.setAlarm(Date.now() + sleepIn * 1000 + 1_000);
+      return;
+    }
+    await this.fallAsleep(() => this.putToSleep());
+  }
+
+  private async putToSleep(): Promise<void> {
+    let response: Response;
+    let answer: { wakeInSeconds: number } & Lookup;
+    try {
+      response = await this.container
+        .getTcpPort(this.spec.port)
+        .fetch('http://worker/sleep', { method: 'POST', signal: AbortSignal.timeout(20_000) });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return; // something came up
+      }
+      answer = await response.json();
+    } catch (error) {
+      // No answer: it may have agreed all the same. If so, see it out; the cron then starts it again,
+      // because nothing says that it may sleep.
+      console.error('the worker did not say whether it goes to sleep', error);
+      const { ok, stopping } = await this.pulse();
+      if (!ok) await this.stop({ terminate: !stopping });
+      return;
+    }
+    const { wakeInSeconds, stages, patientStages, patienceSeconds } = answer;
+    const now = Date.now();
+    const nap: Nap = { since: now, wakeAt: now + wakeInSeconds * 1000, stages, patientStages, patienceSeconds };
+    await this.ctx.storage.put('nap', nap);
+    await this.stop({ terminate: false });
+    // For the cost section of docs/deploy-cloudflare.md: the sum of these is what is billed.
+    const ran = (Date.now() - ((await this.ctx.storage.get<number>('startedAt')) ?? now)) / MINUTE;
+    console.log(`worker asleep after ${ran.toFixed(1)} minutes, nothing to do; next start by ${new Date(nap.wakeAt).toISOString()}`);
   }
 }
