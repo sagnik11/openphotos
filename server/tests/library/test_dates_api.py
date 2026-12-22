@@ -24,7 +24,8 @@ async def fresh(app: FastAPI, asset_id: uuid.UUID) -> Asset:
 
 
 async def with_exif(app: FastAPI, lib: uuid.UUID, taken: datetime = T0, **kw: object) -> uuid.UUID:
-    return await add_asset(app, lib, taken=taken, **EXIF, **kw)  # type: ignore[arg-type]
+    utc = (taken - timedelta(minutes=120)).replace(tzinfo=UTC)
+    return await add_asset(app, lib, taken=taken, taken_at_utc=utc, **EXIF, **kw)  # type: ignore[arg-type]
 
 
 async def pair(app: FastAPI, lib: uuid.UUID, taken: datetime) -> tuple[uuid.UUID, uuid.UUID]:
@@ -241,7 +242,7 @@ async def test_bulk_shift_a_camera_clock_one_hour_wrong(
     assert (await fresh(app, a)).taken_at_utc == datetime(2023, 7, 14, 9, 2, tzinfo=UTC)
     back = await bulk(api, [a], mode="shift", days=-1, hours=-1, minutes=-2)
     assert back.status_code == 200
-    assert (await fresh(app, a)).taken_at_local == datetime(2023, 7, 13, 9, 0)
+    assert (await fresh(app, a)).taken_at_local == datetime(2023, 7, 13, 10, 0)
 
 
 @pytest.mark.anyio
@@ -253,7 +254,7 @@ async def test_bulk_shift_validation(app: FastAPI, who: Who, api: httpx.AsyncCli
     assert (await bulk(api, [], mode="revert")).status_code == 422
     too_many = [uuid.uuid4() for _ in range(1001)]
     assert (await bulk(api, too_many, mode="revert")).status_code == 422
-    r = await bulk(api, [a], mode="shift", days=3650 * 100)  # lands past 2100
+    r = await bulk(api, [a], mode="shift", days=36500)  # lands in 2123
     assert r.status_code == 200
     assert r.json()["count"] == 0 and r.json()["skipped"][0]["reason"] == "out_of_range"
 
@@ -279,7 +280,9 @@ async def test_bulk_zone_keep_wall_clock_or_keep_instant(
     assert inst.json()["count"] == 2
     s, w = await fresh(app, summer), await fresh(app, winter)
     assert s.taken_at_local == datetime(2024, 7, 15, 17, 0) and s.tz_offset_min == 60
-    assert w.taken_at_local == datetime(2024, 1, 15, 17, 0)
+    assert w.taken_at_local == datetime(
+        2024, 1, 15, 18, 0
+    )  # 12:00 in New York in winter is 17:00 UTC
 
     skipped = await bulk(api, [unknown], mode="zone", tzOffsetMin=60, keep="instant")
     assert skipped.json()["skipped"] == [{"id": str(unknown), "reason": "unknown_instant"}]
