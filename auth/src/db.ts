@@ -28,6 +28,16 @@ export function toLibpqUrl(url: string): string {
 /** How long a request waits for a connection before it fails (and answers 503). */
 const CONNECTION_TIMEOUT_MS = 5_000;
 
+/**
+ * How long an unused connection stays open. node-postgres closes one after 10 seconds by default,
+ * so with a hosted database in another region nearly every page load paid for a new TCP, TLS and
+ * password handshake (1.5 to 2 seconds measured from India to Virginia).
+ */
+export const IDLE_TIMEOUT_MS = 10 * 60_000;
+
+/** First TCP keepalive on a quiet connection, so a NAT in between neither drops nor hides it. */
+export const KEEPALIVE_DELAY_MS = 30_000;
+
 /** Connections in the auth service's pool when OPENPHOTOS_AUTH_DB_POOL_MAX is not set. */
 export const DEFAULT_POOL_MAX = 5;
 
@@ -99,7 +109,9 @@ export function createPool(databaseUrl: string, max = DEFAULT_POOL_MAX): Pool {
     max,
     types: typeParsers,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+    idleTimeoutMillis: IDLE_TIMEOUT_MS,
     keepAlive: true,
+    keepAliveInitialDelayMillis: KEEPALIVE_DELAY_MS,
   });
   watchPool(pool);
   return pool;
