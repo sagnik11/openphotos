@@ -1,7 +1,8 @@
 """Pipeline stage names, shared so the enqueuing side (upload completion) and the handlers agree.
 
 The ``metadata`` stage reads the original once to resolve the capture date, GPS, camera and
-video facts; later stages (``place``, ``thumb`` ...) depend on its output.
+video facts; later stages (``place``, ``thumb`` ...) depend on its output. It queues ``place``
+itself, for a photo that has a position.
 
 Upload completion (OP-023, ``openphotos.uploads.service``) enqueues ``metadata`` and ``thumb`` for
 every new asset and ``video`` for videos. For a video the ``thumb`` job does nothing: the ``video``
@@ -10,6 +11,10 @@ stage (``openphotos.jobs.video``, OP-028) makes the poster, thumbnails and proxy
 """
 
 STAGE_METADATA = "metadata"
+# Place names (OP-025, ``openphotos.jobs.places``): ``place`` for one asset, ``place-backfill``
+# (per library, periodic, no payload) for every asset whose place is missing or outdated.
+STAGE_PLACE = "place"
+STAGE_PLACE_BACKFILL = "place-backfill"
 STAGE_THUMB = "thumb"  # payload: {"kind": "photo" | "video", "raw": bool}
 STAGE_VIDEO = "video"
 # Deep zoom (OP-039, ``openphotos.jobs.tiles``): queued by ``thumb`` for photos above the size

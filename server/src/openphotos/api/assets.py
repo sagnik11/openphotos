@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import get_store, require_keys_ready
+from openphotos.api.places import PersonalPlaceRef, PlaceOut, Places, asset_place
 from openphotos.api.schemas import ApiModel
 from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
@@ -363,10 +364,15 @@ class AssetOut(ApiModel):
     # Albums of the reader's own library that hold the asset (a recipient of a shared album
     # sees none of the owner's albums), by name.
     albums: list[AlbumRefOut] = []
+    # Where it was taken (OP-046), only on the reader's own files: null and [] on another person's
+    # file in a shared album, whether or not it has a location. ``place`` is null without a
+    # location, far from any place, and for the moment after an upload before it was looked up.
+    place: PlaceOut | None = None
+    personal_places: list[PersonalPlaceRef] = []
 
 
 @router.get("/{asset_id}", response_model=AssetOut)
-async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
+async def asset_detail(asset_id: str, user_id: UserId, db: Db, gazetteer: Places) -> AssetOut:
     asset = await access.readable_asset(db, user_id, _asset_id(asset_id))
     if asset is None:
         raise _not_found()
@@ -419,6 +425,8 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
             .order_by(Album.name, Album.id)
         )
         out.albums = [AlbumRefOut(id=a.id, name=a.name) for a in albums]
+    if own and viewer_library is not None:
+        out.place, out.personal_places = await asset_place(db, viewer_library, gazetteer, asset)
     return out
 
 

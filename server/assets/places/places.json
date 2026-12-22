@@ -1,0 +1,30 @@
+{
+  "file": "places.bin",
+  "dataset": "2026-12-20",
+  "sha256": "b753b76cb8e41284ff4278e65268313a6f1f85cd6b992354e2bac46599851816",
+  "size": 24591856,
+  "countries": 246,
+  "regions": 3791,
+  "cities": 227664,
+  "sections": 10124,
+  "attribution": "Place names from GeoNames",
+  "attributionUrl": "https://www.geonames.org/",
+  "license": "CC-BY-4.0",
+  "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "builtBy": "scripts/build_gazetteer.py",
+  "unicode": "14.0.0",
+  "sources": [
+    {
+      "url": "https://web.archive.org/web/20261220025839id_/https://download.geonames.org/export/dump/cities500.zip",
+      "sha256": "3f832b32e414194bee9e98e9c78a592f1397e8f3dc6cb4bfd703d7cd79588e7a"
+    },
+    {
+      "url": "https://web.archive.org/web/20261215122921id_/https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+      "sha256": "2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3"
+    },
+    {
+      "url": "https://web.archive.org/web/20261118110012id_/https://download.geonames.org/export/dump/countryInfo.txt",
+      "sha256": "79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04"
+    }
+  ]
+}

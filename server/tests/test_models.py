@@ -19,6 +19,7 @@ INSTANCE_LEVEL = {
     "system_keys",
     "db_backups",
     "download_links",
+    "places",
 }
 
 
@@ -39,6 +40,8 @@ def test_expected_tables_exist() -> None:
         "library_sequences",
         "library_changes",
         "album_shares",
+        "place_names",
+        "personal_places",
     }
 
 

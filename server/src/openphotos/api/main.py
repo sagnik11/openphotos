@@ -25,6 +25,7 @@ from openphotos.api import (
     library,
     maps,
     me,
+    places,
     shares,
     timeline,
     trash,
@@ -146,6 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(dates.router, prefix="/api")
     app.include_router(timeline.router, prefix="/api")
     app.include_router(facets.router, prefix="/api")
+    app.include_router(places.router, prefix="/api")
     app.include_router(trash.router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")

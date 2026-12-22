@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # server/assets/maps in a checkout (src/openphotos/config.py is two levels below server/).
 DEFAULT_MAPS_DIR = Path(__file__).resolve().parents[2] / "assets" / "maps"
+DEFAULT_PLACES_DIR = DEFAULT_MAPS_DIR.with_name("places")
 
 CHUNK_BYTES = 64 * 1024  # OPHE v1 chunk size; upload parts are whole chunks
 
@@ -237,6 +238,10 @@ class Settings(BaseSettings):
     # the glyphs (fonts/). In a checkout it is server/assets/maps; the image sets it to
     # /usr/share/openphotos/maps. See server/README.md "Maps".
     maps_dir: Path = DEFAULT_MAPS_DIR
+    # Place names (OP-025): the directory with the bundled gazetteer (places.bin, places.json).
+    # In a checkout it is server/assets/places; the image sets it to
+    # /usr/share/openphotos/places. See server/README.md "Places".
+    places_dir: Path = DEFAULT_PLACES_DIR
 
     @property
     def smtp_enabled(self) -> bool:

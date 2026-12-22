@@ -11,6 +11,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    BeforeValidator,
     ConfigDict,
     Field,
     NaiveDatetime,
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.api.errors import api_error
 from openphotos.api.schemas import RequestModel
 from openphotos.library.filters import MEDIA_KINDS, BBox, Filter, MediaKind, Orientation
+from openphotos.library.places import parse_place_id, resolve_circles
 from openphotos.sharing.access import album_access
 
 MAX_VALUES = 100  # per list
@@ -34,6 +36,24 @@ Year = Annotated[int, Field(ge=1, le=9998)]
 MimeType = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=100)
 ]
+
+# The two values of ``placeIds`` that are not ids.
+NO_LOCATION = "none"
+UNNAMED = "unnamed"
+
+
+def _place_id(value: Any) -> Any:
+    text = str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+    if not isinstance(text, str):
+        return text
+    if text in (NO_LOCATION, UNNAMED) or parse_place_id(text) is not None:
+        return text
+    raise PydanticCustomError(
+        "invalid_place", "A place is its id from /api/places, 'none' or 'unnamed'"
+    )
+
+
+PlaceId = Annotated[str, BeforeValidator(_place_id)]
 
 _MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 _DAY = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
@@ -77,6 +97,9 @@ class FilterFields(RequestModel):
     lenses: list[Text] = Field(default_factory=list, max_length=MAX_VALUES)
     has_location: bool | None = None
     bbox: BBoxIn | None = None
+    # GeoNames ids (a country or region takes everything in it), ids of personal places,
+    # ``none`` (no location) and ``unnamed`` (a location without a named place).
+    place_ids: list[PlaceId] = Field(default_factory=list, max_length=MAX_VALUES)
     file_types: list[MimeType] = Field(default_factory=list, max_length=MAX_VALUES)
     orientations: list[Orientation] = Field(default_factory=list, max_length=4)
     uploaded_by: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_VALUES)
@@ -113,6 +136,7 @@ class FilterFields(RequestModel):
 
     def to_filter(self) -> Filter:
         kinds = [*self.kinds, *([self.kind] if self.kind else [])]
+        places = dict.fromkeys(parse_place_id(p) for p in self.place_ids)
         return Filter(
             favorite=self.favorite,
             albums=tuple(dict.fromkeys([*self.album_ids, *self._more_albums()])),
@@ -129,6 +153,10 @@ class FilterFields(RequestModel):
             lenses=tuple(dict.fromkeys(self.lenses)),
             has_location=self.has_location,
             bbox=_box(self.bbox),
+            places=tuple(p for p in places if isinstance(p, int)),
+            personal_places=tuple(p for p in places if isinstance(p, uuid.UUID)),
+            place_none=NO_LOCATION in self.place_ids,
+            place_unnamed=UNNAMED in self.place_ids,
             file_types=tuple(dict.fromkeys(self.file_types)),
             orientations=tuple(dict.fromkeys(self.orientations)),
             uploaded_by=tuple(dict.fromkeys(self.uploaded_by)),
@@ -174,3 +202,12 @@ async def check_albums(
     for album_id in flt.albums:
         if await album_access(db, user_id, library_id, album_id) is None:
             raise api_error(404, "not_found", "No such album.")
+
+
+async def prepare_filter(
+    db: AsyncSession, user_id: uuid.UUID, library_id: uuid.UUID, flt: Filter
+) -> Filter:
+    """What every route does between the request and the query: checks the albums, and looks up
+    where the viewer's personal places are."""
+    await check_albums(db, user_id, library_id, flt)
+    return await resolve_circles(db, library_id, flt)

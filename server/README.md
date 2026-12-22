@@ -32,6 +32,7 @@ server/
     api/assets.py, media/delivery.py   decrypting media delivery: Range, ETag, caching (OP-029)
     api/library.py, library/   listing, sync feed, favorites, trash, albums (OP-030)
     api/trash.py, api/usage.py, library/purge.py, orphans.py   trash, purge, orphan sweep, storage meter (OP-031)
+    api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     cli.py                     `openphotos keys ...`, `backup ...`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -129,10 +130,12 @@ adds `embeddings` and `faces` must run `CREATE EXTENSION IF NOT EXISTS vector`.
 Instance level: `users`, `sessions`, `accounts`, `verifications`, `rate_limits`, `passkeys` (the
 auth service's Better Auth tables, revision 0009, which also dropped `auth_throttle`), `invites`
 (revision 0002 added the `admin` role and reset links), `storage_config`, `settings`, `audit_log`,
-`library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004). A trigger on
+`library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004), `places` (revision
+0021: the places photos are in, copied from the gazetteer). A trigger on
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
-`asset_metadata`, `stored_objects`, `uploads`, `jobs`. Primary keys are UUIDv7 generated in Python
+`asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
+0021). Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
@@ -2139,6 +2142,7 @@ comma) and `bbox` is `west,south,east,north`.
 | `cameraMakes`, `cameraModels`, `lenses` | cameraMake, cameraModel, lens | Exact values as the metadata stage normalised them (the values `POST /api/facets` lists). A lens of `""` is a camera with no lens recorded |
 | `hasLocation` | location | `true`: has GPS; `false`: has none. Another person's photo counts as having none (below) |
 | `bbox` | location | `{west, south, east, north}` in degrees, for the map. Never matches another person's photo. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
+| `placeIds` | place | Ids of `GET /api/places` as strings: a country or region takes everything in it, a personal place everything within its radius. Also `"none"` (no location) and `"unnamed"` (a location with no named place there, or not looked up yet). Only ever the viewer's own photos ("Places") |
 | `fileTypes` | fileType | The stored MIME type, lower-cased: `image/jpeg`, `image/heic`, `image/png`, `video/mp4`, `image/x-canon-cr2`, ... |
 | `orientations` | orientation | Any of `landscape`, `portrait`, `square`, `panorama` (below) |
 | `favorite` | favorite | `true`: the viewer's own favorites. Never the owner's flags in a shared album |
@@ -2161,7 +2165,8 @@ out (the pair is one item, the JPEG) unless `includeRawPairs`.
 to every location filter, facet and count a photo without a location, whether it has one or not
 (OP-063). So `hasLocation: true` and `bbox` never match it, `hasLocation: false` always does,
 `withLocation + withoutLocation` still adds up, and no combination of filters tells a recipient
-where it was taken or that the file knows. The rule is one function, `filters.location_visible`.
+where it was taken or that the file knows. `placeIds` never matches such a photo, not even with `none`, and
+the place facet leaves it out of every count. The rule is one function, `filters.location_visible`.
 Every condition on coordinates, or on anything derived from them, must go through it. The timeline
 index's ETag names the rule's version (`timeline.LOCATION_RULE`): raise it when the rule changes, or
 clients keep an index made under the old one.
@@ -2208,6 +2213,15 @@ Body: the filter above (no sort, no paging). Answer:
     "cameraModel": [{"make": "Canon", "value": "EOS R5", "count": 3}],
     "lens": [{"value": "RF24-70mm", "count": 3}],
     "location": {"withLocation": 2, "withoutLocation": 4},
+    "place": {
+      "countries": [{"id": "3017382", "name": "France", "customName": null, "countryCode": "FR", "count": 1,
+        "regions": [{"id": "3012874", "name": "Île-de-France", "customName": null, "count": 1,
+          "cities": [{"id": "2988507", "name": "Paris", "customName": null, "count": 1}]}],
+        "cities": []}],
+      "personal": [{"id": "...", "name": "Home", "count": 0}],
+      "none": 4,
+      "unnamed": 1
+    },
     "fileType": [{"value": "image/jpeg", "count": 4}],
     "orientation": [{"value": "landscape", "count": 4}],
     "favorite": 1,
@@ -2229,6 +2243,9 @@ exactly its count. The tests check this for 200 random filters, every value. Con
   `lens`, `fileType` and `uploadedBy` list the values that have items, and also a selected value
   nobody has, with 0, so a control can show it.
 * `location` is `{withLocation, withoutLocation}`; `favorite` is the number of favorites.
+* `place` is a tree, most photos first on each level. A country or region counts everything in it, so it can
+  be more than its cities. `cities` of a country are those in no region (Singapore). `personal` lists all the
+  viewer's personal places, 0 included. Selected places nobody is in appear with 0.
 * `album` lists every album the user can see (own, and shared with them: `own` false), with the
   members that match the other facets, 0 included. An item is in an album through itself or its
   RAW+JPEG partner and a pair counts once.
@@ -2247,6 +2264,7 @@ field). `GET /api/assets` ignores query parameters it does not know, as a URL ma
 | `invalid_month` | A `months` entry that is not `YYYY-MM` |
 | `invalid_on_this_day` | `onThisDay` that is not a real `MM-DD` |
 | `date_range_inverted` | `takenFrom` not before `takenTo` |
+| `invalid_place` | A `placeIds` entry that is not an id, `none` or `unnamed` |
 | `invalid_bbox` | `south` above `north`, or a `bbox` that is not four numbers |
 | `literal_error` | A value outside a fixed list: a kind, an orientation or a sort |
 | `timezone_naive`, `datetime_parsing`, `datetime_from_date_parsing` | A date with a time zone, or not a date |
@@ -2262,8 +2280,8 @@ Migration 0019 (all partial on live assets, all led by `library_id`): `ix_assets
 `ix_assets_name` (`lower(file_name)`), `ix_assets_size` for the other orders (a backward scan
 serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_assets_uploaded_by`,
 `ix_assets_gps` (latitude, longitude) for a selective facet, plus `ix_assets_paired_with` for the
-RAW+JPEG partner lookups. Dates use `ix_assets_timeline`. There are no tag, people or place
-facets yet; they get their columns (GIN for the arrays) with the phases that add them.
+RAW+JPEG partner lookups. Migration 0021 adds `ix_assets_place`. Dates use `ix_assets_timeline`. There are
+no tag or people facets yet; they get their columns (GIN for the arrays) with the phases that add them.
 
 No extension is needed (decision Q21: managed Postgres, no superuser): only plain btree, partial and
 expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
@@ -2507,7 +2525,8 @@ shares) is the owner's: 403 `owner_only`. A viewer adding or removing gets 403 `
   `?favorite=true` lists only the viewer's own.
 - **Nothing says where another person's photo was taken** (OP-063). This goes for a recipient and
   the owner's photos, and for the album's owner and a contributor's photos. Rows carry
-  `location: null`, the detail's `metadata` has null `latitude`, `longitude` and `altitude`, and the
+  `location: null`, the detail's `metadata` has null `latitude`, `longitude` and `altitude`, its `place`
+  is null, no event tells a recipient that only the location of a photo changed, and the
   location filters, facets and counts treat such a photo as one without a location, whether it has
   one or not ("Filters and facets"). A date read from the GPS clock shows the source `exif-other`,
   because `gps` would say that the file has a position. The original file is still delivered as it
@@ -2660,6 +2679,99 @@ data: {"album":"0194...","entity":"asset","id":"0194...","op":"upsert"}
   revoke therefore stops the stream's album events at once.
 - If a stream falls behind or the LISTEN connection drops, the stream gets `shared-reset`
   (`data: {}`). The client then refetches `GET /api/shared-albums` and the albums it shows.
+
+## Places
+
+Place names (OP-025, OP-046): which country, region and city each photo was taken in, worked out on this
+server from its GPS position. No request ever goes to a geocoding service. Code: `places/gazetteer.py` (the
+lookup and search), `library/place_assign.py` and `jobs/places.py` (the `place` stage),
+`library/places.py` and `api/places.py` (the API).
+
+### The gazetteer
+
+`server/assets/places/` goes into the image at `/usr/share/openphotos/places` (`OPENPHOTOS_PLACES_DIR`):
+
+| File | What | Size |
+|---|---|---|
+| `places.bin` | 246 countries, 3 791 regions, 227 664 cities, 10 124 sections of cities, with search names | 24.6 MB (12.3 MB compressed) |
+| `places.json` | SHA-256, size, counts, attribution, licence and sources | |
+
+The data is [GeoNames](https://www.geonames.org/) (CC BY 4.0): `cities500` (places with 500 people or more),
+the first-level divisions and the countries, from the dump of 2026-12-20. `scripts/build_gazetteer.py` makes
+the file. GeoNames replaces its dumps daily, so the script pins the Internet Archive's copies by timestamp and
+SHA-256, and refuses anything else. The file is committed, and a test checks it against `places.json`.
+
+`cities500` rather than the smaller `cities15000`: with only larger towns, a village photo gets the name of a
+town 20 km away. It costs memory hardly anything, because the file is mapped, not loaded. It is not in Postgres
+either: 240 000 rows and their names would take over 100 MB of a small database, and a name index with accents
+folded would need extensions. The lookup reads a few kilobytes of the mapping and takes about 0.1 to 0.3 ms;
+a search reads through the 10 MB of names in tens of milliseconds. The kernel shares those pages between the
+processes of a container and drops them when memory is short.
+
+### From a position to a place
+
+* The nearest place within 30 km gives the city. Among those within 2 km in the same region, the most populous
+  wins. A section of a city (Shibuya, Spandau) is a point of its city, which gives a large city its real shape.
+* From 30 to 100 km there is no city. The region and the country are given only if every place about as near
+  agrees on them: a boat off Goa is in "India", one in the English Channel nowhere, Yellowstone in "United States".
+* Farther than that, nothing: open sea, ice sheets, and the (0, 0) some cameras write without a fix.
+
+Limits: the country is that of the nearest place, not a surveyed border, so a photo within a few kilometres of
+a border can get the town on the other side (Windsor's waterfront is nearest to Detroit). Some countries'
+sections are missing in GeoNames, so parts of a city can get the name of a town beside it (LHR is in Stanwell).
+
+### The `place` stage
+
+`metadata` queues `place` for every file with a position. It sets `assets.place_id` (the most specific
+place) and `assets.place_version` (the rules and data that were asked), and adds the place, its region and
+its country to `places`. A RAW+JPEG pair gets one place, that of the JPEG's position. A file without a
+position has none, whatever its partner has.
+
+`place-backfill` runs every 10 minutes per library, at backfill priority, for photos with a position whose
+`place_version` is not the current one: photos from before this feature, and all of them after new data or
+rules (`RULES`, `DATASET` in `gazetteer.py`). A run handles up to 10 000 photos in transactions of 250 and
+skips rows that something else has locked, so uploads do not wait for it.
+
+**Changing a position** (OP-047): a trigger clears the place whenever `gps_lat` or `gps_lon` changes, so an old
+name never stays. Write the position, flush, then call `place_assign.assign_places(db, gazetteer, ids)` in the
+same transaction to answer with the new place; or leave it to `queue_place` or the backfill.
+
+### Places API
+
+All routes need a signed-in user and finished key setup; writes need `X-OpenPhotos-CSRF: 1`. **Ids are
+strings:** a GeoNames number, or the UUID of a personal place. They are what the filter field `placeIds` takes.
+Dates are wall-clock times (`YYYY-MM-DDTHH:MM:SS`). `cover` is `{assetId, thumb}`, as for albums.
+
+| Route | Answer |
+|---|---|
+| `GET /api/places?sort=count\|name\|recent` | `{countries, personal, noLocation, unnamed, attribution, syncToken}`. A country has `regions` (each with `cities`) and `cities` (those in no region). Every entry: `{id, kind, name, customName, count, firstTakenAt, lastTakenAt, cover}`; countries also `countryCode`. A region or country counts everything in it |
+| `GET /api/places/{id}` | `{place, count, firstTakenAt, lastTakenAt, cover, bounds, visits, visitCount, nearby, children, attribution, syncToken}`. A visit is photos with no gap over 7 days: `{firstTakenAt, lastTakenAt, count, cover}`, newest first, at most 100. `nearby`: up to 6 other cities with photos within 50 km, with `distanceKm`. `children`: what is directly in a country or region. `bounds` follows the `bbox` rule (`west` above `east` crosses the antimeridian). 404 for an unknown id |
+| `GET /api/places/search?q=&limit=` | `{results, attribution}`: any place of the gazetteer, photos or not. Any case, with or without accents, in many languages; the user's own names first, then exact names, then by population. `paris, texas` narrows by region or country. `limit` 1 to 50, default 10. 503 `places_unavailable` if the installation has no gazetteer |
+| `PUT /api/places/{id}/name` `{name}`, `DELETE` | The user's own name for a place (`customName` everywhere), or back to the original. Answers the place |
+| `GET`, `POST /api/places/personal`, `PATCH`, `DELETE /api/places/personal/{uuid}` | Personal places: `{name, lat, lon, radiusM}` (25 to 50 000 m, default 200). Every photo within the radius is in it. 409 `too_many_places` after 50 |
+
+A place in these answers is `{id, kind, name, customName, countryCode, region, country, lat, lon, radiusM}`,
+where `kind` is `country`, `region`, `city` or `personal`, and `region` and `country` are `{id, name,
+customName}` or null. `GET /api/assets/{id}` has the same as `place` (null without one) and
+`personalPlaces: [{id, name}]`.
+
+**Attribution.** Show `attribution` (`{text, url, license, licenseUrl}`, "Place names from GeoNames") where
+place names are listed.
+
+**Access.** Everything above is about the user's own photos. Another person's photo in a shared album is in no
+count, list, visit or facet and matches no place filter, and its detail has `place: null`, whether or not it
+has a location (`filters.location_visible`); so for the album's owner and a contributor's photos too. The
+`places` table is shared by all users of the server and shows where somebody has photos, so names are answered
+from the gazetteer, never from that table for a place the user has no photos in. Names and personal places are
+never shown to anyone else. An unknown personal place in a filter matches nothing, the same as someone else's.
+
+**Measured** on CI, `tests/library/test_places_api.py::test_a_100k_library` (80 000 of 100 000 photos in 500
+cities) prints the backfill rate and the p95 of each route in the log's warnings ("TimingReport: 100k places").
+
+### Setting
+
+`OPENPHOTOS_PLACES_DIR` (default: `server/assets/places` in a checkout, `/usr/share/openphotos/places` in the
+image).
 
 ## Maps
 

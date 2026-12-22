@@ -20,7 +20,7 @@ from openphotos.api.timeline import IndexQuery
 from openphotos.db.models import Asset
 from openphotos.ids import uuid7
 from openphotos.library import facets, filters, timeline
-from openphotos.library.filters import BBox, Filter
+from openphotos.library.filters import BBox, Circle, Filter
 from openphotos.library.listing import (
     BadCursor,
     _after,  # pyright: ignore[reportPrivateUsage]
@@ -251,6 +251,11 @@ EVERYTHING = Filter(
     lenses=("RF24-70mm",),
     has_location=True,
     bbox=BBox(170, -10, -170, 10),
+    places=(3017382, 2988507),
+    personal_places=(uuid7(),),
+    circles=(Circle(-16.8, 179.99, 5000),),
+    place_none=True,
+    place_unnamed=True,
     file_types=("image/jpeg",),
     orientations=("landscape", "portrait", "square", "panorama"),
     uploaded_by=(uuid7(),),
@@ -293,6 +298,16 @@ def test_every_location_condition_is_limited_to_what_the_viewer_may_know() -> No
     ):
         text = sql(filters.facet_conditions(VIEWER, flt)["location"])
         assert rule in text and "gps_lat" in text
+    for flt in (
+        Filter(places=(1,)),
+        Filter(place_none=True),
+        Filter(place_unnamed=True),
+        Filter(personal_places=(uuid.UUID(int=1),), circles=(Circle(1.0, 2.0, 100),)),
+    ):
+        assert rule in sql(filters.facet_conditions(VIEWER, flt)["place"])
+    # A personal place that was not found selects nothing, rather than everything.
+    unknown = Filter(personal_places=(uuid.UUID(int=1),))
+    assert sql(filters.facet_conditions(VIEWER, unknown)["place"]) == "false"
 
 
 def test_facet_bits_are_distinct() -> None:

@@ -16,6 +16,8 @@ Stages (OP-031):
 * ``tiles-backfill`` (OP-039): every ``OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES`` (10 by
   default, 0 = off), for each library: queues deep-zoom tiles for large photos that have none,
   a batch at a time (``openphotos.jobs.tiles.backfill``).
+* ``place-backfill`` (OP-025): every 10 minutes, for each library: names the places of photos
+  that have a position and no current place (``openphotos.jobs.places``).
 
 Only stages the calling worker has a handler for are armed.
 """
@@ -31,7 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.config import Settings
 from openphotos.db.models import Job, Library
 from openphotos.jobs import queue
-from openphotos.jobs.stages import STAGE_ORPHAN_SWEEP, STAGE_TILES_BACKFILL, STAGE_TRASH_SWEEP
+from openphotos.jobs.stages import (
+    STAGE_ORPHAN_SWEEP,
+    STAGE_PLACE_BACKFILL,
+    STAGE_TILES_BACKFILL,
+    STAGE_TRASH_SWEEP,
+)
 
 ADVISORY_LOCK = 0x4F50_5053  # "OPPS": one scheduler round at a time across workers
 
@@ -45,7 +52,10 @@ class Periodic:
 
 
 def periodic_stages(settings: Settings) -> list[Periodic]:
-    stages = [Periodic(STAGE_TRASH_SWEEP, timedelta(hours=1), per_library=True)]
+    stages = [
+        Periodic(STAGE_TRASH_SWEEP, timedelta(hours=1), per_library=True),
+        Periodic(STAGE_PLACE_BACKFILL, timedelta(minutes=10), per_library=True),
+    ]
     if settings.tiles == "on" and settings.tiles_backfill_interval_minutes > 0:
         stages.append(
             Periodic(

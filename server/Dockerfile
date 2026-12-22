@@ -79,6 +79,9 @@ COPY docker/SOURCE-OFFER.txt /usr/share/doc/openphotos/SOURCE-OFFER.txt
 # The world basemap (zoom 0-5 PMTiles, OpenStreetMap data under the ODbL) and its glyphs, served by
 # /api/maps (OP-044, server/README.md "Maps"). Checksum in assets/maps/world.json.
 COPY assets/maps /usr/share/openphotos/maps
+# The gazetteer behind place names (GeoNames, CC BY 4.0), built by scripts/build_gazetteer.py
+# (OP-025, server/README.md "Places"). Checksum in assets/places/places.json.
+COPY assets/places /usr/share/openphotos/places
 COPY alembic.ini ./
 COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:$PATH" \
@@ -87,6 +90,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     OPENPHOTOS_HOST=0.0.0.0 \
     OPENPHOTOS_PORT=8080 \
     OPENPHOTOS_MAPS_DIR=/usr/share/openphotos/maps \
+    OPENPHOTOS_PLACES_DIR=/usr/share/openphotos/places \
     OPENPHOTOS_PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump \
     OPENPHOTOS_PG_RESTORE_PATH=/usr/lib/postgresql/16/bin/pg_restore \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
@@ -112,6 +116,8 @@ RUN set -eux; \
         test -s "$1" || { echo "no copyright file for $d" >&2; exit 1; }; \
     done; \
     "$OPENPHOTOS_PG_DUMP_PATH" --version | grep -E '^pg_dump \(PostgreSQL\) 16\.'; \
+    # The gazetteer reads and is the one this version expects.
+    python -c "from pathlib import Path; import os; from openphotos.places.gazetteer import load_gazetteer as g; assert g(Path(os.environ['OPENPHOTOS_PLACES_DIR'])).locate(48.8584, 2.2945).name == 'Paris'"; \
     # The system CA bundle: Postgres over verified TLS (sslmode=verify-full, PlanetScale) and the
     # bucket's HTTPS trust it. SSL_CERT_FILE points OpenSSL there, including the copy bundled
     # with psycopg's libpq (for sslrootcert=system).

@@ -33,7 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.filters import FilterBody, FilterParams, check_albums
+from openphotos.api.filters import FilterBody, FilterParams, prepare_filter
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
@@ -130,7 +130,7 @@ Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
 async def _page(
     db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None, sort: str
 ):
-    await check_albums(db, lib.user_id, lib.library_id, flt)
+    flt = await prepare_filter(db, lib.user_id, lib.library_id, flt)
     try:
         page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor, sort=sort)
     except BadCursor:

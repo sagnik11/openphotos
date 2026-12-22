@@ -14,13 +14,20 @@ How it is computed, in one statement and one pass over the viewer's rows:
    row; the grouped ones (months, MIME types, cameras, uploaders) are ``GROUP BY`` branches of a
    ``UNION ALL`` over ``r``.
 
+The place facet is a tree (country, region, city) built from the counts per place. Items whose
+location the viewer may not know (another person's file in a shared album,
+``filters.location_visible``) are in none of its counts, ``none`` and ``unnamed``
+included. Personal places are circles, counted by a statement of their own when the viewer has any.
+
 The albums facet is a membership join of its own (an item is in an album through itself or its
 RAW+JPEG partner), over the other facets' conditions.
 """
 
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
@@ -43,6 +50,17 @@ from openphotos.db.models import Album, AlbumAsset, Asset, Camera, User
 from openphotos.library import filters
 from openphotos.library.filters import Filter
 from openphotos.library.listing import last_seq
+from openphotos.library.places import (
+    PlaceInfo,
+    PlaceNode,
+    Stats,
+    build_tree,
+    custom_names,
+    known_places,
+    personal_counts,
+    personal_places,
+)
+from openphotos.places.gazetteer import Gazetteer
 from openphotos.sharing.access import visible_album_ids
 
 # The facets that live in the row CTE, each with a bit in ``miss``.
@@ -77,6 +95,37 @@ class LocationCounts(ApiModel):
     without_location: int
 
 
+class CityCount(ApiModel):
+    id: str  # what ``placeIds`` takes
+    name: str
+    custom_name: str | None  # what the viewer calls it
+    count: int
+
+
+class RegionCount(CityCount):
+    cities: list[CityCount]
+
+
+class CountryCount(CityCount):
+    country_code: str
+    regions: list[RegionCount]
+    cities: list[CityCount]  # those in no region (Singapore)
+
+
+class PersonalPlaceCount(ApiModel):
+    id: str
+    name: str
+    count: int
+
+
+class PlaceFacet(ApiModel):
+    # A region or a country counts everything in it, also photos without a city or a region.
+    countries: list[CountryCount]
+    personal: list[PersonalPlaceCount]
+    none: int  # ``placeIds: ["none"]``: no location
+    unnamed: int  # ``placeIds: ["unnamed"]``: a location, but no named place there
+
+
 class AlbumCount(ApiModel):
     id: uuid.UUID
     name: str
@@ -101,6 +150,7 @@ class FacetCounts(ApiModel):
     camera_model: list[ModelCount]
     lens: list[CountedValue]
     location: LocationCounts
+    place: PlaceFacet
     file_type: list[CountedValue]
     orientation: list[CountedValue]
     favorite: int
@@ -138,6 +188,10 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             filters.is_screenshot().label("shot"),
             Asset.camera_id.label("camera"),
             filters.has_gps(viewer).label("gps"),
+            # Of rows whose location the viewer may know; null and false on the others.
+            case((filters.location_visible(viewer), Asset.place_id)).label("place"),
+            filters.no_place(viewer).label("nowhere"),
+            filters.unnamed_place(viewer).label("unnamed"),
             Asset.mime.label("mime"),
             filters.orientation_test("landscape").label("landscape"),
             filters.orientation_test("portrait").label("portrait"),
@@ -154,7 +208,7 @@ def _statement(viewer: uuid.UUID, flt: Filter):
     # aggregate over the flag columns, then sums of those counts.
     flag_cols = [
         c.miss, c.video, c.raw, c.shot, c.landscape, c.portrait, c.square, c.panorama,
-        c.gps, c.fav,
+        c.gps, c.nowhere, c.unnamed, c.fav,
     ]  # fmt: skip
     g = select(*flag_cols, func.count().label("n")).group_by(*flag_cols).cte("g")
     k = g.c
@@ -177,6 +231,8 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         ("orientation", "panorama"): counted("orientation", k.panorama.is_(True)),
         ("location", "with"): counted("location", k.gps.is_(True)),
         ("location", "without"): counted("location", k.gps.is_(False)),
+        ("place", "none"): counted("place", k.nowhere.is_(True)),
+        ("place", "unnamed"): counted("place", k.unnamed.is_(True)),
         ("favorite", ""): counted("favorite", k.fav.is_(True)),
         ("total", ""): cast(func.coalesce(func.sum(k.n).filter(k.miss == 0), 0), Integer),
     }
@@ -209,6 +265,13 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         .where(c.miss.in_((0, BIT["fileType"])))
         .group_by(c.mime)
     )
+    place = (
+        select(c.place, func.count().label("n"))
+        .where(c.miss.in_((0, BIT["place"])), c.place.is_not(None))
+        .group_by(c.place)
+        .cte("place")
+    )
+    branches.append(select(literal("placeId"), cast(place.c.place, Text), nothing, place.c.n))
     # The three camera facets share one pass: a count per camera for each of them.
     cam = (
         select(
@@ -276,8 +339,60 @@ def _by_count(item: tuple[str, int]) -> tuple[int, str]:
     return (-item[1], item[0].lower())
 
 
+def _place_facet(
+    infos: dict[int, PlaceInfo],
+    names: dict[int, str],
+    stats: dict[int, Stats],
+    personal: list[PersonalPlaceCount],
+    none: int,
+    unnamed: int,
+) -> PlaceFacet:
+    nodes = build_tree(infos, stats)
+
+    def fields(node: PlaceNode) -> dict[str, Any]:
+        return {
+            "id": str(node.info.id),
+            "name": node.info.name,
+            "custom_name": names.get(node.info.id),
+            "count": node.stats.count,
+        }
+
+    def ordered(found: Iterable[PlaceNode], kind: str) -> list[PlaceNode]:
+        return sorted(
+            (n for n in found if n.info.kind == kind),
+            key=lambda n: (-n.stats.count, names.get(n.info.id, n.info.name).lower()),
+        )
+
+    def cities(node: PlaceNode) -> list[CityCount]:
+        return [CityCount(**fields(n)) for n in ordered(node.children, "city")]
+
+    def regions(node: PlaceNode) -> list[RegionCount]:
+        return [
+            RegionCount(**fields(n), cities=cities(n)) for n in ordered(node.children, "region")
+        ]
+
+    return PlaceFacet(
+        countries=[
+            CountryCount(
+                **fields(n),
+                country_code=n.info.country_code,
+                regions=regions(n),
+                cities=cities(n),
+            )
+            for n in ordered(nodes.values(), "country")
+        ],
+        personal=personal,
+        none=none,
+        unnamed=unnamed,
+    )
+
+
 async def facet_counts(
-    db: AsyncSession, viewer_library: uuid.UUID, user_id: uuid.UUID, flt: Filter
+    db: AsyncSession,
+    viewer_library: uuid.UUID,
+    user_id: uuid.UUID,
+    flt: Filter,
+    gazetteer: Gazetteer | None = None,
 ) -> Facets:
     token = await last_seq(db, viewer_library)
     await filters.no_jit(db)
@@ -286,6 +401,7 @@ async def facet_counts(
     mimes: dict[str, int] = {}
     by_camera: dict[str, dict[uuid.UUID, int]] = defaultdict(dict)
     uploaders: dict[uuid.UUID, int] = {}
+    placed: dict[int, Stats] = {}
     for facet, a, b, n in (await db.execute(_statement(viewer_library, flt))).tuples():
         count = int(n)
         if facet == "month":
@@ -296,6 +412,8 @@ async def facet_counts(
             by_camera[facet][uuid.UUID(a)] = count
         elif facet == "uploadedBy":
             uploaders[uuid.UUID(a)] = count
+        elif facet == "placeId":
+            placed[int(a)] = Stats(count)
         else:
             flat[(facet, a)] = count
 
@@ -349,6 +467,20 @@ async def facet_counts(
         rows = await db.execute(select(User.id, User.display_name).where(User.id.in_(missing)))
         names.update({i: name for i, name in rows.tuples()})
 
+    infos = await known_places(db, gazetteer, flt.places, own=placed)
+    for selected in flt.places:  # shown with 0 when nothing matches, as in the other facets
+        placed.setdefault(selected, Stats())
+    own_places = await personal_places(db, viewer_library)
+    own_counts = await personal_counts(db, viewer_library, flt, own_places)
+    place = _place_facet(
+        infos,
+        await custom_names(db, viewer_library),
+        placed,
+        [PersonalPlaceCount(id=str(p.id), name=p.name, count=own_counts[p.id]) for p in own_places],
+        none=flat.get(("place", "none"), 0),
+        unnamed=flat.get(("place", "unnamed"), 0),
+    )
+
     def flag(facet: str, values: tuple[str, ...]) -> list[CountedValue]:
         return [CountedValue(value=v, count=flat.get((facet, v), 0)) for v in values]
 
@@ -372,6 +504,7 @@ async def facet_counts(
             with_location=flat.get(("location", "with"), 0),
             without_location=flat.get(("location", "without"), 0),
         ),
+        place=place,
         file_type=_sorted(mimes),
         orientation=flag("orientation", filters.ORIENTATIONS),
         favorite=flat.get(("favorite", ""), 0),

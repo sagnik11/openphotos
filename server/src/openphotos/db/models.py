@@ -6,7 +6,7 @@ Conventions:
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users and the other
   Better Auth tables, invites, storage_config, settings, audit_log, system_keys, db_backups,
-  download_links) do not.
+  download_links, places) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
 - The account tables (users, sessions, accounts, verifications, rate_limits, passkeys) are
@@ -14,7 +14,7 @@ Conventions:
   field mapping is ``auth/src/schema.ts``, and the two must change together.
 
 Deliberately not here yet (later issues add them in their own migrations):
-tags, places, events, share links, graph edges, and the pgvector tables (``embeddings``,
+tags, events, share links, graph edges, and the pgvector tables (``embeddings``,
 ``faces``, ``people``). The ``vector`` extension is therefore not enabled yet either.
 """
 
@@ -549,6 +549,12 @@ class Asset(Base):
             ),
         ),
         Index(
+            "ix_assets_place",
+            "library_id",
+            "place_id",
+            postgresql_where=text("trashed_at IS NULL AND place_id IS NOT NULL"),
+        ),
+        Index(
             "ix_assets_paired_with",
             "paired_with",
             postgresql_where=text("paired_with IS NOT NULL"),
@@ -598,6 +604,12 @@ class Asset(Base):
     gps_lon: Mapped[float | None] = mapped_column()
     gps_alt: Mapped[float | None] = mapped_column()
     gps_source: Mapped[str | None] = mapped_column(Text)
+    # The most specific place of the GPS position (OP-025, ``openphotos.library.place_assign``):
+    # a city, or far from one a region or a country; null when there is none, or no GPS.
+    # ``place_version`` is the gazetteer and rules that were asked (null: not yet). A trigger
+    # (0021) clears both when the position changes, so a stale place is never shown.
+    place_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("places.id"))
+    place_version: Mapped[str | None] = mapped_column(Text)
     camera_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("cameras.id", ondelete="SET NULL")
     )
@@ -623,6 +635,62 @@ class Asset(Base):
     taken_at_sort: Mapped[datetime] = mapped_column(
         DateTime(timezone=False), server_default=FetchedValue()
     )
+
+
+PLACE_KINDS = ("country", "region", "city")
+
+
+class Place(Base):
+    """A country, region or city of the gazetteer that some photo on this server is in, with what
+    contains it. Public data copied from the bundled file (``openphotos.places``), one set for the
+    server. Never list it to a user: that a row exists says someone has a photo there. What a
+    user sees comes from their own assets."""
+
+    __tablename__ = "places"
+    __table_args__ = (_in("kind", PLACE_KINDS, "kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)  # GeoNames id
+    kind: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    country_code: Mapped[str] = mapped_column(String(2))
+    region_id: Mapped[int | None] = mapped_column(Integer)  # of a city that has one
+    country_id: Mapped[int | None] = mapped_column(Integer)  # of a city or a region
+    lat: Mapped[float] = mapped_column()
+    lon: Mapped[float] = mapped_column()
+
+
+class PlaceName(Base):
+    """What a library's owner calls a place of the gazetteer. Theirs alone (07 section 3.4)."""
+
+    __tablename__ = "place_names"
+    __table_args__ = (CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),)
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Not a foreign key: a place can be named before a photo is there.
+    place_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(Text)
+
+
+class PersonalPlace(Base):
+    """A point and a radius the library's owner named ("Home"). Which photos are in it is worked
+    out when asked. Theirs alone: never part of a share."""
+
+    __tablename__ = "personal_places"
+    __table_args__ = (
+        CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
+        CheckConstraint("lat BETWEEN -90 AND 90 AND lon BETWEEN -180 AND 180", name="position"),
+        CheckConstraint("radius_m BETWEEN 25 AND 50000", name="radius"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    name: Mapped[str] = mapped_column(Text)
+    lat: Mapped[float] = mapped_column()
+    lon: Mapped[float] = mapped_column()
+    radius_m: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created_at()
 
 
 class AssetMetadata(Base):

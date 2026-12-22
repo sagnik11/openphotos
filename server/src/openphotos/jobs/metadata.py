@@ -8,7 +8,8 @@ parser needs, never the whole file for the formats that keep metadata at the sta
   typed columns (lens, exposure, ISO, focal length, GPS direction, stored dimensions);
 * ``assets``: capture date (``taken_at_local``, ``tz_offset_min``, ``taken_at_utc``,
   ``taken_at_source``, ``taken_at_confidence``), GPS, camera, orientation, dimensions (when the
-  thumbnail stage has not set them), duration, video codec and audio flag.
+  thumbnail stage has not set them), duration, video codec and audio flag;
+* a ``place`` job, when the asset has a position (``openphotos.jobs.places``).
 
 An asset whose date the user edited (``taken_at_source = 'user'``) keeps its date. A file that is
 none of the supported formats gets the fallback date (file name, upload hint, upload time), that
@@ -27,6 +28,7 @@ from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, AssetMetadata, Camera, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs.places import queue_place
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.stages import STAGE_METADATA
 from openphotos.keys.sql import SqlKeyRepository
@@ -209,3 +211,5 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
     partner = await link_pair(session, asset)  # RAW+JPEG of one shot (OP-027)
     if partner is not None:
         ctx.log.info("paired", extra={"partner": str(partner.id), "raw": asset.is_raw})
+    if asset.gps_lat is not None and asset.gps_lon is not None:
+        await queue_place(session, asset)  # after pairing: it places both files
