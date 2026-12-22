@@ -772,6 +772,11 @@ are lowercase letters, digits and hyphens; no migration is needed for a new stag
 `noop` and `selftest` stages (payload keys `sleep`, `fail_times`, `permanent`) are for tests and
 smoke checks.
 
+A stage that runs on a schedule needs an entry in `periodic_stages` (`jobs/periodic.py`). Such stages
+are housekeeping: running one does not keep a worker up that may sleep (see
+[Sleeping when idle](#sleeping-when-idle)). If a run did part of a longer task and more follows at the
+next interval, call `ctx.did_work()`.
+
 ### Running the worker
 
 ```bash
@@ -803,7 +808,8 @@ uv run worker                 # or: uv run openphotos worker (same code)
   `{"status": "ok", "phase": "running", "loop": "alive", "database": "ok", "keys": ..., "listening": ...}`
   while the job loop went round within `max(60, 6 * poll)` seconds and `SELECT 1` answers (cached
   for 5 s, 3 s timeout); otherwise 503 with the same fields (`phase` `starting`, `waiting`,
-  `stopping`; `loop` `stalled`; `database` `unreachable`). Setup mode is healthy. Other paths are
+  `stopping`; `loop` `stalled`; `database` `unreachable`). `phase` is `stopping` from the first
+  SIGTERM on, while running jobs still have their grace period. Setup mode is healthy. Other paths are
   404, other methods 405. Off by default (Compose needs no listener).
 * Concurrency: each stage's `concurrency` bounds its running jobs; `OPENPHOTOS_WORKER_MAX_CONCURRENCY`
   (default CPU cores - 1) bounds the total. Run several worker processes if you need more; they share
@@ -818,6 +824,33 @@ uv run worker                 # or: uv run openphotos worker (same code)
 
 Not here yet: the subprocess sandbox with time and memory limits for decoders (it arrives with the
 thumbnail stage), pause for the queue, and the Settings screen.
+
+### Sleeping when idle
+
+For a platform that bills the worker while it runs and can start it on demand. Off by default, and of
+no use with Compose; the Cloudflare deployment switches it on
+([design](../docs/design/cloudflare-native.md#44-the-worker-sleeps-when-there-is-nothing-to-do)).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENPHOTOS_WORKER_SLEEP` | `off` | `on`: the worker agrees to stop when it is idle, and the api marks responses to requests that queued a job. Set it for both. It needs `OPENPHOTOS_WORKER_HEALTH_PORT` |
+| `OPENPHOTOS_WORKER_IDLE_MINUTES` | `10` | Minutes after the last job before the worker agrees (1 to 360) |
+| `OPENPHOTOS_WORKER_WAKE_MINUTES` | `60` | The recurring stages ask for a sleeping worker at most this often (10 to 1440) |
+
+* The worker never stops by itself. `/healthz` has `sleepInSeconds`: how long until asking is worth it
+  (null while a job runs). After recurring stages that found nothing to do that is one minute, not the
+  idle time.
+* `POST /sleep` on the health port asks. **200** with `wakeInSeconds` (start it again by then for the
+  recurring stages), `stages` (jobs of other stages are not its work), `patientStages` and
+  `patienceSeconds` (due jobs of these may wait that long): the worker claims nothing more and exits
+  with code 0. **409** with a `reason`: a job runs, is due within 5 minutes or belongs to a worker that
+  crashed, or a recurring stage was due and has just been queued. **503**: it could not tell. In both
+  cases it carries on. Without the setting the path is 404.
+* The decision is made under the lock that every claim takes, so a job is either seen by it or left in
+  the queue untouched. Whoever queues one later has to start the worker: responses of the api to
+  requests that queued a job due now carry `x-openphotos-wake-worker: 1` (`jobs/wake.py`; the proxy in
+  front must remove it), and somebody must look at the queue for retries that fall due.
+* Until the setup is finished, waiting jobs cannot run, and the worker stays up for them.
 
 ### Admin API
 

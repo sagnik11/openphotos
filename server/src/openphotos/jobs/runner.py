@@ -24,6 +24,14 @@ because no bucket is connected yet (``StorageNotConfigured``), is put back after
 with its attempt refunded (``queue.defer``) instead of burning retries towards ``dead``. When
 the keys become ready (and at start without ``key_checks``) the dead jobs that such failures
 killed before this existed are queued again (``queue.revive_setup_dead``).
+
+Sleep (``idle_sleep``, off by default): the platform may stop the worker while there is nothing to
+do. It asks ``go_to_sleep``, which decides under the lock that every queue cycle runs in: no cycle
+is under way, no job runs, and a last look at the database finds nothing due or about to be. If
+so, the worker claims nothing more and the caller stops it. A job committed before that look is
+seen by it; whoever commits one later finds the worker going or gone and starts it again
+(``jobs.wake``). ``sleep_in`` says when it is worth asking: ``idle_sleep`` after the last job, but
+only ``SETTLE_SECONDS`` after housekeeping (``periodic.housekeeping_stages``) that found nothing.
 """
 
 import asyncio
@@ -35,6 +43,7 @@ import socket
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -57,6 +66,25 @@ if TYPE_CHECKING:
     from openphotos.storage.runtime import StoreProvider
 
 log = logging.getLogger("openphotos.worker")
+
+
+# After housekeeping only (or a start for nothing), sleep this soon.
+SETTLE_SECONDS = 60.0
+# Stopping and starting again costs about as much as waiting this long for the next job.
+STAY_FOR = timedelta(minutes=5)
+# Before it sleeps the worker runs the recurring stages that are due, but not one that ran this
+# recently: with a very short interval it would never get to sleep.
+LAST_CALL = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class Asleep:
+    """``go_to_sleep`` agreed. What the platform needs to know to start the worker in time."""
+
+    wake_in: float  # seconds until the recurring stages need the worker again
+    stages: list[str]  # what this worker has handlers for: a job of another stage is not its work
+    patient_stages: list[str]  # due jobs of these may wait ``patience`` seconds
+    patience: float
 
 
 def default_worker_id() -> str:
@@ -122,6 +150,9 @@ class Worker:
         listen_reconnect_delay: float = 1.0,
         listen_max_reconnect_delay: float = 60.0,
         listen_probe_interval: float = 30.0,
+        idle_sleep: timedelta | None = None,
+        wake_interval: timedelta = timedelta(hours=1),
+        settle: float = SETTLE_SECONDS,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._settings = settings
@@ -155,6 +186,14 @@ class Worker:
         self._listen_max_reconnect = listen_max_reconnect_delay
         self._listen_probe = listen_probe_interval
         self._last_cycle: float | None = None  # monotonic time the loop last went round
+        self._idle_sleep = idle_sleep
+        self._wake_interval = wake_interval
+        self._settle = settle
+        self._housekeeping = periodic.housekeeping_stages(settings)
+        self._cycle = asyncio.Lock()  # held by a queue cycle, and by the decision to sleep
+        self._asleep: Asleep | None = None  # set: nothing is claimed any more
+        self._last_work: float | None = None  # monotonic: a job that was not mere housekeeping
+        self._last_job: float | None = None  # monotonic: any job, or the start
 
     # --- public ---------------------------------------------------------------------------
 
@@ -181,8 +220,54 @@ class Worker:
     def wake(self) -> None:
         self._wake.set()
 
+    def sleep_in(self) -> float | None:
+        """Seconds until ``go_to_sleep`` is worth asking if nothing happens; 0 for now. None while
+        a job runs, before the loop runs, and when sleeping is off."""
+        if self._idle_sleep is None or self._last_job is None or self._inflight:
+            return None
+        until = self._last_job + self._settle
+        if self._last_work is not None:
+            until = max(until, self._last_work + self._idle_sleep.total_seconds())
+        return max(0.0, until - time.monotonic())
+
+    async def go_to_sleep(self) -> Asleep | str:
+        """``Asleep`` when there is nothing to do: from then on nothing is claimed, and the caller
+        must stop the worker (asking again gives the same answer). Otherwise why not, and the
+        worker carries on."""
+        async with self._cycle:
+            if self._asleep is not None:
+                return self._asleep
+            wait = self.sleep_in()
+            if wait is None:
+                return "busy"
+            if wait > 0:
+                return "recently active"
+            stages = sorted(self._registry)
+            now = self._clock()
+            async with self._sessionmaker() as db:
+                if await periodic.schedule_due(
+                    db, self._settings, stages, now=now, at_least=LAST_CALL
+                ):
+                    self.wake()
+                    return "recurring jobs are due"
+                ahead = await queue.outlook(db, within=STAY_FOR, stages=stages, now=now)
+                if ahead.soon or ahead.running:
+                    return "jobs are waiting"
+                wake_at = await periodic.next_due(
+                    db, self._settings, stages, at_least=self._wake_interval, now=now
+                )
+            self._asleep = Asleep(
+                wake_in=max(0.0, (wake_at - now).total_seconds()),
+                stages=stages,
+                patient_stages=sorted(periodic.PATIENT_STAGES),
+                patience=self._wake_interval.total_seconds(),
+            )
+        log.info("nothing to do; going to sleep", extra={"wake_at": wake_at.isoformat()})
+        return self._asleep
+
     async def run(self, stop: asyncio.Event, hurry: asyncio.Event | None = None) -> None:
         listener = asyncio.create_task(self._listen(stop)) if self._listen_url else None
+        self._last_job = time.monotonic()
         last_reclaim = float("-inf")
         last_schedule = float("-inf")
         log.info(
@@ -198,15 +283,17 @@ class Worker:
                 self._wake.clear()
                 self._last_cycle = time.monotonic()
                 try:
-                    ready = await self._check_keys()
-                    if time.monotonic() - last_reclaim >= self._reclaim_interval:
-                        last_reclaim = time.monotonic()
-                        await self._reclaim()
-                    if time.monotonic() - last_schedule >= self._schedule_interval:
-                        last_schedule = time.monotonic()
-                        await self._schedule()
-                    if ready:
-                        await self._claim_cycle()
+                    async with self._cycle:
+                        if self._asleep is None:
+                            ready = await self._check_keys()
+                            if time.monotonic() - last_reclaim >= self._reclaim_interval:
+                                last_reclaim = time.monotonic()
+                                await self._reclaim()
+                            if time.monotonic() - last_schedule >= self._schedule_interval:
+                                last_schedule = time.monotonic()
+                                await self._schedule()
+                            if ready:
+                                await self._claim_cycle()
                 except Exception:
                     log.exception("queue cycle failed; retrying", extra={"worker": self.worker_id})
                 await self._sleep(stop)
@@ -348,6 +435,7 @@ class Worker:
             },
         )
         started = time.monotonic()
+        self._note_activity(job)
         jlog.info("job started")
         outcome = "lost"
         finished = False
@@ -371,6 +459,7 @@ class Worker:
             await asyncio.gather(beat, return_exceptions=True)
             if finished:
                 self._inflight.pop(job.id, None)
+            self._note_activity(job)
             self._running[job.stage] = max(self._running.get(job.stage, 1) - 1, 0)
             jlog.info(
                 "job %s",
@@ -378,6 +467,12 @@ class Worker:
                 extra={"outcome": outcome, "duration_ms": int((time.monotonic() - started) * 1000)},
             )
             self._wake.set()
+
+    def _note_activity(self, job: ClaimedJob, *, worked: bool = False) -> None:
+        """The time of the last job, for ``sleep_in``."""
+        self._last_job = time.monotonic()
+        if worked or job.stage not in self._housekeeping:
+            self._last_work = self._last_job
 
     async def _execute(
         self, job: ClaimedJob, spec: StageSpec, jlog: logging.LoggerAdapter[logging.Logger]
@@ -422,6 +517,8 @@ class Worker:
                 )
                 if ok:
                     await session.commit()
+                    if ctx.worked:
+                        self._note_activity(job, worked=True)
                     return "succeeded"
                 await session.rollback()
                 return "lost"

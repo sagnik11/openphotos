@@ -111,6 +111,7 @@ async def backfill(
 async def place_backfill(ctx: JobContext) -> None:
     result = await backfill(ctx.session, _gazetteer(ctx), ctx.job.library_id)
     if result.placed:
+        ctx.did_work()
         ctx.log.info(
             "places backfilled", extra={"placed": result.placed, "reached_limit": result.more}
         )

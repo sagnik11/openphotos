@@ -19,6 +19,8 @@ import contextlib
 import logging
 import signal
 import sys
+from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -33,9 +35,9 @@ from openphotos.db.session import (
     pool_size_for,
     pooler_warning,
 )
-from openphotos.jobs.health import DbPing, WorkerHealth, start_health_server
+from openphotos.jobs.health import DbPing, Sleep, WorkerHealth, start_health_server
 from openphotos.jobs.registry import load_handlers
-from openphotos.jobs.runner import Worker, default_max_concurrency, listen_dsn
+from openphotos.jobs.runner import Asleep, Worker, default_max_concurrency, listen_dsn
 from openphotos.keys.keyring import Keyring, KeyStatus
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.logging import configure_logging
@@ -126,6 +128,23 @@ def _ping(engine: AsyncEngine) -> DbPing:
     return ping
 
 
+def worker_sleep(worker: Worker, stop: asyncio.Event) -> Sleep:
+    """What the health endpoint needs to put this worker to sleep."""
+
+    async def go() -> dict[str, Any] | str:
+        answer = await worker.go_to_sleep()
+        if not isinstance(answer, Asleep):
+            return answer
+        return {
+            "wakeInSeconds": answer.wake_in,
+            "stages": answer.stages,
+            "patientStages": answer.patient_stages,
+            "patienceSeconds": answer.patience,
+        }
+
+    return Sleep(due_in=worker.sleep_in, go=go, stop=stop.set)
+
+
 async def run_worker(
     settings: Settings,
     stop: asyncio.Event,
@@ -159,6 +178,7 @@ async def run_worker(
         if status is None:
             return 0
         sessionmaker = create_sessionmaker(engine)
+        sleeps = settings.worker_sleep == "on"
         # The same bucket as the API: the saved connection, else the environment settings.
         storage = StoreProvider(
             settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
@@ -175,10 +195,13 @@ async def run_worker(
             grace=settings.worker_grace_seconds,
             max_concurrency=settings.worker_max_concurrency,
             key_checks=True,  # claim only while the keys are ``ready``; follow key changes
+            idle_sleep=timedelta(minutes=settings.worker_idle_minutes) if sleeps else None,
+            wake_interval=timedelta(minutes=settings.worker_wake_minutes),
         )
         if health is not None:
             health.last_cycle = lambda: worker.last_cycle
             health.listening = lambda: worker.listening
+            health.sleep = worker_sleep(worker, stop) if sleeps else None
             health.stale_after = max(60.0, 6 * settings.worker_poll_seconds)
             health.phase = "running"
         try:
@@ -197,7 +220,7 @@ async def _main(settings: Settings) -> int:
     install_signal_handlers(asyncio.get_running_loop(), stop, hurry)
     if settings.worker_health_port is None:
         return await run_worker(settings, stop, hurry)
-    health = WorkerHealth()
+    health = WorkerHealth(stopping=stop.is_set)
     server = await start_health_server(
         health, settings.worker_health_host, settings.worker_health_port
     )

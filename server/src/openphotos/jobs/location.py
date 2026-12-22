@@ -64,6 +64,7 @@ async def location_check(ctx: JobContext) -> None:
                     extra={"asset": str(asset_id), "reason": plan.reason},
                 )
     if any(counts.values()):
+        ctx.did_work()
         ctx.log.info("locations checked", extra=counts)
     if failed:
         raise RuntimeError(f"{failed} files could not be read")
