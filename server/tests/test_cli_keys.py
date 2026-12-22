@@ -105,13 +105,21 @@ def test_init_round_trips_through_check_and_actual_encryption(
     assert decrypt_object(ciphertext, lk2, expect) == b"an original photo"
 
 
+def swap_two(value: str) -> str:
+    """Two neighbours in the wrong order. The key is random, so look for a pair that differs
+    (a fixed position holds the same character twice in one key of 32), and not a separator."""
+    i = next(i for i in range(12, len(value) - 1)
+             if value[i] != value[i + 1] and "-" not in value[i : i + 2])  # fmt: skip
+    return value[:i] + value[i + 1] + value[i] + value[i + 2 :]
+
+
 @pytest.mark.parametrize(
     "mangle",
     [
         pytest.param(lambda v: v[:-6], id="truncated"),
         pytest.param(lambda v: v[: len(v) // 2], id="half"),
         pytest.param(lambda v: v[:-1] + ("A" if v[-1] != "A" else "B"), id="typo"),
-        pytest.param(lambda v: v[:12] + v[13:14] + v[12:13] + v[14:], id="swapped"),
+        pytest.param(swap_two, id="swapped"),
         pytest.param(lambda v: "x" + v, id="prefix"),
         pytest.param(lambda v: v.encode().hex(), id="hex"),
         pytest.param(lambda v: "   ", id="blank"),
