@@ -6,6 +6,20 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+#: HTTP and storage libraries. At DEBUG they write whole requests: signed headers with the bucket's
+#: access key id, tokens, response bodies. They never log below INFO, whatever our own level is.
+QUIET_LIBRARIES = (
+    "botocore",
+    "aiobotocore",
+    "boto3",
+    "s3transfer",
+    "aiohttp",
+    "gcloud",
+    "httpx",
+    "httpcore",
+    "urllib3",
+)
+
 _RESERVED = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
 
 
@@ -34,3 +48,5 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    for name in QUIET_LIBRARIES:
+        logging.getLogger(name).setLevel(max(root.level, logging.INFO))

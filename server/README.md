@@ -61,7 +61,8 @@ uv run alembic upgrade head
 ```
 
 Settings (all optional): `OPENPHOTOS_DATABASE_URL`, `OPENPHOTOS_HOST`, `OPENPHOTOS_PORT`,
-`OPENPHOTOS_LOG_LEVEL`, `OPENPHOTOS_LOG_FORMAT` (`json` or `console`). A `.env` file in `server/`
+`OPENPHOTOS_LOG_LEVEL` (`DEBUG` covers OpenPhotos itself, never the S3 and HTTP libraries, which
+would log signed requests), `OPENPHOTOS_LOG_FORMAT` (`json` or `console`). A `.env` file in `server/`
 is read too. Session settings (`BETTER_AUTH_SECRET`, shared with the auth service) are listed under
 [Accounts and sign-in](#accounts-and-sign-in); for local development over plain http set
 `OPENPHOTOS_COOKIE_SECURE=false` in both services.
