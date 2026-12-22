@@ -336,8 +336,11 @@ type Verdict =
   | { action: 'missing'; parts: number[] }
   | { action: 'complete' }
 
-/** Codes of `KeyLifecycleError` (server/src/openphotos/keys) and of a server that refuses to run without its key. */
-const KEY_PROBLEM = /^(master_key|keys?|envelope)_/
+/**
+ * Codes of `KeyLifecycleError` (server/src/openphotos/keys) and of a server that refuses to run without its key.
+ * `key_copy_unavailable` is none: the bucket did not take the copy of a key, and the server tries again after 5 s.
+ */
+const KEY_PROBLEM = /^(?!key_copy_unavailable$)(master_key|keys?|envelope)_/
 
 /** Decides what a failed request means for the file. Exported for tests. */
 export function classify(e: TransportError): Verdict {
@@ -347,7 +350,7 @@ export function classify(e: TransportError): Verdict {
   if (e.kind === 'network') return { action: 'retry', error: { code: 'network', retryable: true } }
   if (status === 503 && code === 'storage_not_configured') return { action: 'wait-storage', problem: 'not_connected' }
   if (status === 503 && code === 'credentials_unreadable') return { action: 'wait-storage', problem: 'unreadable' }
-  if (status === 503 && code === 'storage_unavailable') return { action: 'retry', error: { code: 'bucket', ...base, retryable: true } }
+  if (status === 503 && (code === 'storage_unavailable' || code === 'key_copy_unavailable')) return { action: 'retry', error: { code: 'bucket', ...base, retryable: true } }
   if ((status === 503 || status === 409) && code === 'asset_being_deleted') {
     // The same file was deleted for good a moment ago. What was sent stays; only the last step has to wait.
     return { action: 'retry', patient: true, error: { code: 'server', ...base, retryable: true } }

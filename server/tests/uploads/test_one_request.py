@@ -129,7 +129,10 @@ async def test_a_file_from_the_trash_comes_back_and_one_being_purged_has_to_wait
 async def test_what_it_refuses(app: FastAPI, api: httpx.AsyncClient, store: TestStore) -> None:
     data = payload(5000)
     large = payload(PART + 1)
-    await send(api, payload(10, seed=9))  # the first file also puts the copies of the keys there
+    # The first file also puts the copies of the keys in the bucket. (After a copy that failed, the
+    # server refuses files for five seconds.)
+    first = await send(api, payload(10, seed=9))
+    assert first.status_code == 200, first.text
     held = len(store.everything())
     cases = [
         (await send(api, large), 413, "too_large_for_one_request"),
@@ -158,7 +161,10 @@ async def test_a_failure_leaves_nothing_behind(
     app: FastAPI, api: httpx.AsyncClient, store: TestStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = payload(5000)
-    await send(api, payload(10, seed=9))  # the first file also puts the copies of the keys there
+    # The first file also puts the copies of the keys in the bucket. (After a copy that failed, the
+    # server refuses files for five seconds.)
+    first = await send(api, payload(10, seed=9))
+    assert first.status_code == 200, first.text
     held = len(store.everything())
     real_put, real_finalize = store.put, service.finalize
 
@@ -170,13 +176,20 @@ async def test_a_failure_leaves_nothing_behind(
     assert refused.status_code == 503 and error_code(refused) == "storage_unavailable"
     monkeypatch.setattr(store, "put", real_put)
 
-    async def no_database(*_args: Any, **_kwargs: Any) -> None:
+    assert len(store.everything()) == held
+    stored: list[int] = []
+
+    async def no_commit(*args: Any, **kwargs: Any) -> None:
+        stored.append(len(store.everything()))
+        await real_finalize(*args, **kwargs)  # every row is written, and then lost
         raise RuntimeError("injected failure")
 
-    monkeypatch.setattr(service, "finalize", no_database)
+    monkeypatch.setattr(service, "finalize", no_commit)
     with pytest.raises(RuntimeError, match="injected"):
         await send(api, data)
+    assert stored == [held + 1]  # the file was in the bucket when the database failed
     assert len(store.everything()) == held
+    assert (await count(app, Asset), await count(app, StoredObject)) == (1, 1)
     monkeypatch.setattr(service, "finalize", real_finalize)
     assert (await send(api, data)).json()["duplicate"] is False
 

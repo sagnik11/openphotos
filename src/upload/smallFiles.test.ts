@@ -80,6 +80,20 @@ describe('a small file', () => {
     expect(transport.created).toHaveLength(1)
   })
 
+  it('waits when the bucket did not take the copy of the key, as for any other trouble with the bucket', async () => {
+    const { engine, transport, states } = setup()
+    transport.wholeBehavior = (name, attempt) =>
+      attempt === 1
+        ? new TransportError('http', { status: 503, code: 'key_copy_unavailable', retryAfterMs: 5000 })
+        : { assetId: `asset-${name}`, duplicate: false }
+    engine.add(photos(3))
+    await settle()
+    expect(new Set(Object.values(states()))).toEqual(new Set(['uploading']))
+    await vi.advanceTimersByTimeAsync(5000)
+    await settle()
+    expect(new Set(Object.values(states()))).toEqual(new Set(['done']))
+  })
+
   it('uses a session when it is larger than a part', async () => {
     const { engine, transport, states } = setup()
     transport.partSize = 8 * 1024 * 1024
