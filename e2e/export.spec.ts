@@ -183,6 +183,6 @@ test('when the size cannot be worked out, it says so and tries again', async ({ 
   await expect(page.getByRole('alert')).toBeVisible()
   await expect(page.getByRole('button', { name: /Start downloading|Choose a folder/ })).toBeDisabled()
   fail = false
-  await page.getByRole('button', { name: 'Retry' }).click()
+  await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByText('One ZIP file.')).toBeVisible()
 })

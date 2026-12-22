@@ -5,6 +5,7 @@ import { errorText } from '../auth/errors'
 import { Panel } from '../pages/account/shared'
 import { Button } from '../ui/Button'
 import { SelectField } from '../ui/Form'
+import { LoadFailed } from '../ui/Loading'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
 import { MAX_SELECTION, type ExportScope } from './api'
 import type { ExportRun, PartState } from './runner'
@@ -112,10 +113,7 @@ function Plan({ scope, replaces }: { scope: ExportScope; replaces: boolean }) {
       </Panel>
       <Panel id="export-size" title={t('export.sizeTitle')}>
         {error ? (
-          <div className="inline-alert" role="alert">
-            <p>{errorText(t, error)}</p>
-            <Button onClick={retry}>{t('action.retry')}</Button>
-          </div>
+          <LoadFailed inline message={errorText(t, error)} onRetry={retry} />
         ) : (
           <div role="status" aria-busy={loading}>
             <p className="export-total">
