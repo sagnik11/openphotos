@@ -164,8 +164,14 @@
   text-underline-offset: 2px;
 }
 
+/* It gives way before the name does (its whole text stays the cell's), but never goes altogether. */
 .list-state {
+  flex: 0 100 auto;
+  min-width: 3em;
+  overflow: hidden;
   color: var(--color-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .list-state.is-failed {

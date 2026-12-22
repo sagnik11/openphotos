@@ -194,6 +194,10 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     }
   }, [followShift])
 
+  // What the page puts above the grid mostly comes with a render of the page, and so of the grid: then the photos never
+  // stand in the wrong place, not even until the next frame. The observer is for the rest (a font, a notice of its own).
+  useLayoutEffect(followShift)
+
   // The content width, for the layout.
   useLayoutEffect(() => {
     const el = root.current
