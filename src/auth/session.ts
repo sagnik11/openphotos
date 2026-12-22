@@ -8,6 +8,10 @@
  *        owner:  GET /api/admin/keys  (not "ready" -> the wizard's key step)
  *        others: GET /api/uploads     (409 setup_incomplete -> "the owner is finishing setup")
  *
+ * A server that sleeps when idle needs up to a couple of minutes to start, and answers with an empty 502 or 503 (from
+ * the proxy in front of it) until then: each request above is repeated until it is up. `onProgress` says which step is
+ * running and what is in its way, for the start screen.
+ *
  * The route guard (`resolveGuard`) turns that state into redirects; `AuthGate` renders it.
  */
 import { createContext, useContext } from 'react'
@@ -15,15 +19,25 @@ import { ApiError } from '../api/http'
 import { probeServer } from '../upload/api'
 import { fetchKeyStatus, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type Me } from './api'
 
+/** The steps of the bootstrap, in order: is there a server, who is signed in, may they open the library. */
+export const START_STEPS = ['connect', 'session', 'library'] as const
+export type StartStep = (typeof START_STEPS)[number]
+export type StartProgress = {
+  step: StartStep
+  /** The last try failed and another follows: the server is probably starting, or nothing answered. */
+  trouble: 'starting' | 'unreachable' | null
+}
+
 /** Where the library stands for the signed-in user. */
 export type KeysState = 'ready' | 'setup_required' | 'kit_unconfirmed' | 'owner_pending'
 
 export type AuthState =
-  /** Checking for a server. Renders like local mode, unless this browser has seen a server before. */
-  | { status: 'probing' }
+  /** Finding out. Neither the local library nor a sign-in screen may show yet: the start screen does. */
+  | { status: 'probing'; progress?: StartProgress }
   /** No server behind this page: the browser-only library, no sign-in. */
   | { status: 'local' }
-  | { status: 'unreachable'; message?: string }
+  /** Gave up: at which step, and whether the server kept answering that it is not there yet (`starting`). */
+  | { status: 'unreachable'; message?: string; step?: StartStep; starting?: boolean }
   | { status: 'key_error'; message?: string }
   | { status: 'setup'; tokenRequired: boolean }
   | { status: 'signed-out'; notice?: 'expired' | 'reauth' }
@@ -39,26 +53,17 @@ export type AuthState =
 
 export type AuthValue = {
   state: AuthState
-  /** Runs the bootstrap again (after sign-in, setup, a retry). Resolves with the new state. */
-  refresh: () => Promise<AuthState>
+  /**
+   * Runs the bootstrap again (after sign-in, setup, a retry). Resolves with the new state. The current screen stays
+   * meanwhile, unless `restart` asks for the start screen with its steps.
+   */
+  refresh: (options?: { restart?: boolean }) => Promise<AuthState>
   signOut: () => Promise<void>
   /** Ends the local view of the session and asks for a new sign-in (a request needed a fresher session). */
   requireReauth: () => void
 }
 
 export const AuthContext = createContext<AuthValue | null>(null)
-
-/** Remembers that this browser has seen a server, so the next load waits instead of flashing the local library. */
-export const SERVER_HINT_KEY = 'openphotos.server'
-
-export const setHint = (on: boolean) => {
-  try {
-    if (on) localStorage.setItem(SERVER_HINT_KEY, '1')
-    else localStorage.removeItem(SERVER_HINT_KEY)
-  } catch {
-    // Storage may be blocked; the hint is only a nicety.
-  }
-}
 
 export type Bootstrap = {
   probe: typeof probeServer
@@ -82,27 +87,89 @@ export const defaultBootstrap: Bootstrap = {
   keysReady: probeKeysReady,
 }
 
+export type BootstrapOptions = {
+  onProgress?: (progress: StartProgress) => void
+  /** Ends the waiting between tries (the page is gone, or a newer run took over). */
+  signal?: AbortSignal
+  /** Test seam. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
+/** How long to keep asking a server that is starting. Cold starts take seconds to a couple of minutes. */
+export const STARTING_FOR_MS = 4 * 60_000
+const RETRY_MAX_MS = 10_000
+/** Tries when nothing answers at all, about three seconds apart in total: the start screen then offers a retry. */
+const UNREACHABLE_TRIES = 3
+
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
+
+/** An empty 502, 503 or 504 comes from the proxy in front of a server that is not up; the server itself sends a code. */
+const troubleOf = (error: unknown): 'starting' | 'unreachable' | null => {
+  if (!(error instanceof ApiError)) return null
+  if (error.network) return 'unreachable'
+  return error.code === undefined && [502, 503, 504].includes(error.status) ? 'starting' : null
+}
+
 const SERVER_DOWN = (error: unknown) => error instanceof ApiError && (error.network || error.status >= 500)
 
 /** Works out the state described at the top of this file. */
-export async function bootstrap(deps: Bootstrap = defaultBootstrap): Promise<AuthState> {
-  const probe = await deps.probe()
-  if (probe.kind === 'none') return { status: 'local' }
-  if (probe.kind === 'key_error') return { status: 'key_error', message: probe.message }
+export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: BootstrapOptions = {}): Promise<AuthState> {
+  const { onProgress, signal, sleep = pause } = options
+  let step: StartStep = 'connect'
+  /** Runs one request of a step, again and again while the server is starting. */
+  const attempt = async <T,>(name: StartStep, run: () => Promise<T>): Promise<T> => {
+    step = name
+    onProgress?.({ step, trouble: null })
+    let waited = 0
+    let silent = 0
+    for (let tries = 1; ; tries++) {
+      const began = Date.now()
+      try {
+        return await run()
+      } catch (error) {
+        const trouble = troubleOf(error)
+        if (trouble === null || signal?.aborted) throw error
+        const wait = Math.min(RETRY_MAX_MS, (error as ApiError).retryAfterMs ?? 1000 * 2 ** (tries - 1))
+        waited += Date.now() - began + wait
+        silent = trouble === 'unreachable' ? silent + 1 : 0
+        if (silent >= UNREACHABLE_TRIES || waited > STARTING_FOR_MS) throw error
+        onProgress?.({ step, trouble })
+        await sleep(wait, signal)
+        if (signal?.aborted) throw error
+      }
+    }
+  }
   try {
-    const setup = await deps.setupStatus()
+    const probe = await attempt('connect', async () => {
+      const found = await deps.probe()
+      if (found.kind === 'starting') throw new ApiError({ status: 503, retryAfterMs: found.retryAfterMs })
+      if (found.kind === 'unreachable') throw new ApiError({ status: 0 })
+      return found
+    })
+    if (probe.kind === 'none') return { status: 'local' }
+    if (probe.kind === 'key_error') return { status: 'key_error', message: probe.message }
+    const setup = await attempt('session', deps.setupStatus)
     if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }
-    if (!(await deps.session())) return { status: 'signed-out' }
+    if (!(await attempt('session', deps.session))) return { status: 'signed-out' }
     let user: Me
     try {
-      user = await deps.me()
+      user = await attempt('library', deps.me)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) return { status: 'signed-out', notice: 'expired' }
       throw error
     }
     if (user.role !== 'owner') {
       try {
-        await deps.keysReady()
+        await attempt('library', deps.keysReady)
       } catch (error) {
         if (error instanceof ApiError && error.status === 409 && error.code === 'setup_incomplete') {
           return { status: 'signed-in', user, keys: 'owner_pending' }
@@ -112,7 +179,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap): Promise<Aut
       return { status: 'signed-in', user, keys: 'ready' }
     }
     try {
-      const keys = await deps.keyStatus()
+      const keys = await attempt('library', deps.keyStatus)
       if (keys.status === 'setup_required' || keys.status === 'kit_unconfirmed') {
         return {
           status: 'signed-in',
@@ -132,9 +199,10 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap): Promise<Aut
     }
     return { status: 'signed-in', user, keys: 'ready' }
   } catch (error) {
-    if (error instanceof ApiError && error.network) return { status: 'unreachable' }
-    if (error instanceof ApiError && error.status >= 500) return { status: 'unreachable', message: error.message }
-    return { status: 'unreachable' }
+    const starting = troubleOf(error) === 'starting'
+    // The server's own words, when it sent any.
+    const message = error instanceof ApiError && error.status >= 500 && error.code !== undefined ? error.message : undefined
+    return { status: 'unreachable', step, ...(starting ? { starting } : {}), ...(message ? { message } : {}) }
   }
 }
 

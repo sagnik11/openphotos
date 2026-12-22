@@ -40,7 +40,7 @@ export function MigrationPrompt({ deps, onFinished }: { deps: MigrationDeps; onF
   }
 
   return (
-    <section className="migration-banner" aria-labelledby="migration-title">
+    <section className="page-banner" aria-labelledby="migration-title">
       {phase.step === 'offer' && (
         <>
           <div>

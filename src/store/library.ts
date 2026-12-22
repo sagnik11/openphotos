@@ -99,6 +99,14 @@ export class LocalLibraryStore implements LibraryStore {
     return state
   }
 
+  storageState() {
+    return null
+  }
+
+  async refreshStorage() {
+    return null
+  }
+
   trashInfo() {
     return { total: null, retentionDays: null }
   }

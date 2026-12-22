@@ -9,6 +9,7 @@ type Handler = Reply | ((call: Call) => Reply)
  * test can check what was sent (the CSRF header, the body).
  */
 export function mockServer(routes: Record<string, Handler>) {
+  vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', '')
   const calls: Call[] = []
   const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = input instanceof Request ? input : null
@@ -49,7 +50,7 @@ export function signedInRoutes(user: typeof owner = owner): Record<string, Handl
     'GET /api/admin/keys': { body: { status: 'ready', message: 'ok', keyFile: null, kitConfirmedAt: null, challenge: null } },
     'GET /api/uploads': { body: [] },
     // An empty server library (OP-030).
-    'GET /api/library': { body: { assets: 0, favorites: 0, albums: 0, syncToken: '0' } },
+    'GET /api/library': { body: { assets: 0, favorites: 0, albums: 0, syncToken: '0', storage: 'connected' } },
     'GET /api/assets': { body: { items: [], nextCursor: null, syncToken: '0' } },
     'GET /api/albums': { body: [] },
     'GET /api/changes': { body: { assets: [], removedAssets: [], albums: [], removedAlbums: [], next: '0', more: false } },

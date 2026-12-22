@@ -30,7 +30,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.keys import get_store, require_keys_ready
+from openphotos.api.keys import require_keys_ready, require_store
 from openphotos.api.places import PersonalPlaceRef, PlaceOut, Places, asset_place
 from openphotos.api.schemas import ApiModel
 from openphotos.api.uploads import UserId
@@ -70,7 +70,6 @@ from openphotos.media.tiles import FORMAT
 from openphotos.sharing import cleaning
 from openphotos.sharing.location import granted_among
 from openphotos.storage.errors import StorageError
-from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
     prefix="/assets",
@@ -89,18 +88,6 @@ def _asset_id(raw: str) -> uuid.UUID:
         return uuid.UUID(raw)
     except ValueError:
         raise _not_found() from None
-
-
-async def _store(request: Request) -> ObjectStore:
-    store = await get_store(request)
-    if store is None:
-        raise api_error(
-            503,
-            "storage_unavailable",
-            "No storage bucket is connected.",
-            headers={"Retry-After": "30"},
-        )
-    return store
 
 
 _TILE = re.compile(r"^(\d{1,6})_(\d{1,6})(?:\.(webp|jpeg|jpg))?$")
@@ -227,7 +214,7 @@ async def get_tile(
         int(level),
         int(m.group(1)),
         int(m.group(2)),
-        EncryptedStore(await _store(request)),
+        EncryptedStore(await require_store(request)),
         kek,
         requested_version=v,
         cache=getattr(request.app.state, "ciphertext_cache", None),
@@ -242,7 +229,7 @@ async def _without_location(
     that is not possible and the owner did not allow such files."""
 
     async def store() -> EncryptedStore:
-        return EncryptedStore(await _store(request))
+        return EncryptedStore(await require_store(request))
 
     try:
         decision = await cleaning.decide(
@@ -327,7 +314,7 @@ async def get_media(
         target = await _without_location(request, db, user_id, target, kek)
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
-    estore = EncryptedStore(await _store(request))
+    estore = EncryptedStore(await require_store(request))
     return await deliver(
         request,
         target,

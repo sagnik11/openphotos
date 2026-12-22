@@ -28,7 +28,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import Field, StringConstraints
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import DBAPIError
@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.filters import FilterBody, FilterParams, prepare_filter
-from openphotos.api.keys import require_keys_ready
+from openphotos.api.keys import StorageState, require_keys_ready, storage_state
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
@@ -126,6 +126,11 @@ class LibrarySummary(ApiModel):
     favorites: int
     albums: int
     sync_token: str
+    storage: StorageState = Field(
+        description="Whether uploads have a bucket to go to: connected; not_connected (the owner "
+        "has not connected one); unreadable (one is saved but cannot be opened with this server's "
+        "keys). The bucket itself is not asked"
+    )
 
 
 Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
@@ -145,7 +150,7 @@ async def _page(
 
 
 @router.get("/library", response_model=LibrarySummary)
-async def library_summary(lib: Lib, db: Db) -> LibrarySummary:
+async def library_summary(lib: Lib, db: Db, request: Request) -> LibrarySummary:
     token = await last_seq(db, lib.library_id)
     albums = await db.scalar(
         select(func.count()).select_from(Album).where(Album.library_id == lib.library_id)
@@ -155,6 +160,7 @@ async def library_summary(lib: Lib, db: Db) -> LibrarySummary:
         favorites=await count_assets(db, lib.library_id, Filter(favorite=True)),
         albums=int(albums or 0),
         sync_token=str(token),
+        storage=await storage_state(request),
     )
 
 

@@ -31,6 +31,12 @@ export type LocationOutcome = DateOutcome
 
 export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed' | 'leaveFailed'
 
+/**
+ * Whether files can be stored: a bucket is connected; the owner has not connected one; or one is saved but the server
+ * cannot open it with its keys.
+ */
+export type StorageState = 'connected' | 'not_connected' | 'unreadable'
+
 /** The albums other people shared with the user (SHR-5). */
 export type SharedAlbumsState = {
   albums: AlbumSummary[]
@@ -84,6 +90,10 @@ export interface LibraryStore {
    */
   shareRevision(albumId: string): number
   counts(): { photos: number; favorites: number }
+  /** Whether there is a bucket to upload to (server); null until known, and in the browser-only library. */
+  storageState(): StorageState | null
+  /** Asks again, and resolves with the answer (null when there was none). */
+  refreshStorage(): Promise<StorageState | null>
   /** The browser-only library's "not saved" message; null otherwise. */
   saveError(): string | null
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/http'
 import type { Me } from './api'
-import { bootstrap, type Bootstrap } from './session'
+import type { ServerProbe } from '../upload/api'
+import { bootstrap, type Bootstrap, type StartProgress } from './session'
 
 const me = (role: Me['role']): Me => ({ id: 'u', email: 'a@b.c', displayName: 'A', role, libraryId: 'l', createdAt: '' })
 
@@ -70,8 +71,74 @@ describe('bootstrap', () => {
     expect(state).toEqual({ status: 'signed-out', notice: 'reauth' })
   })
 
-  it('a server that cannot be reached offers a retry', async () => {
-    expect(await bootstrap(fake({ setupStatus: async () => Promise.reject(new ApiError({ status: 0 })) }))).toEqual({ status: 'unreachable' })
-    expect((await bootstrap(fake({ me: async () => Promise.reject(new ApiError({ status: 503 })) }))).status).toBe('unreachable')
+  describe('a server that does not answer', () => {
+    const down = (status: number, extra = {}) => new ApiError({ status, ...extra })
+    /** Fails with each error in turn, then answers. */
+    const flaky = <T,>(errors: ApiError[], value: T) => {
+      const left = [...errors]
+      return async () => {
+        const next = left.shift()
+        if (next) throw next
+        return value
+      }
+    }
+    const run = async (deps: Bootstrap) => {
+      const waits: number[] = []
+      const seen: StartProgress[] = []
+      const state = await bootstrap(deps, { onProgress: (p) => seen.push(p), sleep: async (ms) => void waits.push(ms) })
+      return { state, waits, seen }
+    }
+
+    it('names each step as it runs', async () => {
+      const { seen } = await run(fake())
+      expect([...new Set(seen.map((p) => p.step))]).toEqual(['connect', 'session', 'library'])
+      expect(seen.every((p) => p.trouble === null)).toBe(true)
+    })
+
+    it('keeps asking while the server is starting, as long as it asks to wait', async () => {
+      const answers: ServerProbe[] = [{ kind: 'starting', retryAfterMs: 5000 }, { kind: 'starting' }, { kind: 'ok' }]
+      const { state, waits, seen } = await run(fake({ probe: async () => answers.shift()! }))
+      expect(state).toMatchObject({ status: 'signed-in' })
+      expect(waits).toEqual([5000, 2000])
+      expect(seen).toContainEqual({ step: 'connect', trouble: 'starting' })
+    })
+
+    it('retries a later step too: the services start one by one', async () => {
+      const { state, seen } = await run(fake({ setupStatus: flaky([down(503), down(502)], { needsSetup: false, setupTokenRequired: true }) }))
+      expect(state).toMatchObject({ status: 'signed-in' })
+      expect(seen).toContainEqual({ step: 'session', trouble: 'starting' })
+    })
+
+    it('gives up after a few minutes and says at which step', async () => {
+      const { state, waits } = await run(fake({ me: async () => Promise.reject(down(503, { retryAfterMs: 60_000 })) }))
+      expect(state).toEqual({ status: 'unreachable', step: 'library', starting: true })
+      expect(Math.max(...waits)).toBe(10_000)
+      expect(waits.length).toBeGreaterThan(20)
+      expect(waits.length).toBeLessThan(25)
+    })
+
+    it('gives up soon when nothing answers at all, and never takes that for "no server"', async () => {
+      const { state, waits } = await run(fake({ probe: async () => ({ kind: 'unreachable' }) }))
+      expect(state).toEqual({ status: 'unreachable', step: 'connect' })
+      expect(waits.length).toBe(2)
+    })
+
+    it('does not repeat a request the server itself refused', async () => {
+      const { state, waits } = await run(fake({ me: async () => Promise.reject(down(503, { code: 'key_missing', message: 'No key.' })) }))
+      expect(state).toEqual({ status: 'unreachable', step: 'library', message: 'No key.' })
+      expect(waits).toEqual([])
+    })
+
+    it('stops when the page is gone', async () => {
+      const gone = new AbortController()
+      let asked = 0
+      const probe = async (): Promise<ServerProbe> => {
+        asked++
+        gone.abort()
+        return { kind: 'starting' }
+      }
+      await bootstrap(fake({ probe }), { signal: gone.signal })
+      expect(asked).toBe(1)
+    })
   })
 })

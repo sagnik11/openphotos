@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // The same policy is in index.html as a <meta> tag. The header adds frame-ancestors,
@@ -32,9 +32,21 @@ const devSkipsCsp: Plugin = {
 // service, the rest of /api/* to FastAPI, everything else is the web client. The browser only
 // ever talks to this origin, so connect-src 'self' in the policy above is unchanged. The
 // production reverse proxy is deploy/Caddyfile. More specific prefixes must come first.
+//
+// The web client also runs without a server (photos stay in the browser). It needs a clear "there is no server" for
+// that, a 404, because a 5xx is a server that is not up yet. When nothing listens on the default port there is none:
+// say so for the path the client asks first. With OPENPHOTOS_API_URL set there is meant to be one, so its errors stay.
+const sayNoServer: ProxyOptions['configure'] = (proxy) => {
+  if (process.env.OPENPHOTOS_API_URL) return
+  proxy.on('error', (error, req, res) => {
+    const refused = (error as NodeJS.ErrnoException).code === 'ECONNREFUSED'
+    if (refused && req.url === '/api/health' && 'writeHead' in res && !res.headersSent) res.writeHead(404).end()
+  })
+}
+
 const apiProxy = {
   '/api/auth': { target: process.env.OPENPHOTOS_AUTH_URL ?? 'http://127.0.0.1:8081' },
-  '/api': { target: process.env.OPENPHOTOS_API_URL ?? 'http://127.0.0.1:8080' },
+  '/api': { target: process.env.OPENPHOTOS_API_URL ?? 'http://127.0.0.1:8080', configure: sayNoServer },
 }
 
 // https://vite.dev/config/

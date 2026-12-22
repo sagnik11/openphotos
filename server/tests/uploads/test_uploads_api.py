@@ -41,6 +41,8 @@ from openphotos.jobs.registry import JobContext, load_handlers
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage import ByteRange
+from openphotos.storage.factory import StorageConfigError, StorageNotConfigured
+from openphotos.storage.saved import CredentialsUnreadable
 from openphotos.uploads import service
 
 pytestmark = pytest.mark.anyio
@@ -386,6 +388,52 @@ async def test_hash_is_recorded_before_the_bucket_write(
     refused = await put(api, upload["id"], 1, other)
     assert refused.status_code == 409 and error_code(refused) == "part_mismatch"
     assert store.part_calls == [1]
+
+
+async def test_a_bucket_failure_is_logged_with_its_reason(
+    api: httpx.AsyncClient, store: TestStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = payload(PART, seed=9)
+    upload = await start(api, data)
+    store.fail_parts = 1
+    with caplog.at_level(logging.WARNING, logger="openphotos.uploads"):
+        assert (await put(api, upload["id"], 1, data)).status_code == 503
+    assert "StorageUnavailable: injected failure" in caplog.text
+
+
+class NoStore:
+    """Stands in for ``app.state.storage``: opening the bucket connection fails."""
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+    async def get(self) -> TestStore:
+        raise self.exc
+
+    async def aclose(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("exc", "code", "state"),
+    [
+        (StorageNotConfigured("no bucket"), "storage_not_configured", "not_connected"),
+        (CredentialsUnreadable(), "credentials_unreadable", "unreadable"),
+        (StorageConfigError("bad settings"), "storage_unavailable", "unreadable"),
+    ],
+)
+async def test_why_there_is_no_bucket(
+    app: FastAPI, api: httpx.AsyncClient, exc: Exception, code: str, state: str
+) -> None:
+    """ "No bucket yet" is not the same as "a bucket that cannot be opened", before an upload
+    (the library summary) and when one is tried."""
+    assert (await api.get("/api/library")).json()["storage"] == "connected"
+    app.state.store = None
+    app.state.storage = NoStore(exc)
+    assert (await api.get("/api/library")).json()["storage"] == state
+    refused = await create(api, payload(PART))
+    assert refused.status_code == 503 and error_code(refused) == code
+    assert refused.headers["Retry-After"]
 
 
 async def test_resend_after_bucket_failure_succeeds(

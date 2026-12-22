@@ -29,6 +29,7 @@ import { CheckField, ErrorSummary, TextField, type FormProblem } from '../../ui/
 import { kitParts, stepFor, type Step } from './setupSteps'
 import { StorageForm } from '../storage/StorageForm'
 import { AuthLayout } from './AuthLayout'
+import { Splash } from './StatusPages'
 
 const STEP_ORDER: Exclude<Step, 'confirm'>[] = ['token', 'account', 'kit', 'storage', 'done']
 
@@ -69,7 +70,7 @@ export function SetupWizard() {
 }
 
 /** "Step 2 of 5" and the list of steps, for orientation. */
-function Progress({ step, tokenRequired = true }: { step: Step; tokenRequired?: boolean }) {
+function Progress({ step, tokenRequired = true, skipped }: { step: Step; tokenRequired?: boolean; skipped?: Step }) {
   const { t } = useTranslation()
   const { state } = useAuth()
   const needsToken = state.status === 'setup' ? state.tokenRequired : tokenRequired
@@ -81,7 +82,7 @@ function Progress({ step, tokenRequired = true }: { step: Step; tokenRequired?: 
       <p>{t('setup.progress.step', { current: index + 1, total: steps.length })}</p>
       <ol>
         {steps.map((s, i) => (
-          <li key={s} aria-current={s === shown ? 'step' : undefined} className={i < index ? 'is-done' : undefined}>
+          <li key={s} aria-current={s === shown ? 'step' : undefined} className={i < index && s !== skipped ? 'is-done' : undefined}>
             {t(`setup.steps.${s}`)}
           </li>
         ))}
@@ -460,9 +461,12 @@ function StorageStep() {
       ) : (
         <>
           <StorageForm onSaved={() => navigate('/setup/done')} />
-          <p className="auth-skip">
-            <Link to="/setup/done">{t('setup.storage.skip')}</Link>
-          </p>
+          <div className="auth-skip">
+            <p id="skip-bucket">{t('setup.storage.skipNote')}</p>
+            <Link to="/setup/done" aria-describedby="skip-bucket">
+              {t('setup.storage.skip')}
+            </Link>
+          </div>
         </>
       )}
     </AuthLayout>
@@ -471,8 +475,32 @@ function StorageStep() {
 
 function DoneStep() {
   const { t } = useTranslation()
+  // The bucket step can be skipped, and this page can be opened by its address: ask rather than claim all is ready.
+  const [bucket, setBucket] = useState<'loading' | 'connected' | 'missing' | 'unknown'>('loading')
+  useEffect(() => {
+    fetchStorage().then(
+      (storage) => setBucket(storage.configured ? 'connected' : 'missing'),
+      () => setBucket('unknown'),
+    )
+  }, [])
+  if (bucket === 'loading') return <Splash />
+  if (bucket === 'missing') {
+    return (
+      <AuthLayout title={t('setup.done.noBucketTitle')} lead={t('setup.done.noBucketLead')} focusKey="done-no-bucket" wide>
+        <Progress step="done" skipped="storage" />
+        <div className="auth-actions">
+          <Link className="btn btn--primary btn--lg" to="/setup/storage">
+            {t('admin.storage.connect')}
+          </Link>
+          <Link className="btn btn--secondary btn--lg" to="/">
+            {t('setup.done.open')}
+          </Link>
+        </div>
+      </AuthLayout>
+    )
+  }
   return (
-    <AuthLayout title={t('setup.done.title')} lead={t('setup.done.lead')} focusKey="done" wide>
+    <AuthLayout title={t('setup.done.title')} lead={bucket === 'connected' ? t('setup.done.lead') : t('setup.done.unknownLead')} focusKey="done" wide>
       <Progress step="done" />
       <div className="auth-actions">
         <Link className="btn btn--primary btn--lg" to="/">

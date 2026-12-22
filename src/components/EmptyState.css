@@ -35,7 +35,7 @@
   margin-block-start: var(--space-5);
 }
 
-.empty a {
+.empty a:not(.btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -63,7 +63,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .empty a:hover {
+  .empty a:not(.btn):hover {
     background: var(--color-paper-2);
   }
 }

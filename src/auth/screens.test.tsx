@@ -178,10 +178,40 @@ describe('guards', () => {
   })
 
   it('keeps local mode when there is no server', async () => {
+    vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', '')
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }))
     renderApp('/sign-in')
     await waitFor(() => expect(where().pathname).toBe('/'))
     expect(screen.queryByRole('link', { name: 'Account' })).not.toBeInTheDocument()
+  })
+})
+
+describe('start', () => {
+  const pending = () => {
+    let answer: (response: Response) => void = () => {}
+    vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', '')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    return { answer: (response: Response) => answer(response) }
+  }
+
+  it('never shows the browser-only library before it is certain there is no server', async () => {
+    const health = pending()
+    renderApp('/')
+    expect(await screen.findByText('Connecting to your server', { selector: 'li' })).toHaveAttribute('data-state', 'running')
+    expect(screen.queryByRole('button', { name: 'Add photos' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Your library is quiet')).not.toBeInTheDocument()
+    health.answer(new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }))
+    expect(await screen.findByText('Your library is quiet')).toBeInTheDocument()
+  })
+
+  it('says the server is starting while the edge answers for it, and goes on by itself', async () => {
+    const health = pending()
+    renderApp('/')
+    await screen.findByText('Connecting to your server', { selector: 'li' })
+    health.answer(new Response(null, { status: 503, headers: { 'Retry-After': '1' } }))
+    expect(await screen.findByText('Your server is starting. This can take a minute or two.')).toBeInTheDocument()
+    mockServer(signedOut())
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
   })
 })
 

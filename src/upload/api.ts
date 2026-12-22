@@ -12,7 +12,7 @@
  * Unsafe requests carry `X-OpenPhotos-CSRF: 1`; everything is same-origin (the CSP allows `connect-src 'self'`).
  * Parts go through XMLHttpRequest because `fetch` reports no upload progress.
  */
-import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse } from '../api/http'
+import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse, parseRetryAfter } from '../api/http'
 import {
   AbortedError,
   TransportError,
@@ -188,12 +188,22 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
 }
 
 
+/** This build never uses a server, so there is nothing to find out. */
+export const serverForcedOff = () => import.meta.env.VITE_OPENPHOTOS_UPLOADS === 'off'
+
 /** What `GET /api/health` says about the deployment. */
 export type ServerProbe =
   | { kind: 'none' }
   | { kind: 'ok' }
   /** The server is there but refuses to run (missing or wrong master key); `message` says why (server/README.md, "Startup checks"). */
   | { kind: 'key_error'; code?: string; message?: string }
+  /** Something answered for the server (a proxy, the edge) but the server itself did not: most likely it is starting. */
+  | { kind: 'starting'; retryAfterMs?: number }
+  /** No answer at all. That says nothing about whether there is a server. */
+  | { kind: 'unreachable' }
+
+/** What a host without a server says to `/api/health`, besides the app's own HTML. */
+const NO_SUCH_PATH = new Set([404, 405, 410])
 
 /**
  * Decides, once at startup, whether this deployment has an OpenPhotos server behind it.
@@ -201,8 +211,11 @@ export type ServerProbe =
  * `VITE_OPENPHOTOS_UPLOADS` (a build-time variable) can force the answer: `off` never uses a server (the
  * browser-only library stays in charge), `on` always does. Left unset, `GET /api/health` decides: a JSON answer
  * `{"status": "ok"}` means a server is there (`{"status": "key_error"}` with 503 means it is there but refusing
- * to run). A static host or `vite preview` answers that path with the app's HTML (or a 404), which is not JSON,
- * so the app stays in browser-only mode with no server to configure.
+ * to run). A static host answers that path with the app's HTML or a 404, and so do `npm run dev` and `npm run preview`
+ * when nothing listens on the server's port (vite.config.ts): the app stays in browser-only mode with no server to
+ * configure. Only such an answer means "no server", because browser-only mode looks like an empty library to someone
+ * whose photos are on a server. A server that sleeps when idle answers through its proxy with an empty 502 or 503
+ * while it starts; no answer, or a refusal by something in front of the server (a 403, say), proves nothing.
  */
 export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<ServerProbe> {
   const forced = import.meta.env.VITE_OPENPHOTOS_UPLOADS
@@ -210,7 +223,12 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
   if (forced === 'on') return { kind: 'ok' }
   try {
     const response = await fetchImpl('/api/health', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    if (!(response.headers.get('Content-Type') ?? '').includes('json')) return { kind: 'none' }
+    if (!(response.headers.get('Content-Type') ?? '').includes('json')) {
+      if (response.status >= 500 || response.status === 429) {
+        return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
+      }
+      return response.ok || NO_SUCH_PATH.has(response.status) ? { kind: 'none' } : { kind: 'unreachable' }
+    }
     const body = (await response.json()) as Json
     if (response.ok && body.status === 'ok') return { kind: 'ok' }
     if (body.status === 'key_error') {
@@ -220,9 +238,10 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
         message: typeof body.message === 'string' ? body.message : undefined,
       }
     }
-    return { kind: 'none' }
+    if (response.status >= 500) return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
+    return response.ok || NO_SUCH_PATH.has(response.status) ? { kind: 'none' } : { kind: 'unreachable' }
   } catch {
-    return { kind: 'none' }
+    return { kind: 'unreachable' }
   }
 }
 

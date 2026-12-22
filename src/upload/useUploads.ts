@@ -50,6 +50,7 @@ const EMPTY: UploadSnapshot = {
     speed: 0,
     etaSeconds: null,
     offline: false,
+    storage: null,
   },
 }
 const noopSubscribe = () => () => {}

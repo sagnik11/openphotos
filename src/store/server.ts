@@ -31,9 +31,9 @@ import { MAX_IDS, type LocationEdit } from '../locations/api'
 import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
-import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
+import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
-import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, SharedAlbumsState, StoreNotice } from './types'
+import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, SharedAlbumsState, StorageState, StoreNotice } from './types'
 
 type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
@@ -150,6 +150,7 @@ export class ServerLibraryStore implements LibraryStore {
   private albumTimer: ReturnType<typeof setTimeout> | undefined
   private albumMetaStale = false
   private totals = { photos: 0, favorites: 0 }
+  private storage: StorageState | null = null
   private trashMeta: { total: number | null; retentionDays: number | null } = { total: null, retentionDays: null }
   private token: string | null = null
   private version = 0
@@ -438,6 +439,15 @@ export class ServerLibraryStore implements LibraryStore {
     return this.totals
   }
 
+  storageState() {
+    return this.storage
+  }
+
+  async refreshStorage() {
+    await this.refreshTotals()
+    return this.storage
+  }
+
   trashInfo() {
     return this.trashMeta
   }
@@ -542,13 +552,18 @@ export class ServerLibraryStore implements LibraryStore {
     try {
       const [summary, albums] = await Promise.all([this.api.summary(), this.api.albums()])
       if (this.disposed) return
-      this.totals = { photos: summary.assets, favorites: summary.favorites }
+      this.takeSummary(summary)
       this.token ??= summary.syncToken
       this.setAlbums(albums)
       this.emit()
     } catch {
       // The lists report their own errors; counts stay as they were.
     }
+  }
+
+  private takeSummary(summary: LibrarySummary) {
+    this.totals = { photos: summary.assets, favorites: summary.favorites }
+    this.storage = summary.storage ?? 'connected'
   }
 
   private setAlbums(albums: AlbumRow[]) {
@@ -696,7 +711,7 @@ export class ServerLibraryStore implements LibraryStore {
     try {
       const summary = await this.api.summary()
       if (this.disposed) return
-      this.totals = { photos: summary.assets, favorites: summary.favorites }
+      this.takeSummary(summary)
       this.emit()
     } catch {
       // Counts catch up on the next change.

@@ -433,7 +433,8 @@ test.describe('server states', () => {
     // Health answers, then the auth service goes away.
     await page.route('**/api/auth/setup/status', (route) => route.abort('connectionrefused'))
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: 'Cannot reach your server' })).toBeVisible()
+    // It tries a few times first.
+    await expect(page.getByRole('heading', { name: 'Cannot reach your server' })).toBeVisible({ timeout: 15_000 })
     await expectNoSeriousViolations(page)
     await page.unroute('**/api/auth/setup/status')
     await page.getByRole('button', { name: 'Try again' }).click()

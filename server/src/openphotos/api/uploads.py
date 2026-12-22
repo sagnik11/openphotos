@@ -17,7 +17,7 @@ from pydantic import AfterValidator, Field, StringConstraints
 from starlette.requests import ClientDisconnect
 
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.keys import get_store, require_keys_ready
+from openphotos.api.keys import require_keys_ready, require_store
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db
 from openphotos.auth.library import ensure_library
@@ -85,16 +85,6 @@ def get_runtime(request: Request) -> UploadRuntime:
 
 
 Runtime = Annotated[UploadRuntime, Depends(get_runtime)]
-
-
-async def require_store(store: Annotated[ObjectStore | None, Depends(get_store)]) -> ObjectStore:
-    if store is None:
-        raise HTTPException(
-            503,
-            detail={"code": "storage_unavailable", "message": "No storage bucket is connected."},
-            headers={"Retry-After": "30"},
-        )
-    return store
 
 
 Store = Annotated[ObjectStore, Depends(require_store)]

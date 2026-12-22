@@ -123,7 +123,9 @@ def _key_error(exc: KeyLifecycleError) -> UploadError:
 
 
 def _storage_error(exc: StorageError) -> UploadError:
-    log.warning("upload storage operation failed: %s", type(exc).__name__)
+    # A StorageError's text holds the operation, the HTTP status and the provider's error code
+    # (``map_s3_error``), never credentials.
+    log.warning("upload storage operation failed: %s: %s", type(exc).__name__, exc)
     return UploadError(
         503,
         "storage_unavailable",

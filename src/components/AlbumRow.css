@@ -97,7 +97,7 @@
   text-align: center;
 }
 
-.migration-banner {
+.page-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -110,17 +110,17 @@
   background: var(--color-paper-2);
 }
 
-.migration-banner h2 {
+.page-banner h2 {
   margin: 0 0 var(--space-1);
   font-size: var(--text-base);
 }
 
-.migration-banner p {
+.page-banner p {
   margin: 0;
   color: var(--color-muted);
 }
 
-.migration-banner .actions {
+.page-banner .actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);

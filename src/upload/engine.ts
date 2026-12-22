@@ -8,6 +8,8 @@
  *    -> complete (poll while the server verifies).
  *  - Failures: network errors, 5xx and 429 retry with exponential backoff and jitter (Retry-After wins);
  *    409/410/404 on a session start a new session; 413/415 are final; offline waits for the `online` event.
+ *  - No bucket to store files in (`setStorage`, or a 503 that says so): nothing is sent and nothing fails. Every
+ *    file waits until the bucket is there; the app tells the engine when it is.
  *  - Resume: the session id and a content fingerprint are saved in a QueueStore. After a reload the file is
  *    gone, so the item is `interrupted` until the user selects it again; `add` recognises it, checks the
  *    fingerprint, asks the server which parts it has and sends only the others.
@@ -29,7 +31,13 @@ export type UploadState =
 
 export type UploadErrorCode =
   | 'network'
+  /** Nothing behind the edge answered (an empty 502, 503 or 504): most likely the server is starting. */
+  | 'starting'
   | 'server'
+  /** The bucket refused the request or did not answer. */
+  | 'bucket'
+  /** The server cannot use its encryption keys. */
+  | 'keys'
   | 'auth'
   | 'setup'
   | 'too-large'
@@ -50,6 +58,15 @@ export type UploadError = {
   retryable: boolean
 }
 
+/** Why no file can be stored: no bucket is connected, or the saved one cannot be opened with the server's keys. */
+export type StorageProblem = 'not_connected' | 'unreadable'
+
+/**
+ * What a file waits for: the network, a bucket to go to, the server to answer (`server`: it is probably starting), or
+ * the next try of a request that failed.
+ */
+export type Waiting = 'network' | 'storage' | 'server' | 'retry'
+
 export type UploadItemView = {
   id: string
   name: string
@@ -67,8 +84,7 @@ export type UploadItemView = {
   assetId: string | null
   /** The album the file goes into once it is uploaded (or found to be a duplicate), if any. */
   albumId: string | null
-  /** Set while the file waits to retry a request ('retry') or for the network to come back ('network'). */
-  waiting: 'network' | 'retry' | null
+  waiting: Waiting | null
   partsDone: number
   partsTotal: number
   /** The file itself, for a thumbnail. Null for an interrupted upload (nothing to read until re-selected). */
@@ -95,6 +111,8 @@ export type UploadSummary = {
   speed: number
   etaSeconds: number | null
   offline: boolean
+  /** Set while nothing can be stored; the files that are not finished wait. */
+  storage: StorageProblem | null
 }
 
 export type UploadSnapshot = { items: UploadItemView[]; summary: UploadSummary }
@@ -274,10 +292,14 @@ class AlreadyComplete extends Error {}
 
 type Verdict =
   | { action: 'retry'; error: UploadError }
+  | { action: 'wait-storage'; problem: StorageProblem }
   | { action: 'restart'; resetHash: boolean; error: UploadError }
   | { action: 'fatal'; error: UploadError }
   | { action: 'missing'; parts: number[] }
   | { action: 'complete' }
+
+/** Codes of `KeyLifecycleError` (server/src/openphotos/keys) and of a server that refuses to run without its key. */
+const KEY_PROBLEM = /^(master_key|keys?|envelope)_/
 
 /** Decides what a failed request means for the file. Exported for tests. */
 export function classify(e: TransportError): Verdict {
@@ -285,6 +307,16 @@ export function classify(e: TransportError): Verdict {
   const message = e.kind === 'http' ? e.message : undefined
   const base = { message, status: status || undefined }
   if (e.kind === 'network') return { action: 'retry', error: { code: 'network', retryable: true } }
+  if (status === 503 && code === 'storage_not_configured') return { action: 'wait-storage', problem: 'not_connected' }
+  if (status === 503 && code === 'credentials_unreadable') return { action: 'wait-storage', problem: 'unreadable' }
+  if (status === 503 && code === 'storage_unavailable') return { action: 'retry', error: { code: 'bucket', ...base, retryable: true } }
+  if (code !== undefined && KEY_PROBLEM.test(code)) {
+    // The keys are checked soon after a start; anything else needs the owner.
+    return { action: code === 'keys_not_checked' ? 'retry' : 'fatal', error: { code: 'keys', ...base, retryable: true } }
+  }
+  if (code === undefined && (status === 502 || status === 503 || status === 504)) {
+    return { action: 'retry', error: { code: 'starting', ...base, retryable: true } }
+  }
   if (status === 408 || status === 425 || status === 429 || status >= 500 || (status === 400 && code === 'part_incomplete')) {
     return { action: 'retry', error: { code: 'server', ...base, retryable: true } }
   }
@@ -347,7 +379,7 @@ type Item = {
   /** The file was re-selected after a reload: check its fingerprint against the saved one before resuming. */
   needsVerify: boolean
   restarts: number
-  waiting: 'network' | 'retry' | null
+  waiting: Waiting | null
   ctl: AbortController | null
   running: boolean
   cancelled: boolean
@@ -371,8 +403,10 @@ export class UploadEngine {
   private readonly sem: Semaphore
   private readonly listeners = new Set<() => void>()
   private readonly finishListeners = new Set<(finished: FinishedUpload) => void>()
-  private readonly onlineWaiters = new Set<() => void>()
+  /** Files held back by `online` or `storage`, to look again when either changes. */
+  private readonly waiters = new Set<() => void>()
   private online: boolean
+  private storage: StorageProblem | null = null
   private checkQueue: Array<{ sha: string; resolve: (assetId: string | null) => void }> = []
   private checkTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -444,7 +478,18 @@ export class UploadEngine {
     if (this.online === online) return
     this.online = online
     this.bump(true)
-    if (online) for (const wake of [...this.onlineWaiters]) wake()
+    if (online) for (const wake of [...this.waiters]) wake()
+  }
+
+  /** Says whether files have a bucket to go to. While they do not, they wait; `null` lets them go on. */
+  setStorage(problem: StorageProblem | null) {
+    if (this.storage === problem) return
+    this.storage = problem
+    for (const item of this.items.values()) item.view = null
+    this.bump(true)
+    if (problem !== null) return
+    for (const wake of [...this.waiters]) wake()
+    this.pump()
   }
 
   // --- commands ---------------------------------------------------------------------------------------------
@@ -599,6 +644,7 @@ export class UploadEngine {
   // --- scheduling -------------------------------------------------------------------------------------------
 
   private pump() {
+    if (this.storage !== null) return this.updateTicker()
     let running = [...this.items.values()].filter((i) => i.running).length
     for (const item of this.items.values()) {
       if (running >= this.options.maxFiles) break
@@ -828,7 +874,7 @@ export class UploadEngine {
   private async call<T>(item: Item, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
     let failures = 0
     for (;;) {
-      await this.whenOnline(item, signal)
+      await this.whenReady(item, signal)
       try {
         return await fn()
       } catch (e) {
@@ -844,11 +890,14 @@ export class UploadEngine {
             throw new MissingParts(verdict.parts)
           case 'complete':
             throw new AlreadyComplete()
+          case 'wait-storage':
+            this.setStorage(verdict.problem)
+            continue
         }
         // A request that failed while the browser is offline says nothing about the server.
         if (this.online) failures++
         if (failures >= this.options.retry.attempts) throw new FatalError({ ...verdict.error, retryable: true })
-        item.waiting = 'retry'
+        item.waiting = verdict.error.code === 'starting' ? 'server' : 'retry'
         this.bump(true, item)
         try {
           await sleep(this.backoff(Math.max(1, failures), e.retryAfterMs), signal)
@@ -866,13 +915,25 @@ export class UploadEngine {
     return exponential * (0.5 + this.random() * 0.5)
   }
 
-  private whenOnline(item: Item, signal: AbortSignal): Promise<void> {
-    if (this.online) return Promise.resolve()
+  private holdingBack(): 'network' | 'storage' | null {
+    if (!this.online) return 'network'
+    return this.storage !== null ? 'storage' : null
+  }
+
+  /** Resolves once there is a network and a bucket. */
+  private whenReady(item: Item, signal: AbortSignal): Promise<void> {
+    const reason = this.holdingBack()
+    if (reason === null) return Promise.resolve()
     if (signal.aborted) return Promise.reject(new AbortedError())
-    item.waiting = 'network'
+    item.waiting = reason
     this.bump(true, item)
     return new Promise<void>((resolve, reject) => {
       const wake = () => {
+        const still = this.holdingBack()
+        if (still !== null) {
+          item.waiting = still
+          return this.bump(true, item)
+        }
         cleanup()
         resolve()
       }
@@ -881,12 +942,12 @@ export class UploadEngine {
         reject(new AbortedError())
       }
       const cleanup = () => {
-        this.onlineWaiters.delete(wake)
+        this.waiters.delete(wake)
         signal.removeEventListener('abort', onAbort)
-        if (item.waiting === 'network') item.waiting = null
+        if (item.waiting === 'network' || item.waiting === 'storage') item.waiting = null
         this.bump(true, item)
       }
-      this.onlineWaiters.add(wake)
+      this.waiters.add(wake)
       signal.addEventListener('abort', onAbort, { once: true })
     })
   }
@@ -1075,7 +1136,7 @@ export class UploadEngine {
       error: item.error,
       assetId: item.assetId,
       albumId: item.albumId,
-      waiting: item.waiting,
+      waiting: item.waiting ?? (item.state === 'queued' && this.storage !== null ? 'storage' : null),
       partsDone: item.received.size,
       partsTotal: item.partSize > 0 ? Math.ceil(item.size / item.partSize) : 0,
       file: item.file,
@@ -1121,6 +1182,7 @@ export class UploadEngine {
     s.percent = s.bytesTotal > 0 ? (s.bytesDone >= s.bytesTotal ? 100 : Math.floor((s.bytesDone / s.bytesTotal) * 100)) : 0
     s.etaSeconds = s.speed > 0 ? Math.ceil((s.bytesTotal - s.bytesDone) / s.speed) : null
     s.offline = !this.online && s.busy
+    s.storage = this.storage
     return { items, summary: s }
   }
 }
@@ -1142,6 +1204,7 @@ function emptySummary(): UploadSummary {
     speed: 0,
     etaSeconds: null,
     offline: false,
+    storage: null,
   }
 }
 

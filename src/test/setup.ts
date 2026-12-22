@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, configure } from '@testing-library/react'
-import { afterEach } from 'vitest'
+import { afterEach, beforeEach, vi } from 'vitest'
 // Initialises i18next (English) before any test renders; tests that need the pseudo-locale switch to it.
 import '../i18n'
 
@@ -20,6 +20,11 @@ if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.sho
 
 // The auth screens are lazy chunks; give async queries room when the machine is busy.
 configure({ asyncUtilTimeout: 5000 })
+
+// The browser-only library unless a test brings a server (`mockServer`): the app then knows at once that there is none.
+beforeEach(() => {
+  vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', 'off')
+})
 
 afterEach(() => {
   cleanup()
