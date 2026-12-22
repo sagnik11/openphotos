@@ -399,15 +399,16 @@ same time, and a running one is never cancelled.
 
 * Read the release notes before upgrading. Migrations are not undone by deploying an older
   version: going back means restoring the database (PlanetScale's backups) as well.
-* Deploy when nobody is uploading: requests in flight while a container restarts can fail and
-  are retried by the browser.
+* Deploy when nobody is uploading or downloading: requests in flight while a container restarts
+  can fail. The browser retries uploads; a ZIP download that is cut off has to be started again.
 * `OPENPHOTOS_RESTART` ([section 15](#15-optional-settings)) restarts all containers without an
   upgrade.
 
 ## 15. Optional settings
 
 Repository **variables** (Settings > Secrets and variables > Actions > Variables); they take effect
-with the next deploy:
+with the next deploy. Leave one unset to keep the default; a value outside what
+[server/README.md](../server/README.md) accepts stops the container that reads it from starting.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -418,6 +419,15 @@ with the next deploy:
 | `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` | `5`, `5` | Database connections of the api and the worker, each (at most the sum; the api adds one for live updates). Lower them if PlanetScale reports too many connections |
 | `OPENPHOTOS_AUTH_DB_POOL_MAX` | `5` | Database connections of the auth service |
 | `OPENPHOTOS_RESTART` | unset | Any new value (for example today's date) restarts every container after the next deploy |
+| `OPENPHOTOS_TRASH_RETENTION_DAYS` | `30` | Days an item stays in the trash before it is deleted for good (1 to 3650). Lowering it also applies to items already there |
+| `OPENPHOTOS_DOWNLOAD_MAX_FILES` | `10000` | Most files in one ZIP download |
+| `OPENPHOTOS_DOWNLOAD_LINK_SECONDS` | `300` | How long a ZIP download link can be used to start the download (10 to 3600) |
+| `OPENPHOTOS_TILES` | `on` | Deep zoom. `off`: the worker makes no new tile pyramids (existing ones are still served) |
+| `OPENPHOTOS_TILES_MIN_LONG_EDGE` | `4096` | Photos with a longer long edge, in pixels, get a tile pyramid (at least 1024) |
+| `OPENPHOTOS_TILES_MAX_TILES` | `4096` | Most tiles per photo (16 to 65536) |
+| `OPENPHOTOS_TILES_TIMEOUT_SECONDS`, `OPENPHOTOS_TILES_SECONDS_PER_MP` | `120`, `2` | Time limit for one pyramid: the first plus the second for each megapixel. Raise them if very large photos time out on a small worker |
+| `OPENPHOTOS_TILES_BACKFILL_BATCH` | `100` | Existing photos queued for tiling at a time, per library |
+| `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES` | `10` | How often that queue is topped up; `0`: existing photos are not tiled |
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
 writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the
@@ -518,21 +528,26 @@ differs.
    `SMOKE_SSE_SECONDS=330 node cloudflare/scripts/smoke.mjs https://photos.example.com` with the
    test account's variables set. Then, with two browser tabs open, upload in one: the other shows
    the photo without reloading (that is `LISTEN/NOTIFY` over the direct connection).
-8. **Uploads and downloads** come back byte for byte (*smoke*, 20 MiB). For a large original:
+8. **A long ZIP download finishes**: download a few gigabytes over a slow (or throttled)
+   connection, so that it takes well over 15 minutes, and check that the archive opens. CI shows
+   that the Worker and the Durable Object stream it without buffering; how long Cloudflare lets one
+   response run is only documented in general terms. A second run over 45 minutes, with every other
+   OpenPhotos tab closed, checks that the api container's idle stop does not cut it off.
+9. **Uploads and downloads** come back byte for byte (*smoke*, 20 MiB). For a large original:
    `SMOKE_UPLOAD_MIB=1100` by hand. Then a real RAW file and a video get thumbnails, and the video
    plays.
-9. **Map tiles**: the map view loads, and a range request is answered untouched:
-   `curl -sI -H 'Range: bytes=0-126' -b '__Host-openphotos.session_token=<value from the browser>' https://photos.example.com/api/maps/world.pmtiles`
-   shows `206`, `Content-Range: bytes 0-126/...` and no `Content-Encoding`.
-10. **Visitor addresses**: the admin audit log shows your own address, not a Cloudflare one.
-11. **Secrets**: changing a secret on the Worker restarts the containers with it (step 10), in the
+10. **Map tiles**: the map view loads, and a range request is answered untouched:
+    `curl -sI -H 'Range: bytes=0-126' -b '__Host-openphotos.session_token=<value from the browser>' https://photos.example.com/api/maps/world.pmtiles`
+    shows `206`, `Content-Range: bytes 0-126/...` and no `Content-Encoding`.
+11. **Visitor addresses**: the admin audit log shows your own address, not a Cloudflare one.
+12. **Secrets**: changing a secret on the Worker restarts the containers with it (step 10), in the
     dashboard and with Wrangler.
-12. **The `workers.dev` address** redirects to your domain (*smoke* checks `http://` redirects).
-13. **Logs**: the Worker's and the containers' logs show under **Workers & Pages > openphotos**
+13. **The `workers.dev` address** redirects to your domain (*smoke* checks `http://` redirects).
+14. **Logs**: the Worker's and the containers' logs show under **Workers & Pages > openphotos**
     (Logs, and the Containers page).
-14. The dashboard labels in steps 2 to 7 and 10.
+15. The dashboard labels in steps 2 to 7 and 10.
 
-**The smoke test's test account.** Steps 7 and 8 of the smoke test need an account: invite a
+**The smoke test's test account.** The smoke checks in items 7 and 9 need an account: invite a
 **member** made only for this (never the owner), sign up with it, then add the repository secrets
 `OPENPHOTOS_SMOKE_EMAIL` and `OPENPHOTOS_SMOKE_PASSWORD`. The test uploads a file to that account,
 downloads it and deletes it again (trash, then purge).
