@@ -209,7 +209,7 @@ def to_row(
         location=Location(lat=asset.gps_lat, lon=asset.gps_lon)
         if asset.gps_lat is not None and asset.gps_lon is not None
         else None,
-        bytes=asset.bytes,
+        bytes=asset.bytes or 0,  # unset on an asset that was never saved
         camera_make=camera[0],
         camera_model=camera[1],
     )
