@@ -66,7 +66,10 @@
       { "name": "AUTH", "class_name": "AuthContainer" },
       { "name": "API", "class_name": "ApiContainer" },
       { "name": "WORKER", "class_name": "WorkerContainer" }
-    ]
+    ],
+    // The default lets an object that is in use keep the old code for up to 5 minutes after a deploy.
+    // One open tab (its live-update stream) is enough, and the container keeps its old image as long.
+    "code_update_strategy": { "mode": "immediate" }
   },
   // The Durable Object classes (instead of `migrations`). They store nothing of the app.
   "exports": {
