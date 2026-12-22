@@ -237,16 +237,28 @@ def orientation_test(name: str) -> ColumnElement[bool]:
     )
 
 
-def has_gps() -> ColumnElement[bool]:
-    return and_(Asset.gps_lat.is_not(None), Asset.gps_lon.is_not(None))
+def location_visible(viewer_library: uuid.UUID) -> ColumnElement[bool]:
+    """May the viewer know where this photo was taken (07-map-and-places.md section 8)? The one
+    rule for every filter, facet and count that reads a place: coordinates, and anything derived
+    from them. A photo it does not hold for is treated as one with no location, whether it has one
+    or not, so no combination of filters tells the two apart. Changing the rule needs a new
+    ``timeline.LOCATION_RULE``."""
+    return Asset.library_id == viewer_library
 
 
-def location_condition(flt: Filter) -> ColumnElement[bool] | None:
+def has_gps(viewer_library: uuid.UUID) -> ColumnElement[bool]:
+    """The photo has a location the viewer may know of. Never null."""
+    return and_(
+        location_visible(viewer_library), Asset.gps_lat.is_not(None), Asset.gps_lon.is_not(None)
+    )
+
+
+def location_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool] | None:
     parts: list[ColumnElement[bool]] = []
     if flt.has_location is True:
-        parts.append(has_gps())
+        parts.append(has_gps(viewer_library))
     elif flt.has_location is False:
-        parts.append(not_(has_gps()))
+        parts.append(not_(has_gps(viewer_library)))
     if flt.bbox is not None:
         b = flt.bbox
         lon = (
@@ -254,7 +266,14 @@ def location_condition(flt: Filter) -> ColumnElement[bool] | None:
             if b.west <= b.east
             else or_(Asset.gps_lon >= b.west, Asset.gps_lon <= b.east)
         )
-        parts.append(and_(Asset.gps_lat >= b.south, Asset.gps_lat <= b.north, lon))
+        parts.append(
+            and_(
+                location_visible(viewer_library),
+                Asset.gps_lat >= b.south,
+                Asset.gps_lat <= b.north,
+                lon,
+            )
+        )
     return and_(*parts) if parts else None
 
 
@@ -277,7 +296,7 @@ def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, Column
         out["cameraModel"] = _camera_in(Camera.model, flt.camera_models)
     if flt.lenses:
         out["lens"] = _camera_in(Camera.lens, flt.lenses)
-    location = location_condition(flt)
+    location = location_condition(viewer_library, flt)
     if location is not None:
         out["location"] = location
     if flt.file_types:
@@ -408,6 +427,7 @@ __all__ = [
     "facet_conditions",
     "has_gps",
     "kind_test",
+    "location_visible",
     "no_jit",
     "orientation_test",
     "scope_condition",

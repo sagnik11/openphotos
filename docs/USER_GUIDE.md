@@ -159,6 +159,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 **What shared people can and cannot see:**
 
 - They see only the albums you share with them, never the rest of your library.
+- OpenPhotos doesn't show them where your photos were taken: not in the photo's info, not on the map, and the **Location** filter counts all your photos under **No location** for them. The same goes for you and the photos other people add to your album. A downloaded original is the file as it was uploaded, so a location saved inside the file is still in it.
 - Photos added by someone with **Can add photos** stay in their own library and count towards their storage. If you remove them, their photos leave your album but stay in their library.
 
 ## 9. Albums shared with you

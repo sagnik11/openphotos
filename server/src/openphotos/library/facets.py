@@ -137,7 +137,7 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             filters.has_raw().label("raw"),
             filters.is_screenshot().label("shot"),
             Asset.camera_id.label("camera"),
-            filters.has_gps().label("gps"),
+            filters.has_gps(viewer).label("gps"),
             Asset.mime.label("mime"),
             filters.orientation_test("landscape").label("landscape"),
             filters.orientation_test("portrait").label("portrait"),

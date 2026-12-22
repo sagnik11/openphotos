@@ -153,6 +153,7 @@ Everyone needs an account to see anything. There are no public links.
 | People you share with see only that album, never the rest of your library | Available |
 | Optional email notifications through your own SMTP server | Available |
 | Share a single photo to another app with the system share sheet | Available |
+| Where a photo was taken is hidden from the other people in a shared album: photo info, map, filters and counts | Available |
 | Remove location and other metadata from shared downloads | Planned |
 
 ## 9. Downloading and getting out

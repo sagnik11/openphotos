@@ -262,10 +262,93 @@ async def test_rows_carry_the_location_for_the_map(
     )
     shared = await add_album(app, bob, "shared", [theirs])
     await share(app, shared, bob, who.users["alice"][0])
-    r = await post(api, "/api/assets/query", albumIds=[str(shared)], hasLocation=True)
+    r = await post(api, "/api/assets/query", albumIds=[str(shared)])
     assert r.status_code == 200, r.text
     [row] = r.json()["items"]
     assert (row["mine"], row["location"]) == (False, None)
+
+
+EVERYWHERE = {"west": -180, "south": -90, "east": 180, "north": 90}
+
+
+@pytest.mark.anyio
+async def test_no_filter_tells_where_another_persons_photo_was_taken(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """OP-063: to every location filter, facet, count and index, another person's photo in a
+    shared album has no location, whether it has one or not. `located` and `plain` differ only in
+    that, so no request may answer differently for the two."""
+    alice, bob = who.library("alice"), who.library("bob")
+    a_user, b_user = who.users["alice"][0], who.users["bob"][0]
+    common: dict[str, Any] = {"taken": datetime(2025, 1, 1), "width": 6000, "height": 4000}
+    located = await add_asset(app, bob, uploaded_by=b_user, gps_lat=48.85, gps_lon=2.35, **common)
+    plain = await add_asset(app, bob, uploaded_by=b_user, **common)
+    mine = await add_asset(app, alice, uploaded_by=a_user, gps_lat=48.86, gps_lon=2.36, **common)
+    mine_plain = await add_asset(app, alice, uploaded_by=a_user, **common)
+    shared = await add_album(app, bob, "shared", [located, plain, mine, mine_plain])
+    await share(app, shared, bob, a_user)
+
+    async def answers(**body: Any) -> tuple[set[uuid.UUID], dict[str, Any]]:
+        """The ids found (both listing routes and the index must agree) and the facets."""
+        scope: dict[str, Any] = {"albumIds": [str(shared)], **body}
+        r = await post(api, "/api/assets/query", **scope)
+        assert r.status_code == 200, r.text
+        found = {uuid.UUID(row["id"]) for row in r.json()["items"]}
+        assert set(await index_ids(api, **scope)) == found, body
+        params = dict(scope)
+        if box := params.pop("bbox", None):
+            params["bbox"] = ",".join(str(box[k]) for k in ("west", "south", "east", "north"))
+        r = await api.get("/api/assets", params=params)
+        assert r.status_code == 200, r.text
+        assert {uuid.UUID(row["id"]) for row in r.json()["items"]} == found, body
+        counts = await facets(api, **scope)
+        assert counts["total"] == len(found), body
+        return found, counts["facets"]
+
+    near = {"west": 2, "south": 48, "east": 3, "north": 49}
+    wrapped = {"west": 170, "south": -90, "east": 100, "north": 90}  # over the antimeridian
+    located_filters: list[dict[str, Any]] = [
+        {"hasLocation": True},
+        {"bbox": near},
+        {"bbox": EVERYWHERE},
+        {"bbox": wrapped},
+        {"hasLocation": True, "bbox": near},
+    ]
+    combined: list[dict[str, Any]] = [
+        {},
+        {"years": [2025]},
+        {"kinds": ["photo"], "orientations": ["landscape"]},
+        {"uploadedBy": [str(b_user)]},
+        {"uploadedBy": [str(a_user), str(b_user)], "fileTypes": ["image/jpeg"], "q": "img"},
+    ]
+    for other in combined:
+        theirs_only = other.get("uploadedBy") == [str(b_user)]
+        own = set() if theirs_only else {mine}
+        own_plain = set() if theirs_only else {mine_plain}
+        for body in located_filters:
+            found, f = await answers(**body, **other)
+            assert found == own, (body, other)
+            # Counts under a location selection leave them out; `location` ignores its own.
+            assert sum(u["count"] for u in f["uploadedBy"] if u["id"] == str(b_user)) == 0
+            assert [a["count"] for a in f["album"]] == [len(own)]
+            assert f["location"] == {
+                "withLocation": len(own),
+                "withoutLocation": len(own_plain) + 2,
+            }
+        found, _ = await answers(hasLocation=False, **other)
+        assert found == own_plain | {located, plain}, other
+        assert (await answers(hasLocation=False, bbox=EVERYWHERE, **other))[0] == set()
+        assert (await answers(**other))[0] == own | own_plain | {located, plain}
+
+    # Bob, whose album and photos these are, searches his own as before, and not Alice's.
+    who.be("bob")
+    assert (await answers(hasLocation=True))[0] == {located}
+    assert (await answers(bbox=near))[0] == {located}
+    found, f = await answers(hasLocation=False)
+    assert found == {plain, mine, mine_plain}
+    assert f["location"] == {"withLocation": 1, "withoutLocation": 3}
+    assert await index_ids(api, hasLocation=True) == [located]
+    assert await index_ids(api, hasLocation=False) == [plain]
 
 
 # --- Access ------------------------------------------------------------------------------------

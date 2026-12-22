@@ -207,6 +207,14 @@ def to_row(
     )
 
 
+def _without_gps_source(taken: TakenAt | None) -> TakenAt | None:
+    """A date read from the GPS clock says that the file has a GPS position. To someone who may
+    not know that, it is a date from the camera, like any other EXIF date."""
+    if taken is None or taken.source != "gps":
+        return taken
+    return taken.model_copy(update={"source": "exif-other"})
+
+
 async def _pairs(db: AsyncSession, assets: Sequence[Asset]) -> dict[uuid.UUID, PairRef]:
     """Asset id -> its live partner, for the assets that have one."""
     partner_ids = [a.paired_with for a in assets if a.paired_with is not None]
@@ -244,7 +252,8 @@ async def build_rows(
 ) -> list[AssetRow]:
     """With ``viewer_library``, rows of assets from another library (a shared album) say
     ``favorite: false``: favorites are per user, and the owner's are not shown to recipients.
-    They also say ``mine: false`` and the owner's name."""
+    They also say ``mine: false`` and the owner's name, and nothing about a location: neither
+    where the photo was taken nor whether the file knows (07 section 8)."""
     versions = await variant_versions(db, [a.id for a, _ in found])
     pairs = await _pairs(db, [a for a, _ in found])
     rows = [
@@ -261,6 +270,8 @@ async def build_rows(
                         "mine": False,
                         "owner_name": names.get(foreign[r.id], ""),
                         "location": None,
+                        "taken_at": _without_gps_source(r.taken_at),
+                        "taken_at_original": _without_gps_source(r.taken_at_original),
                     }
                 )
                 if r.id in foreign

@@ -282,6 +282,19 @@ def test_the_predicates_stay_where_the_indexes_are() -> None:
     assert "CAST(%(param_1)s::INTEGER AS INTEGER)" in plain or "AS miss" in plain
 
 
+def test_every_location_condition_is_limited_to_what_the_viewer_may_know() -> None:
+    """OP-063: coordinates are only ever tested together with ``location_visible``."""
+    rule = sql(filters.location_visible(VIEWER)).split("%")[0]
+    for flt in (
+        Filter(has_location=True),
+        Filter(has_location=False),
+        Filter(bbox=BBox(0, 0, 1, 1)),
+        Filter(bbox=BBox(170, 0, -170, 1)),
+    ):
+        text = sql(filters.facet_conditions(VIEWER, flt)["location"])
+        assert rule in text and "gps_lat" in text
+
+
 def test_facet_bits_are_distinct() -> None:
     bits = list(facets.BIT.values())
     assert len(set(bits)) == len(bits)

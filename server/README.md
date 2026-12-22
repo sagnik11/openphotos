@@ -1739,7 +1739,7 @@ endpoint returns a bucket URL, a credential or a key. Code: `api/assets.py` (rou
 | Method and path | Answer |
 |---|---|
 | `GET` or `HEAD /api/assets/{id}/{variant}` | the decrypted file |
-| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants, thumbs}`; `variants` maps each variant that exists to `{etag, size, mime, version}`; `thumbs` lists the thumbnails that exist, narrowest first, as `{variant, width, height, version, url}` for `srcset` ([Thumbnail sizes](#thumbnail-sizes)); `metadata` is what the viewer's info panel shows from the file (`cameraMake`, `cameraModel`, `lens`, `exposureTimeS`, `fNumber`, `iso`, `focalLengthMm`, `focalLength35mm`, `latitude`, `longitude`, `altitude`, each null when unknown) and `albums` the reader's own albums holding it (`{id, name}`; a shared-album recipient sees none of the owner's) |
+| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants, thumbs}`; `variants` maps each variant that exists to `{etag, size, mime, version}`; `thumbs` lists the thumbnails that exist, narrowest first, as `{variant, width, height, version, url}` for `srcset` ([Thumbnail sizes](#thumbnail-sizes)); `metadata` is what the viewer's info panel shows from the file (`cameraMake`, `cameraModel`, `lens`, `exposureTimeS`, `fNumber`, `iso`, `focalLengthMm`, `focalLength35mm`, `latitude`, `longitude`, `altitude`, each null when unknown, and the last three always null for another person's photo) and `albums` the reader's own albums holding it (`{id, name}`; a shared-album recipient sees none of the owner's) |
 
 Query: `download=1` sends an attachment; `v=<version>` (see Caching).
 
@@ -2137,8 +2137,8 @@ comma) and `bbox` is `west,south,east,north`.
 | `onThisDay` | date | `"MM-DD"` in any year (`02-29` is valid) |
 | `kinds` | kind | Any of `photo`, `video`, `raw`, `screenshot` (below) |
 | `cameraMakes`, `cameraModels`, `lenses` | cameraMake, cameraModel, lens | Exact values as the metadata stage normalised them (the values `POST /api/facets` lists). A lens of `""` is a camera with no lens recorded |
-| `hasLocation` | location | `true`: has GPS; `false`: has none |
-| `bbox` | location | `{west, south, east, north}` in degrees, for the map. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
+| `hasLocation` | location | `true`: has GPS; `false`: has none. Another person's photo counts as having none (below) |
+| `bbox` | location | `{west, south, east, north}` in degrees, for the map. Never matches another person's photo. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
 | `fileTypes` | fileType | The stored MIME type, lower-cased: `image/jpeg`, `image/heic`, `image/png`, `video/mp4`, `image/x-canon-cr2`, ... |
 | `orientations` | orientation | Any of `landscape`, `portrait`, `square`, `panorama` (below) |
 | `favorite` | favorite | `true`: the viewer's own favorites. Never the owner's flags in a shared album |
@@ -2156,6 +2156,15 @@ those albums (several: OR), wherever they live: the owner's assets and every con
 "Album sharing". Access is unchanged: the owner's library or an album the user can read. An asset
 in the trash or marked for purge is never listed or counted, and a RAW whose JPEG is live is left
 out (the pair is one item, the JPEG) unless `includeRawPairs`.
+
+**Location and other people's photos.** In a shared album, a photo of another person's library is
+to every location filter, facet and count a photo without a location, whether it has one or not
+(OP-063). So `hasLocation: true` and `bbox` never match it, `hasLocation: false` always does,
+`withLocation + withoutLocation` still adds up, and no combination of filters tells a recipient
+where it was taken or that the file knows. The rule is one function, `filters.location_visible`.
+Every condition on coordinates, or on anything derived from them, must go through it. The timeline
+index's ETag names the rule's version (`timeline.LOCATION_RULE`): raise it when the rule changes, or
+clients keep an index made under the old one.
 
 **Kinds.** `photo` and `video` are the asset's kind (a RAW is a photo). `raw` is a RAW file *or*
 the JPEG of a pair whose RAW is live, so "RAW" finds a pair even though the JPEG shows it.
@@ -2496,6 +2505,13 @@ shares) is the owner's: 403 `owner_only`. A viewer adding or removing gets 403 `
   work as for the owner. The album's `role` says `viewer` or `contributor`.
 - Rows of other people's assets carry `favorite: false`: favorites are per user, and
   `?favorite=true` lists only the viewer's own.
+- **Nothing says where another person's photo was taken** (OP-063). This goes for a recipient and
+  the owner's photos, and for the album's owner and a contributor's photos. Rows carry
+  `location: null`, the detail's `metadata` has null `latitude`, `longitude` and `altitude`, and the
+  location filters, facets and counts treat such a photo as one without a location, whether it has
+  one or not ("Filters and facets"). A date read from the GPS clock shows the source `exif-other`,
+  because `gps` would say that the file has a position. The original file is still delivered as it
+  was uploaded, with any GPS tags in it.
 - `PUT /api/assets/{id}/favorite` and trash act on the user's own library only (404 or
   `count: 0` for the owner's assets).
 - Media (`/api/assets/{id}`, thumbnails, previews, video, originals) is readable for assets of
