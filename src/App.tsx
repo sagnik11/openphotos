@@ -29,7 +29,7 @@ import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
 import { useStorageGate } from './upload/useStorageGate'
 import { useProcessing } from './upload/useProcessing'
-import { exportActivity } from './export/activity'
+import { transferActivity } from './export/activity'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
 import { useAlbumAdds } from './upload/useAlbumAdds'
 import type { AlbumUploads } from './components/AlbumUpload'
@@ -42,6 +42,7 @@ const InvitePage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ de
 const ResetPage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.ResetPage })))
 const AccountPage = lazy(() => import('./pages/account/AccountPage').then((m) => ({ default: m.AccountPage })))
 const ExportPage = lazy(() => import('./export/ExportPage').then((m) => ({ default: m.ExportPage })))
+const ImportPage = lazy(() => import('./import/ImportPage').then((m) => ({ default: m.ImportPage })))
 const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
 // The map (OP-045) and MapLibre load only on the map routes.
@@ -131,8 +132,8 @@ function Shell() {
   )
   // Adds still waiting to go into an album keep the tab-close warning up too.
   const addsWaiting = useSyncExternalStore(albumAdds ? albumAdds.subscribe : noSubscribe, () => albumAdds?.pendingTotal() ?? 0)
-  const exporting = useSyncExternalStore(exportActivity.subscribe, exportActivity.get)
-  useKeepTabOpen(uploads.snapshot.summary.busy || addsWaiting > 0 || exporting)
+  const transferring = useSyncExternalStore(transferActivity.subscribe, transferActivity.get)
+  useKeepTabOpen(uploads.snapshot.summary.busy || addsWaiting > 0 || transferring)
   // An album page that takes uploads sets itself as the target of files dropped on the window.
   const [dropTarget, setDropTarget] = useState<{ id: string; name: string } | null>(null)
   const { addFiles } = uploads
@@ -272,6 +273,7 @@ function Shell() {
           <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/export" element={<Guarded><ExportPage albumName={(id) => store.albumName(id)} /></Guarded>} />
+          <Route path="/import" element={<Guarded><ImportPage engine={uploads.engine} /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
           <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage onChanged={() => void storage.recheck()} /></Guarded>} />
           <Route

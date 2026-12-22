@@ -7,6 +7,7 @@ import { Button } from '../ui/Button'
 import { SelectField } from '../ui/Form'
 import { LoadFailed } from '../ui/Loading'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
+import { ProgressBar } from './ProgressBar'
 import { MAX_SELECTION, type ExportScope } from './api'
 import type { ExportRun, PartState } from './runner'
 import { pickFolder, supportsFolder } from './savers'
@@ -110,6 +111,9 @@ function Plan({ scope, replaces }: { scope: ExportScope; replaces: boolean }) {
         <div className="inline-alert">
           <p>{t('export.privacy')}</p>
         </div>
+        <p className="field-hint">
+          {t('export.importHint')} <Link to="/import">{t('import.title')}</Link>
+        </p>
       </Panel>
       <Panel id="export-size" title={t('export.sizeTitle')}>
         {error ? (
@@ -160,15 +164,6 @@ function Plan({ scope, replaces }: { scope: ExportScope; replaces: boolean }) {
 
 const finished = (p: PartState) => p.status === 'done' || p.status === 'empty'
 
-function Bar({ value, total, label }: { value: number; total: number; label: string }) {
-  const percent = total > 0 ? Math.min(100, Math.floor((value / total) * 100)) : 0
-  return (
-    <div className="export-bar" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-      <i style={{ width: `${percent}%` }} />
-    </div>
-  )
-}
-
 function Running({ run }: { run: ExportRun }) {
   const { t } = useTranslation()
   const { runner, running, speed } = useExportRunner()
@@ -210,7 +205,7 @@ function Running({ run }: { run: ExportRun }) {
         <p className="export-total" role="status">
           {summary}
         </p>
-        <Bar value={received} total={total} label={t('export.run.overall')} />
+        <ProgressBar value={received} total={total} label={t('export.run.overall')} />
         <p className="field-hint">
           {t('export.run.bytes', { received: formatBytes(received), total: formatBytes(total) })}
           {running && speed ? ` · ${formatSpeed(speed)} · ${formatEta((total - received) / speed)}` : ''}
@@ -297,7 +292,7 @@ function PartRow({ part, number, count, files, bytes, method, idle, onAgain, onW
         <span className="row-sub">{t('export.part.size', { files, bytes: formatBytes(bytes) })}</span>
         <span className={part.status === 'failed' ? 'export-part__status--failed' : undefined}>{status}</span>
         {part.leaveOut.length > 0 && <span className="row-sub">{t('export.part.without', { count: part.leaveOut.length })}</span>}
-        {part.status === 'active' && <Bar value={part.received} total={part.total} label={name} />}
+        {part.status === 'active' && <ProgressBar value={part.received} total={part.total} label={name} />}
       </div>
       {idle && part.status !== 'empty' && (
         <div className="export-part__actions">

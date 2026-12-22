@@ -1,5 +1,5 @@
 import { isApiError } from '../api/http'
-import { exportActivity } from './activity'
+import { transferActivity } from './activity'
 import { exportApi, type ExportApi, type ExportPlan, type ExportScope, type Problem } from './api'
 import { isFinal, pause, reasonOf, SaveError, saveToFolder, saveWithBrowser, type FailureReason } from './savers'
 
@@ -113,7 +113,7 @@ export class ExportRunner {
     this.meter = { at: Date.now(), bytes: 0 }
     const parts = run.parts.map((p, i) => (wanted.includes(i) ? { ...fresh(), leaveOut: p.leaveOut } : p))
     this.set({ run: { ...run, parts }, running: true, speed: null })
-    exportActivity.set(true)
+    transferActivity.set('export', true)
     try {
       for (const index of wanted) {
         const goOn = await this.part(index, abort.signal)
@@ -121,7 +121,7 @@ export class ExportRunner {
       }
     } finally {
       this.abort = null
-      exportActivity.set(false)
+      transferActivity.set('export', false)
       this.set({ running: false, speed: null })
     }
   }

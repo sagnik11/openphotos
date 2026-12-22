@@ -171,7 +171,7 @@ Everyone needs an account to see anything. There are no public links.
 | Download a selection or a whole album as **one ZIP**. It streams, so albums of many gigabytes work, with no compression and untouched files | Available |
 | RAW+JPEG pairs download both files | Available |
 | **Export** everything, an album or a selection: your untouched originals, with a JSON and an XMP file for each photo (date, place, favorite, your corrections) and a file per album, in ZIP parts of a size you pick. Each part works on its own and can be downloaded again | Available |
-| Import an export, or a folder with sidecars | Planned |
+| **Import** an OpenPhotos export, or a folder of photos with XMP files: favorites, corrected dates and places, and albums with their order and cover come back. Photos you already have are not uploaded again, and an interrupted import can be run again | Available |
 
 ## 10. Privacy and quality
 

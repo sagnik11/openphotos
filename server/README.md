@@ -36,6 +36,7 @@ server/
     api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
+    api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -2983,6 +2984,37 @@ openphotos-2026-12-22-part-01/
   with `path`, `sha256`, `position` (a decimal string, or null), `addedAt` and `tie`. Sorting the
   photos of all parts by position (null last), then by `addedAt` plus `tie` microseconds, gives the
   album's order.
+
+## Import
+
+Bringing an export back, or a folder with sidecars (OP-064). The web client (`src/import/`) reads the
+ZIP files or the folder in the browser and sends the photos through the normal uploads, so the same
+limits, encryption, hashing and duplicate check apply. Two routes then put back what the user had
+done; their code is `library/restore.py`:
+
+| Route | What |
+|---|---|
+| `POST /api/imports/photos` | `{photos: [{assetId, favorite?, takenAt?: {local, tzOffsetMin, utc}, location?: {lat, lon, alt}, locationRemoved?}]}`, up to 500. Answers `{found}`, how many of them are in the library |
+| `POST /api/imports/albums` | `{exportedId, name, createdAt?, cover?, photos: [{assetId, position?, addedAt?, tie?}]}`, up to 1 000 photos; a larger album is sent in several requests. Answers `{albumId, added}` |
+
+- **An import only adds**, so it can be interrupted and run again, and parts can come in any order.
+  Favorites are set, never cleared. A date or place is written only where the user has not set one
+  here, and an equal one is not marked as edited. An album that is still there keeps its name, cover,
+  members and order, and gets the photos back that are missing from it.
+- **Only what the user had set is sent.** Dates and places from the file (`source` other than `user`)
+  are read from the file again by the metadata stage. For a photo without a date of its own the client
+  sends the old stand-in date as the file's modified time.
+- **An album that is gone** is made again with an id derived from the library and the exported id
+  (`imported_id`), so all parts and later runs find the same one. An id that belongs to someone else is
+  treated like one that does not exist.
+- Only the caller's own photos can be named; other ids, and photos in the trash, are skipped. (A photo
+  in the trash that is imported comes out of it: see "Uploads".)
+- From XMP sidecars, which other programs write too, the client takes the date, the position and
+  `openphotos:Favorite`. They count as set by the user, since they may differ from the file.
+
+`tests/uploads/test_import_roundtrip.py` exports a library, deletes it from the database and the
+bucket, imports it, and compares counts, albums, order, covers, favorites, dates and places;
+`e2e-stack/tests/journey.spec.ts` does the same with a real browser against the whole stack.
 
 ## Live updates
 

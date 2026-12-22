@@ -14,11 +14,13 @@ One serial story in `tests/journey.spec.ts`:
 5. invite: a member joins through the invite link, sees an empty library and gets 404 on the owner's assets
    (then, through the API, an album is shared to the member by email and downloaded as a ZIP whose files match)
 6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
-7. no request goes to any origin other than the stack (checked after every step)
+7. export, erase, import: favorites, corrected dates and places and albums are set, everything is exported, the
+   photos are deleted for good, and importing the ZIP brings the same library back
+8. no request goes to any origin other than the stack (checked after every step)
 
 There is no HEIC: the repository has no HEIC and encoding one needs an HEVC encoder. The media is generated
 in the test (`lib/media.ts`); nothing binary is committed, and the 61 MiB file is made at run time.
-The last step shares an album through the UI: the owner makes an album and shares it by email in the Share dialog, the member (a contributor) opens it under Shared with me and downloads it as a ZIP (every file checked by SHA-256, the RAW too), uploads a new photo with Upload to this album, which the owner then sees in the album, and the owner removes the member's access, after which the album is gone for them and its photos answer 404.
+Between 6 and 7 an album is shared through the UI: the owner makes an album and shares it by email in the Share dialog, the member (a contributor) opens it under Shared with me and downloads it as a ZIP (every file checked by SHA-256, the RAW too), uploads a new photo with Upload to this album, which the owner then sees in the album, and the owner removes the member's access, after which the album is gone for them and its photos answer 404.
 
 ## Run it
 
