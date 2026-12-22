@@ -79,6 +79,34 @@ test('a bulk edit moves the photos to their new place and keeps the scroll ancho
   await expect(page.locator('[role="gridcell"][data-index="1"]')).toHaveAttribute('data-id', new RegExp(`^(${moved.join('|')})$`))
 })
 
+test('a scroll made just before the edited photos move is kept, not undone', async ({ page }) => {
+  // The timeline looks at a scroll on the next animation frame. Slow frames (a busy machine) let the new layout land
+  // first: it must keep the place the user has just scrolled to, not the one before it.
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window)
+    const slow = window as unknown as { slowFrames: boolean }
+    window.requestAnimationFrame = (cb) => (slow.slowFrames ? window.setTimeout(() => raf(cb), 1500) : raf(cb))
+  })
+  await mockLibrary(page, dated(400))
+  await page.goto('/')
+  await expect(grid(page)).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, 4000))
+  await expect.poll(async () => (await anchorNow(page))?.index ?? 0).toBeGreaterThan(20)
+  const id = (await anchorNow(page))!.id
+  await page.locator(`[role="gridcell"][data-id="${id}"]`).getByRole('checkbox').click()
+  await bar(page).getByRole('button', { name: 'Edit date' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit date and time' })
+  await dialog.getByLabel('Date and time', { exact: true }).fill('2030-05-06T07:08:09')
+  await page.evaluate(() => {
+    ;(window as unknown as { slowFrames: boolean }).slowFrames = true
+  })
+  await dialog.getByRole('button', { name: 'Change date' }).click()
+  await expect(toast(page)).toContainText('Changed the date of 1 photo')
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect(page.locator('[role="gridcell"][data-index="0"]')).toHaveAttribute('data-id', id)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 test('the viewer edits one photo, shows it as edited, and reverts to the original date', async ({ page }) => {
   const m = await mockLibrary(page, library(6))
   await page.goto('/')
