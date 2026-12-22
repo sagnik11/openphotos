@@ -56,7 +56,7 @@ type Props = LibraryContext & { view: 'photos' | 'albums' | 'shared' }
 type Seed =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; counts: LocationCounts; start: MapStart | null }
+  | { status: 'ready'; counts: LocationCounts; start: MapStart | null; complete: boolean }
 
 export function MapPage(props: Props) {
   const [params] = useSearchParams()
@@ -165,6 +165,10 @@ function MapView({ view, store, query, setToast }: Props) {
   /** The exact count of the current view when its fetch could not bring every photo. */
   const [capped, setCapped] = useState<{ bbox: BBox; total: number } | null>(null)
   const [fetching, setFetching] = useState(false)
+  /** The first fetch of a scope is on its way (its photos are not known yet, which is not the same as none). */
+  const [seeding, setSeeding] = useState(true)
+  const [areaFailed, setAreaFailed] = useState(false)
+  const [areaAttempt, setAreaAttempt] = useState(0)
 
   // The URL's position is read once per scope; later moves write it back.
   const initialPosition = useRef(parsePosition(params.get('ll'), params.get('z')))
@@ -181,15 +185,18 @@ function MapView({ view, store, query, setToast }: Props) {
     setCacheVersion((v) => v + 1)
     setSeed((s) => (s.status === 'ready' ? s : { status: 'loading' }))
     setCapped(null)
+    setSeeding(true)
     Promise.all([fetchLocationCounts(scope, { signal: abort.signal }), fetchPoints(scope, null, { signal: abort.signal })])
       .then(([counts, world]) => {
         cache.current.add(world.points, WORLD, world.complete)
         setCacheVersion((v) => v + 1)
+        setSeeding(false)
         const bounds = boundsOfPoints(world.points)
         const position = initialPosition.current
         setSeed((s) => ({
           status: 'ready',
           counts,
+          complete: world.complete,
           start: s.status === 'ready' && s.start ? s.start : position ? { position } : bounds ? { bounds } : null,
         }))
       })
@@ -219,10 +226,13 @@ function MapView({ view, store, query, setToast }: Props) {
       }
       if (cache.current.covers(viewport.bbox)) {
         setCapped(null)
+        setFetching(false)
+        setAreaFailed(false)
         return
       }
       const area = padBBox(viewport.bbox, FETCH_PADDING)
       setFetching(true)
+      setAreaFailed(false)
       fetchPoints(scope, area, { signal: abort.signal })
         .then(async (result) => {
           cache.current.add(result.points, area, result.complete)
@@ -230,7 +240,9 @@ function MapView({ view, store, query, setToast }: Props) {
           if (result.complete) setCapped(null)
           else setCapped({ bbox: viewport.bbox, total: await fetchCountIn(scope, viewport.bbox, { signal: abort.signal }) })
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!abort.signal.aborted) setAreaFailed(true)
+        })
         .finally(() => {
           if (!abort.signal.aborted) setFetching(false)
         })
@@ -239,7 +251,7 @@ function MapView({ view, store, query, setToast }: Props) {
       clearTimeout(timer)
       abort.abort()
     }
-  }, [viewport, scope])
+  }, [viewport, scope, areaAttempt])
 
   // The cache is a ref; `cacheVersion` says when it changed.
   const points = useMemo(() => (cacheVersion >= 0 ? cache.current.all() : []), [cacheVersion])
@@ -250,15 +262,17 @@ function MapView({ view, store, query, setToast }: Props) {
     ? capped && viewport && capped.bbox === viewport.bbox
       ? capped.total
       : inView.length
-    : (seedCounts?.withLocation ?? inView.length)
+    : seed.status === 'ready' && !seed.complete
+      ? seed.counts.withLocation
+      : inView.length
 
   // The count in view, announced once the map has settled (not on every frame of a pan).
   const [announcement, setAnnouncement] = useState('')
   useEffect(() => {
-    if (seed.status !== 'ready' || fetching) return
+    if (seed.status !== 'ready' || seeding || fetching) return
     const timer = setTimeout(() => setAnnouncement(t('map.inView', { count })), 400)
     return () => clearTimeout(timer)
-  }, [count, fetching, seed.status, t])
+  }, [count, fetching, seeding, seed.status, t])
 
   const panel = useRef<HTMLElement>(null)
   const onViewport = useCallback((v: Viewport) => setViewport(v), [])
@@ -268,8 +282,12 @@ function MapView({ view, store, query, setToast }: Props) {
   const albumName = albumId !== null ? store.albumName(albumId) : null
   const title = albumName ?? t('nav.map')
   const withoutLocation = seedCounts?.withoutLocation ?? 0
+  // Keeps the search and the map's position, so "Back to the map" returns to the same place.
+  const unlocated = new URLSearchParams(params)
+  unlocated.delete('open')
+  unlocated.set('place', 'none')
   const unlocatedLink = (
-    <Link className="map-unlocated" to={{ search: new URLSearchParams([...(query ? [['q', query]] : []), ['place', 'none']]).toString() }}>
+    <Link className="map-unlocated" to={{ search: unlocated.toString() }}>
       <Icon name="photos" />
       {t('map.withoutLocation', { count: withoutLocation })}
     </Link>
@@ -289,12 +307,18 @@ function MapView({ view, store, query, setToast }: Props) {
         <Button onClick={() => setAttempt((n) => n + 1)}>{t('error.retry')}</Button>
       </div>
     )
-  } else if (seed.counts.withLocation === 0 && points.length === 0) {
+  } else if (!seeding && seed.complete && points.length === 0) {
     body = (
       <div className="empty">
         <Icon name="map" />
         <h2>{t('map.empty.title')}</h2>
-        <p>{query ? t('map.empty.search', { query }) : t('map.empty.body')}</p>
+        <p>
+          {seed.counts.withLocation > 0
+            ? t('map.empty.others')
+            : query
+              ? t('map.empty.search', { query })
+              : t('map.empty.body')}
+        </p>
       </div>
     )
   } else {
@@ -334,6 +358,12 @@ function MapView({ view, store, query, setToast }: Props) {
           <section ref={panel} className="map-panel" tabIndex={-1} aria-labelledby="map-panel-title">
             <h2 id="map-panel-title">{mapOn ? t('map.inViewTitle') : t('map.allTitle')}</h2>
             <p className="map-panel__count">{t('map.inView', { count })}</p>
+            {areaFailed && (
+              <div role="alert">
+                <p>{t('map.areaFailed')}</p>
+                <Button onClick={() => setAreaAttempt((n) => n + 1)}>{t('error.retry')}</Button>
+              </div>
+            )}
             {shown.length > 0 && <PhotoStrip photos={shown} label={t('map.listLabel')} onOpen={(p) => viewer.open(p.id)} />}
             {more > 0 && <p className="map-panel__more">{mapOn ? t('map.more', { count: more }) : t('map.moreList', { count: more })}</p>}
           </section>

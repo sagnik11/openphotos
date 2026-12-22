@@ -21,7 +21,7 @@ import { ThumbQueue, type Rank } from '../grid/thumbQueue'
 import { formatDate } from '../i18n/format'
 import type { Photo } from '../types'
 import { cx } from '../ui/cx'
-import { PhotoClusters, type MapMarker } from './cluster'
+import { CLUSTER_MAX_ZOOM, PhotoClusters, type MapMarker } from './cluster'
 import { normalizeBounds, padBBox, toLngLatBounds, type BBox, type Position } from './geo'
 import type { Located } from './points'
 import './map.css'
@@ -41,8 +41,6 @@ export type MapFailure = 'webgl' | 'style'
 
 /** From this zoom on, a cluster shows its newest photo instead of a plain count. */
 export const CLUSTER_THUMB_ZOOM = 8
-/** Clicking a cluster zooms no further than this. */
-const MAX_CLICK_ZOOM = 18
 
 type Props = {
   styleUrl: string
@@ -174,6 +172,7 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
         pitchWithRotate: false,
         touchPitch: false,
         maxPitch: 0,
+        maxZoom: CLUSTER_MAX_ZOOM,
         reduceMotion: reduced,
         fadeDuration: reduced ? 0 : 300,
         locale: {
@@ -268,8 +267,7 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
       const map = mapRef.current
       // Photos at one spot never split: open the newest; the list beside the map has the rest.
       if (!map || !clusters.canExpand(m.clusterId)) return latest.current.onOpen(m.topId)
-      const zoom = Math.min(clusters.expansionZoom(m.clusterId), MAX_CLICK_ZOOM)
-      map.easeTo({ center: [m.lon, m.lat], zoom, animate: !reducedMotion() })
+      map.easeTo({ center: [m.lon, m.lat], zoom: clusters.expansionZoom(m.clusterId), animate: !reducedMotion() })
     },
     [clusters],
   )

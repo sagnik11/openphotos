@@ -114,7 +114,7 @@ const round = (value: number, places: number) => {
 export function parsePosition(ll: string | null, z: string | null): Position | null {
   if (!ll) return null
   const parts = ll.split(',')
-  if (parts.length !== 2) return null
+  if (parts.length !== 2 || parts.some((p) => p.trim() === '')) return null
   const lat = Number(parts[0])
   const lon = Number(parts[1])
   const zoom = z === null || z === '' ? 2 : Number(z)

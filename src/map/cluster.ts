@@ -1,6 +1,6 @@
 /**
  * Client-side clustering of the photos on the map (OP-045, 07 section 2.2) with `supercluster` (ISC): radius 60 px,
- * clusters up to zoom 16. Each cluster remembers its newest photo (the lowest `rank`), which a cluster marker shows
+ * clusters at every zoom the map reaches, so photos at one spot stay one marker instead of hiding each other. Each cluster remembers its newest photo (the lowest `rank`), which a cluster marker shows
  * as its thumbnail once the map is zoomed in. Framework-free, unit-tested in cluster.test.ts.
  */
 import Supercluster, { type ClusterProperties } from 'supercluster'
@@ -17,18 +17,21 @@ type PointProps = { id: string; rank: number }
 type ClusterProps = { top: number; topId: string }
 
 export const CLUSTER_RADIUS = 60
-export const CLUSTER_MAX_ZOOM = 16
+/** The deepest zoom, of the clusters and of the map. */
+export const CLUSTER_MAX_ZOOM = 19
 /** At most this many markers are in the DOM at once; the biggest clusters win. */
 export const MAX_MARKERS = 200
 
 export class PhotoClusters {
   private readonly index: Supercluster<PointProps, ClusterProps>
   readonly size: number
+  private readonly maxZoom: number
 
   constructor(points: readonly MapPoint[], options: { radius?: number; maxZoom?: number } = {}) {
+    this.maxZoom = options.maxZoom ?? CLUSTER_MAX_ZOOM
     this.index = new Supercluster<PointProps, ClusterProps>({
       radius: options.radius ?? CLUSTER_RADIUS,
-      maxZoom: options.maxZoom ?? CLUSTER_MAX_ZOOM,
+      maxZoom: this.maxZoom,
       map: (p) => ({ top: p.rank, topId: p.id }),
       reduce: (acc, p) => {
         if (p.top < acc.top) {
@@ -50,7 +53,7 @@ export class PhotoClusters {
   /** The markers for a box at a zoom (supercluster splits a box that crosses the antimeridian itself). */
   markers(bbox: BBox, zoom: number, limit = MAX_MARKERS): MapMarker[] {
     if (this.size === 0) return []
-    const z = Math.max(0, Math.floor(zoom))
+    const z = Math.min(this.maxZoom, Math.max(0, Math.floor(zoom)))
     const features = this.index.getClusters([bbox.west, bbox.south, bbox.east, bbox.north], z)
     const out: MapMarker[] = features.map((f) => {
       const [lon, lat] = f.geometry.coordinates as [number, number]
@@ -72,16 +75,7 @@ export class PhotoClusters {
   }
 
   /** Whether zooming in can split the cluster, or its photos share one spot (a stack). */
-  canExpand(clusterId: number, maxZoom = CLUSTER_MAX_ZOOM): boolean {
-    return this.expansionZoom(clusterId) <= maxZoom
-  }
-
-  /** Ids of all a cluster's photos, newest first. */
-  leaves(clusterId: number): string[] {
-    return this.index
-      .getLeaves(clusterId, this.size, 0)
-      .map((f) => f.properties as PointProps)
-      .sort((a, b) => a.rank - b.rank)
-      .map((p) => p.id)
+  canExpand(clusterId: number): boolean {
+    return this.expansionZoom(clusterId) <= this.maxZoom
   }
 }

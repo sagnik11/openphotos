@@ -1044,6 +1044,7 @@
     "withoutLocation": "{count, plural, one {# photo has no location} other {# photos have no location}}",
     "loading": "Loading the map…",
     "loadFailed": "The map could not be loaded.",
+    "areaFailed": "The photos of this area could not be loaded.",
     "noWebgl": "This browser cannot draw the map (WebGL is not available), so your photos with a location are listed instead.",
     "styleFailed": "The map could not be drawn, so your photos with a location are listed instead.",
     "skipToList": "Skip to the photos in view",
@@ -1051,7 +1052,8 @@
     "empty": {
       "title": "No photos with a location yet",
       "body": "Photos taken with location turned on appear here on a map.",
-      "search": "No photos matching “{query}” have a location."
+      "search": "No photos matching “{query}” have a location.",
+      "others": "Only you can see where your photos were taken, so other people’s photos are not on the map."
     },
     "unlocated": {
       "title": "Without location",

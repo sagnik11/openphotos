@@ -63,7 +63,7 @@ export function PhotoStrip({ photos, label, onOpen }: Props) {
 
   return (
     <ThumbLoaderProvider value={loader}>
-      <ul ref={list} className="map-strip" aria-label={label} onKeyDown={onKeyDown}>
+      <ul ref={list} role="list" className="map-strip" aria-label={label} onKeyDown={onKeyDown}>
         {photos.map((photo) => (
           <li key={photo.id}>
             <button
