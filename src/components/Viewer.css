@@ -421,15 +421,3 @@
     height: var(--target-min);
   }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .lightbox-panel {
-    animation: lightbox-panel-in var(--duration-fast) var(--ease-out);
-  }
-}
-
-@keyframes lightbox-panel-in {
-  from {
-    opacity: 0;
-  }
-}
