@@ -99,8 +99,8 @@ async def test_the_time_of_a_fallback_date_is_not_a_capture_time(
 ) -> None:
     lib = who.library()
     near = to_signed64(SCENE ^ 0b11111)  # more than a copy differs by
-    await shot(app, lib, 0, taken_at_source="upload")
-    await shot(app, lib, 1, taken_at_source="upload", phash=near)
+    await shot(app, lib, 0, taken_at_source="upload-time")
+    await shot(app, lib, 1, taken_at_source="upload-time", phash=near)
     assert await groups(api) == []
 
 
