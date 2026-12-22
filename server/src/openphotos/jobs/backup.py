@@ -1,9 +1,9 @@
 """``backup``: a daily encrypted copy of the database in the bucket.
 
-The worker runs this every hour, once per server (``jobs.periodic``), and it does nothing unless the
-last good backup is about a day old (``backups.service.backup_due``). So there is no fixed time to
-miss: a worker that was asleep, restarted or down makes the backup when it is next up, and one made
-by hand counts too. A run that is interrupted leaves nothing behind and starts again.
+The worker runs this every 30 minutes, once per server (``jobs.periodic``), and it does nothing
+unless the last good backup is about a day old (``backups.service.backup_due``). So there is no
+fixed time to miss: a worker that was asleep, restarted or down makes the backup when it is next up,
+and one made by hand counts too. A run that is interrupted leaves nothing behind and starts again.
 
 It takes one job slot and one database connection, and does not lock out readers or writers. Uploads
 do not wait for it. Its priority is high because it is short: behind a long import it would not run
@@ -31,7 +31,7 @@ async def backup(ctx: JobContext) -> None:
     try:
         await backups.run_backup(ctx.keyring, repo, store, ctx.settings)
     except PgUnusable as exc:
-        raise PermanentError(str(exc)) from exc  # the next hour's run looks again
+        raise PermanentError(str(exc)) from exc  # the next run looks again
     try:
         await backups.prune_backups(
             repo,

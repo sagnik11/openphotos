@@ -10,6 +10,8 @@ import re
 import shlex
 import subprocess
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -23,8 +25,10 @@ from sitekit import Site, originals, photo
 from openphotos import cli
 from openphotos.api.keygate import run_key_checks
 from openphotos.backups.pg import PgTools
-from openphotos.jobs.registry import PermanentError
-from openphotos.jobs.stages import STAGE_BACKUP
+from openphotos.jobs.periodic import next_due, schedule_due
+from openphotos.jobs.registry import PermanentError, load_handlers
+from openphotos.jobs.runner import Asleep, Worker
+from openphotos.jobs.stages import STAGE_BACKUP, STAGE_KEY_COPIES, STAGE_TRASH_SWEEP
 from openphotos.keys.repo import S_BACKUP_LAST_SUCCESS, utcnow
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.orphans import sweep_orphans
@@ -156,6 +160,155 @@ async def test_once_a_day_however_late_the_worker_wakes(site: Site, pg_tools: Pg
     assert await backups_after(None) == 2
 
 
+@asynccontextmanager
+async def sleepy_worker(site: Site) -> AsyncIterator[Worker]:
+    """The worker process as on Cloudflare: started for a while, and asked to sleep when idle."""
+    app, handlers = site.apps[0], load_handlers()
+    worker = Worker(
+        app.state.sessionmaker,
+        site.settings,
+        app.state.keyring,
+        store_factory=lambda: site.bucket,
+        registry={stage: handlers[stage] for stage in (STAGE_BACKUP, STAGE_KEY_COPIES)},
+        poll_interval=0.05,
+        reclaim_interval=0.1,
+        grace=0.1,
+        idle_sleep=timedelta(minutes=10),
+        settle=0.1,
+    )
+    stop = asyncio.Event()
+    running = asyncio.create_task(worker.run(stop))
+    try:
+        yield worker
+    finally:
+        stop.set()
+        await asyncio.wait_for(running, 60)
+        site.bucket.backups_may_end.set()
+
+
+@asynccontextmanager
+async def halfway(site: Site) -> AsyncIterator[Worker]:
+    """A worker with a backup under way: part of the dump is on its way to the bucket."""
+    site.bucket.backup_begun.clear()
+    site.bucket.backups_may_end.clear()
+    async with sleepy_worker(site) as worker:
+        async with asyncio.timeout(60):
+            await site.bucket.backup_begun.wait()
+        yield worker
+
+
+async def an_hour_later(site: Site, *, last_backup: timedelta) -> None:
+    await last_success(site, ago=last_backup)
+    async with site.apps[0].state.sessionmaker() as db:
+        await db.execute(sa.text("UPDATE jobs SET updated_at = updated_at - interval '1 hour'"))
+        await db.commit()
+
+
+async def backup_job(site: Site) -> tuple[str, int]:
+    async with site.apps[0].state.sessionmaker() as db:
+        found = await db.execute(
+            sa.text("SELECT status, attempts FROM jobs WHERE stage = :s"), {"s": STAGE_BACKUP}
+        )
+        status, attempts = found.one()
+        return status, attempts
+
+
+async def falls_asleep(worker: Worker) -> Asleep:
+    async with asyncio.timeout(60):
+        while True:
+            answer = await worker.go_to_sleep()
+            if isinstance(answer, Asleep):
+                return answer
+            await asyncio.sleep(0.02)
+
+
+async def test_the_hourly_wake_up_of_a_sleeping_worker_makes_the_backup(
+    site: Site, pg_tools: PgTools
+) -> None:
+    await site.wizard()
+    async with sleepy_worker(site) as worker:
+        asleep = await falls_asleep(worker)
+    assert len(site.bucket.names("backups/")) == 1
+    assert 3000 < asleep.wake_in <= 3600
+    # The edge looks at the queue for the stages it is told, so it needs no list of its own. A
+    # backup job left in the queue starts the worker at once.
+    assert STAGE_BACKUP in asleep.stages and STAGE_BACKUP not in asleep.patient_stages
+
+    # Awake again, and nothing is due: it goes back to sleep without a backup.
+    await an_hour_later(site, last_backup=timedelta(hours=5))
+    async with sleepy_worker(site) as worker:
+        await falls_asleep(worker)
+    assert len(site.bucket.names("backups/")) == 1
+
+    # A day after the last one, it wakes for the backup. However often the platform asks, it does
+    # not agree to sleep before the backup is in the bucket.
+    await an_hour_later(site, last_backup=timedelta(hours=23, minutes=30))
+    async with halfway(site) as worker:
+        for _ in range(25):  # long past the time it settles
+            assert worker.sleep_in() is None
+            assert await worker.go_to_sleep() == "busy"
+            await asyncio.sleep(0.02)
+        assert len(site.bucket.names("backups/")) == 1
+        site.bucket.backups_may_end.set()
+        asleep = await falls_asleep(worker)
+        assert len(site.bucket.names("backups/")) == 2
+    assert await backup_job(site) == ("succeeded", 1)
+    assert (await health(site))["state"] == "ok"
+    assert 3000 < asleep.wake_in <= 3600
+
+
+@pytest.mark.parametrize("killed", [False, True], ids=["stopped", "killed"])
+async def test_a_backup_cut_off_by_a_deploy_does_not_count_and_is_made_again(
+    site: Site, pg_tools: PgTools, killed: bool
+) -> None:
+    await site.wizard()
+    await site.run_periodic(STAGE_BACKUP, after=timedelta(0))
+    first = site.bucket.names("backups/")
+    await an_hour_later(site, last_backup=timedelta(days=3))
+    async with halfway(site) as worker:
+        assert worker.sleep_in() is None
+    # The container was told to stop, and the backup did not end within the grace period.
+    assert site.bucket.names("backups/") == first
+    assert (await health(site))["state"] == "overdue"  # the last good one is still the old one
+    async with site.apps[0].state.sessionmaker() as db:
+        assert len(await SqlKeyRepository(db).list_backups()) == 1
+        if killed:  # without a chance to hand the job back: its lease runs out
+            await db.rollback()
+            await db.execute(
+                sa.text(
+                    "UPDATE jobs SET status = 'running', locked_by = 'gone', "
+                    "lease_expires_at = now() - interval '1 second' WHERE stage = :s"
+                ),
+                {"s": STAGE_BACKUP},
+            )
+            await db.commit()
+
+    async with sleepy_worker(site) as worker:
+        await falls_asleep(worker)
+    assert len(site.bucket.names("backups/")) == 2
+    assert (await backup_job(site))[0] == "succeeded"
+    assert (await health(site))["state"] == "ok"
+
+
+async def test_a_long_backup_shares_the_next_wake_up(site: Site) -> None:
+    settings, sessions = site.settings, site.apps[0].state.sessionmaker
+    await site.library(site.owner)
+    stages, now = [STAGE_BACKUP, STAGE_TRASH_SWEEP], utcnow()
+    hour = timedelta(hours=1)
+    async with sessions() as db:
+        assert await schedule_due(db, settings, stages, now=now) == 2
+        for stage, took in ((STAGE_TRASH_SWEEP, 0), (STAGE_BACKUP, 20)):
+            await db.execute(
+                sa.text("UPDATE jobs SET status = 'succeeded', updated_at = :t WHERE stage = :s"),
+                {"t": now + timedelta(minutes=took), "s": stage},
+            )
+        await db.commit()
+        asleep_at = now + timedelta(minutes=21)
+        wake_at = await next_due(db, settings, stages, at_least=hour, now=asleep_at)
+        assert wake_at == now + hour
+        assert await schedule_due(db, settings, stages, now=wake_at) == 2
+
+
 async def test_a_failure_shows_and_does_not_stop_uploads(
     site: Site, pg_tools: PgTools, tmp_path: Path
 ) -> None:
@@ -173,7 +326,7 @@ async def test_a_failure_shows_and_does_not_stop_uploads(
 
     site.settings = good
     site.bucket.backups_down = True
-    with pytest.raises(StorageUnavailable):  # retried, then tried again every hour
+    with pytest.raises(StorageUnavailable):  # retried, then tried again at the next run
         await site.run_periodic(STAGE_BACKUP, after=HOUR)
     assert (await health(site))["problem"] == "storage_unavailable"
     assert site.bucket.names("backups/") == []

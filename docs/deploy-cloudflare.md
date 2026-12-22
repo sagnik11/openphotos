@@ -684,6 +684,10 @@ Everything with Cloudflare's network, the containers and PlanetScale is in
 PlanetScale makes backups of its own as well, but they are short-lived and gone if the database or the
 account is deleted. The daily copy in R2 does not depend on PlanetScale.
 
+The worker looks once per wake-up whether a day has passed, so a sleeping worker makes the backup within
+about an hour of the time it is due, and does not go to sleep before it is done. One that a deploy cuts
+off does not count and is made again.
+
 **Admin > Storage** shows the last good backup, and why the last try failed if it did.
 
 ### Restore from any computer

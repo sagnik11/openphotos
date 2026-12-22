@@ -2,9 +2,11 @@
 and Postgres, with a bucket in memory. ``originals`` reads the uploaded files with the bucket and
 the recovery kit alone."""
 
+import asyncio
 import hashlib
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
 
@@ -26,6 +28,7 @@ from openphotos.keys.envelopes import read_envelope, read_marker
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.kit import kit_groups
 from openphotos.storage import MemoryStore, StorageUnavailable
+from openphotos.storage._common import iter_body
 from openphotos.storage.checks import CheckResult, Outcome
 from openphotos.storage.connection import Connection
 from openphotos.storage.types import Body, ObjectInfo
@@ -40,12 +43,16 @@ BUCKET = {
 
 
 class Bucket(MemoryStore):
-    """Can refuse to store the key copies, or the backups, while everything else works."""
+    """Can refuse to store the key copies, or the backups, while everything else works, and can hold
+    a backup back halfway."""
 
     def __init__(self) -> None:
         super().__init__()
         self.keys_down = False
         self.backups_down = False
+        self.backup_begun = asyncio.Event()
+        self.backups_may_end = asyncio.Event()
+        self.backups_may_end.set()
 
     async def put(
         self,
@@ -58,11 +65,19 @@ class Bucket(MemoryStore):
     ) -> ObjectInfo:
         if self.keys_down and key.startswith(("keys/", "meta/instance")):
             raise StorageUnavailable("injected outage")
-        if self.backups_down and key.startswith("backups/"):
-            raise StorageUnavailable("injected outage")
+        if key.startswith("backups/"):
+            if self.backups_down:
+                raise StorageUnavailable("injected outage")
+            body = self._halfway(iter_body(body))
         return await super().put(
             key, body, size=size, content_type=content_type, if_absent=if_absent
         )
+
+    async def _halfway(self, body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        async for piece in body:
+            yield piece
+            self.backup_begun.set()
+            await self.backups_may_end.wait()
 
     def names(self, prefix: str = "") -> list[str]:
         return sorted(k for k in self._objects if k.startswith(prefix))
