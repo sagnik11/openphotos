@@ -35,6 +35,8 @@ export type AssetRow = {
   /** False for another person's photo in a shared album; `ownerName` is then who it belongs to. Absent from an older server: mine. */
   mine?: boolean
   ownerName?: string | null
+  /** Where it was taken (OP-045, the map); null without GPS, and never on another person's file. Absent from an older server. */
+  location?: { lat: number; lon: number } | null
 }
 
 /** A row of the Trash: a library row plus when it was trashed, when it is purged and the whole days left. */

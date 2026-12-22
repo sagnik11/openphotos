@@ -240,6 +240,34 @@ async def test_every_filter_selects_what_it_says(
     assert await names(includeRawPairs=True, kinds=["raw"]) == {"a5", "a5raw"}
 
 
+@pytest.mark.anyio
+async def test_rows_carry_the_location_for_the_map(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """OP-045: the map places rows by their `location`; a shared album's foreign rows carry none."""
+    ids = await small_library(app, who)
+    r = await post(api, "/api/assets/query", hasLocation=True, limit=10)
+    assert r.status_code == 200, r.text
+    located = {row["id"]: row["location"] for row in r.json()["items"]}
+    assert located == {
+        str(ids["a1"]): {"lat": 48.85, "lon": 2.35},
+        str(ids["a4"]): {"lat": -33.9, "lon": 151.2},
+    }
+    r = await post(api, "/api/assets/query", hasLocation=False, limit=10)
+    assert {row["location"] for row in r.json()["items"]} == {None}
+
+    bob, b_user = who.library("bob"), who.users["bob"][0]
+    theirs = await add_asset(
+        app, bob, taken=datetime(2025, 1, 1), uploaded_by=b_user, gps_lat=1.0, gps_lon=2.0
+    )
+    shared = await add_album(app, bob, "shared", [theirs])
+    await share(app, shared, bob, who.users["alice"][0])
+    r = await post(api, "/api/assets/query", albumIds=[str(shared)], hasLocation=True)
+    assert r.status_code == 200, r.text
+    [row] = r.json()["items"]
+    assert (row["mine"], row["location"]) == (False, None)
+
+
 # --- Access ------------------------------------------------------------------------------------
 
 

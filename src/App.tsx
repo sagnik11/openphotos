@@ -39,6 +39,8 @@ const ResetPage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ def
 const AccountPage = lazy(() => import('./pages/account/AccountPage').then((m) => ({ default: m.AccountPage })))
 const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
+// The map (OP-045) and MapLibre load only on the map routes.
+const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.MapPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
 function AuthRoutes() {
@@ -160,6 +162,13 @@ function Shell() {
     onClearSearch: () => setQuery(''),
     albumUploads,
   }
+  const mapPage = (view: 'photos' | 'albums' | 'shared') => (
+    <RouteBoundary>
+      <Suspense fallback={null}>
+        <MapPage view={view} {...ctx} />
+      </Suspense>
+    </RouteBoundary>
+  )
   const page = (view: View) => (
     <RouteBoundary>
       <LibraryPage view={view} {...ctx} />
@@ -183,8 +192,10 @@ function Shell() {
           <Route path="/" element={page('photos')} />
           <Route path="/photos" element={<Navigate to={{ pathname: '/', search: params.toString() }} replace />} />
           <Route path="/favorites" element={page('favorites')} />
+          <Route path="/map" element={mapPage('photos')} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/:albumId" element={page('albums')} />
+          <Route path="/albums/:albumId/map" element={mapPage('albums')} />
           <Route
             path="/albums/:albumId/add"
             element={
@@ -203,6 +214,7 @@ function Shell() {
           />
           <Route path="/shared" element={<RouteBoundary><SharedPage {...ctx} /></RouteBoundary>} />
           <Route path="/shared/:albumId" element={page('shared')} />
+          <Route path="/shared/:albumId/map" element={mapPage('shared')} />
           <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
@@ -217,7 +229,7 @@ function Shell() {
           />
         </Routes>
       </main>
-      <TabBar shared={store.canShare} />
+      <TabBar shared={store.canShare} map={store.mode === 'server'} />
       {toast && <Toast message={toast.message} action={toast.action} onDismiss={dismissToast} />}
       {uploads.engine && uploads.actions && (
         <>

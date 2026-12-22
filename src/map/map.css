@@ -1,0 +1,280 @@
+/* The Map page (OP-045). Loaded with the map route only. Breakpoints: 40rem, 60rem, 90rem. */
+
+.map-page .section-heading {
+  margin-block-end: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.map-unlocated {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+}
+
+.map-unlocated:hover {
+  background: var(--color-paper-3);
+}
+
+.map-page > .map-unlocated {
+  margin-block-end: var(--space-4);
+}
+
+/* Shown only while focused: jumps past the map's markers to the list. */
+.skip-link {
+  position: absolute;
+  inset-inline-start: -10000px;
+  min-height: var(--target-min);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  background: var(--color-white);
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+}
+
+.skip-link:focus-visible {
+  position: static;
+  margin-block-end: var(--space-3);
+}
+
+.map-layout {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.map-stage,
+.map-fallback {
+  position: relative;
+  min-height: 22rem;
+  height: 58vh;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-paper-2);
+}
+
+.map-stage__status {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--color-muted);
+}
+
+.map-fallback {
+  height: auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  color: var(--color-ink);
+}
+
+.map-fallback p {
+  margin: 0;
+}
+
+.map-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.map-canvas:focus-within .maplibregl-canvas:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(-1 * var(--focus-ring-width) - 2px);
+}
+
+/* MapLibre's attribution, readable on any map colour (the OpenStreetMap credit must stay legible). */
+.map-canvas .maplibregl-ctrl-attrib {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+}
+
+.map-canvas .maplibregl-ctrl-attrib a {
+  color: var(--color-ink);
+  text-decoration: underline;
+}
+
+.map-canvas .maplibregl-ctrl-group button {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+
+/* Markers: buttons inside MapLibre's marker hosts. */
+.map-marker-host {
+  /* MapLibre positions the host; the button inside carries the look. */
+  line-height: 0;
+}
+
+.map-marker {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 2px solid var(--color-paper);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-ink);
+  color: var(--color-paper);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+.map-marker:focus-visible {
+  outline: 3px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.map-marker--s {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.map-marker--m {
+  width: 3.25rem;
+  height: 3.25rem;
+}
+
+.map-marker--l {
+  width: 3.75rem;
+  height: 3.75rem;
+  font-size: var(--text-md);
+}
+
+.map-marker--photo,
+.map-marker--thumb {
+  width: 3rem;
+  height: 3rem;
+  border-radius: var(--radius-sm);
+  overflow: visible;
+  background: var(--color-paper-3);
+}
+
+.map-marker__thumb {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background-size: cover;
+  background-position: center;
+}
+
+.map-marker__thumb img,
+.map-strip__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.map-marker__thumb img.is-loaded,
+.map-strip__thumb img.is-loaded {
+  opacity: 1;
+}
+
+.map-marker--thumb .map-marker__count {
+  position: absolute;
+  inset-block-start: -0.55rem;
+  inset-inline-end: -0.55rem;
+  min-width: 1.5rem;
+  padding: 0.3rem 0.4rem;
+  border: 2px solid var(--color-paper);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-ink);
+  color: var(--color-paper);
+  font-size: var(--text-xs);
+}
+
+/* The list of photos in view. */
+.map-panel {
+  min-width: 0;
+}
+
+.map-panel:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border-radius: var(--radius-sm);
+}
+
+.map-panel h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.map-panel__count,
+.map-panel__more {
+  margin: var(--space-1) 0 var(--space-3);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.map-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.map-page > .map-strip {
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: var(--space-2);
+}
+
+.map-strip__item {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-paper-3);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.map-strip__item:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.map-strip__thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+}
+
+@media (min-width: 60rem) {
+  .map-layout:not(.map-layout--list) {
+    grid-template-columns: minmax(0, 1fr) 18rem;
+    align-items: start;
+  }
+
+  .map-stage {
+    height: calc(100dvh - var(--topbar-height) - 12rem);
+    min-height: 26rem;
+  }
+
+  .map-layout:not(.map-layout--list) .map-panel {
+    max-height: calc(100dvh - var(--topbar-height) - 12rem);
+    overflow-y: auto;
+    padding-inline-end: var(--space-1);
+  }
+}

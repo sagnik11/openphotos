@@ -1894,7 +1894,9 @@ A row is what a tile and the viewer need: `id`, `kind`, `mime`, `fileName`, `tak
 `previewError`, `unsupported`), `videoStatus` (videos only: `ready` once `/video` plays, `pending`
 while the proxy is made, `failed`) and `variants`, a map of variant name to version for
 `GET /api/assets/{id}/{variant}?v=<version>`. Only variants that exist are listed; for a video
-whose original plays as it is, `video` carries the original's version.
+whose original plays as it is, `video` carries the original's version. `location` is `{lat, lon}` in degrees
+when the file has GPS, else null (OP-045, for the map); a row of another person's file in a shared album
+never carries it.
 
 ### RAW+JPEG pairs
 
@@ -2734,3 +2736,5 @@ If the bucket cannot be read, the bundled map keeps working; a listed archive wh
 Register the `pmtiles` protocol, fetch `/api/maps/style.json` (pass `lang` for the UI language) and show the
 `attribution` of the style's sources. MapLibre must use its CSP build with a self-hosted worker (see
 `docs/design/security.md`, "Map tiles and the CSP"). No sprite is referenced.
+The web client's map (`src/map/`) finds its photos with `POST /api/assets/query` (`hasLocation` and `bbox`)
+and places them by the rows' `location`.

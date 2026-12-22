@@ -421,6 +421,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
                 {t('albums.addPhotos')}
               </Link>
             )}
+            {server && albumInfo.count > 0 && (
+              <Link className="btn btn--ghost" to={{ pathname: `${albumBase}/${encodeURIComponent(albumInfo.id)}/map`, search }}>
+                <Icon name="map" />
+                {t('albums.showOnMap')}
+              </Link>
+            )}
             {albumInfo.count > 0 && (
               <Button variant="ghost" onClick={() => void photoActions.download({ albumId: albumInfo.id })}>
                 <Icon name="download" />

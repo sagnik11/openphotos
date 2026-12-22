@@ -17,6 +17,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M7 5V3h10v2M3 10h18" />
     </>
   ),
+  map: (
+    <>
+      <path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z" />
+      <path d="M9 4v14M15 6v14" />
+    </>
+  ),
   search: (
     <>
       <circle cx="11" cy="11" r="7" />

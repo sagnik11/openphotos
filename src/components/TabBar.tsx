@@ -5,13 +5,13 @@ import { useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
 import { Icon } from './Icon'
 
-/** Bottom navigation below 60rem, where the sidebar is hidden. `shared` adds "Shared" (a server library). */
-export function TabBar({ shared = false }: { shared?: boolean }) {
+/** Bottom navigation below 60rem, where the sidebar is hidden. `shared` adds "Shared", `map` adds "Map" (a server library). */
+export function TabBar({ shared = false, map = false }: { shared?: boolean; map?: boolean }) {
   const search = useQuerySearch()
   const { t } = useTranslation()
   const { state } = useAuth()
   const signedIn = state.status === 'signed-in'
-  const tabs = navItems.length + (signedIn ? 1 : 0) + (shared ? 1 : 0)
+  const tabs = navItems.length + (signedIn ? 1 : 0) + (shared ? 1 : 0) + (map ? 1 : 0)
   return (
     <nav className="tab-bar" style={{ gridTemplateColumns: `repeat(${tabs}, 1fr)` }} aria-label={t('landmark.tabs')}>
       {navItems.map(({ to, icon, id, end }) => (
@@ -20,6 +20,12 @@ export function TabBar({ shared = false }: { shared?: boolean }) {
           <span>{t(`nav.${id}`)}</span>
         </NavLink>
       ))}
+      {map && (
+        <NavLink to={{ pathname: '/map', search }}>
+          <Icon name="map" />
+          <span>{t('nav.map')}</span>
+        </NavLink>
+      )}
       {shared && (
         <NavLink to={{ pathname: '/shared', search }}>
           <Icon name="shared" />

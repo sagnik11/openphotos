@@ -6,6 +6,7 @@
     "photos": "Photos",
     "favorites": "Favorites",
     "albums": "Albums",
+    "map": "Map",
     "account": "Account",
     "users": "Users",
     "storage": "Storage",
@@ -823,7 +824,8 @@
     "empty": {
       "title": "This album is empty",
       "body": "Choose Add photos to pick photos from your library."
-    }
+    },
+    "showOnMap": "Map"
   },
   "migration": {
     "title": "Photos saved in this browser",
@@ -1023,5 +1025,39 @@
     "doneSkipped": "{count, plural, one {Changed the date of # photo} other {Changed the date of # photos}}; {skipped, plural, one {# could not be changed} other {# could not be changed}}",
     "none": "{skipped, plural, one {That photo could not be changed} other {# photos could not be changed}}",
     "reverted": "{count, plural, one {Restored the original date of # photo} other {Restored the original date of # photos}}"
+  },
+  "map": {
+    "canvasLabel": "Map of your photos. Use the arrow keys to pan and the plus and minus keys to zoom.",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "attribution": "Show or hide the map credits",
+    "openPhoto": "Open {name}, {date}",
+    "openPhotoUnnamed": "Open photo",
+    "cluster": "{count, plural, one {# photo} other {# photos}} here. Zoom in",
+    "stack": "{count, plural, one {# photo} other {# photos}} at this spot. Open the newest",
+    "inView": "{count, plural, =0 {No photos in view} one {# photo in view} other {# photos in view}}",
+    "inViewTitle": "In view",
+    "allTitle": "Photos with a location",
+    "listLabel": "Photos in view",
+    "more": "{count, plural, one {# more photo} other {# more photos}} in view. Zoom in to list them.",
+    "moreList": "{count, plural, one {# more photo} other {# more photos}} not listed.",
+    "withoutLocation": "{count, plural, one {# photo has no location} other {# photos have no location}}",
+    "loading": "Loading the map…",
+    "loadFailed": "The map could not be loaded.",
+    "noWebgl": "This browser cannot draw the map (WebGL is not available), so your photos with a location are listed instead.",
+    "styleFailed": "The map could not be drawn, so your photos with a location are listed instead.",
+    "skipToList": "Skip to the photos in view",
+    "backToAlbum": "← Back to the album",
+    "empty": {
+      "title": "No photos with a location yet",
+      "body": "Photos taken with location turned on appear here on a map.",
+      "search": "No photos matching “{query}” have a location."
+    },
+    "unlocated": {
+      "title": "Without location",
+      "back": "Back to the map",
+      "backAlbum": "Back to the map of {name}",
+      "empty": "Every photo here has a location."
+    }
   }
 }
