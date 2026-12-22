@@ -5,6 +5,9 @@ import { usePhotoActions } from '../actions/usePhotoActions'
 import { DeleteAlbum, LeaveAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
 import { AlbumRow } from '../components/AlbumRow'
 import { AlbumShareSlot } from '../components/AlbumShareSlot'
+import { OwnLocationSlot } from '../components/OwnLocationSlot'
+import { clickDownload } from '../download'
+import { downloadForeign } from '../download/foreign'
 import { AlbumUploadButton, AlbumUploadProgress, type AlbumUploads } from '../components/AlbumUpload'
 import { EmptyState } from '../components/EmptyState'
 import { FilterBar } from '../components/FilterBar'
@@ -561,6 +564,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
             )}
           </div>
           <div className="album-header__share">
+            {!owned && store.canShare && <OwnLocationSlot album={albumInfo} />}
             {owned && store.canShare && <AlbumShareSlot album={albumInfo} revision={store.shareRevision(albumInfo.id)} />}
             {!owned && (
               <span className={contributor ? 'badge badge--accent' : 'badge'}>
@@ -642,6 +646,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
           onClose={viewer.close}
           onFavorite={owned && !activeForeign ? (id) => store.toggleFavorite(id) : undefined}
           onShare={share}
+          onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
           onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}

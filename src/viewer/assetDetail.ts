@@ -27,7 +27,10 @@ export type AssetDetail = {
   row: AssetRow
   metadata?: AssetMetadata | null
   albums?: Array<{ id: string; name: string }> | null
-  /** Where it was taken (OP-046), for the user's own photos; null without a location or a named place there. */
+  /**
+   * Where it was taken (OP-046); null without a location or a named place there, and for another person's photo unless
+   * they included its location (OP-063). The custom names and personal places are always the user's own.
+   */
   place?: Place | null
   personalPlaces?: Array<{ id: string; name: string }>
 }
@@ -91,7 +94,7 @@ export function mediaOf(detail: AssetDetail) {
   }
 }
 
-/** Tests: forget what was fetched. */
+/** Forgets what was fetched: another person's location settings may have changed, or a test starts over. */
 export function clearDetailCache() {
   cache.clear()
 }

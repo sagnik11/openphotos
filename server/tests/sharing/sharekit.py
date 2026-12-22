@@ -1,9 +1,10 @@
 """Helpers for the album sharing tests: users with roles, assets with real encrypted originals."""
 
 import hashlib
+import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -13,7 +14,10 @@ from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
+from openphotos.jobs.registry import JobContext, load_handlers
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.sharing import cleaning
 
 CHUNK = 64 * 1024
 
@@ -85,10 +89,12 @@ async def add_asset(
     mime: str = "image/jpeg",
     taken: datetime | None = None,
     thumb: bytes | None = None,
+    checked: bool = True,
     **columns: Any,
 ) -> uuid.UUID:
     """An asset with an encrypted original (``data``, default a few chunks of filler) and,
-    optionally, a ``thumb256``."""
+    optionally, a ``thumb256``. Filler is no picture, so ``checked`` says it was looked at and
+    holds no location (OP-063); False leaves that to the code under test."""
     asset_id = uuid7()
     payload = data if data is not None else data_of(asset_id.int % 251)
     async with app.state.sessionmaker() as db:
@@ -108,6 +114,10 @@ async def add_asset(
         )
         await db.commit()
     await add_object(app, library_id, asset_id, "original", payload)
+    if checked:
+        async with app.state.sessionmaker() as db:
+            await cleaning.save_plan(db, asset_id, library_id, cleaning.Plan("clean"))
+            await db.commit()
     if thumb is not None:
         await add_object(app, library_id, asset_id, "thumb256", thumb)
     return asset_id
@@ -127,3 +137,28 @@ async def share(
     api: httpx.AsyncClient, album_id: str, email: str, role: str = "viewer"
 ) -> httpx.Response:
     return await api.post(f"/api/albums/{album_id}/shares", json={"email": email, "role": role})
+
+
+async def run_stage(app: FastAPI, stage: str) -> int:
+    """Claims and runs every due job of ``stage`` the way the worker does; returns how many ran."""
+    spec, ran = load_handlers()[stage], 0
+    while True:
+        async with app.state.sessionmaker() as db:
+            later = datetime.now(UTC) + timedelta(days=1)
+            jobs = await queue.claim(db, worker_id="test", stages=[stage], now=later, batch=1)
+            await db.commit()
+        if not jobs:
+            return ran
+        async with app.state.sessionmaker() as db:
+            ctx = JobContext(
+                job=jobs[0],
+                session=db,
+                settings=app.state.settings,
+                keyring=app.state.keyring,
+                log=logging.LoggerAdapter(logging.getLogger("test")),
+                _store=lambda: app.state.store,
+            )
+            await spec.handler(ctx)
+            await queue.complete(db, jobs[0].id, "test")
+            await db.commit()
+        ran += 1

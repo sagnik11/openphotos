@@ -60,7 +60,7 @@ MAGIC = b"OPTL"
 VERSION = 1
 # Which photos the location filters may match (``filters.location_visible``). Part of the ETag: a
 # client that holds an index made under an older rule must not be told it is still current.
-LOCATION_RULE = 2
+LOCATION_RULE = 3
 MEDIA_TYPE = "application/vnd.openphotos.timeline-index"
 # magic, version, header flags (0), item count, video count, sync token, 8 reserved bytes
 HEADER = struct.Struct("<4sHHIId8x")  # 32 bytes
@@ -318,10 +318,15 @@ async def sequences(db: AsyncSession, libraries: Sequence[uuid.UUID]) -> dict[uu
 
 
 def index_etag(
-    viewer_library: uuid.UUID, flt: Filter, seqs: dict[uuid.UUID, int], sort: str = DEFAULT_SORT
+    viewer_library: uuid.UUID,
+    flt: Filter,
+    seqs: dict[uuid.UUID, int],
+    sort: str = DEFAULT_SORT,
+    grants: Sequence[tuple[str, str]] = (),
 ) -> str:
-    """Strong validator: the format version, the location rule, the viewer, the filter and the
-    change sequence of every library in scope. Any committed change to an asset, a video or an
+    """Strong validator: the format version, the location rule, the viewer, the filter, whose
+    locations the viewer may know (``sharing.location.grants_of``) and the change sequence of
+    every library in scope. Any committed change to an asset, a video or an
     album membership in those libraries moves a sequence, so an equal ETag means an equal
     payload."""
     material = json.dumps(
@@ -332,6 +337,7 @@ def index_etag(
             flt.canonical(),
             sort,
             [[str(lib), seq] for lib, seq in sorted(seqs.items())],
+            [list(grant) for grant in grants],
         ],
         separators=(",", ":"),
     )

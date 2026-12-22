@@ -16,8 +16,8 @@ How it is computed, in one statement and one pass over the viewer's rows:
 
 The place facet is a tree (country, region, city) built from the counts per place. Items whose
 location the viewer may not know (another person's file in a shared album,
-``filters.location_visible``) are in none of its counts, ``none`` and ``unnamed``
-included. Personal places are circles, counted by a statement of their own when the viewer has any.
+``filters.location_visible``) count under ``none``, with those that have no location, and nowhere
+else. Personal places are circles, counted by a statement of their own when the viewer has any.
 
 The albums facet is a membership join of its own (an item is in an album through itself or its
 RAW+JPEG partner), over the other facets' conditions.
@@ -188,7 +188,7 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             filters.is_screenshot().label("shot"),
             Asset.camera_id.label("camera"),
             filters.has_gps(viewer).label("gps"),
-            # Of rows whose location the viewer may know; null and false on the others.
+            # Of rows whose location the viewer may know; the others are ``nowhere``.
             case((filters.location_visible(viewer), Asset.place_id)).label("place"),
             filters.no_place(viewer).label("nowhere"),
             filters.unnamed_place(viewer).label("unnamed"),

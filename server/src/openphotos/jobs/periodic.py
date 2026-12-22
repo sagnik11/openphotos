@@ -18,6 +18,8 @@ Stages (OP-031):
   a batch at a time (``openphotos.jobs.tiles.backfill``).
 * ``place-backfill`` (OP-025): every 10 minutes, for each library: names the places of photos
   that have a position and no current place (``openphotos.jobs.places``).
+* ``location-check`` (OP-063): every hour, for each library: whatever sharing an album or adding
+  to a shared one did not queue already (``openphotos.sharing.cleaning``).
 
 Only stages the calling worker has a handler for are armed.
 """
@@ -34,6 +36,7 @@ from openphotos.config import Settings
 from openphotos.db.models import Job, Library
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
+    STAGE_LOCATION_CHECK,
     STAGE_ORPHAN_SWEEP,
     STAGE_PLACE_BACKFILL,
     STAGE_TILES_BACKFILL,
@@ -55,6 +58,7 @@ def periodic_stages(settings: Settings) -> list[Periodic]:
     stages = [
         Periodic(STAGE_TRASH_SWEEP, timedelta(hours=1), per_library=True),
         Periodic(STAGE_PLACE_BACKFILL, timedelta(minutes=10), per_library=True),
+        Periodic(STAGE_LOCATION_CHECK, timedelta(hours=1), per_library=True),
     ]
     if settings.tiles == "on" and settings.tiles_backfill_interval_minutes > 0:
         stages.append(

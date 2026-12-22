@@ -49,7 +49,8 @@
     "cancel": "Cancel",
     "retry": "Retry",
     "download": "Download",
-    "undo": "Undo"
+    "undo": "Undo",
+    "ok": "OK"
   },
   "chip": {
     "remove": "Remove {label}"
@@ -247,6 +248,7 @@
     "addedBy": "Added by {name}",
     "processing": "This photo is still being processed. It will appear here shortly.",
     "noPreview": "There is no preview of this file. You can download the original.",
+    "videoLocation": "The location can’t be removed from this video’s file type, so the video isn’t shared. The person who added it can allow it.",
     "videoProcessing": "This video is still being prepared for playback.",
     "videoFailed": "This video could not be prepared for playback. You can download the original.",
     "downloadOriginal": "Download original",
@@ -370,7 +372,9 @@
       "owner_only": "Only the album’s owner can do this.",
       "read_only": "This album is shared with you to view only.",
       "invite_required": "No account uses this email yet. Ask an admin of this server to invite them, then share again.",
-      "too_many_files": "That is more files than this server allows in one download. Select fewer photos."
+      "too_many_files": "That is more files than this server allows in one download. Select fewer photos.",
+      "location_not_removable": "The location can’t be removed from this file type, so the file isn’t shared. The person who added it can allow the download.",
+      "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes."
     }
   },
   "notFound": {
@@ -939,6 +943,7 @@
     "tooMany": "That is {count, number} files. For now, up to {limit, number} can be downloaded at once; select fewer photos.",
     "tooManyServer": "That is more files than this server allows in one download (up to {limit, number}). Select fewer photos.",
     "failed": "Couldn’t start the download. Try again.",
+    "leftOut": "{count, plural, one {# file is not in the ZIP: its location can’t be removed. The person who added it can allow it.} other {# files are not in the ZIP: their location can’t be removed. The people who added them can allow it.}}",
     "notFound": "Some of these photos are no longer available. Refresh the page and try again."
   },
   "albumUpload": {
@@ -965,6 +970,22 @@
       "viewer": "See the photos and download them.",
       "contributor": "Also upload and add their own photos. Good for colleagues, or anyone who was there too."
     },
+    "location": {
+      "label": "Include location",
+      "labelFor": "Include location for {who}",
+      "off": {
+        "person": "They get your photos with date and camera, but not where they were taken: it isn’t shown, and it is removed from the files they download.",
+        "everyone": "The others in this album get your photos with date and camera, but not where they were taken: it isn’t shown, and it is removed from the files they download."
+      },
+      "on": {
+        "person": "They see where each of your photos was taken, on a map too, and the files they download keep it. Photos other people added follow those people’s own choice.",
+        "everyone": "Everyone in this album, its owner included, sees where the photos you added were taken, on a map too, and the files they download keep it."
+      },
+      "stuck": "{count, plural, one {The location can’t be removed from # of your files here because of its type, so it can’t be downloaded.} other {The location can’t be removed from # of your files here because of their type, so they can’t be downloaded.}}",
+      "uncleaned": "Allow those downloads anyway, location included",
+      "uncleanedFor": "Allow those downloads anyway, location included, for {who}",
+      "changed": "Location setting changed for {who}."
+    },
     "submit": "Share",
     "submitting": "Sharing…",
     "shared": "Shared with {who}",
@@ -985,7 +1006,7 @@
     "expires": "Link expires {date}.",
     "expired": "The link has expired; copy a new one.",
     "copyAgain": "Copy link again",
-    "copyAgainLabel": "Copy a new sign-up link for {who}",
+    "copyAgainLabel": "Copy link again for {who}",
     "remove": "Remove",
     "removeLabel": "Remove {who}",
     "removeTitle": "Remove {who}?",
@@ -1022,6 +1043,10 @@
       "title": "This album is no longer shared with you",
       "body": "The owner stopped sharing it, or you left it.",
       "back": "Go to Shared with me"
+    },
+    "location": {
+      "button": "Location of your photos",
+      "title": "Location of your photos in “{name}”"
     },
     "leave": "Leave album",
     "leaveTitle": "Leave “{name}”?",
@@ -1099,6 +1124,7 @@
     "more": "{count, plural, one {# more photo} other {# more photos}} in view. Zoom in to list them.",
     "moreList": "{count, plural, one {# more photo} other {# more photos}} not listed.",
     "withoutLocation": "{count, plural, one {# photo has no location} other {# photos have no location}}",
+    "withoutLocationShared": "{count, plural, one {# photo is} other {# photos are}} not on the map: no location, or not shared with you",
     "loading": "Loading the map…",
     "loadFailed": "The map could not be loaded.",
     "areaFailed": "The photos of this area could not be loaded.",
@@ -1110,7 +1136,7 @@
       "title": "No photos with a location yet",
       "body": "Photos taken with location turned on appear here on a map.",
       "search": "No photos matching “{query}” have a location.",
-      "others": "The map shows only your own photos, not where other people’s photos were taken."
+      "others": "None of the photos here has a location, or the people who added them don’t share it."
     }
   },
   "places": {

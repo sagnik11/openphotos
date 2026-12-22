@@ -32,6 +32,7 @@ from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Invite, U
 from openphotos.ids import uuid7
 from openphotos.library.albums import touch
 from openphotos.sharing import invites
+from openphotos.sharing.cleaning import enqueue_album_check
 
 ShareRole = Literal["viewer", "contributor"]
 ShareStatus = Literal["active", "pending"]
@@ -91,7 +92,11 @@ async def share_album(
     sharer: Sharer,
     email: str,
     role: ShareRole,
+    include_location: bool | None = None,
+    send_uncleaned: bool | None = None,
 ) -> ShareOutcome:
+    """``include_location`` and ``send_uncleaned`` (``openphotos.sharing.location``): None keeps
+    what an existing share says, and is off for a new one."""
     email = normalise_email(email)
     if email == normalise_email(sharer.email):
         raise ShareError(400, "cannot_share_with_self", "You cannot share an album with yourself.")
@@ -131,8 +136,10 @@ async def share_album(
                 share.user_id, share.accepted_at = recipient.id, now
                 await db.flush()
                 await invites.delete_unused(db, stale_invite)
+        _set_location(share, include_location, send_uncleaned)
         await db.flush()
         await touch(db, album.id)
+        await enqueue_album_check(db, album.id)
         audit(
             db,
             "album.share",
@@ -141,6 +148,7 @@ async def share_album(
             share_id=str(share.id),
             recipient_id=str(recipient.id),
             role=role,
+            include_location=share.include_location,
             ip=sharer.ip,
         )
         return ShareOutcome(share=share, created=existing is None, status="shared")
@@ -173,8 +181,10 @@ async def share_album(
         share.role, share.invite_id, share.updated_at = role, invite.id, now
         await db.flush()
         await invites.delete_unused(db, stale_invite)
+    _set_location(share, include_location, send_uncleaned)
     await db.flush()
     await touch(db, album.id)
+    await enqueue_album_check(db, album.id)
     audit(
         db,
         "invite.create",
@@ -193,6 +203,7 @@ async def share_album(
         share_id=str(share.id),
         invite_id=str(invite.id),
         role=role,
+        include_location=share.include_location,
         ip=sharer.ip,
     )
     return ShareOutcome(
@@ -246,6 +257,62 @@ async def set_role(
             share_id=str(share.id), role=role,
         )  # fmt: skip
     return share
+
+
+def _set_location(share: AlbumShare, include: bool | None, uncleaned: bool | None) -> bool:
+    before = (share.include_location, share.send_uncleaned)
+    if include is not None:
+        share.include_location = include
+    if uncleaned is not None:
+        share.send_uncleaned = uncleaned
+    return before != (share.include_location, share.send_uncleaned)
+
+
+async def set_location(
+    db: AsyncSession,
+    share: AlbumShare,
+    *,
+    include_location: bool | None,
+    send_uncleaned: bool | None,
+    actor_id: uuid.UUID,
+) -> None:
+    """The album owner's choice for this person, about the owner's own photos."""
+    if _set_location(share, include_location, send_uncleaned):
+        await _location_changed(db, share, actor_id, by="owner")
+
+
+async def set_own_location(
+    db: AsyncSession,
+    share: AlbumShare,
+    *,
+    include_location: bool | None,
+    send_uncleaned: bool | None,
+    actor_id: uuid.UUID,
+) -> None:
+    """The choice of the person this share belongs to, about the photos they added, for everyone
+    who sees the album."""
+    before = (share.own_location, share.own_uncleaned)
+    if include_location is not None:
+        share.own_location = include_location
+    if send_uncleaned is not None:
+        share.own_uncleaned = send_uncleaned
+    if before != (share.own_location, share.own_uncleaned):
+        await _location_changed(db, share, actor_id, by="contributor")
+
+
+async def _location_changed(
+    db: AsyncSession, share: AlbumShare, actor_id: uuid.UUID, *, by: str
+) -> None:
+    share.updated_at = datetime.now(UTC)
+    await db.flush()
+    await touch(db, share.album_id)
+    own = by == "contributor"
+    audit(
+        db, "album.share.location", actor_id=actor_id, target=share.album_id,
+        share_id=str(share.id), by=by,
+        include_location=share.own_location if own else share.include_location,
+        send_uncleaned=share.own_uncleaned if own else share.send_uncleaned,
+    )  # fmt: skip
 
 
 async def remove_contributions(db: AsyncSession, share: AlbumShare) -> int:

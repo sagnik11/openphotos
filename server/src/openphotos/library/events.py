@@ -15,10 +15,12 @@ stream):
   being created, changed or revoked ("share"; the hub starts or stops watching the album at that
   moment, so a revoked recipient hears nothing more about it). The owner's stream gets the share
   events of their albums and changes to assets that contributors added from their own libraries
-  (``foreign``), which the owner's ``library_changes`` cannot list. Album events have no
-  sequence number: they are hints to reload the album (``GET /api/albums/{id}`` and
-  ``GET /api/assets?album=``), and ``shared-reset`` tells the client to reload every shared album
-  after events may have been missed.
+  (``foreign``), which the owner's ``library_changes`` cannot list. An asset event with a
+  ``user`` is for that person alone: only the photo's location changed, and they are one of
+  those who may know it (OP-063, migration 0023); the others must not learn of it.
+  Album events have no sequence number: they are hints to reload the album
+  (``GET /api/albums/{id}`` and ``GET /api/assets?album=``), and ``shared-reset`` tells
+  the client to reload every shared album after events may have been missed.
 
 The stream format (server/README.md, "Live updates")::
 
@@ -98,7 +100,9 @@ class AlbumEvent:
     entity: str  # asset | album | share
     entity_id: uuid.UUID
     op: str  # upsert | delete
-    user_id: uuid.UUID | None  # share events: the recipient (null while pending)
+    # Share events: the recipient (null while pending). Asset events: the only person to tell, or
+    # null for everyone who sees the album.
+    user_id: uuid.UUID | None
     foreign: bool  # asset events: the asset lives in another library than the album
 
 
@@ -251,6 +255,12 @@ class ChangeHub:
                     self.unwatch(sub, event.album_id)
                 targets.add(sub)
             targets |= self._subs.get(event.library_id, set())  # the album's owner
+        elif event.user_id is not None:
+            targets |= {
+                sub
+                for sub in self._user_subs.get(event.user_id, ())
+                if event.album_id in sub.albums or sub.library_id == event.library_id
+            }
         else:
             targets |= self._album_subs.get(event.album_id, set())
             if event.entity == "asset" and event.foreign:

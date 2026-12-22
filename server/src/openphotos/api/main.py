@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import socket
 import sys
@@ -43,6 +44,7 @@ from openphotos.jobs.runner import listen_dsn
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
+from openphotos.sharing import cleaning
 from openphotos.storage.ciphertext_cache import open_ciphertext_cache
 from openphotos.storage.runtime import StoreProvider
 from openphotos.uploads.runtime import RateLimiter, UploadRuntime
@@ -126,6 +128,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.uploads = UploadRuntime(settings)
     # Per-process limit on share creation (SHR-5), per user.
     app.state.share_limiter = RateLimiter()
+    # How many originals may be checked for a location at once while a download waits (OP-063).
+    app.state.location_checks = asyncio.Semaphore(cleaning.AT_ONCE)
     # Bundled world basemap and the bucket's map manifest (OP-044).
     app.state.maps = maps.MapsRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.

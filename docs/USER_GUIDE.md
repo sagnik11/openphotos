@@ -101,12 +101,12 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - Use the arrow keys to move between photos, and Escape to close.
   - Videos play in the viewer.
   - A photo still processing says so. One that failed shows the reason and a **Retry** button.
-- **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. The search and the filters work here too. A link above the map opens the photos without a location (the **Location** filter). An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows only the photos you added yourself.
+- **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. The search and the filters work here too. A link above the map opens the photos without a location (the **Location** filter). An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows the photos you added, and other people's if they include the location.
 - **Places** lists where your photos were taken: how many have no location first, then your own places, then each country with its regions and cities, with the dates and the number of photos. Sort by most photos, name or most recent, or type to find a place. On a phone, open it from the **Places** link on the map.
   - **Open a place** for its photos, with the usual views and filters, a small map, your visits (click one to see only those days) and the places in it or near it. In the viewer, the info panel (press `i`) names the place of a photo and links to it.
   - **Rename** gives a place a name of your own, such as "Grandma's town". Only you see it, and you can go back to the original name.
   - **New place** adds a spot of your own, such as home: give it a name, find it by name, with a pin on the map or by its coordinates, and set a radius. Every photo taken within the radius belongs to it. Deleting it leaves the photos and their locations as they are.
-  - Places come from the location your camera or phone saved in the photo. They are looked up on your own server, and only your own photos are counted: nobody you share an album with sees them.
+  - Places come from the location your camera or phone saved in the photo. They are looked up on your own server, and only your own photos are counted here. People you share an album with see where a photo was taken only if you include the location ([section 8](#8-sharing-an-album)), and never the names or places you made yourself.
 - **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
 
 ## 6. Selecting photos
@@ -176,8 +176,18 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 **What shared people can and cannot see:**
 
 - They see only the albums you share with them, never the rest of your library.
-- OpenPhotos doesn't show them where your photos were taken: not in the photo's info, not on the map, and the **Location** filter counts all your photos under **No location** for them. The same goes for you and the photos other people add to your album. A downloaded original is the file as it was uploaded, so a location saved inside the file is still in it.
+- They don't get to know where your photos were taken, unless you say so (below).
 - Photos added by someone with **Can add photos** stay in their own library and count towards their storage. If you remove them, their photos leave your album but stay in their library.
+
+**Where your photos were taken:**
+
+- **Include location** in the **Share** dialog is off for everyone until you turn it on, for a new person or for someone already in the list.
+- **Off:** they see the date and the camera, but no location: not in the photo's info, not on the map and not in the **Location** filter. The location is also removed from the files they download. Your own files are never changed, and the picture itself is exactly the same.
+- **On:** they see where each of your photos was taken, on the album's **Map** too, and the files they download keep the location. Names you gave to places are never shown to them.
+- For a few file types the location can't be removed safely (some older RAW and video formats, or damaged files). The dialog says how many of your files that concerns. People can't download those, unless you turn on **Allow those downloads anyway, location included**.
+- This covers only your own photos. Everyone who adds photos to the album decides about theirs, with **Location of your photos** on the album's page. That choice counts for everyone in the album, you included.
+- The time zone of a photo's date stays visible. A caption or keyword that names a place is not removed.
+- Turning it off later doesn't change files people already downloaded.
 
 ## 9. Albums shared with you
 
@@ -188,6 +198,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
   - click **Add photos** to add photos already in your library.
 
   Everyone with access sees new photos appear live. Uploads keep going if you leave the page, and resume after a reload.
+- **Location of your photos** (when you can add photos) decides whether the others in the album see where the photos you added were taken. It is off until you turn it on.
 - **Leave album** removes it from your list. You can only get it back if the owner shares it again.
 
 ## 10. Downloading
@@ -195,6 +206,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 - **One photo:** open it and click **Download original**. You get the exact file you uploaded, byte for byte. For a RAW+JPEG pair, choose **Download JPEG** or **Download RAW**.
 - **Several photos:** select them and click **Download**. They arrive as one ZIP.
 - **A whole album:** open it and click **Download album**. This works for albums shared with you too.
+- **Other people's photos** come without the location, unless they included it. If a file is refused or missing from the ZIP, its location can't be removed; the person who added it can allow it.
 
 ZIPs stream straight to your browser's downloads, so even albums of many gigabytes work. Files inside are the untouched originals, and RAW+JPEG pairs include both files. A single ZIP holds up to 10,000 files by default.
 

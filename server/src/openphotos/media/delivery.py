@@ -17,6 +17,8 @@ This module knows nothing about the database or about who may read an object. Th
   delivers them (encryption design 7.2), the first chunk is read before the status line is sent so
   a missing or damaged object becomes a clean error response, and the upstream read is closed when
   the client goes away.
+* A copy without its location (OP-063): with ``Target.patches`` those bytes are overwritten in
+  the decrypted stream. The length does not change, so ranges work as before; the ``ETag`` does.
 * Headers that make an uploaded file harmless: ``X-Content-Type-Options: nosniff``, a CSP with
   ``default-src 'none'; sandbox``, no inline rendering of SVG or of anything that is not an image,
   video or audio type, and an RFC 6266 ``Content-Disposition`` with a sanitised file name.
@@ -41,6 +43,7 @@ from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore, window_key
+from openphotos.media import scrub
 from openphotos.media.pyramid import Pyramid, span
 from openphotos.storage.ciphertext_cache import CiphertextCache
 from openphotos.storage.errors import (
@@ -118,6 +121,8 @@ class Target:
     variant: Variant
     mime: str  # the asset's own MIME type; derivatives use ``variant.mime``
     file_name: str  # the asset's file name
+    # What to overwrite so the reader does not get the location (``scrub.encode``); None: as is.
+    patches: bytes | None = None
 
     @property
     def content_type(self) -> str:
@@ -125,7 +130,8 @@ class Target:
 
     @property
     def etag(self) -> str:
-        return etag_of(self.object_id, self.key_version)
+        tag = etag_of(self.object_id, self.key_version)
+        return tag if self.patches is None else f'{tag[:-1]}-l{scrub.SCRUB_VERSION}"'
 
     @property
     def version(self) -> str:
@@ -302,7 +308,7 @@ async def _aclose(it: object) -> None:
             log.debug("error while closing a media stream", exc_info=True)
 
 
-def _storage_failure(exc: Exception, target: Target) -> HTTPException:
+def storage_failure(exc: Exception, target: Target) -> HTTPException:
     if isinstance(exc, NotFound):
         log.error("stored object %s is missing from the bucket", target.object_id)
         return api_error(502, "object_missing", "The file is not in the bucket.")
@@ -361,7 +367,7 @@ async def _open(
                 cache.evict([target.key])  # never keep what failed verification
                 if held and attempt == 1:
                     continue
-            raise _storage_failure(exc, target) from None
+            raise storage_failure(exc, target) from None
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -503,7 +509,13 @@ async def deliver(
 
     cache = cache if target.variant.cache == "derivative" else None
     first, upstream = await _open(estore, target, kek, window, cache)
-    body = _stream_body(first, upstream, target, cache)
+    rest = upstream
+    if target.patches is not None:
+        patches = scrub.decode(target.patches)
+        at = window.start if window is not None else 0
+        rest = scrub.apply(upstream, patches, at + len(first))
+        first = scrub.patch_bytes(first, at, patches)
+    body = _stream_body(first, rest, target, cache)
     return DecryptedStream(body, upstream, status_code=status, headers=headers)
 
 
@@ -714,5 +726,5 @@ async def _read_tile(
                 )
                 if attempt == 1:
                     continue
-            raise _storage_failure(exc, target) from None
+            raise storage_failure(exc, target) from None
     raise AssertionError("unreachable")  # pragma: no cover

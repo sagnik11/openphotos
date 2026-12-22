@@ -159,6 +159,7 @@
   min-block-size: 44px;
 }
 
+.share-person > .location-choice,
 .share-person__error,
 .share-person__link {
   grid-column: 1 / -1;
@@ -252,4 +253,38 @@
 .shared-hint h2 {
   margin: 0 0 var(--space-1);
   font-size: var(--text-base);
+}
+
+/* "Include location" and what it means (OP-063). */
+.location-choice {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.location-choice p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.location-choice__box {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-block-size: 44px;
+  cursor: pointer;
+}
+
+.location-choice__box input {
+  flex: none;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  accent-color: var(--color-accent);
+}
+
+.location-choice__hint {
+  color: var(--color-muted);
+}
+
+.location-choice__warning {
+  font-weight: var(--font-weight-semibold);
 }

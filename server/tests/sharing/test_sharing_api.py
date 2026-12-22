@@ -50,6 +50,8 @@ async def test_share_with_an_existing_account_is_active_at_once(
         "name": "Bob",
         "userId": str(who.user("bob")),
         "role": "viewer",
+        "includeLocation": False,
+        "sendUncleaned": False,
         "status": "active",
         "createdAt": None,
         "acceptedAt": None,

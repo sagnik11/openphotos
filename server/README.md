@@ -135,7 +135,7 @@ auth service's Better Auth tables, revision 0009, which also dropped `auth_throt
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
-0021). Primary keys are UUIDv7 generated in Python
+0021), `asset_location_plans` (revision 0023). Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
@@ -2171,9 +2171,9 @@ comma) and `bbox` is `west,south,east,north`.
 | `onThisDay` | date | `"MM-DD"` in any year (`02-29` is valid) |
 | `kinds` | kind | Any of `photo`, `video`, `raw`, `screenshot` (below) |
 | `cameraMakes`, `cameraModels`, `lenses` | cameraMake, cameraModel, lens | Exact values as the metadata stage normalised them (the values `POST /api/facets` lists). A lens of `""` is a camera with no lens recorded |
-| `hasLocation` | location | `true`: has GPS; `false`: has none. Another person's photo counts as having none (below) |
-| `bbox` | location | `{west, south, east, north}` in degrees, for the map. Never matches another person's photo. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
-| `placeIds` | place | Ids of `GET /api/places` as strings: a country or region takes everything in it, a personal place everything within its radius. Also `"none"` (no location) and `"unnamed"` (a location with no named place there, or not looked up yet). Only ever the viewer's own photos ("Places") |
+| `hasLocation` | location | `true`: has GPS; `false`: has none. Another person's photo counts as having none unless they included it (below) |
+| `bbox` | location | `{west, south, east, north}` in degrees, for the map. Matches another person's photo only if they included its location. `west` greater than `east` crosses the antimeridian. ANDs with `hasLocation` |
+| `placeIds` | place | Ids of `GET /api/places` as strings: a country or region takes everything in it, a personal place everything within its radius. Also `"none"` (no location: the same as `hasLocation: false`) and `"unnamed"` (a location with no named place there, or not looked up yet). Another person's photo counts as having no location unless they included it ("Places") |
 | `fileTypes` | fileType | The stored MIME type, lower-cased: `image/jpeg`, `image/heic`, `image/png`, `video/mp4`, `image/x-canon-cr2`, ... |
 | `orientations` | orientation | Any of `landscape`, `portrait`, `square`, `panorama` (below) |
 | `favorite` | favorite | `true`: the viewer's own favorites. Never the owner's flags in a shared album |
@@ -2194,13 +2194,15 @@ out (the pair is one item, the JPEG) unless `includeRawPairs`.
 
 **Location and other people's photos.** In a shared album, a photo of another person's library is
 to every location filter, facet and count a photo without a location, whether it has one or not
-(OP-063). So `hasLocation: true` and `bbox` never match it, `hasLocation: false` always does,
+(OP-063), unless that person included locations ("Location in shared albums"). So
+`hasLocation: true` and `bbox` never match it, `hasLocation: false` always does,
 `withLocation + withoutLocation` still adds up, and no combination of filters tells a recipient
-where it was taken or that the file knows. `placeIds` never matches such a photo, not even with `none`, and
-the place facet leaves it out of every count. The rule is one function, `filters.location_visible`.
+where it was taken or that the file knows. Places follow the same rule: `placeIds: ["none"]` is
+exactly `hasLocation: false`, no other `placeIds` matches such a photo, and the place facet counts it under
+`none` only. The rule is one function, `filters.location_visible`.
 Every condition on coordinates, or on anything derived from them, must go through it. The timeline
-index's ETag names the rule's version (`timeline.LOCATION_RULE`): raise it when the rule changes, or
-clients keep an index made under the old one.
+index's ETag names the rule's version (`timeline.LOCATION_RULE`) and the choices that apply to the
+viewer: raise the version when the rule changes, or clients keep an index made under the old one.
 
 **Kinds.** `photo` and `video` are the asset's kind (a RAW is a photo). `raw` is a RAW file *or*
 the JPEG of a pair whose RAW is live, so "RAW" finds a pair even though the JPEG shows it.
@@ -2503,14 +2505,17 @@ security notes are in `docs/design/security.md`, "Album sharing".
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/albums/{id}/shares` | owner | `{email, role?}` (`role` `viewer`, the default, or `contributor`). 201 for a new share, 200 when the email already had one (its role is updated). Body `{status, share, inviteUrl, inviteExpiresAt, emailSent}` |
+| `POST /api/albums/{id}/shares` | owner | `{email, role?, includeLocation?, sendUncleaned?}` (`role` `viewer`, the default, or `contributor`; the last two: "Location in shared albums"). 201 for a new share, 200 when the email already had one (its role is updated, and its location settings if given). Body `{status, share, inviteUrl, inviteExpiresAt, emailSent}` |
 | `GET /api/albums/{id}/shares` | owner | `[share]`, oldest first, pending ones included |
-| `PATCH /api/albums/{id}/shares/{shareId}` | owner | `{role}`; returns the share |
+| `PATCH /api/albums/{id}/shares/{shareId}` | owner | `{role?, includeLocation?, sendUncleaned?}`; returns the share |
 | `DELETE /api/albums/{id}/shares/{shareId}` | owner | Revoke, 204 |
 | `GET /api/shared-albums` | anyone | Albums shared with the signed-in user, newest share first (`AlbumOut` with `role`, `ownerName`, `sharedAt`) |
+| `PATCH /api/shared-albums/{id}` | recipient | `{includeLocation?, sendUncleaned?}`: the choice about the photos they added themselves; answers as `GET .../location` |
 | `DELETE /api/shared-albums/{id}` | recipient | Leave the album, 204 |
+| `GET /api/albums/{id}/location` | owner, recipient | `{files, notRemovable, unchecked, includeLocation, sendUncleaned}` about the asker's **own** files in the album: how many there are, how many cannot be sent without their location, and how many were not looked at yet. The last two are a recipient's own choice (null for the owner, who chooses per person) |
 
-A `share` is `{id, email, name, userId, role, status, createdAt, acceptedAt, inviteExpiresAt}`.
+A `share` is `{id, email, name, userId, role, includeLocation, sendUncleaned, status, createdAt,
+acceptedAt, inviteExpiresAt}`.
 `status` is `active` (the person has an account and can see the album) or `pending` (waiting for
 sign-up). `name` and `userId` are null while pending. `inviteExpiresAt` is set while a pending
 share's link still works.
@@ -2555,14 +2560,8 @@ them in the album and may take them out. A contributor may also change the album
   work as for the owner. The album's `role` says `viewer` or `contributor`.
 - Rows of other people's assets carry `favorite: false`: favorites are per user, and
   `?favorite=true` lists only the viewer's own.
-- **Nothing says where another person's photo was taken** (OP-063). This goes for a recipient and
-  the owner's photos, and for the album's owner and a contributor's photos. Rows carry
-  `location: null`, the detail's `metadata` has null `latitude`, `longitude` and `altitude`, its `place`
-  is null, no event tells a recipient that only the location of a photo changed, and the
-  location filters, facets and counts treat such a photo as one without a location, whether it has
-  one or not ("Filters and facets"). A date read from the GPS clock shows the source `exif-other`,
-  because `gps` would say that the file has a position. The original file is still delivered as it
-  was uploaded, with any GPS tags in it.
+- **Nothing says where another person's photo was taken** (OP-063), and the files they download do
+  not either, unless that person included locations: "Location in shared albums" below.
 - `PUT /api/assets/{id}/favorite` and trash act on the user's own library only (404 or
   `count: 0` for the owner's assets).
 - Media (`/api/assets/{id}`, thumbnails, previews, video, originals) is readable for assets of
@@ -2577,7 +2576,8 @@ stop following the album. The ciphertext cache sits below the access check, so a
 thumbnail is not served either. What a contributor added leaves the album (it stays in their
 library). A pending share's unused invite is deleted. Deleting the album deletes its shares.
 Changing a contributor to a viewer keeps what they added. Each change writes an audit entry
-(`album.share`, `album.share.role`, `album.share.revoke`, `album.share.leave`, `invite.create`).
+(`album.share`, `album.share.role`, `album.share.location`, `album.share.revoke`,
+`album.share.leave`, `invite.create`).
 
 **Mail (optional).** With `OPENPHOTOS_SMTP_HOST` and `OPENPHOTOS_SMTP_FROM` set, a share queues a
 `share-email` job on the worker. It sends one plain-text mail: "<name> shared the album <title>
@@ -2590,6 +2590,82 @@ SMTP nothing is sent and the API returns the link for the sharer to pass on. Set
 `_STARTTLS` (true), `_TIMEOUT_SECONDS` (30). Set them on the api and the worker, with
 `OPENPHOTOS_PUBLIC_URL`.
 
+### Location in shared albums
+
+Who gets to know where a photo was taken is decided by the person whose library it is in, and it is
+**off unless they switch it on** (OP-063). Shares from before the setting are off too (migration
+0023). Four booleans on `album_shares` hold the choices:
+
+| Column | API | Whose photos | For whom |
+|---|---|---|---|
+| `include_location` | `includeLocation` on the share | the album owner's | the person of that share |
+| `send_uncleaned` | `sendUncleaned` on the share | the album owner's | the person of that share |
+| `own_location` | `includeLocation` on `PATCH /api/shared-albums/{id}` | those the person of that share added | everyone in the album, its owner included |
+| `own_uncleaned` | `sendUncleaned` on the same | the same | the same |
+
+Nobody can choose for someone else: a contributor gets 403 on the owner's route, and the owner 404 on
+the contributor's. A choice counts for the photo wherever that viewer sees it, so a photo in two shared
+albums shows its location if either choice includes it. The other file of a RAW+JPEG pair follows the
+one in the album. The rule is `sharing/location.py`; `filters.location_visible`, the rows, the detail
+and the downloads all use it.
+
+**While locations are not included**, rows carry `location: null`, the detail's `metadata` has null
+`latitude`, `longitude` and `altitude` and its `place` is null, and the location and place filters,
+facets and counts treat the photo as one without a location, whether it has one or not ("Filters and
+facets"). No event says that only a photo's location changed. A date read from the GPS
+clock shows the source `exif-other`, because `gps` would say that the file has a position. The
+**UTC offset of the date stays visible**: without it the time would be wrong for the reader. It narrows
+the place down to a time zone.
+
+**Once they are included**, all of that shows in the album: the position, the `place`, the location and
+place filters and facets, and the album's map. A change of the location alone is then an `album` event,
+sent to the people who may know it and to nobody else (migration 0023, `op_album_notify_location`).
+What stays private is what the owner calls places: their own names for places and their personal places
+("Home") are never shown to anyone, with any setting. A recipient sees the name in the gazetteer, or their
+own name for it. The list of places with its counts, visits and nearby places (`GET /api/places`) stays
+the reader's own library, as the timeline and the main map do.
+
+**Files are cleaned while they are sent.** `/original` (and `/video` when it serves the original,
+because no proxy was needed or made) and ZIP archives give a recipient the file with the bytes that
+hold the location overwritten. Nothing else changes: the length is the same, so `Content-Length`,
+`Range`, `HEAD` and the ZIP's exact size work as before, and the compressed picture is byte for byte the
+one in the original. The ETag differs from the original's. The stored original is never modified. No
+cleaned copy is stored, because one would double the bucket for RAW and video libraries and have to
+be made, purged and re-keyed along with every original. Finding the bytes is the only work, it reads
+a file's headers and not its pixels, and it is done once:
+
+- `media/scrub.py` plans the patches for one file: which ranges to overwrite, and with what. It knows
+  JPEG (EXIF, XMP and extended XMP, IPTC, the pictures and video after the first image), TIFF and the
+  RAW formats built on it, CR3, RAF, PNG, WebP, GIF, HEIC/AVIF, MP4/MOV and Matroska/WebM. It reads in
+  blocks, never the whole file. The plan is then checked: the metadata reader must find no location in
+  the patched file.
+- `asset_location_plans` holds the result for each photo in a shared album: `clean`, `patched` or
+  `unsafe`. The `location-check` job makes them when an album is shared or gets photos, and hourly for
+  whatever is missing. Raising `SCRUB_VERSION` makes them all again.
+- A file asked for before the job got to it is checked on the spot, up to 20 files in one request. More
+  than that answers 503 `location_check_pending` with `Retry-After`. A file is never sent on the
+  assumption that it is clean.
+
+**Files that cannot be cleaned are not sent** (`unsafe`): 403 `location_not_removable`, for `/video` too.
+A ZIP leaves them out and says how many: `leftOut` in the answer of `POST /api/downloads/links` and the
+header `X-OpenPhotos-Left-Out`; with nothing left to send it is the 403. The person whose photos they
+are is told how many there are (`GET /api/albums/{id}/location`) and can allow them as they are with
+`sendUncleaned`. The recipient cannot. These are damaged files and files the server cannot
+read to the end, and these types: AVI, MTS/M2TS, CRW, MRW, X3F, a DNG with the original RAW inside, and
+fragmented MP4 with a data track (action cameras, drones).
+
+**Limits.**
+
+- Camera makers' private notes (MakerNote): Nikon's location block and Panasonic's place names are
+  removed; a position another maker hides in an undocumented field is not found.
+- Positions inside the picture data itself (H.264/HEVC user data, bytes of an MP4 no track claims) are
+  not found.
+- Words are not places: a caption, keyword or file name that names a town stays, and so does a
+  signpost in the picture.
+- Unknown data after a JPEG's picture is blanked rather than guessed at.
+- Someone who inspects a cleaned file can tell that something was blanked, though not what.
+- Files a person already downloaded keep what they had when the choice changes.
+
 ## Downloads
 
 Several files as one ZIP (SHR-5), with the same access rules as media delivery.
@@ -2597,7 +2673,7 @@ Several files as one ZIP (SHR-5), with the same access rules as media delivery.
 | Route | What |
 |---|---|
 | `POST /api/downloads` | `{albumId}` or `{assetIds}` (exactly one, up to 10 000 ids); the archive as the body |
-| `POST /api/downloads/links` | Same body; 201 `{url, expiresAt}`, a link valid for `OPENPHOTOS_DOWNLOAD_LINK_SECONDS` (default 300) |
+| `POST /api/downloads/links` | Same body; 201 `{url, expiresAt, leftOut}`, a link valid for `OPENPHOTOS_DOWNLOAD_LINK_SECONDS` (default 300) |
 | `GET /api/downloads/{token}` | The archive for a link |
 
 - The archive is `application/zip` with `Content-Disposition: attachment` (`<album name>.zip`,
@@ -2706,6 +2782,9 @@ data: {"album":"0194...","entity":"asset","id":"0194...","op":"upsert"}
   contributors' assets (those live in another library, so the library feed does not carry them).
 - Deferred constraint triggers (migration 0016) `NOTIFY openphotos_album` at commit time. They
   fire only for albums with an active share.
+- When nothing but a photo's location changed, only the people who may know that location get the
+  event ("Location in shared albums"): the notification names them, and the hub sends it to
+  their streams alone.
 - The hub keeps, per stream, the set of shared albums it follows. It loads the set when the
   stream opens and changes it on `share` notifications, before routing anything after them. A
   revoke therefore stops the stream's album events at once.
@@ -2790,12 +2869,13 @@ customName}` or null. `GET /api/assets/{id}` has the same as `place` (null witho
 **Attribution.** Show `attribution` (`{text, url, license, licenseUrl}`, "Place names from GeoNames") where
 place names are listed.
 
-**Access.** Everything above is about the user's own photos. Another person's photo in a shared album is in no
-count, list, visit or facet and matches no place filter, and its detail has `place: null`, whether or not it
-has a location (`filters.location_visible`); so for the album's owner and a contributor's photos too. The
+**Access.** The routes above are about the user's own photos: another person's photo in a shared album is in no
+list, count, visit or nearby place, with any setting. In the album itself, the place filter, the facet and the
+detail's `place` treat such a photo as one without a location, whether or not it has one, unless its owner
+included locations ("Location in shared albums"); so for the album's owner and a contributor's photos too. The
 `places` table is shared by all users of the server and shows where somebody has photos, so names are answered
-from the gazetteer, never from that table for a place the user has no photos in. Names and personal places are
-never shown to anyone else. An unknown personal place in a filter matches nothing, the same as someone else's.
+from the gazetteer, and from that table only for the place of a photo whose location the user may know. Own
+names and personal places are never shown to anyone else, also when locations are included. An unknown personal place in a filter matches nothing, the same as someone else's.
 
 **Measured** on CI, `tests/library/test_places_api.py::test_a_100k_library` (80 000 of 100 000 photos in 500
 cities; the figures are in the log's warnings, "TimingReport: 100k places"). On a slow run (one where

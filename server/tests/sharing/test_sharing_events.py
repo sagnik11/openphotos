@@ -129,6 +129,66 @@ async def test_a_location_change_is_the_owners_news_only(
 
 
 @pytest.mark.anyio
+async def test_a_location_change_is_news_for_those_who_may_know_it(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """Bob's share includes locations, Carol's of the same album does not (OP-063)."""
+    photo = await add_asset(app, who.library("alice"))
+    album = await make_album(api, "Goa", [photo])
+    other = await make_album(api, "Without Bob", [photo])
+    share_id = (await share(api, album, "bob@example.test")).json()["share"]["id"]
+    await share(api, album, "carol@example.test", "contributor")
+    await share(api, other, "carol@example.test")
+    url = f"/api/albums/{album}/shares"
+    await api.patch(f"{url}/{share_id}", json={"includeLocation": True})
+
+    async def change(asset: object, **values: object) -> None:
+        async with app.state.sessionmaker() as db:
+            await db.execute(update(Asset).where(Asset.id == asset).values(**values))
+            await db.commit()
+
+    streams = {name: await open_stream(app, who, name) for name in ("alice", "bob", "carol")}
+
+    async def heard(asset: object) -> dict[str, list[str]]:
+        """The albums each person is told about, for this photo."""
+        await asyncio.sleep(1)
+        got: dict[str, list[str]] = {}
+        for name, stream in streams.items():
+            events = album_events(await events_for(stream, 1))
+            got[name] = [e["album"] for e in events if e["id"] == str(asset)]
+        return got
+
+    try:
+        await change(photo, gps_lat=15.01, gps_lon=74.023, gps_source="exif")
+        assert await heard(photo) == {"alice": [], "bob": [album], "carol": []}
+        await change(photo, place_version="1:x")  # nothing anybody can see
+        assert await heard(photo) == {"alice": [], "bob": [], "carol": []}
+        await change(photo, caption="Palolem", gps_lat=15.02)  # everyone's news, once
+        got = await heard(photo)
+        assert got["bob"] == [album] and sorted(got["carol"]) == sorted([album, other])
+        await api.patch(f"{url}/{share_id}", json={"includeLocation": False})
+        await heard(photo)
+        await change(photo, gps_lat=15.03)
+        assert await heard(photo) == {"alice": [], "bob": [], "carol": []}
+
+        # Carol includes hers: news for the others in the album, its owner too.
+        hers = await add_asset(app, who.library("carol"))
+        who.be("carol")
+        await api.post(f"/api/albums/{album}/assets", json={"assetIds": [str(hers)]})
+        await heard(hers)
+        await change(hers, gps_lat=15.01, gps_lon=74.023)
+        assert await heard(hers) == {"alice": [], "bob": [], "carol": []}
+        r = await api.patch(f"/api/shared-albums/{album}", json={"includeLocation": True})
+        assert r.status_code == 200
+        await heard(hers)
+        await change(hers, gps_lat=15.02)
+        assert await heard(hers) == {"alice": [album], "bob": [album], "carol": []}
+    finally:
+        for stream in streams.values():
+            await stream.aclose()
+
+
+@pytest.mark.anyio
 async def test_unrelated_users_hear_nothing_and_owner_hears_contributions(
     app: FastAPI, who: Who, api: httpx.AsyncClient
 ) -> None:

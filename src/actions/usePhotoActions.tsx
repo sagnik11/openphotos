@@ -4,8 +4,8 @@ import { AlbumPicker, TrashConfirm } from '../components/AlbumDialogs'
 import { EditDateDialog } from '../components/EditDateDialog'
 import type { DateEdit } from '../dates/edit'
 import { isApiError } from '../api/http'
-import { errorText } from '../auth/errors'
 import { downloadSelection, TooManyFiles, type DownloadTarget } from '../download'
+import { downloadErrorText } from '../download/foreign'
 import type { ToastInput } from '../hooks/useToast'
 import type { LibraryStore } from '../store/types'
 
@@ -88,16 +88,16 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
           if (plan.method === 'archive') setToast(t('download.started.archive', { count: plan.photos }))
           else if (plan.method === 'one-at-a-time') setToast(t('download.started.one-at-a-time', { count: plan.files }))
         },
+        // With a button it stays long enough to read; the ZIP itself does not say what is missing.
+        onLeftOut: (files) => setToast({ message: t('download.leftOut', { count: files }), action: { label: t('action.ok'), onAction: () => {} } }),
       })
     } catch (error) {
       if (error instanceof TooManyFiles) setToast(t('download.tooMany', { count: error.files, limit: error.limit }))
-      else if (isApiError(error) && error.status === 404) setToast(t('download.notFound'))
       // The server's own limit (OPENPHOTOS_DOWNLOAD_MAX_FILES) comes with the 413, so say what it is.
       else if (isApiError(error) && error.status === 413 && error.code === 'too_many_files' && typeof error.detail.limit === 'number')
         setToast(t('download.tooManyServer', { limit: error.detail.limit }))
-      // 413 too_many_files, offline, too fast: the shared wording for that error; anything else is generic.
-      else if (isApiError(error) && (error.code || error.network || error.status === 429)) setToast(errorText(t, error))
-      else setToast(t('download.failed'))
+      // Gone, refused, offline, too fast: the shared wording for that error; anything else is generic.
+      else setToast(downloadErrorText(t, error))
     }
   }
 

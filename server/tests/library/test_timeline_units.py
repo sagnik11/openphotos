@@ -165,6 +165,8 @@ def test_the_etag_follows_viewer_filter_and_every_sequence() -> None:
     assert base.startswith("tl1-")
     assert len(base) == 36
     assert base != timeline.index_etag(me, flt, {me: 6})
+    # Someone included their locations for this viewer, or took it back (OP-063).
+    assert base != timeline.index_etag(me, flt, {me: 5}, grants=[("album", "library")])
     assert base != timeline.index_etag(other, flt, {other: 5})
     assert base != timeline.index_etag(me, Filter(favorite=True), {me: 5})
     assert base != timeline.index_etag(me, Filter(kinds=("video",)), {me: 5})

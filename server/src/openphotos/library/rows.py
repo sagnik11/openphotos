@@ -15,6 +15,7 @@ from openphotos.library.pairs import displayed
 from openphotos.media.access import ORIGINAL_PLAYS
 from openphotos.media.delivery import VARIANTS, etag_of
 from openphotos.sharing.access import owner_names
+from openphotos.sharing.location import granted_among
 
 PreviewStatus = Literal["pending", "ready", "failed", "unsupported"]
 VideoStatus = Literal["pending", "ready", "failed"]
@@ -273,8 +274,9 @@ async def build_rows(
 ) -> list[AssetRow]:
     """With ``viewer_library``, rows of assets from another library (a shared album) say
     ``favorite: false``: favorites are per user, and the owner's are not shown to recipients.
-    They also say ``mine: false`` and the owner's name, and nothing about a location: neither
-    where the photo was taken nor whether the file knows (07 section 8)."""
+    They also say ``mine: false`` and the owner's name, and, unless the owner chose to include
+    locations, nothing about one: neither where the photo was taken nor whether the file knows
+    (07 section 8)."""
     versions = await variant_versions(db, [a.id for a, _ in found])
     pairs = await _pairs(db, [a for a, _ in found])
     cameras = await _cameras(db, [a for a, _ in found])
@@ -292,15 +294,22 @@ async def build_rows(
         foreign = {a.id: a.library_id for a, _ in found if a.library_id != viewer_library}
         if foreign:
             names = await owner_names(db, set(foreign.values()))
+            located = await granted_among(db, viewer_library, foreign)
             rows = [
                 r.model_copy(
                     update={
                         "favorite": False,
                         "mine": False,
                         "owner_name": names.get(foreign[r.id], ""),
-                        "location": None,
-                        "taken_at": _without_gps_source(r.taken_at),
-                        "taken_at_original": _without_gps_source(r.taken_at_original),
+                        **(
+                            {}
+                            if r.id in located
+                            else {
+                                "location": None,
+                                "taken_at": _without_gps_source(r.taken_at),
+                                "taken_at_original": _without_gps_source(r.taken_at_original),
+                            }
+                        ),
                     }
                 )
                 if r.id in foreign

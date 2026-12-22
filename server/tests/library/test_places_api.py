@@ -30,7 +30,7 @@ from test_facets_api import (
 )
 
 from openphotos.config import DEFAULT_PLACES_DIR
-from openphotos.db.models import Asset, Place
+from openphotos.db.models import AlbumShare, Asset, Place
 from openphotos.ids import uuid7
 from openphotos.jobs.places import BACKFILL_LIMIT, BackfillResult, backfill, queue_place
 from openphotos.library.place_assign import assign_places
@@ -534,7 +534,7 @@ async def test_other_peoples_places_stay_theirs(
 ) -> None:
     """In a shared album, and in both directions: nothing about where another person's photo was
     taken, nor whether it has a location. ``located``, ``at_sea`` and ``plain`` differ only in
-    that, so no answer may differ for them."""
+    that, so no answer may differ for them: all three have none, as with ``hasLocation``."""
     alice, bob = who.library("alice"), who.library("bob")
     taken: dict[str, Any] = {"taken": datetime(2025, 1, 1)}
     located = await add_asset(app, bob, **at(PARIS), **taken)
@@ -563,15 +563,18 @@ async def test_other_peoples_places_stay_theirs(
     assert set(await index_ids(api, **scope)) == everything
     for places in ([pid("paris")], [pid("ile-de-france")], [pid("france")], [tower], ["unnamed"]):
         assert await found(*places) == set(), places
-    assert await found("none") == {mine_plain}
+    assert await found("none") == {mine_plain, *theirs}
+    assert set(await index_ids(api, **scope, hasLocation=False)) == {mine_plain, *theirs}
     assert await found(pid("india")) == {mine}
-    assert await found(pid("france"), pid("india"), "none", "unnamed", tower) == {mine, mine_plain}
+    assert await found(pid("france"), "unnamed", tower) == set()
+    assert await found(pid("france"), pid("india"), "none", "unnamed", tower) == everything
 
     body = await facets(api, **scope)
     assert body["total"] == 5
     place = body["facets"]["place"]
     assert [(c["name"], c["count"]) for c in place["countries"]] == [("India", 1)]
-    assert (place["none"], place["unnamed"]) == (1, 0)
+    assert (place["none"], place["unnamed"]) == (4, 0)
+    assert place["none"] == body["facets"]["location"]["withoutLocation"]
     assert [(p["name"], p["count"]) for p in place["personal"]] == [("Tower", 0)]
     assert "France" not in str(body)
     # Selected, it shows with 0, as it would if nobody had ever been there.
@@ -596,11 +599,96 @@ async def test_other_peoples_places_stay_theirs(
     who.be("bob")  # the album's owner learns nothing about what Alice added
     assert await found(pid("india")) == set()
     assert await found(pid("france")) == {located}
-    assert await found("none") == {plain}
+    assert await found("none") == {plain, mine, mine_plain}
     assert await found("unnamed") == {at_sea}
     assert (await get(api, f"/api/assets/{mine}"))["place"] is None
     assert (await get(api, f"/api/assets/{located}"))["place"]["name"] == "Paris"
     assert [c["name"] for c in (await get(api, "/api/places"))["countries"]] == ["France"]
+
+
+async def test_places_of_photos_shared_with_their_location(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """With locations included, the album's place filter, facet and details have the owner's
+    photos. What the owner calls places stays theirs, and so does everyone's list of places."""
+    alice, bob = who.library("alice"), who.library("bob")
+    taken: dict[str, Any] = {"taken": datetime(2025, 1, 1)}
+    located = await add_asset(app, bob, **at(PARIS), **taken)
+    at_sea = await add_asset(app, bob, **at(OPEN_SEA), **taken)
+    plain = await add_asset(app, bob, **taken)
+    mine = await add_asset(app, alice, **at(PALOLEM), **taken)
+    unshared = await add_asset(app, bob, **at(SYDNEY), **taken)
+    album = await add_album(app, bob, "shared", [located, at_sea, plain, mine])
+    await share(app, album, bob, who.users["alice"][0])
+    await place_all(app, alice, bob)
+    paris, france = pid("paris"), pid("france")
+    spot = {"lat": PARIS[0], "lon": PARIS[1], "radiusM": 1000}
+
+    who.be("bob")
+    await api.put(f"/api/places/{paris}/name", json={"name": "Secret den"})
+    r = await api.post("/api/places/personal", json={"name": "Bob's home", **spot})
+    bobs_home = r.json()["id"]
+    who.be("alice")
+    await api.put(f"/api/places/{france}/name", json={"name": "Hexagone"})
+    r = await api.post("/api/places/personal", json={"name": "Tower", **spot})
+    tower = r.json()["id"]
+
+    async def include(column: str, on: bool) -> None:
+        async with app.state.sessionmaker() as db:
+            await db.execute(
+                update(AlbumShare).where(AlbumShare.album_id == album).values({column: on})
+            )
+            await db.commit()
+
+    scope: dict[str, Any] = {"albumIds": [str(album)]}
+
+    async def found(*places: str) -> set[uuid.UUID]:
+        return set(await index_ids(api, **scope, placeIds=list(places)))
+
+    for on in (True, False):  # and back again
+        await include("include_location", on)
+        assert await found(paris) == await found(france) == ({located} if on else set())
+        assert await found(tower) == ({located} if on else set())
+        assert await found(bobs_home) == set()  # not a place Alice can name, on or off
+        assert await found("unnamed") == ({at_sea} if on else set())
+        assert await found("none") == ({plain} if on else {located, at_sea, plain})
+        body = await facets(api, **scope)
+        place = body["facets"]["place"]
+        countries = [(c["name"], c["customName"], c["count"]) for c in place["countries"]]
+        india, hexagone = ("India", None, 1), ("France", "Hexagone", 1)
+        assert sorted(countries) == ([hexagone, india] if on else [india])
+        assert (place["none"], place["unnamed"]) == ((1, 1) if on else (3, 0))
+        assert [(p["name"], p["count"]) for p in place["personal"]] == [("Tower", int(on))]
+
+        detail = await get(api, f"/api/assets/{located}")
+        if on:
+            assert (detail["place"]["name"], detail["place"]["customName"]) == ("Paris", None)
+            assert detail["place"]["country"]["customName"] == "Hexagone"
+            assert [p["name"] for p in detail["personalPlaces"]] == ["Tower"]
+        else:
+            assert (detail["place"], detail["personalPlaces"]) == (None, [])
+        # The list, visits and nearby places are Alice's own photos, on or off.
+        listed = await get(api, "/api/places")
+        assert [(c["name"], c["count"]) for c in listed["countries"]] == [("India", 1)]
+        assert [p["count"] for p in listed["personal"]] == [0]
+        page = await get(api, f"/api/places/{paris}")
+        assert (page["count"], page["visits"], page["nearby"]) == (0, [], [])
+        for answer in (body, detail, listed, page):
+            assert "Secret den" not in str(answer) and "Bob's home" not in str(answer)
+            assert "Australia" not in str(answer)
+        assert (await api.get(f"/api/assets/{unshared}")).status_code == 404
+
+    # A contributor's choice is about their own photos, for the album's owner too.
+    who.be("bob")
+    assert await found(pid("india")) == set()
+    assert (await get(api, f"/api/assets/{mine}"))["place"] is None
+    await include("own_location", True)
+    assert await found(pid("india")) == {mine}
+    assert (await get(api, f"/api/assets/{mine}"))["place"]["name"] == "Kānkon"
+    assert [c["name"] for c in (await get(api, "/api/places"))["countries"]] == [
+        "Australia", "France"]  # fmt: skip
+    text = str(await facets(api, **scope))
+    assert "Hexagone" not in text and "Tower" not in text
 
 
 # --- A 100 000-asset library -------------------------------------------------------------------

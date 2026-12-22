@@ -20,6 +20,7 @@
  */
 import { isApiError, postJson } from '../api/http'
 import type { Photo, ServerMedia } from '../types'
+import { checkFile } from './foreign'
 
 export type DownloadKind = 'original' | 'jpeg' | 'raw' | 'heif'
 export type Download = { url: string; kind: DownloadKind }
@@ -57,6 +58,10 @@ export type DownloadDeps = {
   sleep?: (ms: number) => Promise<void>
   /** Called once the files are known and the download is about to start. */
   onStart?: (plan: DownloadPlan) => void
+  /** The ZIP is on its way, but without this many files (see `DownloadLink.leftOut`). */
+  onLeftOut?: (files: number) => void
+  /** Asks whether another person's file may be downloaded; throws the server's reason if not. Default: `checkFile`. */
+  check?: (url: string) => Promise<void>
 }
 
 /** `archive`: one ZIP from the server. `one-at-a-time`: the fallback for a server without it. */
@@ -68,7 +73,8 @@ export type DownloadMethod = 'direct' | 'one-at-a-time' | 'archive'
 export type DownloadPlan = { files: number; photos: number; method: DownloadMethod }
 
 /** A link for a native browser download (`GET`), valid for a few minutes and only with this user's session. */
-export type DownloadLink = { url: string; expiresAt: string }
+/** `leftOut`: files that are not in the ZIP because their location cannot be removed (OP-063). */
+export type DownloadLink = { url: string; expiresAt: string; leftOut?: number }
 
 /** A way to download several files. `run` gets the target too, so a server archive can be asked for by album. */
 export type MultiFileDownload = {
@@ -148,6 +154,7 @@ export const archive: MultiFileDownload = {
       return oneAtATime.run(all, target, deps)
     }
     ;(deps.trigger ?? clickDownload)(link.url)
+    if (link.leftOut) deps.onLeftOut?.(link.leftOut)
   },
 }
 
@@ -200,6 +207,7 @@ export async function downloadSelection(
   if (files.length === 1) {
     const plan: DownloadPlan = { files: 1, photos: 1, method: 'direct' }
     deps.onStart?.(plan)
+    if (typeof photos[0]?.server?.ownerName === 'string') await (deps.check ?? checkFile)(files[0]!.url)
     ;(deps.trigger ?? clickDownload)(files[0]!.url)
     return plan
   }

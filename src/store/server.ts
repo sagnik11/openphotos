@@ -29,6 +29,7 @@ import { isApiError } from '../api/http'
 import type { DateEdit } from '../dates/edit'
 import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
+import { clearDetailCache } from '../viewer/assetDetail'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
 import type { DateOutcome, LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
@@ -579,6 +580,8 @@ export class ServerLibraryStore implements LibraryStore {
   }
 
   private onAlbumEvent(event: AlbumEvent) {
+    // What the user may know about a photo's location can change without the photo changing (OP-063).
+    if (event.entity !== 'asset') clearDetailCache()
     const own = this.albumRows.some((a) => a.id === event.album)
     if (own) {
       if (event.entity === 'share') {

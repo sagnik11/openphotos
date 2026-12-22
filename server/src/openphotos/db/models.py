@@ -791,6 +791,36 @@ class StoredObject(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+LOCATION_VERDICTS = ("clean", "patched", "unsafe")
+
+
+class AssetLocationPlan(Base):
+    """How to send an original without its location (OP-063, ``openphotos.media.scrub``).
+
+    ``clean``: there is nothing to take out. ``patched``: ``patches`` (compressed; ``scrub.encode``)
+    says which bytes to overwrite while the original is streamed. ``unsafe``: it cannot be done
+    with certainty (``reason``, for logs and support). A row made by another ``version`` of the
+    scrubber is made again. The original itself is never changed. Rows exist only for photos in
+    shared albums.
+    """
+
+    __tablename__ = "asset_location_plans"
+    __table_args__ = (
+        _in("verdict", LOCATION_VERDICTS, "verdict"),
+        CheckConstraint("(verdict = 'patched') = (patches IS NOT NULL)", name="patches"),
+    )
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    version: Mapped[int] = mapped_column(Integer)
+    verdict: Mapped[str] = mapped_column(Text)
+    patches: Mapped[Blob | None] = mapped_column(LargeBinary)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
 TILE_FORMATS = ("webp", "jpeg")
 
 
@@ -1072,6 +1102,10 @@ class LibraryChange(Base):
 SHARE_ROLES = ("viewer", "contributor")
 
 
+def _off() -> Mapped[bool]:
+    return mapped_column(Boolean, default=False, server_default=text("false"))
+
+
 class AlbumShare(Base):
     """An album shared with one person by email (SHR-5; server/README.md "Album sharing").
 
@@ -1080,6 +1114,12 @@ class AlbumShare(Base):
     the invite in ``invite_id`` (the auth service attaches every pending share for the email in
     the same transaction) or when the album's owner shares again after the account exists.
     Revoking deletes the row. ``library_id`` is the album's library (the owner's).
+
+    Location (OP-063; ``openphotos.sharing.location``). ``include_location`` is the owner's choice
+    for this person: they see where the owner's photos were taken, and get the owner's files as
+    they are. ``send_uncleaned``: they also get the owner's files whose location cannot be taken
+    out. ``own_location`` and ``own_uncleaned`` are this person's own two choices about the photos
+    they added to the album, for everyone in it.
     """
 
     __tablename__ = "album_shares"
@@ -1111,6 +1151,10 @@ class AlbumShare(Base):
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    include_location: Mapped[bool] = _off()
+    send_uncleaned: Mapped[bool] = _off()
+    own_location: Mapped[bool] = _off()
+    own_uncleaned: Mapped[bool] = _off()
 
 
 class DownloadLink(Base):

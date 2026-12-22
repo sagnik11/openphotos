@@ -68,8 +68,10 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
   const camera = [meta?.cameraMake, meta?.cameraModel].filter(Boolean).join(' ')
   const favorite = row?.favorite ?? photo.favorite
   const foreign = media?.ownerName !== null && media?.ownerName !== undefined
-  // The map draws the user's own photos outside the trash, and on the map itself there is nowhere to go.
-  const mapLink = !foreign && pathname !== '/trash' && !pathname.endsWith('/map')
+  // The map draws the user's own photos outside the trash, and on the map itself there is nowhere to go. Another
+  // person's photo that comes with its location (OP-063) is on the map of the album it is seen in.
+  const albumPath = /^\/(?:albums|shared)\/[^/]+/.exec(pathname)?.[0]
+  const mapPath = pathname === '/trash' || pathname.endsWith('/map') ? null : foreign ? (albumPath ? `${albumPath}/map` : null) : '/map'
 
   return (
     <section className="lightbox-panel" aria-labelledby={headingId}>
@@ -134,8 +136,8 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
         {meta?.latitude !== null && meta?.latitude !== undefined && meta.longitude !== null && (
           <Row label={t('viewer.info.location')}>
             {formatCoordinates(meta.latitude, meta.longitude)}
-            {mapLink && (
-              <Link to={{ pathname: '/map', search: new URLSearchParams(formatPosition({ lat: meta.latitude, lon: meta.longitude, zoom: PLACE_ZOOM })).toString() }}>
+            {mapPath && (
+              <Link to={{ pathname: mapPath, search: new URLSearchParams(formatPosition({ lat: meta.latitude, lon: meta.longitude, zoom: PLACE_ZOOM })).toString() }}>
                 {t('viewer.info.showOnMap')}
               </Link>
             )}

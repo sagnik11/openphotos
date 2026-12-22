@@ -12,6 +12,8 @@ export type MockShare = {
   name: string | null
   userId: string | null
   role: 'viewer' | 'contributor'
+  includeLocation: boolean
+  sendUncleaned: boolean
   status: 'active' | 'pending'
   createdAt: string
   acceptedAt: string | null
@@ -32,6 +34,12 @@ export type Sharing = {
   fresh: boolean
   /** POST /shares with this email answers this error. */
   errors: Map<string, { status: number; code: string; retryAfter?: string }>
+  /** The user's files whose location cannot be removed, by album id (OP-063). */
+  notRemovable: Map<string, number>
+  /** The user's own choice in albums shared with them, by album id. */
+  ownLocation: Map<string, { includeLocation: boolean; sendUncleaned: boolean }>
+  /** Other people's files that are refused (`location_not_removable`), and left out of every ZIP. */
+  refused: Set<string>
   /** Whether share mails are configured (`emailSent`). */
   smtp: boolean
   /** Events for the next live-stream connection. */
@@ -84,6 +92,9 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
     sharedWithMe: [],
     fresh: init.fresh ?? true,
     errors: new Map(),
+    notRemovable: new Map(),
+    ownLocation: new Map(),
+    refused: new Set(),
     smtp: init.smtp ?? false,
     events: [],
     links: [],
@@ -157,9 +168,11 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
         let share = list.find((x) => x.email === email)
         const created = !share
         if (!share) {
-          share = { id: `sh-${albumId}-${list.length + 1}`, email, name, userId: name ? `u-${email}` : null, role, status: name ? 'active' : 'pending', createdAt: NOW, acceptedAt: name ? NOW : null, inviteExpiresAt: name ? null : EXPIRES }
+          share = { id: `sh-${albumId}-${list.length + 1}`, email, name, userId: name ? `u-${email}` : null, role, includeLocation: false, sendUncleaned: false, status: name ? 'active' : 'pending', createdAt: NOW, acceptedAt: name ? NOW : null, inviteExpiresAt: name ? null : EXPIRES }
           list.push(share)
         } else share.role = role
+        if (typeof body.includeLocation === 'boolean') share.includeLocation = body.includeLocation
+        if (typeof body.sendUncleaned === 'boolean') share.sendUncleaned = body.sendUncleaned
         s.events.push({ album: albumId, entity: 'share', id: share.id, op: 'upsert' })
         const invited = share.status === 'pending'
         if (invited) s.invites++
@@ -174,7 +187,9 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
       const share = list.find((x) => x.id === shares[2])
       if (!share) return apiError(route, 404, 'not_found')
       if (method === 'PATCH') {
-        share.role = body.role === 'contributor' ? 'contributor' : 'viewer'
+        if (body.role) share.role = body.role === 'contributor' ? 'contributor' : 'viewer'
+        if (typeof body.includeLocation === 'boolean') share.includeLocation = body.includeLocation
+        if (typeof body.sendUncleaned === 'boolean') share.sendUncleaned = body.sendUncleaned
         return json(route, 200, share)
       }
       if (method === 'DELETE') {
@@ -182,6 +197,23 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
         s.events.push({ album: albumId, entity: 'share', id: share.id, op: 'delete' })
         return route.fulfill({ status: 204 }).catch(() => {})
       }
+    }
+
+    // ---- "Include location": one's own files in an album, and a recipient's choice about them ----
+    const location = /^\/api\/(?:albums\/([^/]+)\/location|shared-albums\/([^/]+))$/.exec(path)
+    if (location && ((location[1] && method === 'GET') || (location[2] && method === 'PATCH'))) {
+      const id = (location[1] ?? location[2])!
+      const theirs = s.sharedWithMe.find((a) => a.id === id)
+      if (!theirs && (location[2] || !own(id))) return apiError(route, 404, 'not_found')
+      const choice = { includeLocation: false, sendUncleaned: false, ...s.ownLocation.get(id), ...body }
+      if (method === 'PATCH') s.ownLocation.set(id, choice)
+      const files = theirs ? theirs.rows.filter((r) => m.rows.includes(r)).length : own(id)!.members.size
+      return json(route, 200, {
+        files,
+        notRemovable: s.notRemovable.get(id) ?? 0,
+        unchecked: 0,
+        ...(theirs ? choice : { includeLocation: null, sendUncleaned: null }),
+      })
     }
 
     // ---- Shared with me ----
@@ -218,6 +250,7 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
     const media = /^\/api\/assets\/([^/]+)\/original$/.exec(path)
     if (media && url.searchParams.get('download') === '1') {
       const row = s.sharedWithMe.flatMap((a) => a.rows).find((r) => r.id === media[1])
+      if (row && s.refused.has(row.id)) return apiError(route, 403, 'location_not_removable')
       if (row) {
         return route
           .fulfill({ status: 200, contentType: 'image/png', headers: { 'content-disposition': `attachment; filename="${row.fileName}"` }, body: PNG })
@@ -230,7 +263,7 @@ export async function mockSharing(page: Page, m: Mock, init: Partial<Pick<Sharin
       s.links.push(body)
       const albumId = body.albumId as string | undefined
       if (albumId && !own(albumId) && !s.sharedWithMe.some((a) => a.id === albumId)) return apiError(route, 404, 'not_found')
-      return json(route, 201, { url: `/api/downloads/zip${++tokens}`, expiresAt: '2026-12-21T10:05:00Z' })
+      return json(route, 201, { url: `/api/downloads/zip${++tokens}`, expiresAt: '2026-12-21T10:05:00Z', leftOut: s.refused.size })
     }
     const zip = /^\/api\/downloads\/(zip\d+)$/.exec(path)
     if (zip && method === 'GET') {

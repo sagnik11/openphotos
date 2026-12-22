@@ -12,9 +12,10 @@
 Ids are strings: a GeoNames number, or the UUID of a personal place. The same ids are what the
 filter field ``placeIds`` takes (``openphotos.api.filters``).
 
-All of it is the viewer's own library: photos others shared with them are never in a count, a date
-or a visit, and names and personal places are never shown to anyone else
-(``openphotos.library.filters.location_visible``). A place of the gazetteer that has none of their
+All of it is the viewer's own library, as the timeline and the map are: photos others shared with
+them are never in a count, a date or a visit, also when they come with their location (the place
+filter and facet of the album find those). Names and personal places are never shown to anyone
+else. A place of the gazetteer that has none of their
 photos answers with count 0, which says nothing about anyone else's.
 
 ``attribution`` in the answers is the credit the CC BY 4.0 data needs; show it with the names.
@@ -321,7 +322,9 @@ async def _tree(
 async def asset_place(
     db: AsyncSession, library_id: uuid.UUID, gazetteer: Gazetteer | None, asset: Asset
 ) -> tuple[PlaceOut | None, list[PersonalPlaceRef]]:
-    """For ``GET /api/assets/{id}``. Only for the viewer's own asset: the caller checks."""
+    """For ``GET /api/assets/{id}``. Only for a photo whose location the viewer may know: the
+    caller checks. ``library_id`` is the viewer's: the names and personal places are theirs, also
+    on another person's photo, and never that person's."""
     if asset.gps_lat is None or asset.gps_lon is None:
         return None, []
     mine = await service.personal_places(db, library_id)

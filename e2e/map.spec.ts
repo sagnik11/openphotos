@@ -2,6 +2,7 @@ import { expect as baseExpect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
 import { idOf, makeRow, mockLibrary, type Row } from './libraryMock'
 import { mockMap } from './mapMock'
+import { mockSharing } from './sharingMock'
 
 // The map (OP-045) against the mocked server, drawing the world archive the server ships. The map itself needs WebGL,
 // which a headless engine may not have: those tests are skipped there (the reason is in the report), and the list that
@@ -218,6 +219,33 @@ test('an album has its own map', async ({ page }) => {
   expect(map.queries.every((q) => q.albumIds?.[0] === 'al1')).toBe(true)
   await page.getByRole('link', { name: 'Back to the album' }).click()
   await expect(page).toHaveURL(/\/albums\/al1$/)
+})
+
+test('the map of a shared album does not claim that other people’s photos have no location', async ({ page }) => {
+  const m = await mockLibrary(page, [makeRow(1, { location: null })])
+  const sharing = await mockSharing(page, m)
+  const theirs = (n: number, over: Partial<Row> = {}) => makeRow(n, { location: null, mine: false, ownerName: 'Olive', ...over })
+  const album = { id: 'sh1', name: 'Wedding', ownerName: 'Olive', role: 'viewer' as const, rows: [theirs(11), theirs(12)] }
+  sharing.sharedWithMe.push(album)
+  await mockMap(page, m)
+  await page.goto('/shared/sh1/map')
+  await expect(page.getByRole('link', { name: '2 photos are not on the map: no location, or not shared with you' })).toBeVisible()
+  await expect(page.getByText('None of the photos here has a location, or the people who added them don’t share it.')).toBeVisible()
+  await expectNoSeriousViolations(page)
+
+  // Olive includes locations: her photo is on the map, and its info panel leads there.
+  album.rows = [theirs(11, at(48.8, 2.2)), theirs(12)]
+  const versailles = { id: '1', kind: 'city', name: 'Versailles', customName: null, countryCode: 'FR', region: null, country: { id: '2', name: 'France', customName: null }, lat: 48.8, lon: 2.13, radiusM: null }
+  m.details.set(idOf(11), { metadata: { latitude: 48.8, longitude: 2.2 }, place: versailles, personalPlaces: [] })
+  await page.goto('/shared/sh1/map')
+  await expect(page.getByRole('link', { name: '1 photo is not on the map: no location, or not shared with you' })).toBeVisible()
+  await expect(page.locator('.map-panel__count')).toHaveText('1 photo in view')
+  await page.goto(`/shared/sh1?open=${idOf(11)}`)
+  await expect(page.getByRole('link', { name: 'Show on map' })).toHaveAttribute('href', /^\/shared\/sh1\/map\?ll=48\.8/)
+  // The place is named but not a link: its page has the user's own photos only.
+  const info = page.getByRole('region', { name: 'Info' })
+  await expect(info.getByText('Versailles')).toBeVisible()
+  await expect(info.getByRole('link', { name: 'Versailles' })).toHaveCount(0)
 })
 
 test('the info panel of a photo with a position leads to its place on the map', async ({ page }) => {
