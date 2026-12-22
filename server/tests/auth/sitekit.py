@@ -273,8 +273,10 @@ class Site:
             )
             try:
                 await load_handlers()[job.stage].handler(context)
-            finally:
+            except BaseException:
                 await db.rollback()
+                raise
+            finally:  # with what the handler wrote, like the worker
                 await queue.complete(db, job.id, "w")
                 await db.commit()
 

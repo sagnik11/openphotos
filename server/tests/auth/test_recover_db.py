@@ -127,12 +127,16 @@ def recovered(out: Path) -> dict[str, bytes]:
     }
 
 
+def short(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
 def check_with_backup(out: Path, people: People) -> None:
     files = recovered(out)
     (late,) = [name for name, data in files.items() if data == LATE]
     assert late.startswith(f"{people.owner}/photos/2024-08/") and late.endswith(".jpg")
     del files[late]
-    assert files == {
+    expected = {
         f"{people.owner}/photos/2024-06/DSC_7.JPG": PAIR_JPEG,
         f"{people.owner}/photos/2024-06/DSC_7.NEF": PAIR_RAW,
         f"{people.owner}/photos/2023-07/Müller's clip.mp4": VIDEO,
@@ -141,6 +145,7 @@ def check_with_backup(out: Path, people: People) -> None:
         f"{people.member}/photos/2022-01/member.jpg": MEMBERS,
         f"{people.member}/photos/2024-06/DSC_7.JPG": PAIR_JPEG,
     }
+    assert {n: short(d) for n, d in files.items()} == {n: short(d) for n, d in expected.items()}
     about = json.loads((out / people.owner / "photos/2024-06/DSC_7.JPG.json").read_text("utf-8"))
     assert about["sha256"] == hashlib.sha256(PAIR_JPEG).hexdigest()
     assert about["takenAt"]["local"].startswith("2024-06-01T12:30:45")
@@ -190,7 +195,8 @@ async def test_names_dates_and_albums_with_the_backup(
     assert await cli.dispatch(args, lost) == cli.EXIT_INCOMPLETE  # the damaged one
     files = recovered(plain)
     owners = [PAIR_JPEG, PAIR_RAW, VIDEO, TRASHED, ROTATED, DELETED, LATE]
-    assert Counter(files.values()) == Counter([*owners, MEMBERS, PAIR_JPEG])
+    everyone = [*owners, MEMBERS, PAIR_JPEG]
+    assert Counter(map(short, files.values())) == Counter(map(short, everyone))
     for name, data in files.items():
         assert hashlib.sha256(data).hexdigest().startswith(name.rsplit("/", 1)[1].split(".")[0])
     months = {data: name.split("/")[2] for name, data in files.items()}
