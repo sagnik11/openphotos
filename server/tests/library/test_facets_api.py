@@ -24,12 +24,16 @@ from sqlalchemy import text, update
 from sqlalchemy.exc import DBAPIError
 from timelinekit import decode
 
-from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera
+from openphotos.config import DEFAULT_PLACES_DIR
+from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, PersonalPlace
 from openphotos.ids import uuid7
+from openphotos.jobs.places import backfill
 from openphotos.library import filters
 from openphotos.library.facets import facet_counts
 from openphotos.library.filters import BBox, Filter
 from openphotos.library.listing import count_assets
+from openphotos.library.places import resolve_circles
+from openphotos.places.gazetteer import load_gazetteer
 
 
 class TimingReport(UserWarning):
@@ -472,6 +476,18 @@ MIMES = ("image/jpeg", "image/png", "video/mp4", "image/heic")
 SHAPES = ((6000, 4000), (4000, 6000), (3000, 3000), (12000, 3000), (1920, 1080), (None, None))
 
 
+# Two cities of one region, another region, another country, no region, open sea, anywhere.
+SPOTS = (
+    (48.86, 2.35),
+    (48.80, 2.12),
+    (43.30, 5.37),
+    (15.01, 74.02),
+    (1.28, 103.86),
+    (30.0, -40.0),
+    (-16.8, 179.7),
+)
+
+
 async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
     rng = random.Random(36)
     alice, bob = who.library("alice"), who.library("bob")
@@ -492,6 +508,7 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
         pattern, mime = rng.choice(NAMES)
         width, height = rng.choice(SHAPES)
         gps = rng.random() < 0.4
+        spot = rng.choice(SPOTS)
         taken = datetime(2022, 1, 1) + timedelta(seconds=rng.randrange(3 * 365 * 86400))
         asset_id = uuid7()
         return Asset(
@@ -508,8 +525,8 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
             uploaded_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=i),
             uploaded_by=user,
             favorite=rng.random() < 0.15,
-            gps_lat=rng.uniform(-60, 60) if gps else None,
-            gps_lon=rng.uniform(-180, 180) if gps else None,
+            gps_lat=spot[0] + rng.uniform(-0.2, 0.2) if gps else None,
+            gps_lon=spot[1] + rng.uniform(-0.2, 0.2) if gps else None,
             camera_id=rng.choice(cameras[lib]),
         )
 
@@ -552,6 +569,17 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
                 update(Asset).where(Asset.id == raw.paired_with).values(paired_with=raw.id)
             )
         await db.commit()
+    gazetteer = load_gazetteer(DEFAULT_PLACES_DIR)
+    homes = (
+        PersonalPlace(library_id=alice, name="Home", lat=48.86, lon=2.35, radius_m=12_000),
+        PersonalPlace(library_id=alice, name="Boat", lat=-16.8, lon=179.95, radius_m=30_000),
+        PersonalPlace(library_id=bob, name="Bob's", lat=48.86, lon=2.35, radius_m=50_000),
+    )
+    async with app.state.sessionmaker() as db:
+        for lib in (alice, bob):
+            await backfill(db, gazetteer, lib)
+        db.add_all(homes)
+        await db.commit()
     live = [a for a in assets if a.trashed_at is None]
     alice_live = [a.id for a in live if a.library_id == alice]
     bob_live = [a.id for a in live if a.library_id == bob]
@@ -564,6 +592,12 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
     return {
         "albums": [own_a, own_b, shared],
         "uploaders": [a_user, b_user],
+        "places": [
+            gazetteer.search(q)[0].id
+            for q in ("france", "ile-de-france", "paris", "goa", "singapore")
+        ],
+        "personal": [h.id for h in homes],
+        "gazetteer": gazetteer,
         "alice": alice,
         "user": a_user,
     }
@@ -581,6 +615,14 @@ def selecting(flt: Filter, facet: str, value: str) -> Filter:
         return replace(flt, lenses=(value,))
     if facet == "location":
         return replace(flt, has_location=(value == "with"), bbox=None)
+    if facet == "place":
+        only: dict[str, Any] = {
+            "none": {"place_none": True},
+            "unnamed": {"place_unnamed": True},
+        }.get(value, {"places": (int(value),)} if value.isdecimal() else {})
+        return replace(flt, **{**NO_PLACE, **only})
+    if facet == "personal":
+        return replace(flt, **{**NO_PLACE, "personal_places": (uuid.UUID(value),)})
     if facet == "fileType":
         return replace(flt, file_types=(value,))
     if facet == "orientation":
@@ -598,6 +640,13 @@ def selecting(flt: Filter, facet: str, value: str) -> Filter:
     raise AssertionError(facet)
 
 
+NO_PLACE: dict[str, Any] = {
+    "places": (),
+    "personal_places": (),
+    "place_none": False,
+    "place_unnamed": False,
+    "circles": (),
+}
 NO_DATE: dict[str, Any] = {
     "taken_from": None,
     "taken_to": None,
@@ -625,6 +674,10 @@ def random_filter(rng: random.Random, world: dict[str, Any]) -> Filter:
         file_types=some(MIMES + ("image/x-canon-cr3",)),
         orientations=some(filters.ORIENTATIONS),
         uploaded_by=some(world["uploaders"], 0.1),
+        places=some(world["places"], 0.15),
+        personal_places=some(world["personal"], 0.05),
+        place_none=rng.random() < 0.05,
+        place_unnamed=rng.random() < 0.05,
     )
     date = rng.random()
     if date < 0.1:
@@ -648,7 +701,8 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
     for _ in range(200):
         flt = random_filter(rng, world)
         async with app.state.sessionmaker() as db:
-            result = await facet_counts(db, alice, user, flt)
+            flt = await resolve_circles(db, alice, flt)
+            result = await facet_counts(db, alice, user, flt, world["gazetteer"])
             c = result.counts
             assert result.total == await count_assets(db, alice, flt), flt
             expected: list[tuple[str, str, int, Filter]] = []
@@ -672,6 +726,17 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
                 add("lens", lens.value, lens.count)
             add("location", "with", c.location.with_location)
             add("location", "without", c.location.without_location)
+            add("place", "none", c.place.none)
+            add("place", "unnamed", c.place.unnamed)
+            for country in c.place.countries:
+                add("place", country.id, country.count)
+                for region in country.regions:
+                    add("place", region.id, region.count)
+                for city in (*country.cities, *(x for r in country.regions for x in r.cities)):
+                    add("place", city.id, city.count)
+            assert [p.name for p in c.place.personal] == ["Boat", "Home"]  # not Bob's
+            for p in c.place.personal:
+                add("personal", p.id, p.count)
             for ft in c.file_type:
                 add("fileType", ft.value, ft.count)
             for o in c.orientation:
@@ -688,6 +753,7 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
                 add("year", str(y.year), y.count)
             assert sum(y.count for y in c.date.years) == sum(m[1] for m in months)
             for facet, value, count, selected in expected:
+                selected = await resolve_circles(db, alice, selected)
                 got = await count_assets(db, alice, selected)
                 assert got == count, (facet, value, count, got, flt)
                 checked += 1

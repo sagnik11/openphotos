@@ -18,13 +18,15 @@ from openphotos.config import Settings
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, AssetMetadata, Camera, StoredObject
+from openphotos.db.models import Asset, AssetMetadata, Camera, Job, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
 from openphotos.jobs.metadata import metadata
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import JobContext, PermanentError, load_handlers
-from openphotos.jobs.stages import STAGE_METADATA
+from openphotos.jobs.stages import STAGE_METADATA, STAGE_PLACE
 from openphotos.keys.keyring import Keyring
+from openphotos.places.gazetteer import PLACE_VERSION
 from openphotos.storage.memory import MemoryStore
 
 pytestmark = pytest.mark.anyio
@@ -161,6 +163,17 @@ async def test_jpeg_fields_land_in_assets_and_asset_metadata(world: World) -> No
         camera = (await db.execute(select(Camera))).scalar_one()
         assert (camera.make, camera.model) == ("Nikon", "D850")
         assert asset.camera_id == camera.id
+
+
+async def test_a_photo_with_a_position_gets_a_place_job(world: World) -> None:
+    located = await world.add(mk.jpeg(mk.full_exif(gps=mk.gps_ifd(15.4909, 73.8278))), name="1.jpg")
+    plain = await world.add(mk.jpeg(mk.full_exif()), name="2.jpg")
+    for asset_id in (located, plain, located):  # a re-run queues it again, once
+        await world.run(asset_id)
+    async with world.sm() as db:
+        (job,) = (await db.scalars(select(Job).where(Job.stage == STAGE_PLACE))).all()
+    assert (job.asset_id, job.status) == (located, "queued")
+    assert (job.model_version, job.priority) == (PLACE_VERSION, queue.PRIORITY_DERIVED)
 
 
 async def test_cameras_are_shared_and_rerunning_is_idempotent(world: World) -> None:

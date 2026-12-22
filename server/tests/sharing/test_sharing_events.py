@@ -9,7 +9,9 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sharekit import Who, add_asset, make_album, share
+from sqlalchemy import update
 
+from openphotos.db.models import Asset
 from openphotos.library.events import event_stream
 
 
@@ -93,6 +95,37 @@ async def test_recipient_stream_follows_the_shared_album_until_revoke(
         assert album_events(await events_for(bob, 2)) == []
     finally:
         await bob.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_location_change_is_the_owners_news_only(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """A recipient may not know that a photo has a location, so an event for a change of nothing
+    else would be a hint."""
+    photo = await add_asset(app, who.library("alice"))
+    album = await make_album(api, "Goa", [photo])
+    await share(api, album, "bob@example.test")
+
+    async def change(**values: object) -> None:
+        async with app.state.sessionmaker() as db:
+            await db.execute(update(Asset).where(Asset.id == photo).values(**values))
+            await db.commit()
+
+    bob = await open_stream(app, who, "bob")
+    owner = await open_stream(app, who, "alice")
+    try:
+        await change(gps_lat=15.01, gps_lon=74.023, gps_source="exif")
+        await change(place_version="1:x")
+        got = [json.loads(e["data"]) for e in await events_for(owner, 2) if e["event"] == "change"]
+        assert any(c["entity"] == "asset" and c["id"] == str(photo) for c in got), got
+        assert album_events(await events_for(bob, 2)) == []
+        await change(caption="Palolem", gps_lat=15.02)
+        got = album_events(await events_for(bob, 3))
+        assert {"album": album, "entity": "asset", "id": str(photo), "op": "upsert"} in got
+    finally:
+        await bob.aclose()
+        await owner.aclose()
 
 
 @pytest.mark.anyio

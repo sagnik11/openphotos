@@ -554,6 +554,10 @@ The map view (OP-045) works out of the box: the server image contains a world ba
 OpenStreetMap data under the ODbL, credited on the map) and its fonts. Your browser asks only your own server
 for tiles; there is no setting to use another tile host, and the CSP would block it.
 
+Place names work the same way: the server image contains the GeoNames gazetteer (25 MB, CC BY 4.0), and the
+worker looks up the country, region and city of each photo in it. Nothing is sent to a geocoding service.
+Photos uploaded before an update are named in the background, 10 000 every ten minutes.
+
 The world map shows countries, borders, water and the larger places. To see streets and towns when zoomed in,
 add a regional extract. It is stored in your bucket under `maps/` and drawn over the world map.
 

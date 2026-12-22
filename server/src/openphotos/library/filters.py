@@ -12,8 +12,9 @@ contributors). The caller has checked that the viewer may read each album.
 """
 
 import json
+import math
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -36,8 +37,9 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
-from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library
+from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library, Place
 from openphotos.library.pairs import displayed
+from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
 
 Sort = Literal[
     "taken-desc",
@@ -65,6 +67,7 @@ FACETS = (
     "cameraModel",
     "lens",
     "location",
+    "place",
     "fileType",
     "orientation",
     "favorite",
@@ -93,6 +96,15 @@ class BBox:
 
 
 @dataclass(frozen=True)
+class Circle:
+    """A personal place on the map."""
+
+    lat: float
+    lon: float
+    radius_m: int
+
+
+@dataclass(frozen=True)
 class Filter:
     """What to list. Every field narrows; the default lists the viewer's whole library."""
 
@@ -114,6 +126,14 @@ class Filter:
     lenses: tuple[str, ...] = ()
     has_location: bool | None = None
     bbox: BBox | None = None
+    # Place (OP-046), OR together: gazetteer ids (a region or country takes all of it), the
+    # viewer's personal places, no location at all, and a location without a named place.
+    places: tuple[int, ...] = ()
+    personal_places: tuple[uuid.UUID, ...] = ()
+    place_none: bool = False
+    place_unnamed: bool = False
+    # Where ``personal_places`` are: ``openphotos.library.places.resolve_circles`` fills it in.
+    circles: tuple[Circle, ...] = ()
     file_types: tuple[str, ...] = ()  # stored MIME types, lowercase
     orientations: tuple[str, ...] = ()
     uploaded_by: tuple[uuid.UUID, ...] = ()
@@ -143,6 +163,10 @@ class Filter:
                 sorted(self.lenses),
                 self.has_location,
                 [box.west, box.south, box.east, box.north] if box else None,
+                sorted(self.places),
+                sorted(str(p) for p in self.personal_places),
+                [self.place_none, self.place_unnamed],
+                sorted([c.lat, c.lon, c.radius_m] for c in self.circles),
                 sorted(self.file_types),
                 sorted(self.orientations),
                 sorted(str(u) for u in self.uploaded_by),
@@ -277,6 +301,60 @@ def location_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[
     return and_(*parts) if parts else None
 
 
+def in_circle(circle: Circle) -> ColumnElement[bool]:
+    """The position is within the circle: a box first (``ix_assets_gps`` serves it), then the
+    great-circle distance, compared as sin^2 of half the angle to save the arcsine."""
+    km = circle.radius_m / 1000
+    lat, lon = Asset.gps_lat, Asset.gps_lon
+    reach = km / KM_PER_DEGREE
+    ranges = lon_ranges(circle.lon, lon_reach(circle.lat, km))
+    half = func.power(func.sin(func.radians(lat - circle.lat) / 2), 2) + func.cos(
+        func.radians(lat)
+    ) * math.cos(math.radians(circle.lat)) * func.power(
+        func.sin(func.radians(lon - circle.lon) / 2), 2
+    )
+    return and_(
+        lat.between(circle.lat - reach, circle.lat + reach),
+        or_(*(lon.between(west, east) for west, east in ranges)),
+        half <= math.sin(km / EARTH_KM / 2) ** 2,
+    )
+
+
+def in_places(place_ids: Sequence[int]) -> ColumnElement[bool]:
+    """In one of these places of the gazetteer, or in a place they contain."""
+    ids = sorted(set(place_ids))
+    return Asset.place_id.in_(
+        select(Place.id).where(
+            or_(Place.id.in_(ids), Place.region_id.in_(ids), Place.country_id.in_(ids))
+        )
+    )
+
+
+def no_place(viewer_library: uuid.UUID) -> ColumnElement[bool]:
+    """A photo without a location. Unlike ``hasLocation: false``, this is only of photos whose
+    location the viewer may know: nothing about places counts or matches any other."""
+    return and_(location_visible(viewer_library), not_(has_gps(viewer_library)))
+
+
+def unnamed_place(viewer_library: uuid.UUID) -> ColumnElement[bool]:
+    """A location that has no place: open sea, far from anywhere, or not looked up yet."""
+    return and_(has_gps(viewer_library), Asset.place_id.is_(None))
+
+
+def place_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool] | None:
+    parts: list[ColumnElement[bool]] = [in_circle(c) for c in flt.circles]
+    if flt.places:
+        parts.append(in_places(flt.places))
+    if flt.place_none:
+        parts.append(no_place(viewer_library))
+    if flt.place_unnamed:
+        parts.append(unnamed_place(viewer_library))
+    if not parts:
+        # A personal place that does not exist (or is somebody else's) matches nothing.
+        return false() if flt.personal_places else None
+    return and_(location_visible(viewer_library), or_(*parts))
+
+
 def _camera_in(column: InstrumentedAttribute[str], values: tuple[str, ...]) -> ColumnElement[bool]:
     return Asset.camera_id.in_(select(Camera.id).where(column.in_(list(values))))
 
@@ -299,6 +377,9 @@ def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, Column
     location = location_condition(viewer_library, flt)
     if location is not None:
         out["location"] = location
+    place = place_condition(viewer_library, flt)
+    if place is not None:
+        out["place"] = place
     if flt.file_types:
         out["fileType"] = Asset.mime.in_(sorted(set(flt.file_types)))
     if flt.orientations:
@@ -417,6 +498,7 @@ __all__ = [
     "ORIENTATIONS",
     "SORTS",
     "BBox",
+    "Circle",
     "Filter",
     "MediaKind",
     "Orientation",

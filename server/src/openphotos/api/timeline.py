@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Header, Response
 from pydantic import Field
 
 from openphotos.api.errors import error_responses
-from openphotos.api.filters import FilterBody, check_albums
+from openphotos.api.filters import FilterBody, prepare_filter
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
@@ -95,8 +95,7 @@ async def timeline_index(
     if_none_match: Annotated[str | None, Header()] = None,
     accept_encoding: Annotated[str | None, Header()] = None,
 ) -> Response:
-    flt = body.to_filter()
-    await check_albums(db, lib.user_id, lib.library_id, flt)
+    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter())
     # Read before the rows (as the listing does): a change after it may already be in the
     # payload, none before it is missing.
     libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)

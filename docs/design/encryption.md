@@ -344,7 +344,7 @@ No object metadata is sent to the provider: no `x-amz-meta-*` or `x-goog-meta-*`
 
 | Data | Where | Why it is not encrypted by the application |
 |---|---|---|
-| File names, dates, GPS, captions, tags, people names, album names | Postgres | Filters, facets, sorting and search run in SQL |
+| File names, dates, GPS, place names, captions, tags, people names, album names | Postgres | Filters, facets, sorting and search run in SQL |
 | Raw ExifTool JSON (`asset_metadata.raw`) | Postgres | Lets fields be re-derived without bucket reads. **Requirement:** ExifTool MUST NOT be run with binary extraction (`-b`) for this column, so embedded preview images and thumbnails never land in Postgres. |
 | `phash`, `dominant_color`, `thumbhash` | Postgres | Near-duplicate search and placeholders. Low resolution, but derived from content. |
 | Image embeddings | Postgres (pgvector) | HNSW indexing needs plaintext vectors. Embeddings from image-text models can be partly inverted into rough images: treat them as sensitive. |
