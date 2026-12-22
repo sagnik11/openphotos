@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Page, Route } from '@playwright/test'
-import type { Mock, Row } from './libraryMock'
+import { facetsOf, matchesFilter, type FilterBody, type Mock, type Row } from './libraryMock'
 
 // The map's side of the mocked server (OP-044, OP-045): the filter model's location fields on the listing and the
 // facets, and `/api/maps`: a small style over the world archive the server really ships, read with Range requests.
@@ -11,7 +11,7 @@ const MAPS = fileURLToPath(new URL('../server/assets/maps/', import.meta.url))
 const ARCHIVE = `${MAPS}world.pmtiles`
 
 type BBox = { west: number; south: number; east: number; north: number }
-type Filter = { hasLocation?: boolean; bbox?: BBox; albumIds?: string[]; q?: string; limit?: number; cursor?: string | null }
+type Filter = FilterBody & { bbox?: BBox; albumIds?: string[]; limit?: number; cursor?: string | null }
 type Place = { lat: number; lon: number }
 
 export type MapMock = {
@@ -23,16 +23,15 @@ export type MapMock = {
   brokenStyle: boolean
 }
 
-function matches(m: Mock, r: Row, f: Filter): boolean {
+/** The scope and the box; the filter bar's fields are `matchesFilter`'s. */
+function inScope(m: Mock, r: Row, f: Filter): boolean {
   const at = r.location as Place | null | undefined
-  if (f.hasLocation !== undefined && f.hasLocation !== !!at) return false
   if (f.bbox) {
     const { west, south, east, north } = f.bbox
     if (!at || at.lat < south || at.lat > north) return false
     if (west <= east ? at.lon < west || at.lon > east : at.lon < west && at.lon > east) return false
   }
-  if (f.albumIds && !f.albumIds.some((id) => m.albums.find((a) => a.id === id)?.members.has(r.id))) return false
-  return !f.q || r.fileName.toLowerCase().includes(f.q.toLowerCase())
+  return !f.albumIds || f.albumIds.some((id) => m.albums.find((a) => a.id === id)?.members.has(r.id))
 }
 
 /** A light cut of the server's style (`maps/style.py`): land, water and country names, with its attribution. */
@@ -92,21 +91,16 @@ export async function mockMap(page: Page, m: Mock): Promise<MapMock> {
   await page.route('**/api/assets/query', (route) => {
     const f = route.request().postDataJSON() as Filter
     mock.queries.push(f)
-    const all = m.rows.filter((r) => matches(m, r, f)).sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1))
+    const all = m.rows.filter((r) => inScope(m, r, f) && matchesFilter(r, f)).sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1))
     const start = f.cursor ? all.findIndex((r) => r.id === f.cursor) + 1 : 0
     const items = all.slice(start, start + (f.limit ?? 100))
     return json(route, { items, nextCursor: start + items.length < all.length ? items.at(-1)!.id : null, syncToken: '1' })
   })
   await page.route('**/api/facets', (route) => {
     const f = route.request().postDataJSON() as Filter
-    // A facet leaves its own selection out: `hasLocation` and `bbox` are both the location facet's.
-    const scope = m.rows.filter((r) => matches(m, r, { ...f, hasLocation: undefined, bbox: undefined }))
-    const withLocation = scope.filter((r) => r.location).length
-    return json(route, {
-      total: m.rows.filter((r) => matches(m, r, f)).length,
-      syncToken: '1',
-      facets: { location: { withLocation, withoutLocation: scope.length - withLocation } },
-    })
+    // The map asks with `albumIds`; the filter bar's own `albumId` scope is the library mock's.
+    if (f.albumId) return route.fallback()
+    return json(route, facetsOf(m.rows.filter((r) => inScope(m, r, f)), f, 1))
   })
   await page.route('**/api/maps/**', (route) => {
     const url = new URL(route.request().url())

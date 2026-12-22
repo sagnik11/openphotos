@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AssetRow } from '../store/api'
 import { WORLD } from './geo'
-import { fetchCountIn, fetchLocationCounts, fetchPoints, fetchUnlocated, PointCache, toLocated } from './points'
+import { fetchCountIn, fetchPoints, PointCache, toLocated } from './points'
 
 const row = (n: number, location: AssetRow['location']): AssetRow => ({
   id: `id${n}`,
@@ -65,16 +65,16 @@ describe('fetchPoints', () => {
   })
 })
 
-it('counts through the facets and lists what has no location', async () => {
-  const { post, sent } = answers(
-    { total: 9, facets: { location: { withLocation: 2, withoutLocation: 7 } } },
-    { total: 5 },
-    { items: [row(1, null)], nextCursor: null },
-  )
-  expect(await fetchLocationCounts(all, { post })).toEqual({ withLocation: 2, withoutLocation: 7 })
-  expect(await fetchCountIn(all, { west: 0, south: 0, east: 5, north: 5 }, { post })).toBe(5)
-  expect(ids((await fetchUnlocated(all, null, { post })).photos)).toEqual(['id1'])
-  expect(sent.map((s) => s.body.hasLocation)).toEqual([undefined, true, false])
+it("sends the filter bar's fields, always with a location", async () => {
+  const { post, sent } = answers({ total: 5 }, { items: [], nextCursor: null })
+  const scope = { ...all, filter: { years: [2024], kinds: ['raw' as const], hasLocation: false } }
+  expect(await fetchCountIn(scope, { west: 0, south: 0, east: 5, north: 5 }, { post })).toBe(5)
+  await fetchPoints(scope, null, { post })
+  expect(sent[0]).toEqual({
+    path: '/api/facets',
+    body: { years: [2024], kinds: ['raw'], hasLocation: true, bbox: { west: 0, south: 0, east: 5, north: 5 } },
+  })
+  expect(sent[1]!.body).toMatchObject({ years: [2024], kinds: ['raw'], hasLocation: true })
 })
 
 describe('PointCache', () => {

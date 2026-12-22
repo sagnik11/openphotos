@@ -24,10 +24,6 @@
   background: var(--color-paper-3);
 }
 
-.map-page > .map-unlocated {
-  margin-block-end: var(--space-4);
-}
-
 /* Shown only while focused: jumps past the map's markers to the list. */
 .skip-link {
   position: absolute;

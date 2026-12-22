@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { Link, NavLink } from 'react-router'
 import { useAuth } from '../auth/session'
-import { useQuerySearch } from '../hooks/useQuerySearch'
+import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { navItems } from '../nav'
 import { useUsage } from '../storage/useUsage'
 import { formatBytes } from '../upload/format'
@@ -16,6 +16,7 @@ type Props = {
 
 export function Sidebar({ counts, mode, shared = false }: Props) {
   const search = useQuerySearch()
+  const mapSearch = useMapSearch()
   const { t } = useTranslation()
   const { state } = useAuth()
   const usage = useUsage()
@@ -44,7 +45,7 @@ export function Sidebar({ counts, mode, shared = false }: Props) {
           </NavLink>
         ))}
         {mode === 'server' && (
-          <NavLink to={{ pathname: '/map', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+          <NavLink to={{ pathname: '/map', search: mapSearch }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="map" />
             <span>{t('nav.map')}</span>
           </NavLink>

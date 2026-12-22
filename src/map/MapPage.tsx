@@ -2,19 +2,24 @@
  * The Map page (OP-045, 07 section 2): the library's geotagged photos on a map, clustered, with the photos in view as
  * a list beside it. `/map` is the whole library; `/albums/:albumId/map` and `/shared/:albumId/map` one album.
  *
- * What it loads, in order: the location counts (`POST /api/facets`) and the newest geotagged photos anywhere
- * (`points.ts`), which give the first view (the URL's `ll`/`z`, else the photos' bounds); then MapLibre (lazy, only
- * with WebGL), and on every pan or zoom, after a short pause, the photos of the new view unless the cache already
- * holds them all. Without WebGL, or when the map cannot load its style, the list stands alone.
+ * The search and the filters of the URL apply here as on the timeline, with the same filter bar (OP-037). The photos
+ * without a location are the timeline's Location filter (`loc=no`).
  *
- * `?place=none` lists the photos without a location instead (the parameter 04 section 6 names for "No location").
+ * What it loads, in order: the newest geotagged photos anywhere (`points.ts`), which give the first view (the URL's
+ * `ll`/`z`, else the photos' bounds); then MapLibre (lazy, only with WebGL), and on every pan or zoom, after a short
+ * pause, the photos of the new view unless the cache already holds them all. Without WebGL, or when the map cannot
+ * load its style, the list stands alone.
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router'
+import { FilterBar } from '../components/FilterBar'
 import { Icon } from '../components/Icon'
 import { NotFound } from '../components/NotFound'
 import { Viewer } from '../components/Viewer'
+import { useFacets } from '../filters/facets'
+import { activeFilterCount, clearAll, toServerFilter, writeFilters, type ServerFilter } from '../filters/model'
+import { useFilters } from '../filters/useFilters'
 import { useViewerParam } from '../hooks/useViewerParam'
 import type { LibraryContext } from '../pages/LibraryPage'
 import { sharePhoto } from '../share/sharePhoto'
@@ -22,7 +27,7 @@ import type { Photo } from '../types'
 import { Button } from '../ui/Button'
 import { boundsOfPoints, containsPoint, formatPosition, padBBox, parsePosition, WORLD, type BBox } from './geo'
 import type { MapFailure, MapStart, Viewport } from './MapCanvas'
-import { fetchCountIn, fetchLocationCounts, fetchPoints, fetchUnlocated, PointCache, type LocationCounts, type MapScope } from './points'
+import { fetchCountIn, fetchPoints, PointCache, scopeBody, type MapScope } from './points'
 import { PhotoStrip } from './PhotoStrip'
 import './map.css'
 
@@ -56,35 +61,33 @@ type Props = LibraryContext & { view: 'photos' | 'albums' | 'shared' }
 type Seed =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; counts: LocationCounts; start: MapStart | null; complete: boolean }
+  | { status: 'ready'; start: MapStart | null; complete: boolean }
 
 export function MapPage(props: Props) {
-  const [params] = useSearchParams()
-  const { albumId } = useParams()
   if (props.store.mode !== 'server') return <NotFound />
-  // Keyed by scope: another album or search starts the list over.
-  if (params.get('place') === 'none') return <UnlocatedList key={`${albumId ?? ''}\u0000${params.get('q') ?? ''}`} {...props} />
   return <MapView {...props} />
 }
 
-function useScope(view: Props['view'], query: string): { scope: MapScope; albumId: string | null } {
+function useScope(view: Props['view'], query: string, filterKey: string): { scope: MapScope; albumId: string | null } {
   const { albumId } = useParams()
   const album = view !== 'photos' && albumId !== undefined ? albumId : null
-  const scope = useMemo(() => ({ albumId: album, q: query }), [album, query])
+  const scope = useMemo(() => ({ albumId: album, q: query, filter: JSON.parse(filterKey) as ServerFilter }), [album, query, filterKey])
   return { scope, albumId: album }
 }
+
+/** The timeline of the same photos: the library, or the album. */
+const timelinePath = (view: Props['view'], albumId: string | null) =>
+  albumId === null ? '/' : `/${view === 'shared' ? 'shared' : 'albums'}/${encodeURIComponent(albumId)}`
 
 /** The page heading: "Map", or the album's name with a link back to it. */
 function Heading({ view, albumId, title, aside }: { view: Props['view']; albumId: string | null; title: string; aside?: ReactNode }) {
   const { t } = useTranslation()
-  const [params] = useSearchParams()
-  const q = params.get('q')
-  const search = q ? `?${new URLSearchParams({ q })}` : ''
+  const search = writeFilters(new URLSearchParams(), useFilters().state).toString()
   return (
     <div className="section-heading">
       <div>
         {albumId !== null && (
-          <Link className="back-link" to={{ pathname: `/${view === 'shared' ? 'shared' : 'albums'}/${encodeURIComponent(albumId)}`, search }}>
+          <Link className="back-link" to={{ pathname: timelinePath(view, albumId), search }}>
             {t('map.backToAlbum')}
           </Link>
         )}
@@ -155,7 +158,13 @@ function besidesPosition(search: string): string {
 
 function MapView({ view, store, query, setToast }: Props) {
   const { t, i18n } = useTranslation()
-  const { scope, albumId } = useScope(view, query)
+  const filters = useFilters()
+  const { invalid, set: setFilters } = filters
+  // Every photo here has a location, so that filter is neither applied nor shown.
+  const filterState = useMemo(() => ({ ...filters.state, location: null }), [filters.state])
+  const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))
+  // One answer for the filter bar's counts and for how many photos have no location.
+  const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   // Read when the viewport timer fires; a change of them alone is not a new view.
@@ -179,6 +188,13 @@ function MapView({ view, store, query, setToast }: Props) {
   const [areaFailed, setAreaFailed] = useState(false)
   const [areaAttempt, setAreaAttempt] = useState(0)
 
+  // A link with values that cannot be read: say so once, and show the URL of what was kept (as the timeline does).
+  useEffect(() => {
+    if (!invalid) return
+    setToast(t('filters.invalidLink'))
+    setFilters((s) => s, { replace: true })
+  }, [invalid, setFilters, setToast, t])
+
   // The URL's position is read once per scope; later moves write it back.
   const initialPosition = useRef(parsePosition(params.get('ll'), params.get('z')))
 
@@ -186,7 +202,7 @@ function MapView({ view, store, query, setToast }: Props) {
     if (webgl) void loadCanvas()
   }, [webgl])
 
-  // A new scope (album, search): start over with the counts and the newest photos anywhere.
+  // A new scope (album, search, filters): start over with the newest photos anywhere.
   useEffect(() => {
     const abort = new AbortController()
     // The old scope's photos go at once; a map already on screen stays where it is.
@@ -195,8 +211,8 @@ function MapView({ view, store, query, setToast }: Props) {
     setSeed((s) => (s.status === 'ready' ? s : { status: 'loading' }))
     setCapped(null)
     setSeeding(true)
-    Promise.all([fetchLocationCounts(scope, { signal: abort.signal }), fetchPoints(scope, null, { signal: abort.signal })])
-      .then(([counts, world]) => {
+    fetchPoints(scope, null, { signal: abort.signal })
+      .then((world) => {
         cache.current.add(world.points, WORLD, world.complete)
         setCacheVersion((v) => v + 1)
         setSeeding(false)
@@ -204,7 +220,6 @@ function MapView({ view, store, query, setToast }: Props) {
         const position = initialPosition.current
         setSeed((s) => ({
           status: 'ready',
-          counts,
           complete: world.complete,
           start: s.status === 'ready' && s.start ? s.start : position ? { position } : bounds ? { bounds } : null,
         }))
@@ -268,13 +283,13 @@ function MapView({ view, store, query, setToast }: Props) {
   const points = useMemo(() => (cacheVersion >= 0 ? cache.current.all() : []), [cacheVersion])
   const inView = useMemo(() => (mapOn && viewport ? points.filter((p) => containsPoint(viewport.bbox, p.lat, p.lon)) : points), [mapOn, viewport, points])
   const listPhotos = useMemo(() => inView.map((p) => p.photo), [inView])
-  const seedCounts = seed.status === 'ready' ? seed.counts : null
+  const counts = facets.data?.facets.location
   const count = mapOn
     ? capped && viewport && capped.bbox === viewport.bbox
       ? capped.total
       : inView.length
     : seed.status === 'ready' && !seed.complete
-      ? seed.counts.withLocation
+      ? (counts?.withLocation ?? inView.length)
       : inView.length
 
   // The count in view, announced once the map has settled (not on every frame of a pan).
@@ -292,13 +307,10 @@ function MapView({ view, store, query, setToast }: Props) {
 
   const albumName = albumId !== null ? store.albumName(albumId) : null
   const title = albumName ?? t('nav.map')
-  const withoutLocation = seedCounts?.withoutLocation ?? 0
-  // Keeps the search and the map's position, so "Back to the map" returns to the same place.
-  const unlocated = new URLSearchParams(params)
-  unlocated.delete('open')
-  unlocated.set('place', 'none')
+  const withoutLocation = counts?.withoutLocation ?? 0
+  const unlocated = writeFilters(new URLSearchParams(), { ...filters.state, location: 'without' })
   const unlocatedLink = (
-    <Link className="map-unlocated" to={{ search: unlocated.toString() }}>
+    <Link className="map-unlocated" to={{ pathname: timelinePath(view, albumId), search: unlocated.toString() }}>
       <Icon name="photos" />
       {t('map.withoutLocation', { count: withoutLocation })}
     </Link>
@@ -318,13 +330,22 @@ function MapView({ view, store, query, setToast }: Props) {
         <Button onClick={() => setAttempt((n) => n + 1)}>{t('error.retry')}</Button>
       </div>
     )
+  } else if (!seeding && seed.complete && points.length === 0 && activeFilterCount({ ...filterState, q: '' }) > 0) {
+    body = (
+      <div className="empty" role="status">
+        <Icon name="search" />
+        <h2>{t('filters.empty.title')}</h2>
+        <p>{t('filters.empty.body')}</p>
+        <Button onClick={() => setFilters(clearAll(filterState))}>{t('filters.clearAll')}</Button>
+      </div>
+    )
   } else if (!seeding && seed.complete && points.length === 0) {
     body = (
       <div className="empty">
         <Icon name="map" />
         <h2>{t('map.empty.title')}</h2>
         <p>
-          {seed.counts.withLocation > 0
+          {!facets.busy && (counts?.withLocation ?? 0) > 0
             ? t('map.empty.others')
             : query
               ? t('map.empty.search', { query })
@@ -389,86 +410,10 @@ function MapView({ view, store, query, setToast }: Props) {
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
+      <FilterBar map state={filterState} onChange={setFilters} facets={facets} count={null} uploaders={false} />
       {body}
       <ListViewer list={listPhotos} extra={extra} store={store} setToast={setToast} />
     </section>
   )
 }
 
-/** The photos without a location (`?place=none`), newest first, a page at a time. */
-function UnlocatedList({ view, store, query, setToast }: Props) {
-  const { t } = useTranslation()
-  const { scope, albumId } = useScope(view, query)
-  const viewer = useViewerParam()
-  const [photos, setPhotos] = useState<Photo[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [attempt, setAttempt] = useState(0)
-  const [page, setPage] = useState(0)
-  const [total, setTotal] = useState<number | null>(null)
-  const pageCursor = useRef<string | null>(null)
-
-  useEffect(() => {
-    const abort = new AbortController()
-    setStatus('loading')
-    const counts = page === 0 ? fetchLocationCounts(scope, { signal: abort.signal }).then((c) => setTotal(c.withoutLocation)) : Promise.resolve()
-    Promise.all([fetchUnlocated(scope, pageCursor.current, { signal: abort.signal }), counts])
-      .then(([result]) => {
-        setPhotos((prev) => (page === 0 ? result.photos : [...prev, ...result.photos]))
-        setCursor(result.nextCursor)
-        setStatus('ready')
-      })
-      .catch(() => {
-        if (!abort.signal.aborted) setStatus('error')
-      })
-    return () => abort.abort()
-  }, [scope, page, attempt])
-
-  const [params] = useSearchParams()
-  const back = new URLSearchParams(params)
-  back.delete('place')
-  back.delete('open')
-  const extra = useCallback((id: string) => photos.find((p) => p.id === id), [photos])
-  const albumName = albumId !== null ? store.albumName(albumId) : null
-
-  return (
-    <section className="content map-page">
-      <Heading view={view} albumId={albumId} title={t('map.unlocated.title')} aside={<p>{t('library.photoCount', { count: total ?? photos.length })}</p>} />
-      <Link className="map-unlocated" to={{ search: back.toString() }}>
-        <Icon name="map" />
-        {albumName ? t('map.unlocated.backAlbum', { name: albumName }) : t('map.unlocated.back')}
-      </Link>
-      {photos.length > 0 && <PhotoStrip photos={photos} label={t('map.unlocated.title')} onOpen={(p) => viewer.open(p.id)} />}
-      {status === 'loading' && (
-        <p className="library-status" role="status">
-          {t('library.loading')}
-        </p>
-      )}
-      {status === 'error' && (
-        <div className="library-status" role="alert">
-          <p>{t('library.loadFailed')}</p>
-          <Button onClick={() => setAttempt((n) => n + 1)}>{t('error.retry')}</Button>
-        </div>
-      )}
-      {status === 'ready' && photos.length === 0 && (
-        <div className="empty">
-          <Icon name="map" />
-          <h2>{t('map.unlocated.empty')}</h2>
-        </div>
-      )}
-      {status === 'ready' && cursor && (
-        <div className="grid-more">
-          <Button
-            onClick={() => {
-              pageCursor.current = cursor
-              setPage((n) => n + 1)
-            }}
-          >
-            {t('library.loadMore')}
-          </Button>
-        </div>
-      )}
-      <ListViewer list={photos} extra={extra} store={store} setToast={setToast} />
-    </section>
-  )
-}

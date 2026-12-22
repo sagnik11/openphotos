@@ -11,11 +11,11 @@ const expect = baseExpect.configure({ timeout: 45_000 })
 // Headless engines draw WebGL in software, a frame at a time: generous limits.
 test.describe.configure({ timeout: 180_000 })
 
-const at = (lat: number, lon: number) => ({ location: { lat, lon } })
+const at = (lat: number, lon: number) => ({ location: { lat, lon }, hasLocation: true })
 /** 1 to 4 around Paris, 5 in Sydney (the newest with a place), 6 to 8 without a location. */
 const rows = (): Row[] => [
   makeRow(1, at(48.8, 2.2)),
-  makeRow(2, at(48.8, 2.45)),
+  makeRow(2, { ...at(48.8, 2.45), isRaw: true }),
   makeRow(3, at(48.9, 2.2)),
   makeRow(4, at(48.9, 2.45)),
   makeRow(5, at(-33.8568, 151.2153)),
@@ -139,22 +139,33 @@ test('a big library is fetched by area, across the antimeridian, with the exact 
   await expect(page.getByText('1,080 more photos in view. Zoom in to list them.')).toBeVisible()
 })
 
-test('photos without a location are counted and listed', async ({ page }) => {
+test('photos without a location are counted, and the link shows them with the Location filter', async ({ page }) => {
   await setup(page)
   await page.goto('/map')
   await page.getByRole('link', { name: '3 photos have no location' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Without location' })).toBeVisible()
-  await expect(page).toHaveURL(/place=none/)
-  const items = page.getByRole('list', { name: 'Without location' }).getByRole('button')
-  await expect(items).toHaveCount(3)
+  await expect(page).toHaveURL(/\/\?loc=no$/)
+  await expect(page.getByText('Location: No location')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Open IMG_/ })).toHaveCount(3)
+})
+
+test('the map follows the filters: from the timeline, in its own filter bar, and back', async ({ page }) => {
+  const { map } = await setup(page)
+  await page.goto('/?type=raw&sort=name-asc')
+  await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Map' }).click()
+  await expect(page).toHaveURL(/\/map\?type=raw/)
+  await inView(page, '1 photo in view')
+  expect(map.queries.every((q) => q.kinds?.join() === 'raw' && q.hasLocation === true)).toBe(true)
+  const bar = page.getByRole('toolbar', { name: 'Filters' })
+  await expect(bar.getByRole('button', { name: 'Location' })).toHaveCount(0)
   await expectNoSeriousViolations(page)
-  await items.nth(1).click()
-  await expect(page.getByRole('dialog')).toHaveAccessibleName('IMG_0007')
-  await page.keyboard.press('ArrowRight')
-  await expect(page.getByRole('dialog')).toHaveAccessibleName('IMG_0006')
-  await page.keyboard.press('Escape')
-  await page.getByRole('link', { name: 'Back to the map' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Map' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Clear all' }).click()
+  await expect(page).not.toHaveURL(/type=/)
+  await expect.poll(() => map.queries.at(-1)!.kinds).toBeUndefined()
+  await expect(page.getByRole('link', { name: '3 photos have no location' })).toBeVisible()
+
+  await page.goto('/map?type=video')
+  await expect(page.getByRole('heading', { name: 'No photos match these filters' })).toBeVisible()
 })
 
 test('without WebGL the photos are listed, and MapLibre is not downloaded', async ({ page }) => {

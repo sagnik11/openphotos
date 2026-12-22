@@ -1055,12 +1055,6 @@
       "body": "Photos taken with location turned on appear here on a map.",
       "search": "No photos matching “{query}” have a location.",
       "others": "The map shows only your own photos, not where other people’s photos were taken."
-    },
-    "unlocated": {
-      "title": "Without location",
-      "back": "Back to the map",
-      "backAlbum": "Back to the map of {name}",
-      "empty": "Every photo here has a location."
     }
   }
 }

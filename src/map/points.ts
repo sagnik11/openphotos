@@ -12,13 +12,14 @@
  * Rows place a photo by `location` (`{lat, lon}`), which the server sends for the user's own files only.
  */
 import { postJson } from '../api/http'
+import type { ServerFilter } from '../filters/model'
 import type { AssetRow } from '../store/api'
 import { compareRows, rowToPhoto } from '../store/rows'
 import type { Photo } from '../types'
 import { bboxWidth, containsBBox, containsPoint, roundBBox, type BBox } from './geo'
 
-/** What the map shows: the whole library, one album, or a file-name search (`q`). */
-export type MapScope = { albumId: string | null; q: string }
+/** What the map shows: the whole library or one album, narrowed by the search text and the filter bar's fields. */
+export type MapScope = { albumId: string | null; q: string; filter?: ServerFilter }
 
 export type Located = { id: string; lat: number; lon: number; photo: Photo }
 
@@ -28,11 +29,11 @@ export const MAX_CACHED = 10_000
 
 type Post = <T>(path: string, body: unknown, options: { signal?: AbortSignal }) => Promise<T>
 
-function scopeBody(scope: MapScope): Record<string, unknown> {
-  const body: Record<string, unknown> = {}
+/** The scope as a request body: always photos with a location, whatever the filter says about it. */
+export function scopeBody(scope: MapScope): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...scope.filter, hasLocation: true }
   if (scope.albumId) body.albumIds = [scope.albumId]
   if (scope.q) body.q = scope.q
-  // TODO(OP-037 filter bar): add the active filter (years, kinds, cameras, ...) once its URL state exists.
   return body
 }
 
@@ -58,7 +59,7 @@ export async function fetchPoints(
   const points: Located[] = []
   let cursor: string | null = null
   for (let page = 0; page < maxPages; page++) {
-    const body: Record<string, unknown> = { ...scopeBody(scope), hasLocation: true, ...bboxBody(bbox), sort: 'taken-desc', limit: pageLimit, cursor }
+    const body: Record<string, unknown> = { ...scopeBody(scope), ...bboxBody(bbox), sort: 'taken-desc', limit: pageLimit, cursor }
     const data: { items: AssetRow[]; nextCursor: string | null } = await post('/api/assets/query', body, { signal })
     for (const row of data.items) {
       const p = toLocated(row)
@@ -70,29 +71,10 @@ export async function fetchPoints(
   return { points, complete: false }
 }
 
-export type LocationCounts = { withLocation: number; withoutLocation: number }
-
-/** How many photos of the scope have a location and how many have none (the location facet). */
-export async function fetchLocationCounts(scope: MapScope, { signal, post = postJson }: { signal?: AbortSignal; post?: Post } = {}): Promise<LocationCounts> {
-  const data = await post<{ facets: { location: LocationCounts } }>('/api/facets', scopeBody(scope), { signal })
-  return { withLocation: data.facets.location.withLocation, withoutLocation: data.facets.location.withoutLocation }
-}
-
 /** The exact number of geotagged photos in a box (for a view with more than one fetch brings). */
 export async function fetchCountIn(scope: MapScope, bbox: BBox, { signal, post = postJson }: { signal?: AbortSignal; post?: Post } = {}): Promise<number> {
-  const data = await post<{ total: number }>('/api/facets', { ...scopeBody(scope), hasLocation: true, ...bboxBody(bbox) }, { signal })
+  const data = await post<{ total: number }>('/api/facets', { ...scopeBody(scope), ...bboxBody(bbox) }, { signal })
   return data.total
-}
-
-/** The photos without a location, one page at a time (the "No location" list). */
-export async function fetchUnlocated(
-  scope: MapScope,
-  cursor: string | null,
-  { signal, post = postJson, limit = 100 }: { signal?: AbortSignal; post?: Post; limit?: number } = {},
-): Promise<{ photos: Photo[]; nextCursor: string | null }> {
-  const body = { ...scopeBody(scope), hasLocation: false, sort: 'taken-desc', limit, cursor }
-  const data = await post<{ items: AssetRow[]; nextCursor: string | null }>('/api/assets/query', body, { signal })
-  return { photos: data.items.map(rowToPhoto), nextCursor: data.nextCursor }
 }
 
 const newestFirst = (a: Located, b: Located) => compareRows(a.photo, b.photo)
