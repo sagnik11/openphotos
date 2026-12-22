@@ -25,7 +25,7 @@ from openphotos.storage.checks import (
     run_checks,
 )
 from openphotos.storage.checks.clock import skew_outcome
-from openphotos.storage.types import ByteRange, ObjectInfo
+from openphotos.storage.types import ByteRange, ObjectInfo, PartRef
 
 pytestmark = pytest.mark.anyio
 
@@ -210,9 +210,11 @@ class TestFailures:
         sizes: list[int] = []
 
         class Spy(MemoryStore):
-            async def upload_part(self, key: str, upload_id: str, n: int, body: bytes) -> Any:
+            async def upload_part(
+                self, key: str, upload_id: str, part_number: int, body: bytes
+            ) -> PartRef:
                 sizes.append(len(body))
-                return await super().upload_part(key, upload_id, n, body)
+                return await super().upload_part(key, upload_id, part_number, body)
 
         assert statuses(await probe(Spy()))["multipart"] == "ok"
         assert sizes == [5 * 1024**2, 5 * 1024**2, 64]
