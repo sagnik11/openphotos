@@ -455,6 +455,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           onNext={() => stepTo(nextId)}
           onFirst={() => total > 0 && stepTo(idAt(0))}
           onLast={() => total > 0 && stepTo(idAt(total - 1))}
+          position={activeIndex >= 0 ? { index: activeIndex, total } : undefined}
           onClose={viewer.close}
           onFavorite={owned && !activeForeign ? (id) => store.toggleFavorite(id) : undefined}
           onShare={share}

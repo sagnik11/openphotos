@@ -1739,7 +1739,7 @@ endpoint returns a bucket URL, a credential or a key. Code: `api/assets.py` (rou
 | Method and path | Answer |
 |---|---|
 | `GET` or `HEAD /api/assets/{id}/{variant}` | the decrypted file |
-| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants, thumbs}`; `variants` maps each variant that exists to `{etag, size, mime, version}`; `thumbs` lists the thumbnails that exist, narrowest first, as `{variant, width, height, version, url}` for `srcset` ([Thumbnail sizes](#thumbnail-sizes)) |
+| `GET /api/assets/{id}` | `{id, fileName, mime, kind, isRaw, bytes, width, height, durationMs, previewStatus, previewError, variants, thumbs}`; `variants` maps each variant that exists to `{etag, size, mime, version}`; `thumbs` lists the thumbnails that exist, narrowest first, as `{variant, width, height, version, url}` for `srcset` ([Thumbnail sizes](#thumbnail-sizes)); `metadata` is what the viewer's info panel shows from the file (`cameraMake`, `cameraModel`, `lens`, `exposureTimeS`, `fNumber`, `iso`, `focalLengthMm`, `focalLength35mm`, `latitude`, `longitude`, `altitude`, each null when unknown) and `albums` the reader's own albums holding it (`{id, name}`; a shared-album recipient sees none of the owner's) |
 
 Query: `download=1` sends an attachment; `v=<version>` (see Caching).
 

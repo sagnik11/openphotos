@@ -51,8 +51,11 @@ test('viewer open', async ({ page }, info) => {
   await addTwoPhotos(page)
   await page.getByRole('button', { name: /^Open / }).first().click()
   await expect(page.getByRole('dialog')).toBeVisible()
-  // The date line shows the file's modified time, which varies between machines.
-  await look(page, info, 'viewer.png', { mask: [page.locator('.lightbox-info p')] })
+  // The zoomable stage (a lazy chunk) is in place and the picture is laid out.
+  await expect(page.getByRole('group', { name: 'Zoom' })).toBeVisible()
+  await expect(page.locator('.zoom-stage')).toHaveAttribute('data-ready', 'true')
+  // The date lines show the file's modified time, which varies between machines.
+  await look(page, info, 'viewer.png', { mask: [page.locator('.lightbox-title p'), page.locator('.info-row--date dd')] })
 })
 
 test('Albums', async ({ page }, info) => {

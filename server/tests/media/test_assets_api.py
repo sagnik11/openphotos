@@ -22,7 +22,17 @@ from openphotos.config import Settings
 from openphotos.crypto import MasterKey
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, AssetVideo, Library, StoredObject, User
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    Asset,
+    AssetMetadata,
+    AssetVideo,
+    Camera,
+    Library,
+    StoredObject,
+    User,
+)
 from openphotos.db.models import Session as AuthSession
 from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
@@ -511,3 +521,56 @@ async def test_small_derivatives_come_through_the_ciphertext_cache_and_originals
 @pytest.mark.anyio
 async def test_the_cache_is_off_by_default(app: FastAPI) -> None:
     assert app.state.ciphertext_cache is None
+
+
+@pytest.mark.anyio
+async def test_detail_carries_the_info_panel_metadata_and_own_albums(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """OP-039: camera, lens, exposure and location for the viewer's info panel, and the albums
+    of the reader's own library that hold the photo."""
+    library_id = who.users["alice"][1]
+    asset = await add_asset(app, library_id)
+    bare = (await api.get(f"/api/assets/{asset}")).json()
+    assert bare["metadata"]["cameraMake"] is None
+    assert bare["metadata"]["latitude"] is None
+    assert bare["albums"] == []
+
+    async with app.state.sessionmaker() as db:
+        camera = Camera(id=uuid7(), library_id=library_id, make="Nikon", model="Z 8", lens="")
+        db.add(camera)
+        await db.flush()
+        await db.execute(
+            update(Asset)
+            .where(Asset.id == asset)
+            .values(camera_id=camera.id, gps_lat=48.8584, gps_lon=2.2945, gps_alt=35.0)
+        )
+        db.add(
+            AssetMetadata(
+                asset_id=asset,
+                library_id=library_id,
+                raw={},
+                parser_version="test",
+                lens="NIKKOR Z 24-70mm f/2.8 S",
+                exposure_time_s=1 / 250,
+                f_number=2.8,
+                iso=400,
+                focal_length_mm=50.0,
+                focal_length_35mm=50.0,
+            )
+        )
+        album = Album(id=uuid7(), library_id=library_id, name="Paris")
+        db.add(album)
+        await db.flush()
+        db.add(AlbumAsset(album_id=album.id, asset_id=asset, library_id=library_id))
+        await db.commit()
+
+    detail = (await api.get(f"/api/assets/{asset}")).json()
+    meta = detail["metadata"]
+    assert (meta["cameraMake"], meta["cameraModel"]) == ("Nikon", "Z 8")
+    assert meta["lens"] == "NIKKOR Z 24-70mm f/2.8 S"
+    assert meta["exposureTimeS"] == pytest.approx(0.004)
+    assert (meta["fNumber"], meta["iso"], meta["focalLengthMm"]) == (2.8, 400, 50.0)
+    assert meta["focalLength35mm"] == 50.0
+    assert (meta["latitude"], meta["longitude"], meta["altitude"]) == (48.8584, 2.2945, 35.0)
+    assert detail["albums"] == [{"id": str(album.id), "name": "Paris"}]

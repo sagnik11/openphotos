@@ -26,7 +26,7 @@ export type ServerMedia = {
   mime: string
   isRaw: boolean
   /** The other file of a RAW+JPEG pair (shown as one tile, the JPEG): its original, for download. */
-  pair: { fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
+  pair: { id: string; fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
   /** For If-Match on edits. */
   rev: number
   /** The capture date as the server holds it: the wall clock as written, its zone offset when known, and where it came from (`user`: edited). */
@@ -51,6 +51,8 @@ export type ServerMedia = {
   /** `thumb_m` (short edge 400), for tiles too big for `thumb_s` at 1x (the timeline's taller rows); null until made. */
   thumbMediumUrl: string | null
   previewUrl: string | null
+  /** The deep-zoom manifest (`tiles/manifest?v=`) of a large photo, once the server has made its tile pyramid (OP-039). */
+  tilesUrl: string | null
   originalUrl: string
   downloadUrl: string
   videoUrl: string | null

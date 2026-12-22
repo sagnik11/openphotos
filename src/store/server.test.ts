@@ -467,6 +467,9 @@ describe('rows', () => {
     expect(photo.server!.previewUrl).toBe('/api/assets/abc/preview?v=p3')
     expect(photo.server!.originalUrl).toBe('/api/assets/abc/original?v=o9')
     expect(photo.server!.thumbSrcSet).toBeNull()
+    expect(photo.server!.tilesUrl).toBeNull()
+    const large = rowToPhoto(row({ id: 'abc', variants: { original: 'o9', preview: 'p3', tiles: 'z1' } }))
+    expect(large.server!.tilesUrl).toBe('/api/assets/abc/tiles/manifest?v=z1')
   })
 
   it('uses thumb_s at 1x and thumb_m at 2x once both exist, and thumb until then', () => {
@@ -487,6 +490,7 @@ describe('rows', () => {
       }),
     )
     expect(photo.server!.pair).toEqual({
+      id: 'raw1',
       fileName: 'DSC_1.NEF',
       mime: 'image/x-nikon-nef',
       isRaw: true,

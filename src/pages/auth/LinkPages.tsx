@@ -56,7 +56,8 @@ function InvalidLink({ message }: { message: string }) {
   )
 }
 
-const validatePasswords = (t: ReturnType<typeof useTranslation>['t'], password: string, confirm: string, ids: { password: string; confirm: string }) => {
+/** Takes just the two messages it needs: the full typed `t` signature is too deep for the compiler over the whole catalogue. */
+const validatePasswords = (t: (key: 'field.passwordRequired' | 'field.passwordMismatch') => string, password: string, confirm: string, ids: { password: string; confirm: string }) => {
   const problems: FormProblem[] = []
   if (!password) problems.push({ fieldId: ids.password, message: t('field.passwordRequired') })
   else if (password !== confirm) problems.push({ fieldId: ids.confirm, message: t('field.passwordMismatch') })

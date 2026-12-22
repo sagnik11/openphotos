@@ -44,13 +44,36 @@ type Props = {
 type Band = { top: number; bottom: number }
 
 /** What is at the top of the viewport, so a new layout can put it back where it was. */
-type Anchor = { id: string; index: number; offset: number; layout: LayoutResult }
+type Anchor = { id: string; index: number; offset: number }
+
+/** Where the page was, over which layout, when the anchor was last taken (`anchor` is null above the grid). */
+type Seen = { anchor: Anchor | null; scrollY: number; layout: LayoutResult; snapshot: TimelineSnapshot }
 
 /** The top bar's height: sticky headers sit below it and jumps land below it. */
 function topInset(): number {
   if (typeof document === 'undefined') return 0
   const bar = document.querySelector('.topbar')
   return bar ? bar.getBoundingClientRect().height : 0
+}
+
+/** The first row at the top of the viewport, below the top bar and the sticky header. */
+function anchorAt(layout: LayoutResult, snapshot: TimelineSnapshot, viewTop: number): Anchor | null {
+  const inset = topInset() + layout.options.headerHeight
+  const [first, end] = rowsIn(layout, viewTop + inset, viewTop + inset + (window.innerHeight || 800))
+  if (first >= end || viewTop <= 0) return null
+  const index = layout.rowFirst[first]
+  return { id: snapshot.idAt(index), index, offset: layout.rowTop[first] - viewTop }
+}
+
+/**
+ * True when the page moved since `scrollY` was read because someone scrolled it, not because a new, shorter layout
+ * made the browser pull it back to the new end.
+ */
+function scrolledSince(scrollY: number): boolean {
+  const moved = window.scrollY - scrollY
+  if (Math.abs(moved) <= 0.5) return false
+  const end = document.documentElement.scrollHeight - window.innerHeight
+  return moved > 0 || window.scrollY < end - 1
 }
 
 const instant = 'instant' as ScrollBehavior
@@ -72,7 +95,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const root = useRef<HTMLDivElement>(null)
   const prefix = useId()
   const [band, setBand] = useState<Band | null>(null)
-  const anchor = useRef<Anchor | null>(null)
+  const seen = useRef<Seen | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const pendingFocus = useRef<string | null>(null)
 
@@ -111,15 +134,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
         if (!force && b && b.top <= needTop && b.bottom >= needBottom) return b
         return { top: viewTop - OVERSCAN_SCREENS * screen, bottom: viewTop + (1 + OVERSCAN_SCREENS) * screen }
       })
-      // The first row at the top of the viewport, below the top bar and the sticky header.
-      const inset = topInset() + layout.options.headerHeight
-      const [first, end] = rowsIn(layout, viewTop + inset, viewTop + inset + screen)
-      if (first < end && viewTop > 0) {
-        const index = layout.rowFirst[first]
-        anchor.current = { id: snapshot.idAt(index), index, offset: layout.rowTop[first] - viewTop, layout }
-      } else {
-        anchor.current = null
-      }
+      seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, layout, snapshot }
     },
     [layout, snapshot],
   )
@@ -127,12 +142,15 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   // A new layout: put the anchor back where it was on screen, then window again.
   useLayoutEffect(() => {
     if (!layout) return
-    const a = anchor.current
+    const last = seen.current
     const el = root.current
-    if (a && el && a.layout !== layout) {
-      let index = snapshot.find(a.id)
-      if (index < 0) index = Math.min(a.index, layout.count - 1)
-      if (index >= 0) {
+    if (last && el && last.layout !== layout) {
+      // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
+      // now, in the layout that was on screen. The old one would undo the scroll.
+      const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, -el.getBoundingClientRect().top) : last.anchor
+      let index = a ? snapshot.find(a.id) : -1
+      if (a && index < 0) index = Math.min(a.index, layout.count - 1)
+      if (a && index >= 0) {
         const gridTop = el.getBoundingClientRect().top + window.scrollY
         const y = layout.rowTop[layout.tileRow[index]]
         const target = gridTop + y - a.offset

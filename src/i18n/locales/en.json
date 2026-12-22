@@ -129,7 +129,67 @@
     "downloadHeif": "Download HEIF",
     "downloadRaw": "Download RAW",
     "editDate": "Edit date",
-    "dateEdited": "edited"
+    "dateEdited": "edited",
+    "fullscreen": "Full screen",
+    "announce": "{name}, {position, number} of {total, number}",
+    "zoom": {
+      "group": "Zoom",
+      "in": "Zoom in",
+      "out": "Zoom out",
+      "fit": "Fit to screen",
+      "toggle": "Zoom {percent}: switch between fit and 100%"
+    },
+    "raw": {
+      "badge": "RAW",
+      "toggle": "File shown",
+      "raw": "RAW",
+      "jpeg": "JPEG",
+      "viewing": {
+        "embedded": "Viewing: the camera’s embedded JPEG",
+        "developed": "Viewing: developed from the RAW"
+      }
+    },
+    "info": {
+      "toggle": "Info",
+      "title": "Info",
+      "close": "Close info",
+      "loading": "Loading details…",
+      "file": "File",
+      "date": "Taken",
+      "source": {
+        "camera": "From the camera (EXIF)",
+        "video": "From the video’s metadata",
+        "gps": "From the GPS clock",
+        "filename": "From the file name",
+        "file": "From the file’s modified time (may be wrong)",
+        "upload": "Upload time (no date in the file)",
+        "user": "Edited by you",
+        "unknown": "Source unknown"
+      },
+      "timezone": "Time zone {offset}",
+      "timezoneUnknown": "Time zone unknown",
+      "camera": "Camera",
+      "lens": "Lens",
+      "focalLength": "Focal length",
+      "focal35": "{focal} in 35 mm terms",
+      "aperture": "Aperture",
+      "shutter": "Shutter",
+      "iso": "ISO",
+      "isoValue": "ISO {iso, number}",
+      "dimensions": "Dimensions",
+      "dimensionsValue": "{width, number} × {height, number} ({mp} MP)",
+      "size": "File size",
+      "type": "Type",
+      "typeRaw": "RAW ({ext})",
+      "pairedWith": "With {name}",
+      "location": "Location",
+      "albums": "Albums",
+      "addedBy": "Added by",
+      "someone": "Someone else",
+      "favorite": "Favorite",
+      "yes": "Yes",
+      "no": "No"
+    }
   },
   "error": {
     "title": "Something went wrong",
