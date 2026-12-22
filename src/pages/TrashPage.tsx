@@ -182,6 +182,7 @@ function TrashView({ store, setToast }: LibraryContext) {
           onNext={() => next && viewer.step(next.id)}
           onFirst={() => visible[0] && viewer.step(visible[0].id)}
           onLast={() => visible.length > 0 && viewer.step(visible[visible.length - 1]!.id)}
+          position={activeIndex >= 0 ? { index: activeIndex, total } : undefined}
           onClose={viewer.close}
           onFavorite={() => {}}
           onShare={() => {}}

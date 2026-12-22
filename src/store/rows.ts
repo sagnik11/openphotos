@@ -65,6 +65,7 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
       isRaw: row.isRaw,
       pair: row.pair
         ? {
+            id: row.pair.id,
             fileName: row.pair.fileName,
             mime: row.pair.mime,
             isRaw: row.pair.isRaw,
@@ -91,6 +92,7 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
       thumbSrcSet,
       thumbMediumUrl: medium,
       previewUrl: v.preview ? mediaUrl(row.id, 'preview', v.preview) : null,
+      tilesUrl: v.tiles ? mediaUrl(row.id, 'tiles/manifest', v.tiles) : null,
       originalUrl: mediaUrl(row.id, 'original', v.original),
       downloadUrl: `${mediaUrl(row.id, 'original')}?download=1`,
       videoUrl: v.video ? mediaUrl(row.id, 'video', v.video) : null,

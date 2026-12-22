@@ -6,6 +6,7 @@ import { names, photo, seedLibrary } from './test/helpers'
 import { row } from './test/library'
 import { renderApp } from './test/renderApp'
 import { mockServer, signedInRoutes } from './test/server'
+import { clearDetailCache } from './viewer/assetDetail'
 
 /** IntersectionObserver under test control: `intersect(el, true)` plays the browser's callback. */
 class FakeObserver {
@@ -93,6 +94,7 @@ const thumbs = () => [...document.querySelectorAll<HTMLImageElement>('.photo-thu
 beforeEach(() => {
   FakeObserver.all = []
   FakeEventSource.last = null
+  clearDetailCache()
   vi.stubGlobal('IntersectionObserver', FakeObserver)
   vi.stubGlobal('EventSource', FakeEventSource)
 })
@@ -198,6 +200,155 @@ describe('the server library', () => {
     const next = await screen.findByRole('dialog', { name: 'busy' })
     expect(next.querySelector('video')).toBeNull()
     expect(within(next).getByText('This video is still being prepared for playback.')).toBeInTheDocument()
+  })
+
+  it('viewer info panel (OP-039): the file, the date and its source, camera and exposure, albums, and a slot for Edit date', async () => {
+    const photoRow = row({
+      id: 'p0001',
+      fileName: 'DSC_0042.JPG',
+      width: 6000,
+      height: 4000,
+      takenAt: { local: '2024-03-01T10:05:00', tzOffsetMin: 330, source: 'exif' },
+      variants: { original: 'o', thumb: 't', preview: 'p1', tiles: 'z1' },
+    })
+    const server = serve([photoRow])
+    server.routes['GET /api/assets/p0001'] = {
+      body: {
+        id: 'p0001',
+        fileName: 'DSC_0042.JPG',
+        mime: 'image/jpeg',
+        kind: 'photo',
+        isRaw: false,
+        pairedWith: null,
+        bytes: 12_500_000,
+        width: 6000,
+        height: 4000,
+        durationMs: null,
+        previewStatus: 'ready',
+        previewSource: 'image',
+        variants: {},
+        row: photoRow,
+        metadata: {
+          cameraMake: 'Nikon',
+          cameraModel: 'Z 8',
+          lens: 'NIKKOR Z 24-70mm f/2.8 S',
+          exposureTimeS: 0.004,
+          fNumber: 2.8,
+          iso: 400,
+          focalLengthMm: 50,
+          focalLength35mm: 50,
+          latitude: 48.8584,
+          longitude: 2.2945,
+          altitude: null,
+        },
+        albums: [{ id: 'al1', name: 'Paris' }],
+      },
+    }
+    renderApp('/')
+    await waitFor(() => expect(names()).toEqual(['DSC_0042']))
+    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_0042' }))
+    const viewer = await screen.findByRole('dialog', { name: 'DSC_0042' })
+    // Opening shows the preview, never the original; the tile manifest waits for a zoom past the preview.
+    expect(within(viewer).getByRole('img', { name: 'DSC_0042' })).toHaveAttribute('src', '/api/assets/p0001/preview?v=p1')
+    expect(server.calls.some((c) => c.path.includes('/original') || c.path.includes('/tiles/'))).toBe(false)
+
+    expect(within(viewer).queryByRole('region', { name: 'Info' })).toBeNull()
+    await userEvent.keyboard('i')
+    const panel = await within(viewer).findByRole('region', { name: 'Info' })
+    await within(panel).findByText('Nikon Z 8')
+    expect(within(panel).getByText('DSC_0042.JPG')).toBeInTheDocument()
+    expect(within(panel).getByText('From the camera (EXIF)')).toBeInTheDocument()
+    expect(within(panel).getByText('Time zone UTC+05:30')).toBeInTheDocument()
+    expect(within(panel).getByText('NIKKOR Z 24-70mm f/2.8 S')).toBeInTheDocument()
+    expect(within(panel).getByText('f/2.8')).toBeInTheDocument()
+    expect(within(panel).getByText('1/250 s')).toBeInTheDocument()
+    expect(within(panel).getByText('ISO 400')).toBeInTheDocument()
+    expect(within(panel).getByText('6,000 × 4,000 (24.0 MP)')).toBeInTheDocument()
+    expect(within(panel).getByText('48.85840° N, 2.29450° E')).toBeInTheDocument()
+    expect(within(panel).getByRole('link', { name: 'Paris' })).toHaveAttribute('href', '/albums/al1')
+    expect(panel.querySelector('[data-slot="edit-date"]')).not.toBeNull()
+    // `i` again closes it, and the choice is remembered for the next photo.
+    await userEvent.keyboard('i')
+    expect(within(viewer).queryByRole('region', { name: 'Info' })).toBeNull()
+    expect(localStorage.getItem('openphotos.viewer.info')).toBe('0')
+  })
+
+  it('viewer: a user-edited date says so, and an older server without the detail still shows the row', async () => {
+    serve([row({ id: 'p0001', fileName: 'scan.jpg', takenAt: { local: '1987-06-01T12:00:00', tzOffsetMin: null, source: 'user' } })])
+    localStorage.setItem('openphotos.viewer.info', '1')
+    renderApp('/')
+    await waitFor(() => expect(names()).toEqual(['scan']))
+    await userEvent.click(screen.getByRole('button', { name: 'Open scan' }))
+    const viewer = await screen.findByRole('dialog', { name: 'scan' })
+    const panel = within(viewer).getByRole('region', { name: 'Info' })
+    // The detail is a 404 here: the panel keeps what the listing row says.
+    expect(within(panel).getByText('scan.jpg')).toBeInTheDocument()
+    expect(within(panel).getByText('400 × 300 (0.1 MP)')).toBeInTheDocument()
+    expect(within(panel).getByText('image/jpeg')).toBeInTheDocument()
+    expect(within(panel).getByText('Edited by you')).toBeInTheDocument()
+    expect(within(panel).getByText('Time zone unknown')).toBeInTheDocument()
+  })
+
+  it('viewer: a RAW+JPEG pair switches between the JPEG and the RAW’s own preview, and says which RAW picture is shown', async () => {
+    serve([
+      row({
+        id: 'p0001',
+        fileName: 'DSC_1.JPG',
+        pair: { id: 'r1', fileName: 'DSC_1.NEF', mime: 'image/x-nikon-nef', isRaw: true, original: 'o' },
+      }),
+    ]).routes['GET /api/assets/r1'] = {
+      body: {
+        id: 'r1',
+        fileName: 'DSC_1.NEF',
+        mime: 'image/x-nikon-nef',
+        kind: 'photo',
+        isRaw: true,
+        pairedWith: 'p0001',
+        bytes: 45_000_000,
+        width: 8256,
+        height: 5504,
+        previewSource: 'embedded',
+        variants: { preview: { etag: '"x"', size: 1, mime: 'image/webp', version: 'rp' } },
+        row: row({ id: 'r1', fileName: 'DSC_1.NEF', isRaw: true }),
+      },
+    }
+    renderApp('/')
+    await waitFor(() => expect(names()).toEqual(['DSC_1']))
+    await userEvent.click(screen.getByRole('button', { name: 'Open DSC_1' }))
+    const viewer = await screen.findByRole('dialog', { name: 'DSC_1' })
+    expect(within(viewer).getByText('RAW', { selector: '.lightbox-badge' })).toBeInTheDocument()
+    const toggle = await within(viewer).findByRole('radiogroup', { name: 'File shown' })
+    expect(within(toggle).getByRole('radio', { name: 'JPEG' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(within(toggle).getByRole('radio', { name: 'RAW' }))
+    await waitFor(() => expect(within(viewer).getByRole('img', { name: 'DSC_1' })).toHaveAttribute('src', '/api/assets/r1/preview?v=rp'))
+    expect(within(viewer).getByText('Viewing: the camera’s embedded JPEG')).toBeInTheDocument()
+    // Both downloads stay.
+    expect(within(viewer).getByRole('link', { name: 'Download RAW' })).toBeInTheDocument()
+    expect(within(viewer).getByRole('link', { name: 'Download JPEG' })).toBeInTheDocument()
+  })
+
+  it('viewer: Space plays a video, and stepping is announced with the position', async () => {
+    serve([
+      row({ id: 'v2', kind: 'video', mime: 'video/mp4', fileName: 'ready.mp4', videoStatus: 'ready', variants: { original: 'o', thumb: 't', poster: 'pp', video: 'vv' } }),
+      row({ id: 'p0001', fileName: 'still.jpg' }),
+    ])
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    renderApp('/')
+    await waitFor(() => expect(names()).toEqual(['ready', 'still']))
+    await userEvent.click(screen.getByRole('button', { name: 'Open ready' }))
+    const viewer = await screen.findByRole('dialog', { name: 'ready' })
+    const video = viewer.querySelector('video')!
+    expect(video).not.toHaveAttribute('autoplay')
+    video.focus()
+    await userEvent.keyboard(' ')
+    expect(play).toHaveBeenCalledOnce()
+    // Arrows seek while the video has focus, rather than stepping.
+    await userEvent.keyboard('{ArrowRight}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('ready')
+    within(viewer).getByRole('button', { name: 'Close photo' }).focus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('still')
+    expect(viewer.querySelector('[aria-live="polite"]')).toHaveTextContent('still, 2 of 2')
   })
 
   it('says a photo is still processing instead of showing a broken image', async () => {

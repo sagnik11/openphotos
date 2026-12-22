@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import type { Page, Route } from '@playwright/test'
 import type { AssetRow } from '../src/store/api'
 import { previewEdit, type DateEdit } from '../src/dates/edit'
@@ -76,6 +77,15 @@ export type Mock = {
   /** Originals the browser downloaded (`?download=1`), in order, with the time each download started. */
   downloads: Array<{ id: string; at: number }>
   requests: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>
+  /** Deep-zoom tiles asked for (OP-039), as `level/x_y`, and the most that were in flight at once. */
+  tileRequests: string[]
+  tileMaxInflight: number
+  /** How long a tile takes to answer (so requests overlap and concurrency shows). */
+  tileDelayMs: number
+  /** Extra fields for an asset's detail (`metadata`, `previewSource`…), by id. */
+  details: Map<string, Record<string, unknown>>
+  /** The preview served for an id instead of the small fixture (a 2048 px picture, as the server makes). */
+  previews: Map<string, Buffer>
 }
 
 const json = (route: Route, status: number, body: unknown) =>
@@ -136,7 +146,13 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
     bytesPerPhoto: { original: 1_000_000, derivative: 200_000 },
     downloads: [],
     requests: [],
+    tileRequests: [],
+    tileMaxInflight: 0,
+    tileDelayMs: 0,
+    details: new Map(),
+    previews: new Map(),
   }
+  let tileInflight = 0
   const touch = (id: string) => m.changed.set(id, ++m.seq)
   // Downloads are seen as the browser's download events (a download request does not always pass the route).
   page.on('download', (download) => {
@@ -300,9 +316,58 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
           })
           .catch(() => {})
       }
+      const body = (media[2] === 'preview' && m.previews.get(media[1]!)) || PNG
+      return route
+        .fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'private, max-age=31536000, immutable' }, body })
+        .catch(() => {})
+    }
+    // Deep zoom (OP-039, server/README.md "Deep zoom"): the manifest of a row with a `tiles` variant, and its tiles.
+    const manifest = /^\/api\/assets\/([^/]+)\/tiles\/manifest$/.exec(path)
+    if (manifest) {
+      const r = m.rows.find((x) => x.id === manifest[1])
+      const version = (r?.variants as Record<string, string> | undefined)?.tiles
+      if (!r || !version) return json(route, 404, { detail: { code: 'not_found', message: 'No such file.' } })
+      return json(route, 200, tileManifest(r.id, Number(r.width), Number(r.height), version))
+    }
+    const tile = /^\/api\/assets\/([^/]+)\/tiles\/(\d+)\/(\d+)_(\d+)$/.exec(path)
+    if (tile) {
+      m.tileRequests.push(`${tile[2]}/${tile[3]}_${tile[4]}`)
+      tileInflight++
+      m.tileMaxInflight = Math.max(m.tileMaxInflight, tileInflight)
+      if (m.tileDelayMs) await new Promise((resolve) => setTimeout(resolve, m.tileDelayMs))
+      tileInflight--
       return route
         .fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'private, max-age=31536000, immutable' }, body: PNG })
         .catch(() => {})
+    }
+    const detail = /^\/api\/assets\/([^/]+)$/.exec(path)
+    if (detail && method === 'GET') {
+      const r = [...m.rows, ...(m.sharedRows?.() ?? [])].find((x) => x.id === detail[1])
+      if (!r) return json(route, 404, { detail: { code: 'not_found', message: 'No such file.' } })
+      const variants = Object.fromEntries(
+        Object.entries(r.variants as Record<string, string>).map(([name, version]) => [name, { etag: `"${version}"`, size: 1000, mime: 'image/webp', version }]),
+      )
+      return json(route, 200, {
+        id: r.id,
+        fileName: r.fileName,
+        mime: r.mime,
+        kind: r.kind,
+        isRaw: r.isRaw,
+        pairedWith: null,
+        bytes: m.bytesPerPhoto.original,
+        width: r.width,
+        height: r.height,
+        durationMs: r.durationMs,
+        previewStatus: r.previewStatus,
+        previewError: r.previewError,
+        previewSource: 'image',
+        variants,
+        row: r,
+        thumbs: [],
+        metadata: null,
+        albums: m.albums.filter((a) => a.members.has(r.id)).map((a) => ({ id: a.id, name: a.name })),
+        ...m.details.get(r.id),
+      })
     }
     const fav = /^\/api\/assets\/([^/]+)\/favorite$/.exec(path)
     if (fav) {
@@ -420,6 +485,68 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
     return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
   })
   return m
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+const crc32 = (buf: Buffer) => {
+  let c = 0xffffffff
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff]! ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+/** A one-colour PNG of any size (a few kilobytes even at 2048 px): a stand-in for a large preview. */
+export function solidPng(width: number, height: number, rgb: [number, number, number] = [192, 136, 80]): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([len, body, crc])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8 // bit depth
+  header[9] = 2 // truecolour
+  const row = Buffer.alloc(1 + width * 3)
+  for (let x = 0; x < width; x++) row.set(rgb, 1 + x * 3)
+  const raw = Buffer.concat(Array.from({ length: height }, () => row))
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+
+/** A Deep Zoom manifest as the server writes it: 512 px tiles, 1 px overlap, levels from one tile to full size. */
+export function tileManifest(id: string, width: number, height: number, version: string) {
+  const maxLevel = Math.ceil(Math.log2(Math.max(width, height)))
+  const levels = []
+  let minLevel = maxLevel
+  for (let level = maxLevel; level >= 0; level--) {
+    const f = 2 ** (maxLevel - level)
+    const w = Math.ceil(width / f)
+    const h = Math.ceil(height / f)
+    levels.unshift({ level, width: w, height: h, columns: Math.ceil(w / 512), rows: Math.ceil(h / 512) })
+    minLevel = level
+    if (w <= 512 && h <= 512) break
+  }
+  return {
+    width,
+    height,
+    tileSize: 512,
+    overlap: 1,
+    format: 'webp',
+    mime: 'image/webp',
+    minLevel,
+    maxLevel,
+    levels,
+    tileCount: levels.reduce((n, l) => n + l.columns * l.rows, 0),
+    version,
+    source: 'image',
+    tileUrl: `/api/assets/${id}/tiles/{level}/{x}_{y}?v=${version}`,
+  }
 }
 
 export const library = (n: number) => Array.from({ length: n }, (_, i) => makeRow(i + 1))

@@ -25,6 +25,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import Field
 from sqlalchemy import select
 
 from openphotos.api.errors import api_error, error_responses
@@ -34,7 +35,15 @@ from openphotos.api.uploads import UserId
 from openphotos.auth.deps import Db
 from openphotos.auth.library import library_of
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, AssetTile, StoredObject
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    Asset,
+    AssetMetadata,
+    AssetTile,
+    Camera,
+    StoredObject,
+)
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.rows import AssetRow, load_rows, to_row
@@ -306,6 +315,28 @@ class ThumbOut(ApiModel):
     url: str
 
 
+class MetadataOut(ApiModel):
+    """What the viewer's info panel shows from the file (OP-039). Each field is null when the
+    file did not say; ``latitude``/``longitude`` are the stored GPS position."""
+
+    camera_make: str | None
+    camera_model: str | None
+    lens: str | None
+    exposure_time_s: float | None
+    f_number: float | None
+    iso: int | None
+    focal_length_mm: float | None
+    focal_length_35mm: float | None = Field(serialization_alias="focalLength35mm")
+    latitude: float | None
+    longitude: float | None
+    altitude: float | None
+
+
+class AlbumRefOut(ApiModel):
+    id: uuid.UUID
+    name: str
+
+
 class AssetOut(ApiModel):
     id: uuid.UUID
     file_name: str
@@ -327,6 +358,10 @@ class AssetOut(ApiModel):
     # The thumbnails that exist, narrowest first, with their sizes: what a client needs for
     # ``<img srcset>`` (server/README.md, "Thumbnail sizes"). Empty until the thumbnail is made.
     thumbs: list[ThumbOut]
+    metadata: MetadataOut | None = None
+    # Albums of the reader's own library that hold the asset (a recipient of a shared album
+    # sees none of the owner's albums), by name.
+    albums: list[AlbumRefOut] = []
 
 
 @router.get("/{asset_id}", response_model=AssetOut)
@@ -370,7 +405,35 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
     (row,) = rows or [None]
     if row is None:  # in the trash: listed nowhere, still readable by its owner until purged
         row = to_row(asset, None, {name: v.version for name, v in variants.items()})
-    return _asset_out(asset, variants, row)
+    out = _asset_out(asset, variants, row)
+    out.metadata = await _metadata_out(db, asset)
+    if viewer_library is not None:
+        albums = await db.execute(
+            select(Album.id, Album.name)
+            .join(AlbumAsset, AlbumAsset.album_id == Album.id)
+            .where(AlbumAsset.asset_id == asset.id, Album.library_id == viewer_library)
+            .order_by(Album.name, Album.id)
+        )
+        out.albums = [AlbumRefOut(id=a.id, name=a.name) for a in albums]
+    return out
+
+
+async def _metadata_out(db: Db, asset: Asset) -> MetadataOut:
+    meta = await db.get(AssetMetadata, asset.id)
+    camera = await db.get(Camera, asset.camera_id) if asset.camera_id is not None else None
+    return MetadataOut(
+        camera_make=camera.make if camera else None,
+        camera_model=camera.model if camera else None,
+        lens=(meta.lens if meta else None) or (camera.lens if camera else None) or None,
+        exposure_time_s=meta.exposure_time_s if meta else None,
+        f_number=meta.f_number if meta else None,
+        iso=meta.iso if meta else None,
+        focal_length_mm=meta.focal_length_mm if meta else None,
+        focal_length_35mm=meta.focal_length_35mm if meta else None,
+        latitude=asset.gps_lat,
+        longitude=asset.gps_lon,
+        altitude=asset.gps_alt,
+    )
 
 
 def _thumbs_out(asset: Asset, variants: dict[str, VariantOut]) -> list[ThumbOut]:
