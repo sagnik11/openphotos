@@ -543,6 +543,7 @@ async def test_dedupe_after_upload_removes_the_new_object(
         "state": "complete",
         "assetId": first.json()["assetId"],
         "duplicate": True,
+        "restored": False,
     }
     row = await upload_row(app, upload["id"])
     assert row.outcome == "duplicate" and row.cleaned_at is not None
