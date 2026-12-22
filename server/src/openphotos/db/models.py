@@ -1068,6 +1068,21 @@ class AlbumAsset(Base):
     position: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
+class SimilarReview(Base):
+    """A photo the user kept when reviewing look-alikes (OP-066, ``openphotos.library.similar``).
+    Those kept together share a ``review_id``. Not a column of the asset: it changes nothing about
+    the photo, so it does not touch its revision or the change feed."""
+
+    __tablename__ = "similar_reviews"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    reviewed_at: Mapped[datetime] = _created_at()
+
+
 CHANGE_ENTITIES = ("asset", "album")
 CHANGE_OPS = ("upsert", "delete")
 

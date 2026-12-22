@@ -43,6 +43,7 @@ def test_expected_tables_exist() -> None:
         "album_shares",
         "place_names",
         "personal_places",
+        "similar_reviews",
     }
 
 

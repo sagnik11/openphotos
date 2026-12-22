@@ -19,6 +19,7 @@ from openphotos.api import (
     assets,
     dates,
     downloads,
+    duplicates,
     events,
     exports,
     facets,
@@ -168,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(downloads.router, prefix="/api")
     app.include_router(exports.router, prefix="/api")
     app.include_router(imports.router, prefix="/api")
+    app.include_router(duplicates.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app
