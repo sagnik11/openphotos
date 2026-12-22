@@ -924,6 +924,7 @@ export class UploadEngine {
     const ask = wantSha ? { size: item.size, large: false } : null
     if (ask) await this.hashing.acquire(ask, signal)
     const slow = setTimeout(() => {
+      if (signal.aborted) return
       item.waiting = 'file'
       this.bump(true, item)
     }, SLOW_READ_MS)
@@ -1282,7 +1283,8 @@ export class UploadEngine {
       relativePath: item.relativePath,
       sessionId: item.sessionId,
       partSize: item.partSize,
-      fingerprint: item.fingerprint,
+      // Without a session there is nothing to continue: the file is read, and looked for in the library, again.
+      fingerprint: item.sessionId ? item.fingerprint : null,
       expiresAt: item.expiresAt,
       createdAt: item.createdAt,
       albumId: item.albumId,

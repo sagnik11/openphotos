@@ -520,6 +520,22 @@ def test_jobs_that_run_together_cannot_promise_the_same_space_twice(
         pass
 
 
+def test_a_relative_scratch_directory_counts_its_jobs_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gib = 1024**3
+    monkeypatch.chdir(tmp_path)
+    settings = settings_for(Path("scratch"))
+    _disk(monkeypatch, [12 * gib])
+    with scratch.job_directory(settings, need_bytes=8 * gib) as d:
+        assert d.is_absolute()
+        with (
+            pytest.raises(scratch.ScratchBusy),
+            scratch.job_directory(settings, need_bytes=4 * gib),
+        ):
+            pytest.fail("the two would fill the disk")
+
+
 def test_capacity_leaves_a_reserve_and_counts_what_running_jobs_give_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

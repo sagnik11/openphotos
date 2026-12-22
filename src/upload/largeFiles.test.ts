@@ -245,6 +245,21 @@ describe('a reload before the server knows the file', () => {
     expect([...first.store.records.values()].map((r) => r.name)).toEqual(['a.mov', 'c.jpg'])
   })
 
+  it('looks for a photo in the library again that was read but had no upload yet', async () => {
+    const first = setup()
+    first.transport.create = () => new Promise(() => {})
+    first.engine.add([makeFile('c.jpg', 40)])
+    await settle()
+
+    const second = setup({}, first.store)
+    second.transport.known = { 'sha-c.jpg': 'asset-7' }
+    await second.engine.restore()
+    second.engine.add([makeFile('c.jpg', 40)])
+    await settle()
+    expect(second.item('c.jpg')).toMatchObject({ state: 'duplicate', assetId: 'asset-7' })
+    expect(second.transport.created).toHaveLength(0)
+  })
+
   it('forgets them after a week', async () => {
     const first = setup()
     first.transport.hold = true
