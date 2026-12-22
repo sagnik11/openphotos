@@ -57,6 +57,9 @@ from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit,
 
 MAGIC = b"OPTL"
 VERSION = 1
+# Which photos the location filters may match (``filters.location_visible``). Part of the ETag: a
+# client that holds an index made under an older rule must not be told it is still current.
+LOCATION_RULE = 2
 MEDIA_TYPE = "application/vnd.openphotos.timeline-index"
 # magic, version, header flags (0), item count, video count, sync token, 8 reserved bytes
 HEADER = struct.Struct("<4sHHIId8x")  # 32 bytes
@@ -314,12 +317,14 @@ async def sequences(db: AsyncSession, libraries: Sequence[uuid.UUID]) -> dict[uu
 def index_etag(
     viewer_library: uuid.UUID, flt: Filter, seqs: dict[uuid.UUID, int], sort: str = DEFAULT_SORT
 ) -> str:
-    """Strong validator: the format version, the viewer, the filter and the change sequence of
-    every library in scope. Any committed change to an asset, a video or an album membership in
-    those libraries moves a sequence, so an equal ETag means an equal payload."""
+    """Strong validator: the format version, the location rule, the viewer, the filter and the
+    change sequence of every library in scope. Any committed change to an asset, a video or an
+    album membership in those libraries moves a sequence, so an equal ETag means an equal
+    payload."""
     material = json.dumps(
         [
             VERSION,
+            LOCATION_RULE,
             str(viewer_library),
             flt.canonical(),
             sort,

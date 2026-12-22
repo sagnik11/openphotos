@@ -317,7 +317,8 @@ class ThumbOut(ApiModel):
 
 class MetadataOut(ApiModel):
     """What the viewer's info panel shows from the file (OP-039). Each field is null when the
-    file did not say; ``latitude``/``longitude`` are the stored GPS position."""
+    file did not say; ``latitude``/``longitude`` are the stored GPS position, on the reader's own
+    files only: for another person's file in a shared album they are always null."""
 
     camera_make: str | None
     camera_model: str | None
@@ -403,10 +404,13 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
         db, asset.library_id, [asset.id], include_hidden=True, viewer_library=viewer_library
     )
     (row,) = rows or [None]
+    own = asset.library_id == viewer_library
+    if row is None and not own:  # trashed since the check above
+        raise _not_found()
     if row is None:  # in the trash: listed nowhere, still readable by its owner until purged
         row = to_row(asset, None, {name: v.version for name, v in variants.items()})
     out = _asset_out(asset, variants, row)
-    out.metadata = await _metadata_out(db, asset)
+    out.metadata = await _metadata_out(db, asset, show_location=own)
     if viewer_library is not None:
         albums = await db.execute(
             select(Album.id, Album.name)
@@ -418,7 +422,7 @@ async def asset_detail(asset_id: str, user_id: UserId, db: Db) -> AssetOut:
     return out
 
 
-async def _metadata_out(db: Db, asset: Asset) -> MetadataOut:
+async def _metadata_out(db: Db, asset: Asset, *, show_location: bool) -> MetadataOut:
     meta = await db.get(AssetMetadata, asset.id)
     camera = await db.get(Camera, asset.camera_id) if asset.camera_id is not None else None
     return MetadataOut(
@@ -430,9 +434,9 @@ async def _metadata_out(db: Db, asset: Asset) -> MetadataOut:
         iso=meta.iso if meta else None,
         focal_length_mm=meta.focal_length_mm if meta else None,
         focal_length_35mm=meta.focal_length_35mm if meta else None,
-        latitude=asset.gps_lat,
-        longitude=asset.gps_lon,
-        altitude=asset.gps_alt,
+        latitude=asset.gps_lat if show_location else None,
+        longitude=asset.gps_lon if show_location else None,
+        altitude=asset.gps_alt if show_location else None,
     )
 
 
