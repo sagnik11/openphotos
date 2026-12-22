@@ -120,6 +120,7 @@ function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; 
       photo={active}
       hasPrev={!!prevId}
       hasNext={!!nextId}
+      position={index >= 0 ? { index, total: list.length } : undefined}
       onPrev={() => step(prevId)}
       onNext={() => step(nextId)}
       onFirst={() => step(list[0]?.id)}

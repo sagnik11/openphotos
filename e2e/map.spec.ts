@@ -207,3 +207,17 @@ test('an album has its own map', async ({ page }) => {
   await page.getByRole('link', { name: 'Back to the album' }).click()
   await expect(page).toHaveURL(/\/albums\/al1$/)
 })
+
+test('the info panel of a photo with a position leads to its place on the map', async ({ page }) => {
+  const { m } = await setup(page)
+  m.details.set(idOf(5), { metadata: { latitude: -33.8568, longitude: 151.2153 } })
+  await page.goto(`/photos?open=${idOf(5)}`)
+  const viewer = page.getByRole('dialog')
+  const info = viewer.getByRole('region', { name: 'Info' })
+  await expect(viewer).toBeVisible()
+  if (!(await info.isVisible())) await viewer.getByRole('button', { name: 'Info' }).click()
+  await info.getByRole('link', { name: 'Show on map' }).click()
+  await expect(page).toHaveURL(/\/map\?ll=-33\.8568(,|%2C)151\.2153&z=12$/)
+  await expect(viewer).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1, name: 'Map' })).toBeVisible()
+})

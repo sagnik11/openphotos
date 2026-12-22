@@ -270,6 +270,7 @@
       "typeRaw": "RAW ({ext})",
       "pairedWith": "With {name}",
       "location": "Location",
+      "showOnMap": "Show on map",
       "albums": "Albums",
       "addedBy": "Added by",
       "someone": "Someone else",
