@@ -981,6 +981,9 @@ def write_env(work: Path) -> tuple[Path, dict[str, str]]:
         "OPENPHOTOS_KEY_DIR": str(work / "keys"),
         "OPENPHOTOS_SEAWEEDFS_S3_CONFIG": str(work / "seaweedfs-s3.json"),
         "OPENPHOTOS_PROXY_IP": PROXY_IP,
+        # Not on every address: some GitHub runners have a listener of their own on 127.0.0.2:443
+        # ("outbound-proxy"), and binding 0.0.0.0:443 then fails with "address already in use".
+        "OPENPHOTOS_PUBLISH_HTTPS": "127.0.0.1:443",
         "S3_KEY": "smoke" + secrets.token_hex(8),
         "S3_SECRET": secrets.token_urlsafe(32),
     }
