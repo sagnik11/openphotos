@@ -108,6 +108,10 @@ def size_text(n: int) -> str:
     return f"{value:.1f} {unit}"
 
 
+def _files(n: int) -> str:
+    return "1 file" if n == 1 else f"{n:,} files"
+
+
 def _moment(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
@@ -238,8 +242,8 @@ class Recovery:
         others = await catalogue.list_bucket(self._store)
         files, size = self._to_do()
         if earlier:
-            say(f"{earlier:,} files are here from an earlier run.")
-        say(f"To download: {files:,} files, {size_text(size)}.")
+            say(f"From an earlier run: {_files(earlier)}.")
+        say(f"To download: {_files(files)}, {size_text(size)}.")
         free = shutil.disk_usage(self._root).free
         if free < size:
             say(
@@ -769,7 +773,7 @@ def summary_lines(summary: Summary) -> Iterator[str]:
         yield f"A key in the bucket is damaged: {key}."
     yield ""
     earlier = f", {summary.earlier:,} of them by an earlier run" if summary.earlier else ""
-    total = f"{summary.recovered:,} files, {size_text(summary.bytes)}"
+    total = f"{_files(summary.recovered)}, {size_text(summary.bytes)}"
     yield f"Recovered and checked: {total}{earlier}."
     if summary.trashed:
         yield f"  {summary.trashed:,} of them were in the trash; they are in a folder of their own."
@@ -784,7 +788,7 @@ def summary_lines(summary: Summary) -> Iterator[str]:
     if summary.others:
         yield f"Left out, because they are not from OpenPhotos: {summary.others:,} objects."
     if summary.problems:
-        yield f"NOT RECOVERED: {summary.problems:,} files."
+        yield f"NOT RECOVERED: {_files(summary.problems)}."
     elif backup.used is not None:
         yield "Nothing is missing."
 

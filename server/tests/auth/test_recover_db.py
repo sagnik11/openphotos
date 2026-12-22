@@ -149,10 +149,11 @@ def check_with_backup(out: Path, people: People) -> None:
     about = json.loads((out / people.owner / "photos/2024-06/DSC_7.JPG.json").read_text("utf-8"))
     assert about["sha256"] == hashlib.sha256(PAIR_JPEG).hexdigest()
     assert about["takenAt"]["local"].startswith("2024-06-01T12:30:45")
-    assert about["camera"]["model"] == "NIKON D850"
+    assert (about["camera"]["make"], about["camera"]["model"]) == ("Nikon", "D850")
     assert [a["name"] for a in about["albums"]] == ["Summer 6/24"]
     pair = json.loads((out / people.owner / "photos/2024-06/DSC_7.NEF.json").read_text("utf-8"))
-    assert "DSC_7.JPG" in json.dumps([about, pair]) and "DSC_7.NEF" in json.dumps([about, pair])
+    assert about["pairedWith"] == {"fileName": "DSC_7.NEF", "sha256": pair["sha256"]}
+    assert pair["pairedWith"] == {"fileName": "DSC_7.JPG", "sha256": about["sha256"]}
     (album,) = (out / people.owner / "albums").iterdir()
     assert len(json.loads(album.read_text("utf-8"))["photos"]) == 2
     report = (out / "RECOVERY-REPORT.txt").read_text("utf-8")
@@ -205,7 +206,7 @@ async def test_names_dates_and_albums_with_the_backup(
     assert (endings[PAIR_JPEG], endings[VIDEO], endings[PAIR_RAW]) == ("jpg", "mp4", "nef")
     report = (plain / "RECOVERY-REPORT.txt").read_text("utf-8")
     assert "there is no database backup in the bucket" in report
-    assert "NOT RECOVERED: 1 files" in report
+    assert "NOT RECOVERED: 1 file." in report
 
     after = {key: site.bucket.data(key) for key in site.bucket.names()}
     assert after == {k: data for k, data in before.items() if not k.startswith("backups/")}
