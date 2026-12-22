@@ -421,6 +421,12 @@
     position: absolute;
     inset: 0 0 0 -24px;
   }
+
+  /* The group switch ends at the screen's edge: it stays above the track. */
+  .timeline-tools {
+    position: relative;
+    z-index: 6;
+  }
 }
 
 /* Year squares are too small to hold a 44px checkbox beside the photo: on a touch screen a long press selects and a
