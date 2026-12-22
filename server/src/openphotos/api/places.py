@@ -23,7 +23,7 @@ photos answers with count 0, which says nothing about anyone else's.
 
 import logging
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Annotated, Literal, TypeVar
 
@@ -210,7 +210,7 @@ class PersonalPlacePatch(RequestModel):
 
 # --- Building answers -------------------------------------------------------------------------
 
-_CREDIT = PlaceAttribution(
+CREDIT = PlaceAttribution(
     text=ATTRIBUTION.text,
     url=ATTRIBUTION.url,
     license=ATTRIBUTION.license,
@@ -341,6 +341,31 @@ async def asset_place(
     return _place_out(info, infos, await service.custom_names(db, library_id)), personal
 
 
+async def describe_positions(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    gazetteer: Gazetteer | None,
+    positions: Sequence[tuple[float, float, int | None]],
+) -> list[tuple[PlaceOut | None, list[PersonalPlaceRef]]]:
+    """For each ``(lat, lon, place_id)`` of the library's own photos: its place and the personal
+    places it is in."""
+    if not positions:
+        return []
+    infos = await service.known_places(
+        db, gazetteer, (), own=[p for _, _, p in positions if p is not None]
+    )
+    names = await service.custom_names(db, library_id)
+    mine = await service.personal_places(db, library_id)
+    out: list[tuple[PlaceOut | None, list[PersonalPlaceRef]]] = []
+    for lat, lon, place_id in positions:
+        info = infos.get(place_id) if place_id is not None else None
+        personal = [
+            PersonalPlaceRef(id=str(p.id), name=p.name) for p in service.holding(mine, lat, lon)
+        ]
+        out.append((_place_out(info, infos, names) if info else None, personal))
+    return out
+
+
 # --- Reading ----------------------------------------------------------------------------------
 
 
@@ -400,7 +425,7 @@ async def list_places(lib: Lib, db: Db, gazetteer: Places, sort: PlaceSort = "co
         ),
         no_location=rest.no_location,
         unnamed=rest.unnamed,
-        attribution=_CREDIT,
+        attribution=CREDIT,
         sync_token=str(token),
     )
 
@@ -420,7 +445,7 @@ async def search_places(
         raise api_error(503, "places_unavailable", "The place names are missing here.")
     wanted = normalize(q)
     if not wanted:
-        return PlaceSearchOut(results=[], attribution=_CREDIT)
+        return PlaceSearchOut(results=[], attribution=CREDIT)
 
     def called(name: str) -> bool:
         return f" {wanted}" in f" {normalize(name)}"
@@ -433,7 +458,7 @@ async def search_places(
     infos = await service.known_places(db, gazetteer, ids)
     results = [_personal_out(p) for p in mine]
     results += [_place_out(infos[i], infos, names) for i in ids if i in infos]
-    return PlaceSearchOut(results=results[:limit], attribution=_CREDIT)
+    return PlaceSearchOut(results=results[:limit], attribution=CREDIT)
 
 
 # --- Personal places --------------------------------------------------------------------------
@@ -562,7 +587,7 @@ async def place_detail(place_id: str, lib: Lib, db: Db, gazetteer: Places) -> Pl
             NearbyOut(**dict(_entry(n, names, covers)), distance_km=round(km, 1)) for km, n in near
         ],
         children=_sorted((_entry(n, names, covers) for n in children), "count"),
-        attribution=_CREDIT,
+        attribution=CREDIT,
         sync_token=str(token),
     )
 

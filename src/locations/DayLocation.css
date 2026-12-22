@@ -1,0 +1,70 @@
+/* The location buttons in a day's header (the "No location" view). Tokens only. */
+.timeline-header__action {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+}
+
+.day-location {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.day-location button {
+  min-height: var(--target-min);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.day-location .day-location__use {
+  min-width: 0;
+  background: var(--color-paper-2);
+  font-weight: var(--font-weight-semibold);
+}
+
+.day-location__use span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.day-location__use svg {
+  flex: none;
+}
+
+.day-location__use[aria-disabled] {
+  opacity: 0.6;
+}
+
+.day-location .day-location__choose {
+  flex: none;
+  text-decoration: underline;
+}
+
+/* Narrow: the buttons have a line of their own under the date (`TWO_LINE_HEADER` leaves the room). */
+.timeline-header--two {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+}
+
+.timeline-header--two .timeline-header__label {
+  flex: 1;
+}
+
+.timeline-header--two .timeline-header__action {
+  order: 3;
+  flex: 1 0 100%;
+}

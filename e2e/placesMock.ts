@@ -89,7 +89,11 @@ export type PlacesMock = {
   searches: string[]
   /** `POST` and `PATCH` bodies of personal places. */
   saved: unknown[]
+  /** Location edits (OP-047), in order: the ids and the edit. */
+  located: Array<{ ids: string[]; edit: LocationEdit }>
 }
+
+type LocationEdit = { mode: 'set' | 'remove' | 'reset'; lat?: number; lon?: number }
 
 /** The photos taken in or around a place, as a row and its position. */
 export const located = (placeId: string | null, over: Partial<Row> = {}): Partial<Row> => {
@@ -98,7 +102,7 @@ export const located = (placeId: string | null, over: Partial<Row> = {}): Partia
 }
 
 export async function mockPlaces(page: Page, m: Mock): Promise<PlacesMock> {
-  const mock: PlacesMock = { names: new Map(), personal: [], searches: [], saved: [] }
+  const mock: PlacesMock = { names: new Map(), personal: [], searches: [], saved: [], located: [] }
   const json = (route: Route, status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {})
   const missing = (route: Route) => json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
 
@@ -150,6 +154,80 @@ export async function mockPlaces(page: Page, m: Mock): Promise<PlacesMock> {
   const rowsIn = (id: string) => m.rows.filter((r) => inPlaces(r, [id]))
   const entry = (p: GazetteerPlace) => ({ ...ref(p.id)!, kind: p.kind, countryCode: p.code, ...stats(rowsIn(p.id)) })
   const personalEntry = (p: Personal) => ({ id: p.id, name: p.name, customName: null, kind: 'personal', ...stats(rowsIn(p.id)) })
+
+  // --- Setting locations (server/README.md, "Setting locations") ---
+  /** What the file of each edited photo says. */
+  const inFile = new Map<string, { location: unknown; placeId: unknown }>()
+  const near = (at: Point) => GAZETTEER.filter((p) => p.kind === 'city').sort((a, b) => metres(a, at) - metres(b, at)).find((p) => metres(p, at) < 50_000)
+  /** Edits a row as the server would; whether anything changed. */
+  const relocate = (r: Row, edit: LocationEdit): boolean => {
+    if (edit.mode === 'reset' ? !inFile.has(r.id) : edit.mode === 'remove' && !r.location) return false
+    const original = inFile.get(r.id) ?? { location: r.location ?? null, placeId: r.placeId ?? null }
+    const at = edit.mode === 'set' ? { lat: edit.lat!, lon: edit.lon! } : null
+    if (edit.mode === 'reset' || (edit.mode === 'remove' && !original.location)) inFile.delete(r.id)
+    else inFile.set(r.id, original)
+    const next = edit.mode === 'reset' ? original : { location: at, placeId: at ? (near(at)?.id ?? null) : null }
+    Object.assign(r, next, { hasLocation: !!next.location, rev: (r.rev as number) + 1 })
+    const spot = next.location as Point | null
+    m.details.set(r.id, {
+      ...m.details.get(r.id),
+      metadata: spot ? { latitude: spot.lat, longitude: spot.lon } : null,
+      locationEdit: inFile.has(r.id) ? { original: inFile.get(r.id)!.location } : null,
+    })
+    m.changed.set(r.id, ++m.seq)
+    refresh()
+    return true
+  }
+  const spotOf = (r: Row) => {
+    const city = pathOf(r)[0]
+    return { ...(r.location as Point), place: city ? placeOut(city) : null, personalPlaces: r.personalPlaces, assetId: r.id }
+  }
+  const timeOf = (r: Row) => Date.parse(`${r.sortKey.slice(0, 19)}Z`)
+
+  await page.route('**/api/assets/*/location', async (route) => {
+    const request = route.request()
+    const id = new URL(request.url()).pathname.split('/')[3]
+    const r = m.rows.find((x) => x.id === id)
+    if (request.method() !== 'PATCH' || !r) return missing(route)
+    const edit = request.postDataJSON() as LocationEdit
+    const match = request.headers()['if-match']
+    if (match && match.replaceAll('"', '') !== String(r.rev)) return json(route, 412, { detail: { code: 'conflict', message: 'Changed.', asset: r } })
+    mock.located.push({ ids: [r.id], edit })
+    relocate(r, edit)
+    return json(route, 200, r)
+  })
+  await page.route(/\/api\/assets\/location(\/suggestions|\/days)?$/, async (route) => {
+    const { assetIds = [], days = [], ...edit } = route.request().postDataJSON() as LocationEdit & { assetIds?: string[]; days?: string[] }
+    const kind = new URL(route.request().url()).pathname.split('/')[4]
+    const withSpot = m.rows.filter((r) => r.location)
+    if (kind === 'days') {
+      const found = days.flatMap((day) => {
+        const there = withSpot.filter((r) => r.sortKey.startsWith(day))
+        const first = there[0]
+        if (!first || there.some((r) => metres(r.location as Point, first.location as Point) > 50_000)) return []
+        return [{ ...spotOf(first), day, count: there.length }]
+      })
+      return json(route, 200, { days: found, attribution })
+    }
+    if (kind === 'suggestions') {
+      const targets = m.rows.filter((r) => assetIds.includes(r.id))
+      const best = new Map<unknown, { r: Row; seconds: number }>()
+      for (const r of withSpot)
+        for (const target of targets) {
+          const seconds = (timeOf(r) - timeOf(target)) / 1000
+          if (r === target || Math.abs(seconds) > 7200) continue
+          const known = best.get(r.placeId)
+          if (!known || Math.abs(seconds) < Math.abs(known.seconds)) best.set(r.placeId, { r, seconds })
+        }
+      const closest = [...best.values()].sort((a, b) => Math.abs(a.seconds) - Math.abs(b.seconds)).slice(0, 3)
+      return json(route, 200, { suggestions: closest.map(({ r, seconds }) => ({ ...spotOf(r), seconds })), attribution })
+    }
+    mock.located.push({ ids: assetIds, edit })
+    const own = m.rows.filter((r) => assetIds.includes(r.id))
+    const count = own.filter((r) => relocate(r, edit)).length
+    const skipped = assetIds.filter((id) => !own.some((r) => r.id === id)).map((id) => ({ id, reason: 'not_found' }))
+    return json(route, 200, { count, skipped, syncToken: String(m.seq) })
+  })
 
   await page.route('**/api/places**', async (route) => {
     const request = route.request()

@@ -4,6 +4,7 @@
  */
 import { apiRequest, getJson, postJson } from '../api/http'
 import { toRequest, type DateEdit } from '../dates/edit'
+import type { LocationEdit } from '../locations/api'
 import { fetchRows } from '../timeline/indexLoader'
 import type { AlbumRole } from '../types'
 
@@ -97,6 +98,10 @@ export interface LibraryApi {
   setDate(id: string, edit: Extract<DateEdit, { mode: 'set' | 'revert' }>, rev?: number): Promise<AssetRow>
   /** `POST /api/assets/dates`: up to 1000 photos at once. */
   editDates(ids: string[], edit: DateEdit): Promise<DatesResult>
+  /** `PATCH /api/assets/{id}/location` with If-Match on `rev`; 412 carries the current row. */
+  setLocation(id: string, edit: LocationEdit, rev?: number): Promise<AssetRow>
+  /** `POST /api/assets/location`: up to 1000 photos at once; `count` photos changed. */
+  editLocations(ids: string[], edit: LocationEdit): Promise<DatesResult>
   trash(ids: string[]): Promise<number>
   /** Takes photos back out of the trash (OP-031), with the other file of each RAW+JPEG pair; files restored. */
   restore(ids: string[]): Promise<number>
@@ -158,6 +163,13 @@ export function createLibraryApi(): LibraryApi {
         headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
       }).then((r) => r.data),
     editDates: (ids, edit) => postJson<DatesResult>('/api/assets/dates', { assetIds: ids, ...toRequest(edit) }),
+    setLocation: (id, edit, rev) =>
+      apiRequest<AssetRow>(`/api/assets/${enc(id)}/location`, {
+        method: 'PATCH',
+        json: edit,
+        headers: rev === undefined ? undefined : { 'If-Match': `"${rev}"` },
+      }).then((r) => r.data),
+    editLocations: (ids, edit) => postJson<DatesResult>('/api/assets/location', { assetIds: ids, ...edit }),
     trash: (ids) => postJson<{ count: number }>('/api/assets/trash', { assetIds: ids }).then((d) => d.count),
     restore: (ids) => postJson<{ count: number }>('/api/assets/restore', { assetIds: ids }).then((d) => d.count),
     trashPage({ cursor = null, limit = PAGE_SIZE }) {

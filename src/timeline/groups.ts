@@ -78,5 +78,11 @@ export function groupParts(groupKey: number, mode: GroupMode): { year: number; m
   return { year, month, day }
 }
 
+/** A day ordinal as "2024-12-14". */
+export function isoDay(days: number): string {
+  const [y, m, d] = civilFromDays(days)
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
+
 /** A `Date` whose UTC fields are the wall clock of a day ordinal: format it with `timeZone: 'UTC'`. */
 export const dateOfDay = (days: number): Date => new Date(days * 86_400_000)

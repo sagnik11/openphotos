@@ -737,3 +737,36 @@ describe('ServerLibraryStore: correcting dates (OP-042)', () => {
     expect(none).toEqual({ changed: 0, skipped: 1 })
   })
 })
+
+describe('ServerLibraryStore: setting locations', () => {
+  const at = { mode: 'set', lat: 15.01, lon: 74.02 } as const
+
+  it('one photo goes with If-Match; on a conflict the store takes the current row and rejects', async () => {
+    const lib = fakeLibrary([row({ id: 'a' })])
+    const store = makeStore(lib)
+    store.open(timeline)
+    await flush()
+    expect(await store.editLocations(['a'], at)).toEqual({ changed: 1, skipped: 0 })
+    expect(lib.api.setLocation).toHaveBeenCalledWith('a', at, 1)
+    expect(store.photo('a')!.server!.location).toEqual({ lat: 15.01, lon: 74.02 })
+    lib.rows.set('a', { ...lib.rows.get('a')!, rev: 9, location: null })
+    await expect(store.editLocations(['a'], { mode: 'remove' })).rejects.toMatchObject({ status: 412 })
+    expect(store.photo('a')!.server!).toMatchObject({ rev: 9, location: null })
+  })
+
+  it('any number goes a thousand at a time, and leaves the list of photos without a location at once', async () => {
+    const ids = Array.from({ length: 1200 }, (_, i) => uuidFrom(i + 1))
+    const lib = fakeLibrary(ids.slice(0, -1).map((id) => row({ id })))
+    const store = makeStore(lib)
+    const loader = store.timeline({ ...timeline, filter: { hasLocation: false } })!
+    const other = store.timeline(timeline)!
+    const removed = vi.spyOn(loader, 'removeIds')
+    const kept = vi.spyOn(other, 'removeIds')
+    expect(await store.editLocations(ids, at)).toEqual({ changed: 1199, skipped: 1 })
+    expect(lib.api.editLocations.mock.calls.map(([chunk]) => chunk.length)).toEqual([1000, 200])
+    expect(removed).toHaveBeenCalledWith(ids.slice(0, -1)) // not the one that was skipped
+    expect(kept).not.toHaveBeenCalled()
+    await store.editLocations(ids, { mode: 'reset' })
+    expect(removed).toHaveBeenCalledTimes(1)
+  })
+})

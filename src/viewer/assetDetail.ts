@@ -33,6 +33,8 @@ export type AssetDetail = {
    */
   place?: Place | null
   personalPlaces?: Array<{ id: string; name: string }>
+  /** The user set or removed the location (OP-047); `original` is what the file says. Never on someone else's photo. */
+  locationEdit?: { original: { lat: number; lon: number } | null } | null
 }
 
 export type AssetMetadata = {

@@ -123,7 +123,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Deep zoom for very large DSLR images, and an info panel | Planned |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
-| Setting a location by hand | Planned |
+| Setting, changing or removing the location of one or many photos: by place name, on the map, by coordinates, or the same as a photo taken around the same time. Photos without a location are listed by day, with a suggestion for each day. The original file is never changed | Available |
 | Graph view connecting photos by date, place and people | Planned |
 
 ## 7. Organising

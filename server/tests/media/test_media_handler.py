@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import mediakit as mk
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.config import Settings
@@ -289,3 +289,29 @@ async def test_missing_asset_or_original_is_permanent(world: World) -> None:
         await db.commit()
     with pytest.raises(PermanentError):
         await world.run(asset_id)
+
+
+async def test_a_location_the_user_set_or_removed_is_kept(world: World) -> None:
+    located = await world.add(mk.jpeg(mk.full_exif(gps=mk.gps_ifd(15.4909, 73.8278))), name="1.jpg")
+    plain = await world.add(mk.jpeg(mk.full_exif()), name="2.jpg")
+
+    async def originals() -> dict[uuid.UUID, Any]:
+        async with world.sm() as db:
+            rows = await db.execute(select(AssetMetadata.asset_id, AssetMetadata.gps_original))
+            return dict(rows.tuples().all())
+
+    await world.run(located)
+    await world.run(plain)
+    before = await originals()
+    assert before[located]["lat"] == pytest.approx(15.4909, abs=1e-4)
+    assert before[plain] is None
+    for position in ((48.8584, 2.2945), (None, None)):
+        async with world.sm() as db:
+            values = {"gps_lat": position[0], "gps_lon": position[1], "gps_source": "user"}
+            await db.execute(update(Asset).values(**values))
+            await db.commit()
+        for asset_id in (located, plain):  # a re-run, as after a parser update
+            await world.run(asset_id)
+            asset = await world.asset(asset_id)
+            assert (asset.gps_lat, asset.gps_lon, asset.gps_source) == (*position, "user")
+        assert await originals() == before  # what "Reset to original" restores

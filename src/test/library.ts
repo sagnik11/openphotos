@@ -1,6 +1,7 @@
 import { vi } from 'vitest'
 import { ApiError } from '../api/http'
 import { previewEdit, type DateEdit } from '../dates/edit'
+import type { LocationEdit } from '../locations/api'
 import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery, TrashRow } from '../store/api'
 
 /** A valid ThumbHash (a flat orange 4x3 image), base64. */
@@ -155,6 +156,25 @@ export function fakeLibrary(initial: AssetRow[] = []) {
         count++
       }
       return { count, skipped, syncToken: String(seq) }
+    }),
+    // No photo here has a location in its file, so removing and resetting are the same.
+    setLocation: vi.fn(async (id: string, edit: LocationEdit, rev?: number) => {
+      const r = rows.get(id)
+      if (!r) throw new ApiError({ status: 404, code: 'not_found', message: 'Not found.' })
+      if (rev !== undefined && rev !== r.rev) throw new ApiError({ status: 412, code: 'conflict', message: 'Changed.', detail: { asset: r } })
+      const next = { ...r, location: edit.mode === 'set' ? { lat: edit.lat, lon: edit.lon } : null, rev: r.rev + 1 }
+      rows.set(id, next)
+      touch('asset', id)
+      return next
+    }),
+    editLocations: vi.fn(async (ids: string[], edit: LocationEdit) => {
+      const found = ids.filter((id) => rows.has(id))
+      for (const id of found) {
+        const r = rows.get(id)!
+        rows.set(id, { ...r, location: edit.mode === 'set' ? { lat: edit.lat, lon: edit.lon } : null, rev: r.rev + 1 })
+        touch('asset', id)
+      }
+      return { count: found.length, skipped: ids.filter((id) => !rows.has(id)).map((id) => ({ id, reason: 'not_found' })), syncToken: String(seq) }
     }),
     trash: vi.fn(async (ids: string[]) => {
       for (const id of ids) {

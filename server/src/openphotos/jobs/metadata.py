@@ -33,6 +33,7 @@ from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.stages import STAGE_METADATA
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library.dates import Stamp
+from openphotos.library.locations import Position
 from openphotos.media.cameras import normalize_camera, normalize_lens
 from openphotos.media.dates import ResolvedDate, TzLookup, resolve_capture_date
 from openphotos.media.extract import (
@@ -174,6 +175,10 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
         "width": x.width,
         "height": x.height,
     }
+    if x.recognized:  # an unreadable file says nothing, also not that it has no position
+        values["gps_original"] = (
+            Position(x.gps.lat, x.gps.lon, x.gps.alt).snapshot() if x.gps else None
+        )
     upsert = pg_insert(AssetMetadata).values(
         asset_id=asset.id, library_id=asset.library_id, **values
     )
@@ -190,7 +195,7 @@ async def _store(ctx: JobContext, asset: Asset, x: Extracted, date: ResolvedDate
         asset.taken_at_original = Stamp(
             date.taken_at_local, date.tz_offset_min, date.taken_at_utc
         ).snapshot(date.source.value, date.confidence.value)
-    if x.gps and asset.gps_source != "user":
+    if x.gps and asset.gps_source != "user":  # the user's stays (OP-047), gps_original has this one
         asset.gps_lat, asset.gps_lon, asset.gps_alt = x.gps.lat, x.gps.lon, x.gps.alt
         asset.gps_source = "exif"
     if x.orientation:

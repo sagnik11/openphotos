@@ -25,13 +25,17 @@ import { Viewer } from '../components/Viewer'
 import type { ToastInput } from '../hooks/useToast'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
+import { spotName } from '../locations/api'
+import { DayLocation } from '../locations/DayLocation'
+import { useDaySuggestions } from '../locations/useDaySuggestions'
+import { useLocationShortcut } from '../locations/useLocationShortcut'
 import { useFacets } from '../filters/facets'
 import { activeFilterCount, clearAll, DEFAULT_SORT, isDateSort, toServerFilter, writeFilters } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
-import type { GroupMode } from '../timeline/groups'
+import { isoDay, type GroupMode } from '../timeline/groups'
 import { filterBody } from '../timeline/indexLoader'
 import { moveInOrder, stepAnchor, type MoveStep } from '../timeline/reorder'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
@@ -107,7 +111,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
   // On a server, Photos, Favorites and albums are the justified timeline (OP-035): the whole filtered index at once,
   // rows and thumbnails only near the viewport. A server without the index (or the browser-only library) pages the grid.
   const loader = albumList ? null : store.timeline(listQuery)
-  const [mode, setMode] = useGroupMode(view)
+  // The user's photos without a location (OP-047): by day, unless they chose otherwise here.
+  const unlocated = view === 'photos' && store.canEditDates && filterState.location === 'without'
+  const [mode, setMode] = useGroupMode(unlocated ? 'unlocated' : view)
   // Name and size orders are one flat run of rows: day headers would split it at random.
   const dateSort = isDateSort(sort)
   // Timeline, list or bento (OP-038), from the URL or what this kind of page showed last. The list has no groups;
@@ -115,7 +121,10 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
   const [viewMode, setViewMode] = useViewMode(albumList ? 'albumList' : view)
   const [listPrefs, setListPrefs] = useListPrefs()
   const groupMode = !dateSort || viewMode === 'list' ? 'flat' : viewMode === 'bento' ? 'month' : mode
-  const timeline = useTimeline(loader, groupMode, undefined, viewMode === 'timeline' ? 'justified' : viewMode, listPrefs.compact)
+  // Each day then offers the place its other photos were taken at. Days of an upload order say nothing about that.
+  const placeDays = unlocated && viewMode === 'timeline' && groupMode === 'day' && sort.startsWith('taken')
+  const daySuggestions = useDaySuggestions(store, placeDays)
+  const timeline = useTimeline(loader, groupMode, undefined, viewMode === 'timeline' ? 'justified' : viewMode, listPrefs.compact, placeDays)
   const timelineOn = loader !== null && timeline.status !== 'unsupported'
   const snapshot = timeline.snapshot
   const isFavorite = useCallback(
@@ -301,6 +310,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
     if (mine && store.canEditDates) {
       barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', onSelect: () => photoActions.editDate(selected, clear) })
     }
+    if (mine && store.canEditDates) {
+      barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', onSelect: () => photoActions.setLocation(selected, clear) })
+    }
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', onSelect: () => void photoActions.download(selected) })
     }
@@ -314,6 +326,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
       })
     }
   }
+
+  useLocationShortcut(mine && store.canEditDates && selected.length > 0 && !active && dialog === null, () => photoActions.setLocation(selected, clear))
 
   /** Favorites a tile whose row may not be loaded yet (the store needs its revision). */
   const toggleFavorite = (id: string) => {
@@ -430,6 +444,20 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
           draggable={(store.canEditAlbums || canReorder) && finePointer()}
           onReorder={canReorder ? (ids, before) => void reorder(ids, before) : undefined}
           uploaded={loader?.keyKind === 'uploaded'}
+          groupAction={
+            placeDays
+              ? ({ key, label, count: inDay, ids }) => (
+                  <DayLocation
+                    day={isoDay(key)}
+                    label={label}
+                    count={inDay}
+                    suggestions={daySuggestions}
+                    onApply={(s) => photoActions.placeAt(ids(), s, spotName(s))}
+                    onChoose={() => photoActions.setLocation(ids())}
+                  />
+                )
+              : undefined
+          }
         />
       )
     }
@@ -594,6 +622,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
       )}
       {inAlbumOrder && !canReorder && <p className="filter-bar__note">{t('albums.order.clearFilters')}</p>}
       {inAlbumOrder && <VisuallyHidden role="status">{moveSaid}</VisuallyHidden>}
+      {placeDays && snapshot.count > 0 && <p className="filter-bar__note">{t('locations.day.hint')}</p>}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
       {photoActions.dialogs}
@@ -650,6 +679,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
           onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}
+          onSetLocation={owned && !activeForeign && store.canEditDates ? (p) => photoActions.setLocation([p.id]) : undefined}
           onAddToAlbum={editAlbums && !activeForeign ? (p) => photoActions.addToAlbum([p.id]) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />

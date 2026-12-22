@@ -1,0 +1,49 @@
+/* "Same as…" in the location dialog; the rest is places/picker.css. Tokens only. */
+.location-near {
+  margin-block-end: var(--space-4);
+}
+
+.location-near h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-bold);
+}
+
+.location-near ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.location-near__spot {
+  width: 100%;
+  min-height: var(--target-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: var(--color-white);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: start;
+  cursor: pointer;
+}
+
+.location-near__spot span {
+  color: var(--color-muted);
+}
+
+.location-near__spot[aria-pressed='true'] {
+  border-color: var(--color-focus);
+  box-shadow: inset 0 0 0 1px var(--color-focus);
+}
+
+.location-near .place-credit {
+  margin-block: var(--space-2) 0;
+}

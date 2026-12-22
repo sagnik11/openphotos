@@ -1882,6 +1882,9 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 | `GET /api/assets/{id}` | Detail (OP-029) plus `row`, the same row the listing returns |
 | `PATCH /api/assets/{id}` | `{takenAt: {local, tzOffsetMin?, timeZone?}}` sets the capture date, `{takenAt: null}` restores the extracted one; optional `If-Match`; returns the row ("Correcting dates") |
 | `POST /api/assets/dates` | Bulk date correction for up to 1000 ids: `set`, `shift`, `zone` or `revert` ("Correcting dates") |
+| `PATCH /api/assets/{id}/location` | Sets (`{mode: "set", lat, lon}`), removes (`{mode: "remove"}`) or resets (`{mode: "reset"}`) where a photo was taken; optional `If-Match`; returns the row ("Setting locations") |
+| `POST /api/assets/location` | The same for up to 1000 ids: `{assetIds, mode, ...}` ("Setting locations") |
+| `POST /api/assets/location/suggestions`, `POST /api/assets/location/days` | Where the user's own photos of the same time, or of a day, were taken ("Setting locations"). They change nothing |
 | `PUT` / `DELETE /api/assets/{id}/favorite` | Set or clear the favorite; returns the row and `ETag: "<rev>"`. Optional `If-Match: "<rev>"`: a stale revision answers 412 `conflict` with the current row in `detail.asset`. 503 `busy` (with `Retry-After`) if a processing job holds the row for more than 10 s |
 | `POST /api/assets/trash` | `{assetIds}` (up to 1000) move to the trash; `{count}` moved. Listing the trash, restore and purge: "Trash, purge and storage" |
 | `POST /api/assets/{id}/retry` | Re-queues the dead processing jobs of an asset and puts a failed preview and a failed video proxy back to `pending`; 409 `nothing_to_retry` |
@@ -2023,6 +2026,49 @@ edit is applied to each file). The date columns bump `rev`, the timeline key fol
 the ordinary triggers record the asset and the albums that hold it, so the feed, the event stream
 and the timeline index (new ETag) all show the move: a client patches the entry and re-sorts,
 or refetches the index after a bulk edit.
+
+### Setting locations
+
+OP-047. Code: `api/locations.py` (routes), `library/locations.py`. Owner only, as "Correcting dates": the
+routes work on the caller's own library, and someone else's photo is a 404 (`not_found` in `skipped`), with a
+location or without. The original file is never touched.
+
+**Edits.** `PATCH /api/assets/{id}/location` and `POST /api/assets/location` (with `assetIds`, 1 to 1000) take
+a `mode`:
+
+| `mode` | Other fields | Does |
+|---|---|---|
+| `set` | `lat`, `lon` in degrees | puts the photos there |
+| `remove` | none | takes the location away; it stays away when the metadata stage runs again |
+| `reset` | none | back to what each file says, which may be no location |
+
+The single route takes an optional `If-Match: "<rev>"` (a stale revision is 412 `conflict` with the current row
+in `detail.asset`) and answers the row with `ETag`. The bulk route answers `{count, skipped, syncToken}`:
+`count` is photos changed (a RAW+JPEG pair is one), and a photo that already was as asked is in neither.
+A pair is edited together whichever file is named; `reset` gives each file its own location back. The place
+name (`place_id`) is assigned in the same transaction, so the next read has it.
+
+**Stored.** `assets.gps_source` is `exif` (from the file) or `user`; `user` without a position is a location the
+user removed. The metadata stage never overwrites a `user` position. What the file says is in
+`asset_metadata.gps_original` (`{lat, lon, alt}`): the stage writes it, and the first edit does for photos read
+before the column existed. `GET /api/assets/{id}` has `locationEdit` (`{original: {lat, lon} | null}`) when the
+user set or removed the location, on their own photos only.
+
+**Suggestions** are positions of the caller's own photos that have a real capture date (not the upload time or
+the file's modification time). Nothing is ever assigned from one without an edit request.
+
+- `POST /api/assets/location/suggestions` `{assetIds}`: `{suggestions, attribution}`, at most three, one per
+  place, closest in time first, from photos taken within two hours of any of these by the wall clock. Each is
+  `{lat, lon, place, personalPlaces, assetId, seconds}`; `seconds` is negative for a photo taken before.
+- `POST /api/assets/location/days` `{days: ["2024-12-14"]}` (1 to 100): `{days, attribution}`, for each day whose
+  photos with a location were all taken within 50 km, `{day, count, lat, lon, place, personalPlaces, assetId}`.
+  Other days are left out.
+
+**Shared albums.** A set, changed or removed location is known to exactly those who may know the photo's
+location ("Location in shared albums"): the others get no event for it, and rows, details, filters and counts
+stay as they were. Whose the position is (`locationEdit`) is for the owner alone. The file of a photo whose own
+location was replaced or removed (or not read yet) goes to everyone else without it, also where the location is included, so that
+a download does not say what its owner took back.
 
 ## Timeline index
 

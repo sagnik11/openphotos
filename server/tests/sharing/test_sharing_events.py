@@ -212,3 +212,32 @@ async def test_unrelated_users_hear_nothing_and_owner_hears_contributions(
     finally:
         await carol.aclose()
         await owner.aclose()
+
+
+@pytest.mark.anyio
+async def test_setting_a_location_is_news_only_for_those_who_may_know_it(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """Through the routes of OP-047, single and bulk; Bob's share includes locations."""
+    photo = await add_asset(app, who.library("alice"))
+    album = await make_album(api, "Goa", [photo])
+    share_id = (await share(api, album, "bob@example.test")).json()["share"]["id"]
+    await share(api, album, "carol@example.test")
+    await api.patch(f"/api/albums/{album}/shares/{share_id}", json={"includeLocation": True})
+    bob = await open_stream(app, who, "bob")
+    carol = await open_stream(app, who, "carol")
+    try:
+        who.be("alice")
+        at = {"mode": "set", "lat": 15.01, "lon": 74.023}
+        for request in (
+            api.patch(f"/api/assets/{photo}/location", json=at),
+            api.post("/api/assets/location", json={"assetIds": [str(photo)], "mode": "remove"}),
+        ):
+            assert (await request).status_code == 200
+            await asyncio.sleep(1)
+            news = {"album": album, "entity": "asset", "id": str(photo), "op": "upsert"}
+            assert news in album_events(await events_for(bob, 1))
+            assert album_events(await events_for(carol, 1)) == []
+    finally:
+        await bob.aclose()
+        await carol.aclose()

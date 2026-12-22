@@ -625,11 +625,11 @@ Per [07 section 2](./07-map-and-places.md#2-map-view).
 **Labels:** `phase:4` `type:feature` `area:map` · **Size:** M · **Depends on:** OP-025, OP-037
 
 **Acceptance criteria**
-- [ ] `/places` lists places by country and region with counts, date ranges and sorting; the first row is "No location".
-- [ ] `/places/:id` shows header, mini map, visits, the standard views and nearby places; region and country pages work the same way.
-- [ ] `GET /api/places/search` searches the gazetteer; the Place facet shows names as a Country › Region › City tree.
-- [ ] Users can rename a place for themselves and define personal places.
-- [ ] GeoNames attribution appears on place pages and in About.
+- [x] `/places` lists places by country and region with counts, date ranges and sorting; the first row is "No location".
+- [x] `/places/:id` shows header, mini map, visits, the standard views and nearby places; region and country pages work the same way.
+- [x] `GET /api/places/search` searches the gazetteer; the Place facet shows names as a Country › Region › City tree.
+- [x] Users can rename a place for themselves and define personal places.
+- [x] GeoNames attribution appears on place pages and in About.
 
 #### OP-047 · Set location for photos without GPS
 
@@ -638,10 +638,10 @@ Per [07 section 2](./07-map-and-places.md#2-map-view).
 Per [07 section 6](./07-map-and-places.md#6-photos-without-location).
 
 **Acceptance criteria**
-- [ ] "Set location" for one or many: gazetteer search, pin on the map, "Same as…" suggestions, exact coordinates.
-- [ ] Writes `gps.source = 'user'`; the original file is untouched; "Remove" and "Reset to original" work.
-- [ ] The "No location" view groups by day with a one-click suggestion per day.
-- [ ] Locations are never assigned without a user action.
+- [x] "Set location" for one or many: gazetteer search, pin on the map, "Same as…" suggestions, exact coordinates.
+- [x] Writes `gps.source = 'user'`; the original file is untouched; "Remove" and "Reset to original" work.
+- [x] The "No location" view groups by day with a one-click suggestion per day.
+- [x] Locations are never assigned without a user action.
 
 ---
 
