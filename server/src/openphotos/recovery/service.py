@@ -35,7 +35,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from openphotos.backups.restores import backup_time
 from openphotos.crypto.errors import CryptoError, FormatError
 from openphotos.crypto.keks import KekKind
 from openphotos.crypto.master import MasterKey
@@ -46,7 +45,7 @@ from openphotos.export.names import Names
 from openphotos.export.service import Member, in_order
 from openphotos.recovery import content
 from openphotos.recovery.bucket import Keys, ReadOnlyStore, load_keys, read_from
-from openphotos.recovery.catalogue import Catalogue, Reading, read_newest_backup
+from openphotos.recovery.catalogue import Catalogue, Reading, made_at, read_newest_backup
 from openphotos.recovery.output import REPORT, Output
 from openphotos.storage.errors import InvalidRange, NotFound, PermissionDenied, StorageError
 from openphotos.storage.protocol import ObjectStore
@@ -366,7 +365,7 @@ class Recovery:
         partial = self._out.partial(object_id)
         try:
             library, sha256, size = await self._fetch(row["key"], object_id, row["size"])
-            stored = backup_time(object_id)  # both ids are UUIDv7
+            stored = made_at(object_id)
             photo = self._catalogue.one(
                 "SELECT file_name, taken_at_local, taken_at_utc, trashed_at, purge_requested_at "
                 "FROM assets WHERE library_id = ? AND sha256 = ?",
@@ -623,11 +622,15 @@ class Recovery:
             yield sidecars.to_json(head).rstrip(b"}\n") + b',\n  "photos": ['
             before = b"\n    "
             for row in self._catalogue.rows(
-                "SELECT DISTINCT path, sha256, bytes FROM done WHERE library = ? ORDER BY path",
+                # An earlier run, with an older backup, may have put a photo here that is in the
+                # trash by now. Its file stays, but an import must not bring it back.
+                "SELECT DISTINCT path, sha256, bytes FROM done d WHERE library = ? AND NOT EXISTS ("
+                "SELECT 1 FROM assets a WHERE a.library_id = d.library AND a.sha256 = d.sha256 "
+                "AND (a.trashed_at IS NOT NULL OR a.purge_requested_at IS NOT NULL)) ORDER BY path",
                 (library,),
             ):
                 path = row["path"].removeprefix(f"{folder}/")
-                if path.startswith("trash/"):
+                if path.startswith("trash/"):  # and one that was taken out of it since
                     continue
                 entry = {"path": path, "sha256": row["sha256"], "bytes": row["bytes"]}
                 yield before + json.dumps(entry, ensure_ascii=False).encode()
@@ -648,7 +651,7 @@ class Recovery:
         if row is not None:
             summary.recovered, summary.bytes = int(row[0]), int(row[1] or 0)
         summary.trashed = catalogue.count(
-            f"SELECT count(*) {_FILES} AND a.trashed_at IS NOT NULL AND d.path IS NOT NULL"  # noqa: S608
+            f"SELECT count(*) {_FILES} AND a.trashed_at IS NOT NULL AND d.path LIKE '%/trash/%'"  # noqa: S608
         )
         summary.unnamed = catalogue.count(f"SELECT count(DISTINCT d.path) {_UNNAMED}")  # noqa: S608
         summary.deleted = catalogue.count(
@@ -674,7 +677,7 @@ class Recovery:
         for row in self._catalogue.rows(
             "SELECT object, reason FROM failed WHERE asset IS NULL ORDER BY object"
         ):
-            stored = backup_time(uuid.UUID(row["object"]))
+            stored = made_at(uuid.UUID(row["object"]))
             yield (
                 f"a file without a known name, uploaded {stored:%Y-%m-%d} "
                 f"(object {row['object']}): {row['reason']}"

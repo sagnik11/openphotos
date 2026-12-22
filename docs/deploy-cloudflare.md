@@ -817,6 +817,9 @@ the photo was taken. Next to each file are its details (`.json`, and `.xmp` for 
 albums are lists in `albums/`. This is the same layout as an export. What was in the trash is in the
 folder `trash/`.
 
+Without a database backup there are only the files, in a folder for each library: no details, no albums,
+and what was in the trash, or deleted shortly before, is among the other photos.
+
 | It says | What it means |
 |---|---|
 | `Names, dates and albums come from the database backup of ...` | The best case. Photos uploaded after that time are there too, but are named by their content, like `3f2a9c0d11e84b7a.jpg` |
@@ -827,5 +830,5 @@ folder `trash/`.
 | `error (access_denied)` | R2 refuses the token: check the two keys, and that the token covers this bucket |
 | `error (output_not_writable)` | On Linux, use the second command |
 
-When it is done, the command exits with 0 if nothing is missing and 1 if something is; with 2 it had to stop
-before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).
+When it is done, the command exits with 0 if nothing is missing. It exits with 1 if something is, or if there are
+backups but none of them can be read, and with 2 if it had to stop before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).

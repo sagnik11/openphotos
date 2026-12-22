@@ -404,7 +404,9 @@ and checked, with nothing but the bucket and the recovery kit: no database and n
 names, dates and albums from the newest backup, and works without one too. The steps for Windows, macOS
 and Linux are in [deploy-cloudflare.md, section 23](./deploy-cloudflare.md#23-get-your-files-back-without-the-site);
 for another provider than R2, use the `OPENPHOTOS_STORAGE_*` values of your bucket in `recover.env`. It only
-reads from the bucket, so you can try it at any time.
+reads from the bucket, so you can try it at any time. The bundled SeaweedFS bucket can only be reached from
+its own Docker network: start it (`docker compose --profile seaweedfs up -d seaweedfs`), use the endpoint
+`http://seaweedfs:8333`, and add `--network openphotos_bucket` after `docker run`.
 
 **Restore drill.** Do it now and then into a scratch database, so you know it works before you need
 it: put the scratch database's URL into a file, mount it, and add `--database-url-file <path>`.
