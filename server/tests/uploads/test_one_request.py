@@ -135,7 +135,7 @@ async def test_what_it_refuses(app: FastAPI, api: httpx.AsyncClient, store: Test
         (await send(api, data, sha256=sha(b"other")), 409, "hash_mismatch"),
         (await send(api, data, size=4999), 400, "part_size_invalid"),
         (await send(api, data, fileName="notes.txt", mime="text/plain"), 415, None),
-        (await send(api, data, sha256=None), 400, "file_info_invalid"),
+        (await send(api, data, sha256=None), 400, "hash_required"),
         (await api.put("/api/uploads/file", content=data), 400, "file_info_invalid"),
         (
             await api.put(

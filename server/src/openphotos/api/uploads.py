@@ -275,15 +275,9 @@ async def create_upload(
     return CreateUploadOut(duplicate=False, asset_id=None, upload=_out(result.upload, []))
 
 
-class FileInfo(CreateUploadRequest):
-    """``CreateUploadRequest`` for a file sent in one request, which must name its hash."""
-
-    sha256: Sha256Hex  # pyright: ignore[reportIncompatibleVariableOverride]
-
-
-def _file_info(raw: str | None) -> FileInfo:
+def _file_info(raw: str | None) -> CreateUploadRequest:
     try:
-        return FileInfo.model_validate_json(base64.b64decode(raw or "", validate=True))
+        return CreateUploadRequest.model_validate_json(base64.b64decode(raw or "", validate=True))
     except ValueError:  # bad base64, bad JSON or a bad field
         raise _http(
             UploadError(400, "file_info_invalid", f"The {FILE_INFO_HEADER} header is not valid.")

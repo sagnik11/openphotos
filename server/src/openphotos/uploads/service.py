@@ -1203,7 +1203,7 @@ async def store_file(
         object_key=key,
         crypto_header=stored.header,
         library_key_version=ready.kek.version,
-        part_size=request.size,
+        part_size=settings.upload_part_size_bytes,  # the file is its first and only part
         part_count=1,
         bucket_layout=LAYOUT_AS_SENT,
         declared_sha256=sha256,

@@ -1786,6 +1786,7 @@ Errors are `{"detail": {"code", "message", ...}}`.
 | 409 | `setup_incomplete` | Keys are not set up yet |
 | 410 | `upload_expired` | Past `expiresAt`: start a new session |
 | 400 | `file_info_invalid` | `X-OpenPhotos-File` is missing or not valid |
+| 400 | `hash_required` | A file sent in one request must name its `sha256` |
 | 413 | `too_large_for_one_request` (`maxBytes`) | The file needs a session |
 | 411 | `length_required` | Send `Content-Length` (no chunked parts) |
 | 413 | `file_too_large` (`maxBytes`), `part_too_large` | Over `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES`; or the body ran past `Content-Length` |
