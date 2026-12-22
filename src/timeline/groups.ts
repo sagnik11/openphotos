@@ -8,6 +8,12 @@ import { US_PER_DAY } from './format'
 
 export type GroupMode = 'day' | 'month' | 'year'
 
+/**
+ * How the layout groups: by day, month or year, or `flat` (one run of justified rows with no headers) for orders that
+ * are not by date (name, size), where a day header would split the run at random.
+ */
+export type LayoutMode = GroupMode | 'flat'
+
 /** Days since 1970-01-01 of a key (negative before 1970). */
 export const dayOf = (key: number): number => Math.floor(key / US_PER_DAY)
 
@@ -40,7 +46,8 @@ export const monthOfDay = (days: number): number => {
  * A function from index key to group key: the day ordinal, the month key or the year. It remembers the last day it
  * converted, since neighbouring items almost always share one.
  */
-export function groupKeyFn(mode: GroupMode): (key: number) => number {
+export function groupKeyFn(mode: LayoutMode): (key: number) => number {
+  if (mode === 'flat') return () => 0
   if (mode === 'day') return dayOf
   let lastDay = Number.NaN
   let lastMonth = 0

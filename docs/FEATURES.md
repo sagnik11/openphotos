@@ -116,7 +116,9 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
 | Justified timeline with day, month and year groups and a date scrubber | Planned (foundation in progress) |
-| Filters (date, place, type, people) and sort | Planned |
+| Filter bar with live counts: date (years, months, a range, On this day), type, camera, lens, location (has or has not), orientation, file type, and who added it in shared albums | Available |
+| Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
+| Filter by place, people and tags | Planned |
 | List view and bento layout | Planned |
 | Deep zoom for very large DSLR images, and an info panel | Planned |
 | Map of your photos (self-hosted map tiles) and place pages | Planned |

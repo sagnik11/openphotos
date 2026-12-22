@@ -39,6 +39,8 @@ type Props = {
   onRetry?: (id: string) => void
   /** Shown above the grid, next to the group switch. */
   toolbar?: ReactNode
+  /** The index keys are upload times (an `uploaded-*` order): headers say "Uploaded …". */
+  uploaded?: boolean
 }
 
 type Band = { top: number; bottom: number }
@@ -46,8 +48,12 @@ type Band = { top: number; bottom: number }
 /** What is at the top of the viewport, so a new layout can put it back where it was. */
 type Anchor = { id: string; index: number; offset: number }
 
-/** Where the page was, over which layout, when the anchor was last taken (`anchor` is null above the grid). */
-type Seen = { anchor: Anchor | null; scrollY: number; layout: LayoutResult; snapshot: TimelineSnapshot }
+/**
+ * Where the page was, over which layout, when the anchor was last taken (`anchor` is null above the grid). `source` is
+ * the list it was taken from: in another list (a filter changed) an anchor that is not in it means the top, not the
+ * same position.
+ */
+type Seen = { anchor: Anchor | null; scrollY: number; layout: LayoutResult; snapshot: TimelineSnapshot; source: unknown }
 
 /** The top bar's height: sticky headers sit below it and jumps land below it. */
 function topInset(): number {
@@ -87,9 +93,11 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false }: Props) {
   const { t } = useTranslation()
-  const { layout, snapshot, mode, setWidth } = data
+  const { layout, snapshot, setWidth, source } = data
+  // The mode of the layout on screen (while a new list loads it may still be the previous one's).
+  const mode = layout ? layout.options.mode : data.mode
   const loader = useThumbLoader()
   const queue = loader.queue
   const root = useRef<HTMLDivElement>(null)
@@ -98,6 +106,17 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const seen = useRef<Seen | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const pendingFocus = useRef<string | null>(null)
+
+  // Back and Forward change the filter (it is in the URL) and the timeline places the new list itself (the anchor
+  // below), so the browser must not also restore a scroll position it saved for that history entry.
+  useEffect(() => {
+    if (typeof history === 'undefined' || !('scrollRestoration' in history)) return
+    const before = history.scrollRestoration
+    history.scrollRestoration = 'manual'
+    return () => {
+      history.scrollRestoration = before
+    }
+  }, [])
 
   // The content width, for the layout.
   useLayoutEffect(() => {
@@ -123,7 +142,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
 
   /** The window of rows to render, and the anchor; called on scroll (once a frame) and after every layout. */
   const measure = useCallback(
-    (force = false) => {
+    (force = false, keepAnchor = false) => {
       const el = root.current
       if (!el || !layout) return
       const viewTop = -el.getBoundingClientRect().top
@@ -134,12 +153,14 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
         if (!force && b && b.top <= needTop && b.bottom >= needBottom) return b
         return { top: viewTop - OVERSCAN_SCREENS * screen, bottom: viewTop + (1 + OVERSCAN_SCREENS) * screen }
       })
-      seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, layout, snapshot }
+      if (keepAnchor && seen.current) return
+      seen.current = { anchor: anchorAt(layout, snapshot, viewTop), scrollY: window.scrollY, layout, snapshot, source }
     },
-    [layout, snapshot],
+    [layout, snapshot, source],
   )
 
-  // A new layout: put the anchor back where it was on screen, then window again.
+  // A new layout: put the anchor back where it was on screen, then window again. In another list (a filter or the
+  // order changed) the anchor stays only if it is in the new list; otherwise the new list starts at its top.
   useLayoutEffect(() => {
     if (!layout) return
     const last = seen.current
@@ -149,7 +170,10 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       // now, in the layout that was on screen. The old one would undo the scroll.
       const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, -el.getBoundingClientRect().top) : last.anchor
       let index = a ? snapshot.find(a.id) : -1
-      if (a && index < 0) index = Math.min(a.index, layout.count - 1)
+      if (a && index < 0) {
+        if (last.source !== source) window.scrollTo({ top: 0, behavior: instant })
+        else index = Math.min(a.index, layout.count - 1)
+      }
       if (a && index >= 0) {
         const gridTop = el.getBoundingClientRect().top + window.scrollY
         const y = layout.rowTop[layout.tileRow[index]]
@@ -158,7 +182,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       }
     }
     measure(true)
-  }, [layout, snapshot, measure])
+  }, [layout, snapshot, measure, source])
 
   // Scrolling: the window follows once a frame; rows are fetched where the viewport is, once scrolling slows.
   const fetchRows = useCallback(() => {
@@ -190,11 +214,16 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       settle = undefined
       fetchRows()
     }
-    const onScroll = () => {
+    let resized = true
+    const onScroll = (e: Event) => {
+      if (e.type === 'scroll') resized = false
       if (!frame) {
         frame = requestAnimationFrame(() => {
           frame = 0
-          measure()
+          // A resize alone keeps the anchor: what is above the grid may have wrapped and moved it, and the layout for
+          // the new width then puts the photo back where it was before that.
+          measure(false, resized)
+          resized = true
         })
       }
       // At most one fetch per ROW_FETCH_DELAY_MS while a slow scroll goes on.
@@ -330,8 +359,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
           role="grid"
           aria-label={label}
           aria-multiselectable="true"
-          aria-rowcount={rows + groups}
-          aria-busy={!layout || undefined}
+          aria-rowcount={mode === 'flat' ? rows : rows + groups}
+          aria-busy={!layout || data.pending || undefined}
           className={cx('timeline', `timeline--${mode}`, selecting && 'is-selecting')}
           style={{ height: layout ? layout.totalHeight : undefined }}
           data-count={snapshot.count}
@@ -352,10 +381,12 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                 store={store}
                 canFavorite={hasFavorite}
                 selectLabel={mode === 'month' ? t('timeline.selectMonth') : t('timeline.selectDay')}
+                label={label}
+                uploaded={uploaded}
               />
             ))}
         </div>
-        {layout && layout.count > 0 && <Scrubber layout={layout} grid={root} topInset={topInset} />}
+        {layout && layout.count > 0 && layout.monthKey.length > 0 && <Scrubber layout={layout} grid={root} topInset={topInset} />}
       </div>
     </ThumbLoaderProvider>
   )
@@ -395,13 +426,16 @@ type GroupProps = {
   store: LibraryStore
   canFavorite: boolean
   selectLabel: string
+  /** The grid's name: a flat layout (no headers) has one row group, named by it. */
+  label: string
+  uploaded: boolean
 }
 
 /**
  * One day, month or year: a `rowgroup` labelled by its sticky header (a row with the date as its `rowheader` and,
  * in day and month mode, a "Select day" checkbox that selects every item of the group, loaded or not), then its rows.
  */
-function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, selectLabel }: GroupProps) {
+function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, selectLabel, label, uploaded }: GroupProps) {
   const { t } = useTranslation()
   const mode = layout.options.mode
   const key = layout.groupKey[group]
@@ -409,7 +443,8 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
   const count = layout.groupCount[group]
   const top = layout.groupTop[group]
   const headerId = `${id}h`
-  const dateText = groupLabel(key, mode)
+  const flat = mode === 'flat'
+  const dateText = mode === 'flat' ? '' : uploaded ? t('timeline.uploadedOn', { date: groupLabel(key, mode) }) : groupLabel(key, mode)
   // How much of the group is selected (only worked out while something is selected).
   let selectedCount = 0
   if (selection.count > 0) for (let i = start; i < start + count; i++) if (selection.has(snapshot.idAt(i))) selectedCount++
@@ -417,7 +452,14 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
   const some = selectedCount > 0 && !all
   const ids = () => Array.from({ length: count }, (_, i) => snapshot.idAt(start + i))
   return (
-    <div role="rowgroup" aria-labelledby={headerId} className="timeline-group" style={{ top, height: layout.groupHeight[group] - layout.options.groupGap }}>
+    <div
+      role="rowgroup"
+      aria-labelledby={flat ? undefined : headerId}
+      aria-label={flat ? label : undefined}
+      className="timeline-group"
+      style={{ top, height: layout.groupHeight[group] - layout.options.groupGap }}
+    >
+      {!flat && (
       <div role="row" className="timeline-header" style={{ height: layout.options.headerHeight }} aria-rowindex={layout.groupFirstRow[group] + group + 1}>
         <div role="rowheader" id={headerId} className="timeline-header__label">
           <span className="timeline-header__date">{dateText}</span>
@@ -440,6 +482,7 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
           </div>
         )}
       </div>
+      )}
       {rows.map((r) => {
         const first = layout.rowFirst[r]
         const n = layout.rowCount[r]
@@ -472,7 +515,7 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
             key={r}
             role="row"
             className="timeline-row"
-            aria-rowindex={r + group + 2}
+            aria-rowindex={flat ? r + 1 : r + group + 2}
             style={{ transform: `translateY(${layout.rowTop[r] - top}px)`, height }}
           >
             {tiles}

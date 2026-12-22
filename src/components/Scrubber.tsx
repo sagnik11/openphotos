@@ -31,7 +31,9 @@ export function Scrubber({ layout, grid, topInset }: Props) {
   const track = useRef<HTMLDivElement>(null)
   const thumb = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
-  const [current, setCurrent] = useState(0)
+  const [currentState, setCurrent] = useState(0)
+  // The month in view; a new layout (another filter) may have fewer months until the scroll update catches up.
+  const current = Math.max(0, Math.min(currentState, layout.monthKey.length - 1))
   const [bubble, setBubble] = useState<{ y: number; text: string } | null>(null)
   const dragging = useRef(false)
   const frame = useRef(0)
@@ -180,15 +182,16 @@ export function Scrubber({ layout, grid, topInset }: Props) {
         to = current + 1
         break
       case 'PageUp': {
-        // A year newer: the last month at or after the same month a year on (months are newest first).
+        // A year up the track: the furthest month within twelve of this one (months are newest first, or oldest
+        // first in a date-taken-ascending order).
         to = current
-        while (to > 0 && layout.monthKey[to - 1] <= key + 12) to--
+        while (to > 0 && Math.abs(layout.monthKey[to - 1] - key) <= 12) to--
         if (to === current) to = current - 1
         break
       }
       case 'PageDown': {
         to = current
-        while (to < months - 1 && layout.monthKey[to + 1] >= key - 12) to++
+        while (to < months - 1 && Math.abs(layout.monthKey[to + 1] - key) <= 12) to++
         if (to === current) to = current + 1
         break
       }

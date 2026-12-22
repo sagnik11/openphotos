@@ -7,6 +7,7 @@ import { AlbumRow } from '../components/AlbumRow'
 import { AlbumShareSlot } from '../components/AlbumShareSlot'
 import { AlbumUploadButton, AlbumUploadProgress, type AlbumUploads } from '../components/AlbumUpload'
 import { EmptyState } from '../components/EmptyState'
+import { FilterBar } from '../components/FilterBar'
 import { Icon } from '../components/Icon'
 import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar, type BarAction } from '../components/SelectionBar'
@@ -16,10 +17,14 @@ import { Viewer } from '../components/Viewer'
 import type { ToastInput } from '../hooks/useToast'
 import { useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
+import { useFacets } from '../filters/facets'
+import { activeFilterCount, clearAll, isDateSort, toServerFilter } from '../filters/model'
+import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import type { GroupMode } from '../timeline/groups'
+import { filterBody } from '../timeline/indexLoader'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
 import { Button } from '../ui/Button'
@@ -56,7 +61,15 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   const viewer = useViewerParam()
   const [dialog, setDialog] = useState<AlbumDialog>(null)
 
-  const listQuery = useMemo<LibraryQuery>(() => ({ view, album, query }), [view, album, query])
+  // The filter bar's fields and the order live in the URL (OP-037); the search text is `query` (the same `q`).
+  const filters = useFilters()
+  const filterState = filters.state
+  const serverFilterKey = JSON.stringify(toServerFilter(filterState))
+  const sort = filterState.sort
+  const listQuery = useMemo<LibraryQuery>(
+    () => ({ view, album, query, filter: JSON.parse(serverFilterKey) as LibraryQuery['filter'], sort }),
+    [view, album, query, serverFilterKey, sort],
+  )
   // The Albums view lists album cards; a photo grid only appears once an album is chosen.
   const albumList = view === 'albums' && album === null
 
@@ -64,7 +77,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   // rows and thumbnails only near the viewport. A server without the index (or the browser-only library) pages the grid.
   const loader = albumList ? null : store.timeline(listQuery)
   const [mode, setMode] = useGroupMode(view)
-  const timeline = useTimeline(loader, mode)
+  // Name and size orders are one flat run of rows: day headers would split it at random.
+  const dateSort = isDateSort(sort)
+  const timeline = useTimeline(loader, dateSort ? mode : 'flat')
   const timelineOn = loader !== null && timeline.status !== 'unsupported'
   const snapshot = timeline.snapshot
   const isFavorite = useCallback(
@@ -99,9 +114,29 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   const nextId = activeIndex >= 0 && activeIndex < total - 1 ? idAt(activeIndex + 1) : undefined
 
   // The selection is by id: over the whole index on the timeline (Ctrl+A selects every item, loaded or not), else over
-  // what is loaded; another view, album or search starts a new one.
+  // what is loaded; another view or album starts a new one. A filter or a search keeps it: what the filter hides stays
+  // selected (and counted as hidden) and comes back when the filter is removed.
   const order = useMemo(() => (timelineOn ? () => snapshot.order() : visible.map((p) => p.id)), [timelineOn, snapshot, visible])
-  const selection = useSelection(order, `${view}\u0000${album ?? ''}\u0000${query}`)
+  const selection = useSelection(order, `${view}\u0000${album ?? ''}`)
+
+  // Live counts for the filter bar, for the same filter as the timeline (without the order).
+  const facetBody = useMemo(
+    () =>
+      timelineOn && loader
+        ? filterBody({ ...listQuery.filter, favorite: view === 'favorites', albumId: album, q: query || null }, { sort: false })
+        : null,
+    [timelineOn, loader, listQuery, view, album, query],
+  )
+  const facets = useFacets(facetBody)
+  const filtering = activeFilterCount(filterState) > 0
+
+  // A link with values that cannot be read: say so once, and show the URL of what was kept.
+  const { invalid, set: setFilters } = filters
+  useEffect(() => {
+    if (!invalid) return
+    setToast(t('filters.invalidLink'))
+    setFilters((s) => s, { replace: true })
+  }, [invalid, setFilters, setToast, t])
   useSelectionShortcuts(selection, !albumList && total > 0 && !active && dialog === null)
 
   // A deep link to a photo that is not loaded yet; and paging on in the viewer as it nears the end.
@@ -224,7 +259,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     void store.loadPhotos([id]).then(() => store.toggleFavorite(id))
   }
 
-  const groupSwitch = (
+  const groupSwitch = dateSort && (
     <SegmentedControl<GroupMode>
       aria-label={t('timeline.group')}
       value={mode}
@@ -247,6 +282,15 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
         <div className="library-status" role="alert">
           <p>{t('library.loadFailed')}</p>
           <Button onClick={timeline.retry}>{t('error.retry')}</Button>
+        </div>
+      )
+    } else if (empty && filtering && activeFilterCount({ ...filterState, q: '' }) > 0) {
+      body = (
+        <div className="empty" role="status">
+          <Icon name="search" />
+          <h2>{t('filters.empty.title')}</h2>
+          <p>{t('filters.empty.body')}</p>
+          <Button onClick={() => setFilters(clearAll(filterState))}>{t('filters.clearAll')}</Button>
         </div>
       )
     } else if (empty && album !== null && (editAlbums || (server && !owned)) && !query) {
@@ -272,6 +316,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           onToggleFavorite={owned ? toggleFavorite : undefined}
           onRetry={owned ? (id) => void store.retry(id) : undefined}
           toolbar={groupSwitch}
+          uploaded={loader?.keyKind === 'uploaded'}
         />
       )
     }
@@ -410,6 +455,18 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
       )}
       {albumInfo && albumUploads && <AlbumUploadProgress uploads={albumUploads} albumId={albumInfo.id} />}
       {albumList && <AlbumRow albums={albums} detailed={server} />}
+      {!albumList && timelineOn && (
+        <FilterBar
+          state={filterState}
+          onChange={setFilters}
+          facets={facets}
+          count={timeline.layout && !timeline.pending ? snapshot.count : null}
+          uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
+        />
+      )}
+      {!albumList && timelineOn && filtering && selection.hidden > 0 && (
+        <p className="filter-bar__note">{t('filters.hiddenSelected', { count: selection.hidden })}</p>
+      )}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
       {photoActions.dialogs}
