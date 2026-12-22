@@ -150,8 +150,8 @@ function MapView({ view, store, query, setToast }: Props) {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   // Read when the viewport timer fires; a change of them alone is not a new view.
-  const urlRef = useRef({ params, setParams, state: location.state as unknown })
-  urlRef.current = { params, setParams, state: location.state }
+  const urlRef = useRef({ params, setParams, location })
+  urlRef.current = { params, setParams, location }
   const viewer = useViewerParam()
   const webgl = useMemo(hasWebGL, [])
   const [failure, setFailure] = useState<MapFailure | null>(null)
@@ -213,7 +213,9 @@ function MapView({ view, store, query, setToast }: Props) {
     const timer = setTimeout(() => {
       const position = formatPosition({ lat: viewport.center.lat, lon: viewport.center.lon, zoom: viewport.zoom })
       const url = urlRef.current
-      if (url.params.get('ll') !== position.ll || url.params.get('z') !== position.z) {
+      // A navigation already under way (a link was just clicked) wins: writing the position then would undo it.
+      const settled = window.location.pathname === url.location.pathname && window.location.search === url.location.search
+      if (settled && (url.params.get('ll') !== position.ll || url.params.get('z') !== position.z)) {
         url.setParams(
           (p) => {
             const next = new URLSearchParams(p)
@@ -221,7 +223,7 @@ function MapView({ view, store, query, setToast }: Props) {
             next.set('z', position.z)
             return next
           },
-          { replace: true, state: url.state },
+          { replace: true, state: url.location.state },
         )
       }
       if (cache.current.covers(viewport.bbox)) {

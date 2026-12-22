@@ -96,6 +96,7 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - Use the arrow keys to move between photos, and Escape to close.
   - Videos play in the viewer.
   - A photo still processing says so. One that failed shows the reason and a **Retry** button.
+- **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. A link above it lists the photos without a location. An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows only the photos you added yourself.
 - **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
 
 ## 6. Selecting photos

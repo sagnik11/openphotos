@@ -121,7 +121,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Filter by place, people and tags | Planned |
 | List view and bento layout | Planned |
 | Deep zoom for very large DSLR images, and an info panel | Planned |
-| Map of your photos (self-hosted map tiles) and place pages | Planned |
+| Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
+| Place names and place pages; setting a location by hand | Planned |
 | Graph view connecting photos by date, place and people | Planned |
 
 ## 7. Organising

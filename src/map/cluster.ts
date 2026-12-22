@@ -1,7 +1,8 @@
 /**
  * Client-side clustering of the photos on the map (OP-045, 07 section 2.2) with `supercluster` (ISC): radius 60 px,
- * clusters at every zoom the map reaches, so photos at one spot stay one marker instead of hiding each other. Each cluster remembers its newest photo (the lowest `rank`), which a cluster marker shows
- * as its thumbnail once the map is zoomed in. Framework-free, unit-tested in cluster.test.ts.
+ * at every zoom the map reaches, so photos at one spot stay one marker instead of hiding each other. Each cluster
+ * remembers its newest photo (the lowest `rank`), which its marker shows as a thumbnail once the map is zoomed in.
+ * Framework-free, unit-tested in cluster.test.ts.
  */
 import Supercluster, { type ClusterProperties } from 'supercluster'
 import type { BBox } from './geo'

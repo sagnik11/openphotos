@@ -4,7 +4,7 @@
  * imports load only on the map route (MapPage loads it with `lazy`), so the main bundle carries none of it.
  *
  * No third-party request: the style, the tiles (`/api/maps/*.pmtiles`, read with Range requests) and the glyphs come
- * from the server; the controls' icons are data: URLs in MapLibre's CSS. Under the CSP (no `blob:` workers, no eval)
+ * from the server; the controls' icons are data: URLs in MapLibre's CSS. Under the CSP (no `blob:` workers)
  * MapLibre's worker is a bundled file on this origin, set with `setWorkerUrl` (docs/design/security.md, section 7).
  *
  * Markers are buttons, so they are focusable and named; the photos in view are also a plain list beside the map

@@ -2734,7 +2734,7 @@ If the bucket cannot be read, the bundled map keeps working; a listed archive wh
 ### For the client (OP-045)
 
 Register the `pmtiles` protocol, fetch `/api/maps/style.json` (pass `lang` for the UI language) and show the
-`attribution` of the style's sources. MapLibre must use its CSP build with a self-hosted worker (see
+`attribution` of the style's sources. MapLibre must use a self-hosted worker (see
 `docs/design/security.md`, "Map tiles and the CSP"). No sprite is referenced.
 The web client's map (`src/map/`) finds its photos with `POST /api/assets/query` (`hasLocation` and `bbox`)
 and places them by the rows' `location`.

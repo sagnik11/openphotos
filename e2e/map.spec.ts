@@ -100,7 +100,7 @@ test('a photo opens the viewer, which steps through the photos in view', async (
   await expect(viewer).toHaveAccessibleName('IMG_0001')
   await page.keyboard.press('Escape')
   await expect(viewer).toHaveCount(0)
-  await expect(page).toHaveURL(/\/map\?ll=48\.85%2C2\.325&z=10$/)
+  await expect(page).toHaveURL(/\/map\?ll=48\.85(,|%2C)2\.325&z=10$/)
 })
 
 test('the keyboard pans and zooms the map, and reaches markers and the list', async ({ page, browserName }) => {
@@ -114,7 +114,7 @@ test('the keyboard pans and zooms the map, and reaches markers and the list', as
   await page.keyboard.press('=')
   await expect(page).toHaveURL(/z=10(&|$)/)
   await page.keyboard.press('ArrowRight')
-  await expect(page).not.toHaveURL(/%2C2\.325/)
+  await expect(page).not.toHaveURL(/(,|%2C)2\.325/)
   const skip = page.getByRole('button', { name: 'Skip to the photos in view' })
   await skip.focus()
   await page.keyboard.press('Enter')
