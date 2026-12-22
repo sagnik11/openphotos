@@ -28,6 +28,21 @@ export interface Env {
   OPENPHOTOS_WORKER_INSTANCE?: string;
   /** Any new value restarts every container at the next request or cron run (src/containers.ts). */
   OPENPHOTOS_RESTART?: string;
+  // Server settings passed on as they are (server/README.md has the accepted values; a container
+  // refuses to start on a value outside them). Unset: the server's default.
+  /** api and worker (default 30). */
+  OPENPHOTOS_TRASH_RETENTION_DAYS?: string;
+  /** ZIP downloads, api (default 10000 files; links valid 300 seconds). */
+  OPENPHOTOS_DOWNLOAD_MAX_FILES?: string;
+  OPENPHOTOS_DOWNLOAD_LINK_SECONDS?: string;
+  /** Deep zoom, worker: "on" (default) or "off", and its limits. */
+  OPENPHOTOS_TILES?: string;
+  OPENPHOTOS_TILES_MIN_LONG_EDGE?: string;
+  OPENPHOTOS_TILES_MAX_TILES?: string;
+  OPENPHOTOS_TILES_TIMEOUT_SECONDS?: string;
+  OPENPHOTOS_TILES_SECONDS_PER_MP?: string;
+  OPENPHOTOS_TILES_BACKFILL_BATCH?: string;
+  OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES?: string;
 
   // --- secrets ---
   /** The recovery kit from `openphotos keys init`. api and worker only, never auth. */
@@ -82,6 +97,20 @@ const SHARING_AND_MAIL: readonly (keyof Env)[] = [
   'OPENPHOTOS_SMTP_FROM',
   'OPENPHOTOS_SMTP_STARTTLS',
 ];
+/** ZIP downloads: only the api serves them. */
+const DOWNLOADS: readonly (keyof Env)[] = ['OPENPHOTOS_DOWNLOAD_MAX_FILES', 'OPENPHOTOS_DOWNLOAD_LINK_SECONDS'];
+/** The api reports it on the trash page and the worker's sweep purges by it: both, or they disagree. */
+const TRASH: readonly (keyof Env)[] = ['OPENPHOTOS_TRASH_RETENTION_DAYS'];
+/** Deep-zoom pyramids are queued, made and backfilled by the worker only (server/, jobs/tiles.py). */
+const TILES: readonly (keyof Env)[] = [
+  'OPENPHOTOS_TILES',
+  'OPENPHOTOS_TILES_MIN_LONG_EDGE',
+  'OPENPHOTOS_TILES_MAX_TILES',
+  'OPENPHOTOS_TILES_TIMEOUT_SECONDS',
+  'OPENPHOTOS_TILES_SECONDS_PER_MP',
+  'OPENPHOTOS_TILES_BACKFILL_BATCH',
+  'OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES',
+];
 
 /**
  * The container port is reachable only through its Durable Object, which only this Worker calls,
@@ -111,7 +140,7 @@ export function apiEnv(env: Env): ContainerEnv {
   return {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', ...SHARING_AND_MAIL]),
+    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH]),
   };
 }
 
@@ -150,6 +179,6 @@ export function workerEnv(env: Env): ContainerEnv {
     // (uid 10001, mode 0700); each job's subdirectory is removed when the job ends.
     OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
     OPENPHOTOS_WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
-    ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL]),
+    ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES]),
   };
 }

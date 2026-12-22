@@ -235,8 +235,10 @@ export const API_SPEC: ServiceSpec = {
   instance: () => 'standard-2',
   port: 8080,
   readinessPath: '/api/health',
-  // Long, so the library opens without a cold start through an evening of use. Open SSE streams
-  // and uploads are requests in flight and keep it running regardless.
+  // Long, so the library opens without a cold start through an evening of use. Cloudflare counts
+  // this from when the Durable Object becomes inactive, and an object with a request or response
+  // stream in flight is active: uploads, SSE streams and ZIP downloads hold the container up, so
+  // nothing renews the timeout per request (docs/deploy-cloudflare.md section 19, long downloads).
   idleMs: 45 * MINUTE,
   stopGraceMs: 15_000,
   env: apiEnv,

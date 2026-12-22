@@ -22,6 +22,9 @@ on:
       - "vite.config.ts"
       - "tsconfig*.json"
       - "scripts/check-csp.mjs"
+      # Read by cloudflare/test/settings.test.ts.
+      - "docs/deploy-cloudflare.md"
+      - ".github/workflows/deploy-cloudflare.yml"
       - ".github/workflows/cloudflare-worker.yml"
   push:
     branches: [main]
@@ -32,6 +35,9 @@ on:
       - "index.html"
       - "vite.config.ts"
       - "scripts/check-csp.mjs"
+      # Read by cloudflare/test/settings.test.ts.
+      - "docs/deploy-cloudflare.md"
+      - ".github/workflows/deploy-cloudflare.yml"
       - ".github/workflows/cloudflare-worker.yml"
   workflow_dispatch:
 permissions:

@@ -1,9 +1,11 @@
 // The Worker under test (vitest.config.ts): wrangler.jsonc without the containers (the tests pass
-// fake upstreams to handle()), with a small fixture build as the static assets and placeholder
+// fake upstreams to handle(), or the Durable Object of test/worker.ts with a fake container), with a small fixture build as the static assets and placeholder
 // settings so the edge forwards /api requests.
 {
   "name": "openphotos-test",
-  "main": "../src/index.ts",
+  "main": "./worker.ts",
+  "durable_objects": { "bindings": [{ "name": "FAKE_API", "class_name": "FakeApiContainer" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FakeApiContainer"] }],
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./fixtures/assets",
