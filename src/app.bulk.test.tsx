@@ -191,6 +191,7 @@ describe('the selection bar on a server', () => {
       'Edit date',
       'Set location',
       'Download',
+      'Export',
       'Move to Trash',
       'Clear selection',
     ])
