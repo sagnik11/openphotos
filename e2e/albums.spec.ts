@@ -97,7 +97,17 @@ test('album order: keys, the Move dialog and dragging reorder, and the viewer fo
 
   // Drop on the right half of a tile: behind it.
   const box = (await cell(page, 2).boundingBox())!
-  await cell(page, 3).dragTo(cell(page, 2), { targetPosition: { x: box.width - 5, y: box.height / 2 } })
+  await cell(page, 3).hover()
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 })
+  await page.mouse.move(box.x + box.width - 5, box.y + box.height / 2, { steps: 4 })
+  // A line shows where it will land.
+  const mark = () => page.evaluate(() => {
+    const at = document.querySelector('.timeline [data-drop="after"]')
+    return at && getComputedStyle(at, '::after').width
+  })
+  await expect.poll(mark).toBe('4px')
+  await page.mouse.up()
   await expect.poll(() => shown(page)).toEqual([4, 2, 3, 1])
   await expect.poll(() => stored(m)).toEqual([4, 2, 3, 1])
 

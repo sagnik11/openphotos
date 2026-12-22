@@ -148,10 +148,12 @@ test.describe('the library', () => {
     await page.getByRole('dialog').getByRole('checkbox', { name: /^Video/ }).check()
     await expect(page.getByText('Updating…')).toBeVisible()
     await expect(tile(page, 1)).toBeVisible()
+    await expect(page.locator('.timeline')).toHaveCSS('opacity', '0.55')
     open()
     await expect(tile(page, 1)).toHaveCount(0)
     await expect(tile(page, 2)).toBeVisible()
     await expect(page.getByText('Updating…')).toHaveCount(0)
+    await expect(page.locator('.timeline')).toHaveCSS('opacity', '1')
   })
 })
 

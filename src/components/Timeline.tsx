@@ -150,6 +150,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const prefix = useId()
   const [band, setBand] = useState<Band | null>(null)
   const seen = useRef<Seen | null>(null)
+  const gridTop = useRef<number | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const pendingFocus = useRef<string | null>(null)
 
@@ -163,6 +164,35 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       history.scrollRestoration = before
     }
   }, [])
+
+  /**
+   * Something above the grid came, went or changed height (the selection bar, a notice): scroll along, so the photos
+   * stay where they are. With the grid's top in view there is nothing to keep, and what appears may push it down.
+   */
+  const followShift = useCallback(() => {
+    const el = root.current
+    if (!el) return
+    const top = el.getBoundingClientRect().top + window.scrollY
+    const shift = gridTop.current === null ? 0 : top - gridTop.current
+    gridTop.current = top
+    if (Math.abs(shift) > 0.5 && window.scrollY - top + shift > 0) window.scrollTo({ top: window.scrollY + shift, behavior: instant })
+  }, [])
+
+  // Before the next paint. The browser's own scroll anchoring is off meanwhile: it corrects at a moment of its own, and
+  // when a new layout came in between (an edited photo moves, the selection bar goes), both corrected the same shift.
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const page = document.documentElement.style
+    const before = page.overflowAnchor
+    page.overflowAnchor = 'none'
+    const observer = new ResizeObserver(followShift)
+    for (let above = el.parentElement; above && above !== document.body; above = above.parentElement) observer.observe(above)
+    return () => {
+      page.overflowAnchor = before
+      observer.disconnect()
+    }
+  }, [followShift])
 
   // The content width, for the layout.
   useLayoutEffect(() => {
@@ -204,8 +234,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       // start a row in the new one; switching again keeps the same photo.)
       if (!force && seen.current?.layout === layout) {
         if (Math.abs(seen.current.scrollY - window.scrollY) <= 0.5) return
-        // Something above the grid changed height and the browser scrolled along: the photos did not move.
-        if (Math.abs(seen.current.viewTop - viewTop) <= 0.5) {
+        // Something above the grid changed height and the page scrolled along: the photos did not move.
+        if (Math.abs(seen.current.viewTop - viewTop) <= 1) {
           seen.current = { ...seen.current, scrollY: window.scrollY }
           return
         }
@@ -219,6 +249,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   // order changed) the anchor stays only if it is in the new list; otherwise the new list starts at its top.
   useLayoutEffect(() => {
     if (!layout) return
+    followShift()
     const last = seen.current
     const el = root.current
     if (last && el && last.layout !== layout) {
@@ -226,18 +257,18 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
       // now, in the layout that was on screen. The old one would undo the scroll.
       const viewTop = -el.getBoundingClientRect().top
-      const a = scrolledSince(last.scrollY) && Math.abs(viewTop - last.viewTop) > 0.5 ? anchorAt(last.layout, last.snapshot, viewTop) : last.anchor
+      const a = scrolledSince(last.scrollY) && Math.abs(viewTop - last.viewTop) > 1 ? anchorAt(last.layout, last.snapshot, viewTop) : last.anchor
       let index = a ? snapshot.find(a.id) : -1
       if (a && index < 0) {
         if (last.source !== source) window.scrollTo({ top: 0, behavior: instant })
         else index = Math.min(a.index, layout.count - 1)
       }
       if (a && index >= 0) {
-        const gridTop = el.getBoundingClientRect().top + window.scrollY
+        const start = el.getBoundingClientRect().top + window.scrollY
         const y = layout.rowTop[layout.tileRow[index]]
         // Views have rows of different heights: a row that was partly above the headers is brought below them.
         const offset = switched ? Math.max(a.offset, topInset() + layout.options.headerHeight) : a.offset
-        const target = gridTop + y - offset
+        const target = start + y - offset
         if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo({ top: target, behavior: instant })
         if (switched) {
           seen.current = { anchor: { id: a.id, index, offset }, scrollY: window.scrollY, viewTop: -el.getBoundingClientRect().top, layout, snapshot, source }
@@ -247,7 +278,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       }
     }
     measure(true)
-  }, [layout, snapshot, measure, source])
+  }, [layout, snapshot, measure, source, followShift])
 
   // Scrolling: the window follows once a frame; rows are fetched where the viewport is, once scrolling slows.
   const fetchRows = useCallback(() => {
