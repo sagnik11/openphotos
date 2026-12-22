@@ -160,6 +160,7 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
 
   let chip: string = t(`upload.status.${item.state}`)
   if (item.state === 'done' && stage) chip = t(`upload.status.${stage === 'failed' ? 'noPreview' : stage}`)
+  else if (item.restored) chip = t('upload.status.restored')
   else if (moving && item.waiting === 'storage') chip = t('upload.status.waitingStorage')
   else if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
   else if (item.state === 'uploading' && item.waiting === 'server') chip = t('upload.status.waitingServer')
@@ -172,7 +173,7 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
     if (item.speed > 0) detail.push(formatSpeed(item.speed))
     if (item.etaSeconds !== null) detail.push(formatEta(item.etaSeconds))
-  } else if (item.state === 'paused' && item.bytesDone > 0) {
+  } else if ((item.state === 'paused' || item.state === 'interrupted') && item.bytesDone > 0) {
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
   } else if (item.state !== 'failed') {
     detail.push(formatBytes(item.size))
@@ -282,9 +283,11 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
   else if (items.length > 0) title = t('upload.head.done')
   else title = problems > 0 ? t('upload.head.notUploaded', { count: problems }) : t('upload.head.skipped')
 
+  const restored = summary.restored ?? 0
   const counts = [
     ...(summary.done ? [t('upload.counts.done', { count: summary.done })] : []),
-    ...(summary.duplicate ? [t('upload.counts.duplicate', { count: summary.duplicate })] : []),
+    ...(restored ? [t('upload.counts.restored', { count: restored })] : []),
+    ...(summary.duplicate > restored ? [t('upload.counts.duplicate', { count: summary.duplicate - restored })] : []),
     ...(summary.failed ? [t('upload.counts.failed', { count: summary.failed })] : []),
   ]
   let subtitle = ''

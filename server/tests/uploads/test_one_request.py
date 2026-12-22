@@ -94,7 +94,12 @@ async def test_sending_it_again_finds_it(
     first = (await send(api, data)).json()
     held = len(store.everything())
     again = await send(api, data, fileName="copy.jpg")
-    assert again.json() == {"state": "complete", "assetId": first["assetId"], "duplicate": True}
+    assert again.json() == {
+        "state": "complete",
+        "assetId": first["assetId"],
+        "duplicate": True,
+        "restored": False,
+    }
     assert len(store.everything()) == held
 
     # The same file twice at the same moment: one asset, and one object.

@@ -277,7 +277,7 @@ describe('a failure after every byte was sent', () => {
   const refused = new TransportError('http', { status: 503, code: 'storage_unavailable', retryAfterMs: 5_000 })
 
   async function failAtTheEnd() {
-    const t = setup()
+    const t = setup({ retry: { lastingMs: 20_000 } })
     t.transport.completeBehavior = () => refused
     t.engine.add([new HugeFile('a.mov', 1600 * MB)])
     await settle()

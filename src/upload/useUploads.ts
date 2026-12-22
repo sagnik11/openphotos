@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useAuth } from '../auth/session'
 import { createHttpTransport, detectServer } from './api'
 import type { UploadNotice } from './announce'
 import { browserAdaptive } from './connection'
 import { UploadEngine, type UploadInput, type UploadSnapshot } from './engine'
 import { filterUploadable, isEmptyMedia, recheckEmpty } from './files'
 import { createWorkerHasher } from './hasher'
+import { keepForSignIn, keptFor, takeOver } from './keep'
 import { createDefaultQueueStore } from './queueStore'
 
 /** Whether an OpenPhotos server is there to upload to. Checked once at startup; false until proven. */
@@ -73,9 +75,14 @@ export type Uploads = {
   dismissNotice: () => void
 }
 
-/** Binds an upload engine to React. With `enabled` false there is no engine and nothing is created. */
+/**
+ * Binds an upload engine to React. With `enabled` false there is no engine and nothing is created. If the session ends
+ * while files are being sent, the engine waits for the same person to sign in again (keep.ts).
+ */
 export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = createDefaultEngine): Uploads {
-  const engine = useMemo(() => (enabled ? makeEngine() : null), [enabled, makeEngine])
+  const { state: auth } = useAuth()
+  const userId = auth.status === 'signed-in' ? auth.user.id : null
+  const engine = useMemo(() => (enabled ? (keptFor(userId) ?? makeEngine()) : null), [enabled, makeEngine, userId])
   const snapshot = useSyncExternalStore(engine ? engine.subscribe : noopSubscribe, engine ? engine.getSnapshot : () => EMPTY)
   const [notice, setNotice] = useState<UploadNotice | null>(null)
   const noticeId = useRef(0)
@@ -85,10 +92,14 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   useEffect(() => {
     intake.current++ // nobody would see what the engine before this one still queued
     if (!engine) return
+    takeOver(engine)
     const detach = engine.attach()
     void engine.restore()
-    return detach
-  }, [engine])
+    return () => {
+      detach()
+      if (userId !== null) keepForSignIn(userId, engine)
+    }
+  }, [engine, userId])
 
   const addFiles = useCallback(
     (inputs: UploadInput[], albumId: string | null = null) => {
@@ -150,15 +161,21 @@ export function useKeepTabOpen(busy: boolean) {
     window.addEventListener('beforeunload', warn)
 
     let lock: WakeLockSentinel | null = null
+    let asking = false
     let stopped = false
     const acquire = async () => {
       if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return
+      // One at a time: a second lock would be forgotten, and would keep the screen on after the uploads.
+      if (asking || (lock && !lock.released)) return
+      asking = true
       try {
         const sentinel = await navigator.wakeLock.request('screen')
-        if (stopped) void sentinel.release()
+        if (stopped) void sentinel.release().catch(() => {})
         else lock = sentinel
       } catch {
         // Refused (low battery, no permission): the warning above is still in place.
+      } finally {
+        asking = false
       }
     }
     // The browser drops the lock when the page is hidden; take it again when it is shown.

@@ -173,7 +173,7 @@ export class WholeTransport extends FakeTransport {
   /** Files whose request waits until the test calls `release`. */
   holdWhole = false
   readonly heldWhole: Array<{ name: string; release: () => void }> = []
-  wholeBehavior: (name: string, attempt: number) => { assetId: string; duplicate: boolean } | TransportError = (name) => ({
+  wholeBehavior: (name: string, attempt: number) => { assetId: string; duplicate: boolean; restored?: boolean } | TransportError = (name) => ({
     assetId: `asset-${name}`,
     duplicate: false,
   })

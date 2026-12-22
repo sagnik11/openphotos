@@ -1743,7 +1743,7 @@ it does not exist (404). Files go into the user's own library; de-duplication is
 | `PUT /api/uploads/{id}/parts/{n}` | the part's raw bytes, exact `Content-Length` | 200 `{"partNumber", "size", "sha256", "alreadyStored"}` |
 | `GET /api/uploads/{id}` | | `Upload` (below) |
 | `GET /api/uploads` | | your open sessions, newest first (resume after a reload) |
-| `POST /api/uploads/{id}/complete` | | 200 `{"state": "complete", "assetId", "duplicate"}`, or 202 `{"state": "verifying"}` |
+| `POST /api/uploads/{id}/complete` | | 200 `{"state": "complete", "assetId", "duplicate", "restored"}`, or 202 `{"state": "verifying"}`. While it is verifying, this starts the check again if it ran out of tries |
 | `DELETE /api/uploads/{id}` | | 204; removes what the session stored. Idempotent |
 
 `Upload` is `{"id", "state", "fileName", "size", "mime", "kind", "isRaw", "partSize", "partCount",
@@ -1814,7 +1814,8 @@ for each file (a few files at a time):
         409 part_mismatch -> the file changed: re-hash it and start a new session
         410, 409 upload_failed -> start a new session
     POST /uploads/{id}/complete
-        202 -> poll GET /uploads/{id} every few seconds until complete or failed
+        202 -> poll GET /uploads/{id} every few seconds until complete or failed, and complete it again
+               once a minute, in case the check had stopped
         409 parts_missing -> send missingParts, then complete again
 on reload: GET /uploads (or GET /uploads/{id}) and continue with the parts not in receivedParts
 ```
@@ -2652,8 +2653,9 @@ uses is not deleted.
 `POST /api/uploads/check` does not report it, and creating the upload (or completing it, when no
 hash was declared) restores the asset and answers `duplicate: true` with its id. A file that was
 deleted for good but is still being purged cannot be added yet: creating the upload answers 503
-`asset_being_deleted` with `Retry-After`, and an upload without a declared hash that completes in
-that time fails with 409 `asset_being_deleted` (start it again after a moment).
+`asset_being_deleted` with `Retry-After`, and so does completing an upload in that time. The session
+keeps what was sent, so completing it again after the purge is all it takes. An upload that is being
+verified waits by itself. An answer about a file that came out of the trash also has `restored: true`.
 
 **Ciphertext cache.** The API evicts the derivative keys of the marked assets from its own
 cache when the purge is requested (`CiphertextCache.evict`, so its in-memory index stays right).

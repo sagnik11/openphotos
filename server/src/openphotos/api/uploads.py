@@ -165,6 +165,7 @@ class UploadOut(ApiModel):
 
 class CreateUploadOut(ApiModel):
     duplicate: bool = Field(description="The library already has this file; nothing to upload")
+    restored: bool = Field(default=False, description="The duplicate was in the trash until now")
     asset_id: uuid.UUID | None
     upload: UploadOut | None
 
@@ -180,6 +181,7 @@ class CompleteOut(ApiModel):
     state: str = Field(description="complete, or verifying while the server hashes the file")
     asset_id: uuid.UUID | None
     duplicate: bool
+    restored: bool = Field(default=False, description="The duplicate was in the trash until now")
 
 
 class CheckRequest(RequestModel):
@@ -271,7 +273,9 @@ async def create_upload(
         raise _http(exc) from None
     if result.upload is None:
         response.status_code = 200
-        return CreateUploadOut(duplicate=True, asset_id=result.duplicate_of, upload=None)
+        return CreateUploadOut(
+            duplicate=True, restored=result.restored, asset_id=result.duplicate_of, upload=None
+        )
     return CreateUploadOut(duplicate=False, asset_id=None, upload=_out(result.upload, []))
 
 
@@ -438,7 +442,8 @@ async def complete_upload(
     """Assemble, hash, de-duplicate and create the asset. Safe to repeat.
 
     ``state: verifying`` (202) means the server is reading the file back to hash it; poll
-    ``GET /uploads/{id}`` until it is ``complete`` or ``failed``.
+    ``GET /uploads/{id}`` until it is ``complete`` or ``failed``. Completing it again meanwhile
+    starts the check again if it had stopped.
     """
     try:
         outcome = await service.complete_upload(
@@ -471,7 +476,12 @@ def _complete_out(outcome: service.Outcome) -> CompleteOut:
                 extra={"failure": outcome.failure},
             )
         )
-    return CompleteOut(state=outcome.state, asset_id=outcome.asset_id, duplicate=outcome.duplicate)
+    return CompleteOut(
+        state=outcome.state,
+        asset_id=outcome.asset_id,
+        duplicate=outcome.duplicate,
+        restored=outcome.restored,
+    )
 
 
 @router.delete(

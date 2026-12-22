@@ -13,8 +13,10 @@
  *  - A large file is sent at once, without its hash: reading all of it takes minutes. The hash is made meanwhile,
  *    slowly and for one file at a time, only to find out whether the library has the file already; then the
  *    sending stops.
- *  - Failures: network errors, 5xx and 429 retry with exponential backoff and jitter (Retry-After wins);
+ *  - Failures: network errors, 5xx and 429 retry with exponential backoff and jitter (Retry-After wins), for hours
+ *    if nothing gets through at all; a file that fails while others get through is given up after a few tries;
  *    409/410/404 on a session start a new session; 413/415 are final; offline waits for the `online` event.
+ *  - A session that ended (401) fails nothing either: everything waits for `setSignedIn(true)` (see keep.ts).
  *  - No bucket to store files in (`setStorage`, or a 503 that says so): nothing is sent and nothing fails. Every
  *    file waits until the bucket is there; the app tells the engine when it is.
  *  - Resume: every file is saved in a QueueStore as it is added, later with its session id and a content
@@ -78,10 +80,10 @@ export type StorageProblem = 'not_connected' | 'unreadable'
 
 /**
  * What a file waits for: the network, a bucket to go to, the server to answer (`server`: it is probably starting),
- * the next try of a request that failed, or the file itself (`file`: reading its first bytes takes long, most likely
+ * a new sign-in, the next try of a request that failed, or the file itself (`file`: reading its first bytes takes long, most likely
  * because it is being fetched from the cloud or a slow device).
  */
-export type Waiting = 'network' | 'storage' | 'server' | 'retry' | 'file'
+export type Waiting = 'network' | 'storage' | 'signin' | 'server' | 'retry' | 'file'
 
 export type UploadItemView = {
   id: string
@@ -98,6 +100,8 @@ export type UploadItemView = {
   etaSeconds: number | null
   error: UploadError | null
   assetId: string | null
+  /** A duplicate that was in the Trash and is back in the library. */
+  restored?: boolean
   /** The album the file goes into once it is uploaded (or found to be a duplicate), if any. */
   albumId: string | null
   waiting: Waiting | null
@@ -116,6 +120,8 @@ export type UploadSummary = {
   paused: number
   done: number
   duplicate: number
+  /** Of the duplicates, those that came back from the Trash. */
+  restored?: number
   failed: number
   interrupted: number
   /** Anything still moving or waiting its turn: queued, hashing, uploading, finishing. */
@@ -151,8 +157,12 @@ export type UploadOptions = {
   /** Large files uploading at once. Default `maxFiles - 1`, at least 1. */
   maxLargeFiles: number
   retry: {
-    /** Failed requests tolerated before the file fails. Default 7. */
+    /** Failures in a row before the file fails, counting those while other requests with files get through. Default 7. */
     attempts: number
+    /** Waiting between tries before the file fails even if nothing gets through. Default 12 hours. */
+    lastingMs: number
+    /** The same when the server answers with an error of its own (500). Default 15 minutes. */
+    errorMs: number
     baseMs: number
     maxMs: number
   }
@@ -203,7 +213,7 @@ export const DEFAULT_OPTIONS: UploadOptions = {
   maxParts: 6,
   largeBytes: SUBTLE_MAX_BYTES,
   maxLargeFiles: 2,
-  retry: { attempts: 7, baseMs: 1000, maxMs: 30_000 },
+  retry: { attempts: 7, lastingMs: 12 * 3600_000, errorMs: 15 * 60_000, baseMs: 1000, maxMs: 30_000 },
   maxRestarts: 3,
   checkBatchMs: 50,
   pollMs: 2000,
@@ -220,6 +230,12 @@ const MAX_HASHING = 4
 const EARLY_MS = 500
 /** A small file is sent as a whole this many times without an answer before it goes through a session. */
 const MAX_UNANSWERED = 2
+/** After this many files in a row that needed one for that reason, the next ones do not try. */
+const MAX_WHOLE_FAILED = 3
+/** On a bad connection single requests break off often: so many times more tries than for other failures. */
+const NETWORK_TRIES = 3
+/** Every so many questions about a file the server verifies, ask it to go on, in case the check has stopped. */
+const NUDGE_EVERY = 30
 /** A failure asks for less only if something got through this recently. Before that, the server is simply not there. */
 const ALIVE_MS = 30_000
 const SPEED_WINDOW_MS = 5000
@@ -325,12 +341,20 @@ class MissingParts extends Error {
   }
 }
 class AlreadyComplete extends Error {}
-class NeedsSession extends Error {}
+class NeedsSession extends Error {
+  /** The server said so. Otherwise it is a guess, from requests that got no answer. */
+  readonly said: boolean
+  constructor(said: boolean) {
+    super('needs a session')
+    this.said = said
+  }
+}
 
 type Verdict =
   /** `patient`: it will pass by itself, however long it takes, and does not use up the tries. */
   | { action: 'retry'; error: UploadError; patient?: boolean }
   | { action: 'wait-storage'; problem: StorageProblem }
+  | { action: 'wait-signin' }
   | { action: 'restart'; resetHash: boolean; error: UploadError }
   | { action: 'fatal'; error: UploadError }
   | { action: 'missing'; parts: number[] }
@@ -366,7 +390,8 @@ export function classify(e: TransportError): Verdict {
   if (status === 408 || status === 425 || status === 429 || status >= 500 || (status === 400 && code === 'part_incomplete')) {
     return { action: 'retry', error: { code: 'server', ...base, retryable: true } }
   }
-  if (status === 401 || status === 403) return { action: 'fatal', error: { code: 'auth', ...base, retryable: true } }
+  if (status === 401) return { action: 'wait-signin' }
+  if (status === 403) return { action: 'fatal', error: { code: 'auth', ...base, retryable: true } }
   if (status === 404 || status === 410) {
     return { action: 'restart', resetHash: false, error: { code: 'expired', ...base, retryable: true } }
   }
@@ -421,6 +446,7 @@ type Item = {
   state: UploadState
   error: UploadError | null
   assetId: string | null
+  restored: boolean
   albumId: string | null
   sessionId: string | null
   partSize: number
@@ -474,16 +500,22 @@ export class UploadEngine {
   private aliveAt = -Infinity
   private readonly listeners = new Set<() => void>()
   private readonly finishListeners = new Set<(finished: FinishedUpload) => void>()
-  /** Files held back by `online` or `storage`, to look again when either changes. */
+  /** Files for an album that finished while nobody listened: the app shell was gone because the session had ended. */
+  private unheard: FinishedUpload[] = []
+  /** Files held back by `online`, `signedIn` or `storage`, to look again when one changes. */
   private readonly waiters = new Set<() => void>()
   private online: boolean
+  private signedIn = true
   private storage: StorageProblem | null = null
+  /** Requests with bytes of files, and completions, that succeeded. */
+  private through = 0
   /** The searches for copies run one after another. */
   private searches: Promise<void> = Promise.resolve()
   private checkQueue: Array<{ sha: string; resolve: (assetId: string | null | undefined) => void }> = []
   private checkTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether the server takes files in one request, until it says that it does not. */
   private whole = true
+  private wholeFailed = 0
 
   private version = 0
   private cachedVersion = -1
@@ -527,6 +559,7 @@ export class UploadEngine {
   /** Called once per file as it finishes (uploaded or a duplicate), with the album it was meant for. */
   onFinished(listener: (finished: FinishedUpload) => void): () => void {
     this.finishListeners.add(listener)
+    for (const finished of this.unheard.splice(0)) listener(finished)
     return () => this.finishListeners.delete(listener)
   }
 
@@ -559,6 +592,34 @@ export class UploadEngine {
     if (online) for (const wake of [...this.waiters]) wake()
   }
 
+  /** False: the session ended. Nothing is sent and nothing fails; `true` lets the files go on where they were. */
+  setSignedIn(signedIn: boolean) {
+    if (this.signedIn === signedIn) return
+    this.signedIn = signedIn
+    this.bump(true)
+    if (!signedIn) return
+    for (const wake of [...this.waiters]) wake()
+    this.pump()
+  }
+
+  /** Whether there are files that are not in the library yet and could still be sent. */
+  hasWork(): boolean {
+    for (const item of this.items.values()) if (item.file && !FINISHED.includes(item.state)) return true
+    return false
+  }
+
+  /** Stops everything and forgets the files. What the server has of them stays there, to be resumed. */
+  dispose() {
+    const items = [...this.items.values()]
+    this.items.clear()
+    for (const item of items) {
+      item.cancelled = true
+      item.ctl?.abort()
+      this.stopSearch(item)
+    }
+    this.bump(true)
+  }
+
   /** Says whether files have a bucket to go to. While they do not, they wait; `null` lets them go on. */
   setStorage(problem: StorageProblem | null) {
     if (this.storage === problem) return
@@ -578,9 +639,9 @@ export class UploadEngine {
     const now = this.now()
     // The server knows which sessions are still open; a record for any other one is stale. If the
     // server cannot be asked, keep the records: resuming will find out.
-    let open: Set<string> | null = null
+    let open: Map<string, SessionInfo> | null = null
     try {
-      open = new Set((await this.transport.list({ signal: new AbortController().signal })).map((s) => s.id))
+      open = new Map((await this.transport.list({ signal: new AbortController().signal })).map((s) => [s.id, s]))
     } catch {
       open = null
     }
@@ -611,6 +672,13 @@ export class UploadEngine {
       item.fingerprint = r.fingerprint
       item.expiresAt = r.expiresAt
       item.createdAt = r.createdAt
+      const session = r.sessionId === null ? undefined : open?.get(r.sessionId)
+      if (session) {
+        // Show what is there already. The server is asked again when the file is selected.
+        item.partSize = session.partSize
+        item.received = new Set(session.receivedParts)
+        item.confirmed = bytesOfParts(item.size, item.partSize, item.received)
+      }
     }
     this.bump(true)
   }
@@ -739,7 +807,7 @@ export class UploadEngine {
   // --- scheduling -------------------------------------------------------------------------------------------
 
   private pump() {
-    if (this.storage !== null) return this.updateTicker()
+    if (this.storage !== null || !this.signedIn) return this.updateTicker()
     const load = this.load()
     for (const item of this.items.values()) {
       if (item.state !== 'queued' || item.running || !item.file) continue
@@ -759,7 +827,7 @@ export class UploadEngine {
    * never takes a place; a new one can be sent the moment its turn comes.
    */
   private lookAhead() {
-    if (!this.online) return
+    if (this.holdingBack() !== null) return
     let ahead = 0
     for (const item of this.items.values()) {
       if (item.state !== 'queued' || item.running || !item.file || item.sessionId || this.isLarge(item)) continue
@@ -949,7 +1017,7 @@ export class UploadEngine {
       const created = await this.call(item, signal, () =>
         this.transport.create(createRequest(item), { signal }),
       )
-      if (created.duplicate) return this.finish(item, this.copyOrSame(item, true), created.assetId)
+      if (created.duplicate) return this.finish(item, this.copyOrSame(item, true), created.assetId, created.restored)
       this.adopt(item, created.session)
     } else {
       this.setState(item, 'uploading')
@@ -969,7 +1037,8 @@ export class UploadEngine {
       try {
         const result = await this.call(item, signal, () => this.transport.complete(item.sessionId!, { signal }))
         if (result.state === 'complete') {
-          return this.finish(item, result.duplicate ? 'duplicate' : 'done', result.assetId)
+          this.through++
+          return this.finish(item, result.duplicate ? 'duplicate' : 'done', result.assetId, result.restored)
         }
         return this.poll(item, signal)
       } catch (e) {
@@ -1105,8 +1174,14 @@ export class UploadEngine {
     this.setState(item, 'finishing')
     this.stopSearch(item) // the server is hashing the file itself
     this.pump()
-    for (;;) {
+    for (let asked = 1; ; asked++) {
       await sleep(this.options.pollMs, signal)
+      // The check may have run out of tries. Completing again starts it once more; the file is not sent again.
+      if (asked % NUDGE_EVERY === 0) {
+        await this.call(item, signal, () => this.transport.complete(item.sessionId!, { signal })).catch((e: unknown) => {
+          if (!(e instanceof AlreadyComplete)) throw e
+        })
+      }
       const session = await this.call(item, signal, () => this.transport.status(item.sessionId!, { signal }))
       if (this.afterStatus(item, session) === 'finished') return
     }
@@ -1155,23 +1230,24 @@ export class UploadEngine {
     item.meter.record(this.now(), 0)
     await this.parts.acquire(ask, signal)
     try {
-      const { assetId, duplicate } = await this.call(item, signal, () =>
+      const { assetId, duplicate, restored } = await this.call(item, signal, () =>
         this.sending(item, 1, item.file!, signal, (onProgress) =>
           this.transport.sendWhole!(createRequest(item), item.file!, { signal, onProgress }).catch((e: unknown) => {
             if (!(e instanceof TransportError) || (e.kind === 'http' && e.status < 500)) throw e
             item.unanswered++
             // A proxy that does not let the file through may just hang up. A session sends it another way.
-            if (e.kind === 'network' && this.online && item.unanswered >= MAX_UNANSWERED) throw new NeedsSession()
+            if (e.kind === 'network' && this.online && item.unanswered >= MAX_UNANSWERED) throw new NeedsSession(false)
             throw e
           }),
         ),
       )
-      this.finish(item, this.copyOrSame(item, duplicate), assetId)
+      this.wholeFailed = 0
+      this.finish(item, this.copyOrSame(item, duplicate), assetId, restored)
       return true
     } catch (e) {
       if (!(e instanceof NeedsSession)) throw e
-      // The next files need not try.
-      this.whole = false
+      // A connection that was gone for a moment is no reason for the next files not to try.
+      if (e.said || ++this.wholeFailed >= MAX_WHOLE_FAILED) this.whole = false
       return false
     } finally {
       this.parts.release(ask)
@@ -1205,6 +1281,7 @@ export class UploadEngine {
         item.inflight.set(part, bytes)
         this.progress(item)
       })
+      this.through++
       // From three parts on, the server holds an answer back until it has the part before: that time says nothing.
       if (item.size <= 2 * (item.partSize || USUAL_PART)) this.answers.push(this.now() - goneAt)
       return answer
@@ -1247,6 +1324,10 @@ export class UploadEngine {
   /** Runs a request with retries. Throws a signal for anything that is not worth retrying. */
   private async call<T>(item: Item, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
     let failures = 0
+    /** Failures that this request had while others got through. */
+    let own = 0
+    let through = -1
+    let waited = 0
     for (;;) {
       await this.whenReady(item, signal)
       try {
@@ -1256,7 +1337,7 @@ export class UploadEngine {
       } catch (e) {
         if (signal.aborted) throw new AbortedError()
         if (!(e instanceof TransportError)) throw e
-        if (e.code === NEEDS_SESSION) throw new NeedsSession()
+        if (e.code === NEEDS_SESSION) throw new NeedsSession(true)
         this.notice(e)
         const verdict = classify(e)
         switch (verdict.action) {
@@ -1271,14 +1352,28 @@ export class UploadEngine {
           case 'wait-storage':
             this.setStorage(verdict.problem)
             continue
+          case 'wait-signin':
+            this.setSignedIn(false)
+            continue
         }
         // A request that failed while the browser is offline says nothing about the server.
-        if (this.online && !(verdict.action === 'retry' && verdict.patient)) failures++
-        if (failures >= this.options.retry.attempts) throw new FatalError({ ...verdict.error, retryable: true })
+        if (this.online && !(verdict.action === 'retry' && verdict.patient)) {
+          failures++
+          if (through !== this.through) own++
+          through = this.through
+        }
+        const { attempts, lastingMs, errorMs } = this.options.retry
+        const tries = verdict.error.code === 'network' ? attempts * NETWORK_TRIES : attempts
+        // Waiting is counted, not time that passed: a laptop may have been asleep.
+        if (own >= tries || waited >= (e.status === 500 ? errorMs : lastingMs)) {
+          throw new FatalError({ ...verdict.error, retryable: true })
+        }
+        const delay = this.backoff(Math.max(1, failures), e.retryAfterMs)
+        if (failures > 0) waited += delay
         item.waiting = verdict.error.code === 'starting' ? 'server' : 'retry'
         this.bump(true, item)
         try {
-          await sleep(this.backoff(Math.max(1, failures), e.retryAfterMs), signal)
+          await sleep(delay, signal)
         } finally {
           item.waiting = null
         }
@@ -1293,12 +1388,13 @@ export class UploadEngine {
     return exponential * (0.5 + this.random() * 0.5)
   }
 
-  private holdingBack(): 'network' | 'storage' | null {
+  private holdingBack(): 'network' | 'signin' | 'storage' | null {
     if (!this.online) return 'network'
+    if (!this.signedIn) return 'signin'
     return this.storage !== null ? 'storage' : null
   }
 
-  /** Resolves once there is a network and a bucket. */
+  /** Resolves once there is a network, a session and a bucket. */
   private whenReady(item: Item, signal: AbortSignal): Promise<void> {
     const reason = this.holdingBack()
     if (reason === null) return Promise.resolve()
@@ -1322,7 +1418,7 @@ export class UploadEngine {
       const cleanup = () => {
         this.waiters.delete(wake)
         signal.removeEventListener('abort', onAbort)
-        if (item.waiting === 'network' || item.waiting === 'storage') item.waiting = null
+        if (item.waiting === 'network' || item.waiting === 'signin' || item.waiting === 'storage') item.waiting = null
         this.bump(true, item)
       }
       this.waiters.add(wake)
@@ -1338,6 +1434,7 @@ export class UploadEngine {
       state: 'queued',
       error: null,
       assetId: null,
+      restored: false,
       albumId: null,
       sessionId: null,
       partSize: 0,
@@ -1426,11 +1523,12 @@ export class UploadEngine {
     }
   }
 
-  private finish(item: Item, state: 'done' | 'duplicate', assetId: string) {
+  private finish(item: Item, state: 'done' | 'duplicate', assetId: string, restored = false) {
     if (item.cancelled || FINISHED.includes(item.state)) return
     this.stopSearch(item)
     item.state = state
     item.assetId = assetId
+    item.restored = restored && state === 'duplicate'
     item.error = null
     item.waiting = null
     item.confirmed = item.size
@@ -1439,6 +1537,7 @@ export class UploadEngine {
     void this.store.remove(item.id)
     this.bump(true, item)
     const finished: FinishedUpload = { id: item.id, assetId, albumId: item.albumId, state }
+    if (this.finishListeners.size === 0 && item.albumId !== null) this.unheard.push(finished)
     for (const listener of [...this.finishListeners]) listener(finished)
   }
 
@@ -1527,6 +1626,7 @@ export class UploadEngine {
       etaSeconds: speed > 0 ? Math.ceil((item.size - bytesDone) / speed) : null,
       error: item.error,
       assetId: item.assetId,
+      restored: item.restored,
       albumId: item.albumId,
       waiting: item.waiting ?? (item.state === 'queued' && this.storage !== null ? 'storage' : null),
       partsDone: item.received.size,
@@ -1558,6 +1658,7 @@ export class UploadEngine {
           break
         case 'duplicate':
           s.duplicate++
+          if (v.restored) s.restored!++
           break
         case 'failed':
           s.failed++
@@ -1598,6 +1699,7 @@ function emptySummary(): UploadSummary {
     paused: 0,
     done: 0,
     duplicate: 0,
+    restored: 0,
     failed: 0,
     interrupted: 0,
     busy: false,

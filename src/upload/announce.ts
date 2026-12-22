@@ -63,7 +63,12 @@ export function createAnnouncer(t: Translate) {
 
     if (busy && !summary.busy) {
       parts.push(
-        t('upload.announce.finished', { done: summary.done, duplicate: summary.duplicate, failed: summary.failed }),
+        t('upload.announce.finished', {
+          done: summary.done,
+          restored: summary.restored ?? 0,
+          duplicate: summary.duplicate - (summary.restored ?? 0),
+          failed: summary.failed,
+        }),
       )
     }
     busy = summary.busy
