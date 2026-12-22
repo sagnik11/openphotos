@@ -27,12 +27,13 @@
  */
 import { isApiError } from '../api/http'
 import type { DateEdit } from '../dates/edit'
+import { MAX_IDS, type LocationEdit } from '../locations/api'
 import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
 import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
-import type { DateOutcome, LibraryQuery, LibraryStore, ListState, SharedAlbumsState, StoreNotice } from './types'
+import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, SharedAlbumsState, StoreNotice } from './types'
 
 type Filter = { favorite: boolean; albumId: string | null; q: string; trash: boolean }
 
@@ -885,6 +886,38 @@ export class ServerLibraryStore implements LibraryStore {
         this.emit()
       }
       throw error
+    }
+  }
+
+  async editLocations(ids: string[], edit: LocationEdit): Promise<LocationOutcome> {
+    const outcome = { changed: 0, skipped: 0 }
+    const gone = new Set<string>()
+    try {
+      if (ids.length === 1) {
+        const id = ids[0]!
+        const row = await this.api.setLocation(id, edit, this.rows.get(id)?.server?.rev)
+        this.place(this.put(row))
+        outcome.changed = 1
+      } else {
+        for (let at = 0; at < ids.length; at += MAX_IDS) {
+          const result = await this.api.editLocations(ids.slice(at, at + MAX_IDS), edit)
+          outcome.changed += result.count
+          outcome.skipped += result.skipped.length
+          for (const { id } of result.skipped) gone.add(id)
+        }
+      }
+      if (edit.mode === 'set') {
+        const placed = ids.filter((id) => !gone.has(id))
+        for (const loader of this.timelines.values()) if (loader.filter.hasLocation === false) loader.removeIds(placed)
+      }
+      return outcome
+    } catch (error) {
+      const latest = isApiError(error) && error.status === 412 ? (error.detail.asset as AssetRow | undefined) : undefined
+      if (latest) this.place(this.put(latest))
+      throw error
+    } finally {
+      this.emit()
+      void this.sync()
     }
   }
 

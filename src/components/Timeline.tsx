@@ -12,7 +12,7 @@ import { moveInLayout } from '../timeline/navigation'
 import type { TimelineSnapshot } from '../timeline/snapshot'
 import type { TimelineData } from '../timeline/useTimeline'
 import { groupAtY, rowsIn, tilesOfRows } from '../timeline/viewport'
-import { LIST_TWO_LINE_WIDTH } from '../timeline/useTimeline'
+import { LIST_TWO_LINE_WIDTH, TWO_LINE_HEADER } from '../timeline/useTimeline'
 import { cx } from '../ui/cx'
 import { gridTemplate, nextSort, RESIZE_STEP, visibleColumns, widthOf, clampWidth, type ColumnKey, type DataColumn } from './listColumns'
 import { ListHeader, ListRow, type ListConfig } from './ListView'
@@ -55,6 +55,8 @@ type Props = {
    * grid, or with Ctrl/Cmd+Shift and an arrow, Home or End. `before` null is the end.
    */
   onReorder?: (ids: string[], before: string | null) => void
+  /** Buttons in each day's header (the "No location" view, OP-047). */
+  groupAction?: (group: TimelineDay) => ReactNode
 }
 
 const MOVE_KEYS: Readonly<Record<string, MoveStep>> = {
@@ -65,6 +67,9 @@ const MOVE_KEYS: Readonly<Record<string, MoveStep>> = {
   Home: 'start',
   End: 'end',
 }
+
+/** One day of the timeline: its ordinal (`dayOf`), its header's text, and its photos, loaded or not. */
+export type TimelineDay = { key: number; label: string; count: number; ids: () => string[] }
 
 /** The grid's focused cell in the list: a column of a row, or of the header. */
 type ListCell = { header: boolean; column: ColumnKey }
@@ -123,7 +128,7 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
@@ -669,6 +674,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                 selectLabel={mode === 'month' ? t('timeline.selectMonth') : t('timeline.selectDay')}
                 label={label}
                 uploaded={uploaded}
+                groupAction={mode === 'day' ? groupAction : undefined}
               />
             ))}
         </div>
@@ -716,13 +722,14 @@ type GroupProps = {
   /** The grid's name: a flat layout (no headers) has one row group, named by it. */
   label: string
   uploaded: boolean
+  groupAction?: (group: TimelineDay) => ReactNode
 }
 
 /**
  * One day, month or year: a `rowgroup` labelled by its sticky header (a row with the date as its `rowheader` and,
  * in day and month mode, a "Select day" checkbox that selects every item of the group, loaded or not), then its rows.
  */
-function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, draggable, selectLabel, label, uploaded }: GroupProps) {
+function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, draggable, selectLabel, label, uploaded, groupAction }: GroupProps) {
   const { t } = useTranslation()
   const mode = layout.options.mode
   const key = layout.groupKey[group]
@@ -747,11 +754,16 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
       style={{ top, height: layout.groupHeight[group] - layout.options.groupGap }}
     >
       {!flat && (
-      <div role="row" className="timeline-header" style={{ height: layout.options.headerHeight }} aria-rowindex={layout.groupFirstRow[group] + group + 1}>
+      <div role="row" className={cx('timeline-header', groupAction && layout.options.headerHeight === TWO_LINE_HEADER && 'timeline-header--two')} style={{ height: layout.options.headerHeight }} aria-rowindex={layout.groupFirstRow[group] + group + 1}>
         <div role="rowheader" id={headerId} className="timeline-header__label">
           <span className="timeline-header__date">{dateText}</span>
           {mode !== 'day' && <span className="timeline-header__count"> · {t('timeline.items', { count })}</span>}
         </div>
+        {groupAction && (
+          <div role="gridcell" className="timeline-header__action">
+            {groupAction({ key, label: dateText, count, ids })}
+          </div>
+        )}
         {mode !== 'year' && (
           <div role="gridcell" className="timeline-header__select">
             <button

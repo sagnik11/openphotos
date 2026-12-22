@@ -38,9 +38,11 @@ export type TimelineData = {
 
 /** The list's rows have two lines below this content width. */
 export const LIST_TWO_LINE_WIDTH = 720
+/** A day's header with buttons in it (`Timeline`'s `groupAction`) has a second line for them below the same width. */
+export const TWO_LINE_HEADER = 96
 
 /** Row heights from 04-browse-sort-filter.md section 3.2; phones get smaller day rows. */
-export function layoutOptions(width: number, mode: LayoutMode, style: LayoutStyle = 'justified', compact = false): LayoutOptions {
+export function layoutOptions(width: number, mode: LayoutMode, style: LayoutStyle = 'justified', compact = false, headerAction = false): LayoutOptions {
   const phone = width < 600
   if (style === 'list') {
     // Below 48rem the rows have two lines; touch layouts keep the taller rows (04 section 3.3).
@@ -55,7 +57,8 @@ export function layoutOptions(width: number, mode: LayoutMode, style: LayoutStyl
   if (mode === 'flat') return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight: 0, groupGap: 0 }
   if (mode === 'year') return { width, mode, targetRowHeight: 64, gap: 2, headerHeight: 48, groupGap: 16 }
   if (mode === 'month') return { width, mode, targetRowHeight: 110, gap: phone ? 2 : 4, headerHeight: 48, groupGap: 16 }
-  return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight: 48, groupGap: 16 }
+  const headerHeight = headerAction && width < LIST_TWO_LINE_WIDTH ? TWO_LINE_HEADER : 48
+  return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight, groupGap: 16 }
 }
 
 type Committed = { layout: LayoutResult | null; snapshot: TimelineSnapshot; change: TimelineChange; seq: number; loader: TimelineIndexLoader | null }
@@ -68,6 +71,7 @@ export function useTimeline(
   workerFactory?: WorkerFactory | null,
   style: LayoutStyle = 'justified',
   compact = false,
+  headerAction = false,
 ): TimelineData {
   const [width, setWidthState] = useState(0)
   const [status, setStatus] = useState<{ loader: TimelineIndexLoader | null; status: TimelineStatus }>({ loader: null, status: 'loading' })
@@ -145,11 +149,11 @@ export function useTimeline(
 
   useEffect(() => {
     if (width <= 0) return
-    const next = layoutOptions(width, mode, style, compact)
+    const next = layoutOptions(width, mode, style, compact, headerAction)
     options.current = next
     const state = engine.current
     if (state) state.send(state.client.layout(next), state.snapshot, { kind: 'layout' })
-  }, [width, mode, style, compact])
+  }, [width, mode, style, compact, headerAction])
 
   const setWidth = useCallback((w: number) => setWidthState((old) => (Math.abs(old - w) < 0.5 ? old : Math.floor(w))), [])
   const retry = useCallback(() => setAttempt((n) => n + 1), [])

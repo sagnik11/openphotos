@@ -33,6 +33,8 @@ type Props = {
    * date and its source.
    */
   dateAction?: ReactNode
+  /** The location's action, "Set location" (OP-047), for the user's own photos: the row is then there without one too. */
+  locationAction?: ReactNode
 }
 
 /** How close "Show on map" goes: the photo's neighbourhood. */
@@ -52,7 +54,7 @@ function Row({ label, children, className }: { label: string; children: ReactNod
  * the asset detail (`GET /api/assets/{id}`), falling back to the listing row; a field the file did not record is
  * left out rather than shown empty.
  */
-export function InfoPanel({ photo, detail, failed, headingId, onClose, dateAction }: Props) {
+export function InfoPanel({ photo, detail, failed, headingId, onClose, dateAction, locationAction }: Props) {
   const { t } = useTranslation()
   const { pathname } = useLocation()
   const media = photo.server
@@ -68,6 +70,8 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
   const camera = [meta?.cameraMake, meta?.cameraModel].filter(Boolean).join(' ')
   const favorite = row?.favorite ?? photo.favorite
   const foreign = media?.ownerName !== null && media?.ownerName !== undefined
+  const at = meta && meta.latitude !== null && meta.longitude !== null && meta.latitude !== undefined ? { lat: meta.latitude, lon: meta.longitude } : null
+  const edit = detail?.locationEdit
   // The map draws the user's own photos outside the trash, and on the map itself there is nowhere to go. Another
   // person's photo that comes with its location (OP-063) is on the map of the album it is seen in.
   const albumPath = /^\/(?:albums|shared)\/[^/]+/.exec(pathname)?.[0]
@@ -133,14 +137,20 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
             {media.pair && <span className="info-note">{t('viewer.info.pairedWith', { name: media.pair.fileName })}</span>}
           </Row>
         )}
-        {meta?.latitude !== null && meta?.latitude !== undefined && meta.longitude !== null && (
+        {/* With an action the row stays while the detail is fetched again, so the button keeps the focus. */}
+        {(at || locationAction) && (
           <Row label={t('viewer.info.location')}>
-            {formatCoordinates(meta.latitude, meta.longitude)}
-            {mapPath && (
-              <Link to={{ pathname: mapPath, search: new URLSearchParams(formatPosition({ lat: meta.latitude, lon: meta.longitude, zoom: PLACE_ZOOM })).toString() }}>
+            {at ? formatCoordinates(at.lat, at.lon) : edit ? t('viewer.info.locationRemoved') : detail && t('viewer.info.locationNone')}
+            {at && edit && <span className="info-note">{t('viewer.info.locationByUser')}</span>}
+            {edit?.original && (
+              <span className="info-note">{t('viewer.info.locationOriginal', { position: formatCoordinates(edit.original.lat, edit.original.lon) })}</span>
+            )}
+            {at && mapPath && (
+              <Link to={{ pathname: mapPath, search: new URLSearchParams(formatPosition({ ...at, zoom: PLACE_ZOOM })).toString() }}>
                 {t('viewer.info.showOnMap')}
               </Link>
             )}
+            {locationAction && <span className="info-date-action">{locationAction}</span>}
           </Row>
         )}
         {detail && <PlaceInfo place={detail.place} personal={detail.personalPlaces} own={!foreign} />}

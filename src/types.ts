@@ -38,6 +38,8 @@ export type ServerMedia = {
   takenAt: { local: string | null; tzOffsetMin: number | null; source: string | null }
   /** For an edited date (`takenAt.source === 'user'`): the date the file said, which "Revert to original date" restores; null when unknown. */
   takenAtOriginal: { local: string | null; tzOffsetMin: number | null; source: string | null } | null
+  /** Where it was taken; null without a location, and on another person's photo unless they included it. */
+  location?: { lat: number; lon: number } | null
   /** The timeline key; lists are ordered by (sortKey desc, id desc). */
   sortKey: string
   width: number | null

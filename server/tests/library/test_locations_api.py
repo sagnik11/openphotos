@@ -227,7 +227,7 @@ async def test_a_pair_changes_together_and_each_file_gets_its_own_back(
     assert await stored(app, jpeg) == (*PARIS, 35.0, "exif")
     assert await stored(app, raw) == (None, None, None, None)
     answer = await bulk(api, [jpeg], mode="set", lat=SYDNEY[0], lon=SYDNEY[1])
-    assert (answer["count"], answer["skipped"]) == (2, [])
+    assert (answer["count"], answer["skipped"]) == (1, [])
     assert (await stored(app, raw))[:2] == SYDNEY
 
 

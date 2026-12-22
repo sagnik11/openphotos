@@ -1,4 +1,5 @@
 import type { DateEdit } from '../dates/edit'
+import type { LocationEdit } from '../locations/api'
 import type { ServerFilter, SortKey } from '../filters/model'
 import type { TimelineIndexLoader } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo, View } from '../types'
@@ -25,6 +26,8 @@ export type ListState = {
 
 /** What a date correction did: files changed, and photos that could not take it (no date yet, zone unknown...). */
 export type DateOutcome = { changed: number; skipped: number }
+/** The same for a location: photos changed, and photos that are gone or not the user's. */
+export type LocationOutcome = DateOutcome
 
 export type StoreNotice = 'favoriteFailed' | 'conflict' | 'removeFailed' | 'albumFailed' | 'retryFailed' | 'restoreFailed' | 'purgeFailed' | 'leaveFailed'
 
@@ -120,6 +123,11 @@ export interface LibraryStore {
    * taken the current row.
    */
   editDates(ids: string[], edit: DateEdit): Promise<DateOutcome>
+  /**
+   * Sets, removes or resets where photos were taken (OP-047; with `canEditDates`), any number of them. As `editDates`;
+   * photos given a location leave the lists of those without one at once.
+   */
+  editLocations(ids: string[], edit: LocationEdit): Promise<LocationOutcome>
   restorePhotos(ids: string[]): Promise<void>
   /** The Trash (view `trash`): how many items it holds and how long they stay; null until its first page arrived. */
   trashInfo(): { total: number | null; retentionDays: number | null }

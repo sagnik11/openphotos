@@ -7,6 +7,8 @@ import { isApiError } from '../api/http'
 import { downloadSelection, TooManyFiles, type DownloadTarget } from '../download'
 import { downloadErrorText } from '../download/foreign'
 import type { ToastInput } from '../hooks/useToast'
+import type { LocationEdit } from '../locations/api'
+import { LazyLocationDialog } from '../locations/LazyLocationDialog'
 import type { LibraryStore } from '../store/types'
 
 type Done = () => void
@@ -14,6 +16,7 @@ type Dialog =
   | { kind: 'album'; ids: string[]; done?: Done }
   | { kind: 'trash'; ids: string[]; done?: Done }
   | { kind: 'date'; ids: string[]; done?: Done }
+  | { kind: 'location'; ids: string[]; done?: Done }
   | null
 
 /**
@@ -63,10 +66,10 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     })
   }
 
-  /** Opens the date dialog; rows not loaded yet are fetched first (the preview reads the first photo's date). */
-  async function editDate(ids: string[], done?: Done) {
+  /** Opens the date or location dialog; rows not loaded yet are fetched first (they show what the photos have now). */
+  async function edit(kind: 'date' | 'location', ids: string[], done?: Done) {
     if (ids.length <= LOAD_BEFORE_ACTION && ids.some((id) => !store.photo(id))) await store.loadPhotos(ids)
-    setDialog({ kind: 'date', ids, done })
+    setDialog({ kind, ids, done })
   }
 
   async function applyDates(ids: string[], edit: DateEdit) {
@@ -75,6 +78,25 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     else if (outcome.skipped > 0) setToast(t('dates.doneSkipped', { count: outcome.changed, skipped: outcome.skipped }))
     else if (edit.mode === 'revert') setToast(t('dates.reverted', { count: outcome.changed }))
     else setToast(t('dates.done', { count: outcome.changed }))
+  }
+
+  /** `place` is what the position is called. Undo is offered when none of the photos had a location before. */
+  async function applyLocation(ids: string[], change: LocationEdit, place: string | null, unlocated: boolean) {
+    const { changed, skipped } = await store.editLocations(ids, change)
+    const undo = () => store.editLocations(ids, { mode: 'remove' }).then(
+      () => setToast(t('locations.undone', { count: ids.length })),
+      (error: unknown) => setToast(errorText(t, error)),
+    )
+    if (skipped > 0 && changed === 0) setToast(t('locations.none', { skipped }))
+    else if (changed === 0) setToast(t('locations.nothing'))
+    else if (skipped > 0) setToast(t('locations.doneSkipped', { count: changed, skipped }))
+    else if (change.mode === 'remove') setToast(t('locations.removed', { count: changed }))
+    else if (change.mode === 'reset') setToast(t('locations.restored', { count: changed }))
+    else
+      setToast({
+        message: place ? t('locations.doneAt', { count: changed, place }) : t('locations.done', { count: changed }),
+        action: unlocated ? { label: t('action.undo'), onAction: () => void undo() } : undefined,
+      })
   }
 
   async function download(target: DownloadTarget) {
@@ -139,7 +161,19 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     },
     download,
     /** Opens the "Edit date" dialog for photos (server library only). */
-    editDate: (ids: string[], done?: Done) => void editDate(ids, done),
+    editDate: (ids: string[], done?: Done) => void edit('date', ids, done),
+    /** Opens the "Set location" dialog for photos (server library only). */
+    setLocation: (ids: string[], done?: Done) => void edit('location', ids, done),
+    /** Gives photos without a location this one at once (a day's suggestion). Resolves with whether it worked. */
+    async placeAt(ids: string[], at: { lat: number; lon: number }, place: string): Promise<boolean> {
+      try {
+        await applyLocation(ids, { mode: 'set', lat: at.lat, lon: at.lon }, place, true)
+        return true
+      } catch (error) {
+        setToast(errorText(t, error))
+        return false
+      }
+    },
     dialogs: (
       <>
         {dialog?.kind === 'album' && (
@@ -162,6 +196,18 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
             onClose={() => setDialog(null)}
             onApply={async (edit) => {
               await applyDates(dialog.ids, edit)
+              dialog.done?.()
+            }}
+          />
+        )}
+        {dialog?.kind === 'location' && (
+          <LazyLocationDialog
+            ids={dialog.ids}
+            photos={dialog.ids.map((id) => store.photo(id)).filter((p) => p !== undefined)}
+            onClose={() => setDialog(null)}
+            onApply={async (change, place) => {
+              const before = dialog.ids.map((id) => store.photo(id))
+              await applyLocation(dialog.ids, change, place, before.every((p) => p !== undefined && !p.server?.location))
               dialog.done?.()
             }}
           />

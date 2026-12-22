@@ -39,6 +39,8 @@ type Props = {
   onDownload?: (url: string) => void
   /** Server library, the user's own photos: opens the "Edit date" dialog (OP-042). */
   onEditDate?: (photo: Photo) => void
+  /** Opens "Set location" (OP-047) for this photo; leave out where the user cannot. Also the L key. */
+  onSetLocation?: (photo: Photo) => void
   /** Absent for photos the user cannot remove (someone else's). */
   onRemove?: (ids: string[]) => void
   /** The server library: "Move to Trash" (it asks first) instead of the browser-only library's "Remove". */
@@ -145,6 +147,7 @@ export function Viewer({
   onShare,
   onDownload,
   onEditDate,
+  onSetLocation,
   onRemove,
   trash = false,
   onAddToAlbum,
@@ -269,6 +272,11 @@ export function Viewer({
       case 'i':
       case 'I':
         toggleInfo()
+        break
+      case 'l':
+      case 'L':
+        if (onSetLocation) onSetLocation(photo)
+        else handled = false
         break
       case 'f':
       case 'F':
@@ -476,6 +484,14 @@ export function Viewer({
                   <Button onClick={() => onEditDate(photo)}>
                     <Icon name="calendar" />
                     {t('viewer.editDate')}
+                  </Button>
+                )
+              }
+              locationAction={
+                onSetLocation && (
+                  <Button aria-keyshortcuts="L" onClick={() => onSetLocation(photo)}>
+                    <Icon name="place" />
+                    {t('locations.action')}
                   </Button>
                 )
               }

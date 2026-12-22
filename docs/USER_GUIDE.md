@@ -106,7 +106,11 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - **Open a place** for its photos, with the usual views and filters, a small map, your visits (click one to see only those days) and the places in it or near it. In the viewer, the info panel (press `i`) names the place of a photo and links to it.
   - **Rename** gives a place a name of your own, such as "Grandma's town". Only you see it, and you can go back to the original name.
   - **New place** adds a spot of your own, such as home: give it a name, find it by name, with a pin on the map or by its coordinates, and set a radius. Every photo taken within the radius belongs to it. Deleting it leaves the photos and their locations as they are.
-  - Places come from the location your camera or phone saved in the photo. They are looked up on your own server, and only your own photos are counted here. People you share an album with see where a photo was taken only if you include the location ([section 8](#8-sharing-an-album)), and never the names or places you made yourself.
+  - Places come from the location your camera or phone saved in the photo, or from the one you set yourself (see below). They are looked up on your own server, and only your own photos are counted here. People you share an album with see where a photo was taken only if you include the location ([section 8](#8-sharing-an-album)), and never the names or places you made yourself.
+- **Set location** says where a photo was taken when the camera did not, or corrects it. Open the info panel (press `i`) and click **Set location**, or select photos and choose it in the bar; `l` does the same.
+  - Pick a suggestion under **Same as…** (where your own photos from within two hours were taken), search for a place, click the map to put the pin there, or enter coordinates.
+  - **Remove location** takes it away, and **Reset to original** brings back what the file says. Your files are never changed, so the originals you download keep the location the camera saved in them. People you share an album with never get that one for a photo you changed: where you include the location they see the one you set, and the files they download come without any.
+  - Photos without a location: open **No location** in **Places**, or the link above the map. They are grouped by day. If your other photos of a day were all taken around one place, that day has a button such as **Use Palolem**, which sets it for all of them at once, with **Undo**. OpenPhotos never sets a location by itself.
 - **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
 
 ## 6. Selecting photos
@@ -123,6 +127,7 @@ While photos are selected, a bar at the top shows how many and offers:
 
 - **Favorite** or **Unfavorite**.
 - **Add to album**: choose an album or **New album…**.
+- **Set location**: say where they were taken.
 - **Download**: one file, or a single ZIP for several.
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
 - Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.

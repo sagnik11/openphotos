@@ -161,20 +161,21 @@ async def edit_location(
 @router.post("/assets/location", response_model=BulkResult, responses=error_responses(422))
 async def edit_locations(body: BulkLocationBody, lib: Lib, db: Db, gazetteer: Places) -> BulkResult:
     """Sets (one position for all), removes or resets the location of up to 1000 assets. Ids that
-    are not the user's are skipped ``not_found``; the rest are changed. ``count`` is files changed
-    (a RAW+JPEG pair counts two): a photo that was already so is in neither."""
+    are not the user's are skipped ``not_found``; the rest are changed. ``count`` is photos changed
+    (a RAW+JPEG pair is one); a photo that was already so is in neither."""
     requested = list(dict.fromkeys(body.asset_ids))
     try:
         ids = await with_partners(db, lib.library_id, requested)
         assets = await lock_assets(db, lib.library_id, ids)
         changed = await _apply(db, gazetteer, assets, _edit(body))
+        photos = set((await display_ids(db, lib.library_id, changed)).values())
         await db.commit()
         token = await last_seq(db, lib.library_id)
     except DBAPIError as exc:
         await db.rollback()
         raise _busy(exc) or exc from None
     return BulkResult(
-        count=len(changed),
+        count=len(photos),
         skipped=[SkippedOut(id=i, reason="not_found") for i in requested if i not in assets],
         sync_token=str(token),
     )

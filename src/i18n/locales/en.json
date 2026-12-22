@@ -310,6 +310,10 @@
       "typeRaw": "RAW ({ext})",
       "pairedWith": "With {name}",
       "location": "Location",
+      "locationNone": "None",
+      "locationRemoved": "Removed by you",
+      "locationByUser": "Location set by you",
+      "locationOriginal": "In the file: {position}",
       "place": "Place",
       "showOnMap": "Show on map",
       "albums": "Albums",
@@ -1107,6 +1111,39 @@
     "doneSkipped": "{count, plural, one {Changed the date of # photo} other {Changed the date of # photos}}; {skipped, plural, one {# could not be changed} other {# could not be changed}}",
     "none": "{skipped, plural, one {That photo could not be changed} other {# photos could not be changed}}",
     "reverted": "{count, plural, one {Restored the original date of # photo} other {Restored the original date of # photos}}"
+  },
+  "locations": {
+    "action": "Set location",
+    "title": "{count, plural, one {Set location} other {Set location of # photos}}",
+    "hint": "Only your library changes, never the file.",
+    "near": {
+      "title": "Same as…",
+      "before": "Taken {time} before {count, plural, one {this photo} other {these photos}}",
+      "after": "Taken {time} after {count, plural, one {this photo} other {these photos}}"
+    },
+    "apply": "Set location",
+    "remove": "Remove location",
+    "reset": "Reset to original",
+    "originalNone": "The file has no location",
+    "error": {
+      "conflict": "This photo was changed somewhere else. Check its location and try again."
+    },
+    "done": "{count, plural, one {Set the location of # photo} other {Set the location of # photos}}",
+    "doneAt": "{count, plural, one {Set the location of # photo to {place}} other {Set the location of # photos to {place}}}",
+    "doneSkipped": "{count, plural, one {Changed the location of # photo} other {Changed the location of # photos}}; {skipped, plural, one {# could not be changed} other {# could not be changed}}",
+    "removed": "{count, plural, one {Removed the location of # photo} other {Removed the location of # photos}}",
+    "restored": "{count, plural, one {Restored the original location of # photo} other {Restored the original location of # photos}}",
+    "undone": "{count, plural, one {# photo has no location again} other {# photos have no location again}}",
+    "nothing": "Nothing to change",
+    "none": "{skipped, plural, one {That photo could not be changed} other {# photos could not be changed}}",
+    "day": {
+      "hint": "Where your other photos of a day were all taken around one place, that day suggests it. Nothing is set until you choose it.",
+      "use": "Use {place} for {count, plural, one {the photo} other {the # photos}} of {date}",
+      "useShort": "Use {place}",
+      "why": "{count, plural, one {# other photo of this day was taken around {place}} other {# other photos of this day were taken around {place}}}",
+      "choose": "Set location for {count, plural, one {the photo} other {the # photos}} of {date}",
+      "chooseShort": "Set location…"
+    }
   },
   "map": {
     "canvasLabel": "Map of your photos. Use the arrow keys to pan and the plus and minus keys to zoom.",
