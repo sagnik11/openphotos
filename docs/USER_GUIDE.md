@@ -84,6 +84,13 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 
 - **Photos** shows your whole library, newest first. Thumbnails load as you scroll, so even very large libraries stay quick and light on data.
 - **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name.
+- **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Location**, **Orientation**, **File type**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
+  - Choices in one filter widen it (Video or RAW); different filters narrow each other (Video, and 2024).
+  - **Date** opens years and their months, a range from one day to another, and **On this day**.
+  - What is on shows as chips below the buttons. Click a chip's cross to remove it, or **Clear all**.
+  - On a phone, one **Filters** button opens them all, with the sort order.
+- **Sort** by date taken, date uploaded, name or size. By name or size, photos are one run without date headings.
+- **Keep or share a view:** the filters and the order are in the page's address, so you can bookmark it, reload it or go back to it. Someone else opening the link sees their own photos, not yours.
 - **Favorites:** click the heart on a photo to add it. The **Favorites** page lists them.
 - **Open a photo** by clicking it, or by pressing Enter on a focused photo.
   - Use the arrow keys to move between photos, and Escape to close.

@@ -110,7 +110,8 @@ async function waitFor(page: Page, what: string, ready: () => Promise<boolean>, 
     .toBe(true)
 }
 
-const tile = (page: Page, name: string) => page.getByRole('button', { name: `Open ${name}`, exact: true })
+/** A tile's open button: its name, then the badges it shows ("Open DSC_0100, RAW"). */
+const tile = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(`^Open ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(,|$)`) })
 
 async function openViewer(page: Page, name: string) {
   await tile(page, name).click()

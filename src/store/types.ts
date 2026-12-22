@@ -1,9 +1,14 @@
 import type { DateEdit } from '../dates/edit'
+import type { ServerFilter, SortKey } from '../filters/model'
 import type { TimelineIndexLoader } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo, View } from '../types'
 
-/** What a library page shows: a view, the album (its id) inside the Albums view, and the search text. */
-export type LibraryQuery = { view: View; album: string | null; query: string }
+/**
+ * What a library page shows: a view, the album (its id) inside the Albums view, and the search text; on the timeline
+ * also the filter bar's fields and the order (OP-037). The paged lists (the Trash, a server without the index, the
+ * browser-only library) use only the first three.
+ */
+export type LibraryQuery = { view: View; album: string | null; query: string; filter?: ServerFilter; sort?: SortKey }
 
 export type ListState = {
   /** The photos to show, in order. On a server, the pages loaded so far. */

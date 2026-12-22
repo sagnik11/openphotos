@@ -112,7 +112,93 @@
     "items": "{count, plural, one {# item} other {# items}}",
     "selectDay": "Select day",
     "selectMonth": "Select month",
-    "scrubber": "Jump to date"
+    "scrubber": "Jump to date",
+    "uploadedOn": "Uploaded {date}"
+  },
+  "filters": {
+    "toolbar": "Filters",
+    "title": "Filters",
+    "open": "{count, plural, =0 {Filters} other {Filters (#)}}",
+    "close": "Close filters",
+    "done": "Done",
+    "show": "{count, plural, =0 {No results} one {Show # result} other {Show # results}}",
+    "active": "Active filters",
+    "clearAll": "Clear all",
+    "results": "{count, plural, =0 {No results} one {# result} other {# results}}",
+    "selectedCount": "{count, plural, other {# selected}}",
+    "noValues": "Nothing to choose from yet.",
+    "unknownPerson": "Unknown person",
+    "invalidLink": "Some filters in this link were not recognized.",
+    "hiddenSelected": "{count, plural, one {# selected item is hidden by the filters.} other {# selected items are hidden by the filters.}}",
+    "empty": {
+      "title": "No photos match these filters",
+      "body": "Remove a filter or clear them all to see more."
+    },
+    "sortTitle": "Sort",
+    "sortLabel": "Sort: {sort}",
+    "sort": {
+      "taken-desc": "Date taken, newest first",
+      "taken-asc": "Date taken, oldest first",
+      "uploaded-desc": "Date uploaded, newest first",
+      "uploaded-asc": "Date uploaded, oldest first",
+      "name-asc": "Name, A to Z",
+      "name-desc": "Name, Z to A",
+      "size-desc": "Size, largest first",
+      "size-asc": "Size, smallest first"
+    },
+    "facet": {
+      "date": "Date",
+      "kind": "Type",
+      "camera": "Camera",
+      "lens": "Lens",
+      "location": "Location",
+      "orientation": "Orientation",
+      "fileType": "File type",
+      "uploadedBy": "Added by"
+    },
+    "kind": {
+      "photo": "Photo",
+      "video": "Video",
+      "raw": "RAW",
+      "screenshot": "Screenshot"
+    },
+    "orientation": {
+      "landscape": "Landscape",
+      "portrait": "Portrait",
+      "square": "Square",
+      "panorama": "Panorama"
+    },
+    "location": {
+      "any": "Any",
+      "with": "Has a location",
+      "without": "No location"
+    },
+    "camera": {
+      "make": "Make",
+      "model": "Model"
+    },
+    "lens": {
+      "none": "No lens recorded"
+    },
+    "date": {
+      "years": "Years",
+      "monthsOf": "Months of {year}",
+      "range": "Custom range",
+      "from": "From",
+      "to": "To",
+      "onThisDay": "On this day ({date})"
+    },
+    "chip": {
+      "search": "Search: {value}",
+      "year": "Year: {value}",
+      "month": "Month: {value}",
+      "range": "{from} to {to}",
+      "after": "From {date}",
+      "before": "Until {date}",
+      "onThisDay": "On this day: {date}",
+      "value": "{facet}: {value}",
+      "many": "{facet}: {count, plural, other {# selected}}"
+    }
   },
   "viewer": {
     "previous": "Previous photo",

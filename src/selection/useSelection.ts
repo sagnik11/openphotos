@@ -7,6 +7,8 @@ export type Selection = {
   /** Selected ids that are in the list, in list order. */
   ids: string[]
   count: number
+  /** Selected ids that are not in the list now (a filter hides them); they come back when the filter does. */
+  hidden: number
   has: (id: string) => boolean
   /** Selects or deselects one photo; it becomes the anchor for a range. */
   toggle: (id: string) => void
@@ -53,6 +55,7 @@ export function useSelection(order: SelectionOrder, scope: string): Selection {
     () => ({
       ids,
       count: ids.length,
+      hidden: current.ids.size - ids.length,
       has: (id) => current.ids.has(id),
       toggle: (id) =>
         update((s) => {
@@ -102,7 +105,7 @@ export function useSelectionShortcuts(selection: Selection, enabled: boolean) {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault()
         s.selectAll()
-      } else if (e.key === 'Escape' && s.count > 0) {
+      } else if (e.key === 'Escape' && s.count + s.hidden > 0) {
         e.preventDefault()
         s.clear()
       }

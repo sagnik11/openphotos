@@ -106,11 +106,22 @@ From `src/timeline/layout.perf.test.ts` (100 000 items shaped like the owner's l
 
 All of it runs in the worker, so none of it is main-thread time. The server side (`tests/library/test_timeline_api.py`, 100 000 rows in Postgres) is reported in the CI log.
 
+## Filters and sort (OP-037)
+
+`src/filters/model.ts` is the one description of a filtered view: the state, its URL form (`parseFilters`, `writeFilters`), the server's body (`toServerFilter`) and the chips. The URL is the source of truth, so Back, Forward, reload and a shared link all restore a view; unknown values are dropped, reported once and removed from the address. Parameters: `q`, `y`, `m`, `from`, `to` (inclusive; the server's `takenTo` is the day after), `otd`, `type`, `make`, `cam`, `lens`, `loc`, `ft`, `orient`, `by`, `sort`.
+
+- **One loader per view.** `ServerLibraryStore.timeline` keys its loaders by list, filter and order and keeps the six most recent, so going back to a view revalidates its index with the ETag (a 304). While another view loads, the last layout stays on screen.
+- **Live changes.** A changed row is patched in only when the row itself shows whether it matches and the order is the index's own (`patchable`). For camera, lens, location, orientation, RAW, screenshot and Added by, and for every other order, a change refetches the index.
+- **Scroll anchor.** The first visible photo keeps its place when the new view has it; otherwise the new view starts at its top.
+- **Orders.** By upload date the index's keys are upload times (`X-OpenPhotos-Index-Key: uploaded`), so the headers group by upload day. By name or size the layout mode is `flat`: one group, no headers and no month table, so no scrubber. (The index carries neither names nor sizes, so letter or size headings would need a server change.)
+- **Counts.** `POST /api/facets` takes the same body without the order, 150 ms after the last change; the previous counts stay until the next arrive.
+- **Selection** is by id and outlives a filter change. Items the filter hides are not acted on, and a line says how many there are.
+
 ## The timeline on screen (OP-035)
 
 Photos, Favorites, albums and shared albums show the timeline; the Trash and the album picker keep the paged grid, and so does a server without the index endpoint (a 404 or 405 falls back to it).
 
-**Data.** The store (`ServerLibraryStore.timeline(query)`) keeps one `TimelineIndexLoader` per list, the four most recent, fed by the store's own event stream (one `EventSource` for everything). `useTimeline` owns a `TimelineLayoutClient` per loader: on `reset` it loads the columns and lays out, on `patch` it sends the ops, and on a width or mode change it lays out again. Each committed layout comes with a `TimelineSnapshot`, a copy of the index columns taken when the layout was asked for, so a tile never shows the next item for the frame between a patch and its layout. Writes the user makes (trash, unfavorite in Favorites, remove from an album) take the ids out of the loaders at once (`removeIds`, one compaction pass for a whole selection); the change feed confirms later.
+**Data.** The store (`ServerLibraryStore.timeline(query)`) keeps one `TimelineIndexLoader` per list, the six most recent, fed by the store's own event stream (one `EventSource` for everything). `useTimeline` owns a `TimelineLayoutClient` per loader: on `reset` it loads the columns and lays out, on `patch` it sends the ops, and on a width or mode change it lays out again. Each committed layout comes with a `TimelineSnapshot`, a copy of the index columns taken when the layout was asked for, so a tile never shows the next item for the frame between a patch and its layout. Writes the user makes (trash, unfavorite in Favorites, remove from an album) take the ids out of the loaders at once (`removeIds`, one compaction pass for a whole selection); the change feed confirms later.
 
 **Rendering.** The page scrolls (window scrolling, as before). The grid is one absolutely positioned box of `totalHeight`; groups are positioned with `top` and hold their sticky header and their rows; tiles are `translateX` inside a row. Only the rows within a screen above and below the viewport are in the DOM (50 to 60 tiles on a 1280 by 720 window), and the window moves when the viewport comes within a quarter screen of its edge, not on every scroll event. A tile is its index colour until its row arrives, then its ThumbHash, then the thumbnail.
 

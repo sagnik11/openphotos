@@ -224,6 +224,16 @@ describe('groups', () => {
     expect(Array.from(months.monthTop)).toEqual(Array.from(months.groupTop))
   })
 
+  it('flat mode: one run of justified rows over every day, no headers and no months', () => {
+    // Name order: the dates jump back and forth.
+    const entries = [...sameDay([1.5, 0.7, 1.5, 1.5], '2024-12-14'), ...sameDay([1.5, 1.8, 1.5], '2020-01-02'), ...sameDay([1.5, 1.5, 0.7], '2023-03-04')]
+    const r = laidOut(entries, { ...DAY, mode: 'flat', headerHeight: 0, groupGap: 0 })
+    expect(Array.from(r.groupCount)).toEqual([entries.length])
+    expect(r.monthKey.length).toBe(0)
+    expect(r.rowTop[0]).toBe(0)
+    expect(layoutProblems(r, entries.length, DAY.targetRowHeight * MAX_ROW_RATIO)).toEqual([])
+  })
+
   it('year mode: square tiles filling the width, a new row for each month', () => {
     const entries = syntheticLibrary(1500, 5)
     const r = laidOut(entries, { ...DAY, mode: 'year', targetRowHeight: 64 })

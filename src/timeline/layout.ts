@@ -19,14 +19,14 @@
  * is a copy, not a layout. More than `BULK_PATCH` operations at once lay everything out again.
  */
 import { aspectOf } from './format'
-import { civilFromDays, dayOf, groupKeyFn, monthKey, monthOfGroup, type GroupMode } from './groups'
+import { civilFromDays, dayOf, groupKeyFn, monthKey, monthOfGroup, type LayoutMode } from './groups'
 
 export type LayoutOptions = {
   /** Content width in CSS px. */
   width: number
   /** Target row height in px (day, month); the square tile size in year mode. */
   targetRowHeight: number
-  mode: GroupMode
+  mode: LayoutMode
   /** Space between tiles and between rows (px). */
   gap?: number
   /** Height reserved for each group's header, at the top of the group (px). */
@@ -122,7 +122,7 @@ export function resolveOptions(options: LayoutOptions): ResolvedLayoutOptions {
   return {
     width,
     targetRowHeight,
-    mode: options.mode === 'month' || options.mode === 'year' ? options.mode : 'day',
+    mode: options.mode === 'month' || options.mode === 'year' || options.mode === 'flat' ? options.mode : 'day',
     gap: pick(options.gap, LAYOUT_DEFAULTS.gap),
     headerHeight: pick(options.headerHeight, LAYOUT_DEFAULTS.headerHeight),
     groupGap: pick(options.groupGap, LAYOUT_DEFAULTS.groupGap),
@@ -526,6 +526,8 @@ export class LayoutEngine {
       for (let t = 0; t < group.count; t++) tileRow[tile + t] = row + group.tileRow[t]
       if (group.months) {
         for (const m of group.months) months.push({ key: m.key, top: top + group.rowTop[m.row], count: m.count })
+      } else if (o.mode === 'flat') {
+        // Not by date: no month table (and no scrubber labels).
       } else {
         const mk = monthOfGroup(group.key, o.mode)
         const prev = months[months.length - 1]

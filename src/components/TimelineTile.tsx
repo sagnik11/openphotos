@@ -2,7 +2,7 @@ import { memo, useRef, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { pickThumb } from '../grid/pickThumb'
 import { useThumb } from '../grid/thumbLoader'
-import { formatDuration } from '../i18n/format'
+import { formatDuration, formatList } from '../i18n/format'
 import { clickKind, type ClickKind } from '../selection/selection'
 import { mediaUrl } from '../store/rows'
 import { colorOf, FLAG_FAVORITE, FLAG_FOREIGN, FLAG_PAIR, FLAG_RAW, FLAG_VIDEO, previewOf } from '../timeline/format'
@@ -127,7 +127,8 @@ export const TimelineTile = memo(function TimelineTile({
         className="photo-open"
         tabIndex={-1}
         onClick={(e) => actions.activate(id, clickKind(e))}
-        aria-label={t('photo.open', { name: name ?? date })}
+        // The badges' text (a video's length, RAW) is part of the name, so the visible text is in it (WCAG 2.5.3).
+        aria-label={formatList([t('photo.open', { name: name ?? date }), ...(video ? [video] : []), ...(raw ? [raw] : [])])}
       >
         {photo && media && !noThumb ? (
           <Thumb photo={photo} media={media} width={width} height={height} label={photo.name} />

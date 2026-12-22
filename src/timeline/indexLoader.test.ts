@@ -171,6 +171,40 @@ describe('TimelineIndexLoader', () => {
     expect(ids(loader)).toEqual([3, 1].map(uuidFrom))
   })
 
+  it('patches rows a filter can check, and refetches when it cannot (or the order is not the index order)', async () => {
+    const start = [entry(2, '2024-05-02T10:00:00'), entry(1, '2023-05-01T10:00:00')]
+    const changed: Changes = {
+      ...noChanges('12'),
+      assets: [
+        row(3, '2024-06-03T10:00:00.000000', { kind: 'video', mime: 'video/mp4' }),
+        row(4, '2024-06-03T09:00:00.000000'), // not a video
+        row(5, '2022-06-03T10:00:00.000000', { kind: 'video', mime: 'video/mp4' }), // another year
+        row(6, '2023-05-03T10:00:00.000000', { kind: 'video', mime: 'video/mp4' }), // in the month
+      ],
+    }
+    const checkable = indexServer(start)
+    const patched = new TimelineIndexLoader({
+      filter: { kinds: ['video'], years: [2024], months: ['2023-05'] },
+      fetchImpl: checkable.fetchImpl,
+      events: null,
+      changes: async () => changed,
+    })
+    await patched.load()
+    await patched.sync()
+    expect(ids(patched)).toEqual([3, 2, 6, 1].map(uuidFrom))
+    expect(checkable.state.requests.length).toBe(1)
+
+    for (const filter of [{ kinds: ['raw' as const] }, { cameraMakes: ['Canon'] }, { hasLocation: false }, { sort: 'name-asc' as const }]) {
+      const server = indexServer(start)
+      const loader = new TimelineIndexLoader({ filter, fetchImpl: server.fetchImpl, events: null, changes: async () => changed })
+      await loader.load()
+      expect(server.state.requests[0].body).toEqual(filter)
+      await loader.sync()
+      expect(server.state.requests.length).toBe(2)
+      expect(ids(loader)).toEqual([2, 1].map(uuidFrom))
+    }
+  })
+
   it('refetches after a bulk change, a reset, or a change to the album shown', async () => {
     const server = indexServer([entry(1, '2024-05-01T10:00:00')])
     let feed: Changes = noChanges('10')

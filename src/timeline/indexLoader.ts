@@ -17,8 +17,13 @@ import type { AssetRow, Changes } from '../store/api'
 import { keyFromIso, MEDIA_TYPE } from './format'
 import { entryFromRow, TimelineIndexStore } from './indexStore'
 import type { PatchOp } from './layout'
+import type { ServerFilter, SortKey } from '../filters/model'
 
-export type TimelineFilter = {
+/**
+ * The list a loader holds: the page's scope (favorites, an album), the search text, the filter bar's fields (the
+ * shared filter of server/README.md, "Filters and facets") and the order.
+ */
+export type TimelineFilter = Omit<ServerFilter, 'takenFrom' | 'takenTo'> & {
   favorite?: boolean
   albumId?: string | null
   /** File-name search, case-insensitive. */
@@ -28,7 +33,11 @@ export type TimelineFilter = {
   /** On the capture wall clock, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`: from inclusive, to exclusive. */
   takenFrom?: string | null
   takenTo?: string | null
+  sort?: SortKey
 }
+
+/** What the index's `keys` column holds: the capture wall clock, or for `uploaded-*` the upload time (UTC). */
+export type IndexKeyKind = 'taken' | 'uploaded'
 
 export type LoaderEvent = { type: 'reset'; index: TimelineIndexStore } | { type: 'patch'; ops: PatchOp[] }
 
@@ -72,7 +81,7 @@ export type IndexLoaderOptions = {
 
 export const MAX_ROW_IDS = 500
 
-export type IndexAnswer = { status: 304 } | { status: 200; buffer: ArrayBuffer; etag: string | null }
+export type IndexAnswer = { status: 304 } | { status: 200; buffer: ArrayBuffer; etag: string | null; keyKind: IndexKeyKind }
 
 /** One request to `POST /api/timeline/index`. Throws `ApiError` like the rest of the client. */
 export async function fetchIndex(
@@ -110,11 +119,17 @@ export async function fetchIndex(
     else if (response.status === 409 && error.code === 'setup_incomplete') emitApiEvent('setup-incomplete')
     throw error
   }
-  return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag') }
+  const keyKind = response.headers.get('X-OpenPhotos-Index-Key') === 'uploaded' ? 'uploaded' : 'taken'
+  return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag'), keyKind }
 }
 
-/** The request body: only the fields that are set (the server refuses unknown ones). */
-function bodyOf(filter: TimelineFilter): Record<string, unknown> {
+const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'fileTypes', 'orientations', 'uploadedBy'] as const
+
+/**
+ * The filter as a request body: only the fields that are set (the server refuses unknown ones). The index takes the
+ * sort too; `POST /api/facets` takes the same body without it.
+ */
+export function filterBody(filter: TimelineFilter, { sort = true } = {}): Record<string, unknown> {
   const body: Record<string, unknown> = {}
   if (filter.favorite) body.favorite = true
   if (filter.albumId) body.albumId = filter.albumId
@@ -123,8 +138,17 @@ function bodyOf(filter: TimelineFilter): Record<string, unknown> {
   if (filter.kind) body.kind = filter.kind
   if (filter.takenFrom) body.takenFrom = filter.takenFrom
   if (filter.takenTo) body.takenTo = filter.takenTo
+  if (filter.onThisDay) body.onThisDay = filter.onThisDay
+  if (typeof filter.hasLocation === 'boolean') body.hasLocation = filter.hasLocation
+  for (const field of LIST_FIELDS) {
+    const values = filter[field]
+    if (values?.length) body[field] = values
+  }
+  if (sort && filter.sort && filter.sort !== 'taken-desc') body.sort = filter.sort
   return body
 }
+
+const bodyOf = (filter: TimelineFilter) => filterBody(filter)
 
 /** Full rows for ids (any number; sent 500 at a time). `missing` ids are gone or not readable. */
 export async function fetchRows(ids: readonly string[]): Promise<{ items: AssetRow[]; missing: string[] }> {
@@ -143,6 +167,8 @@ export async function fetchRows(ids: readonly string[]): Promise<{ items: AssetR
 export class TimelineIndexLoader {
   index: TimelineIndexStore | null = null
   etag: string | null = null
+  /** What the keys of the index are (the `X-OpenPhotos-Index-Key` header of its last 200). */
+  keyKind: IndexKeyKind = 'taken'
   readonly filter: TimelineFilter
   private listeners = new Set<(event: LoaderEvent) => void>()
   private readonly fetchImpl: typeof fetch | undefined
@@ -198,6 +224,7 @@ export class TimelineIndexLoader {
     if (answer.status === 304) throw new Error('304 without an index') // cannot happen: no tag was sent
     this.index = TimelineIndexStore.fromPayload(answer.buffer)
     this.etag = answer.etag
+    this.keyKind = answer.keyKind
     this.emit({ type: 'reset', index: this.index })
     return this.index
   }
@@ -302,7 +329,8 @@ export class TimelineIndexLoader {
     if (
       albumTouched ||
       this.filter.includeRawPairs || // the feed reports a hidden RAW as removed, which this list still shows
-      assets.size + removed.size > this.bulkThreshold
+      assets.size + removed.size > this.bulkThreshold ||
+      (assets.size > 0 && !this.patchable) // a changed row whose place or membership a row cannot tell
     ) {
       await this.load()
       return
@@ -312,11 +340,37 @@ export class TimelineIndexLoader {
     if (ops.length) this.emit({ type: 'patch', ops })
   }
 
+  /**
+   * Whether a changed row can be patched into this list: the order is the index's own (capture time, newest first)
+   * and every field of the filter can be checked against a row. Otherwise a changed row refetches the index (a 304
+   * when nothing in it changed); removals are patched either way.
+   */
+  get patchable(): boolean {
+    const f = this.filter
+    if (f.sort && f.sort !== 'taken-desc') return false
+    if (f.kinds?.some((k) => k !== 'photo' && k !== 'video')) return false
+    return !(
+      f.cameraMakes?.length ||
+      f.cameraModels?.length ||
+      f.lenses?.length ||
+      typeof f.hasLocation === 'boolean' ||
+      f.orientations?.length ||
+      f.uploadedBy?.length
+    )
+  }
+
   private matches(row: AssetRow): boolean {
     const f = this.filter
     if (f.favorite && !row.favorite) return false
     if (f.kind && row.kind !== f.kind) return false
+    if (f.kinds?.length && !(f.kinds as readonly string[]).includes(row.kind)) return false
+    if (f.fileTypes?.length && !f.fileTypes.includes(row.mime.toLowerCase())) return false
     if (f.q?.trim() && !row.fileName.toLowerCase().includes(f.q.trim().toLowerCase())) return false
+    // Years and months OR together; the range and On this day AND with them (all on the capture wall clock).
+    const local = row.sortKey
+    const dated = !!(f.years?.length || f.months?.length)
+    if (dated && !(f.years?.includes(Number(local.slice(0, 4))) || f.months?.includes(local.slice(0, 7)))) return false
+    if (f.onThisDay && local.slice(5, 10) !== f.onThisDay) return false
     const key = keyFromIso(row.sortKey)
     return key >= this.bounds.from && key < this.bounds.to
   }

@@ -86,6 +86,171 @@ export type Mock = {
   details: Map<string, Record<string, unknown>>
   /** The preview served for an id instead of the small fixture (a 2048 px picture, as the server makes). */
   previews: Map<string, Buffer>
+  /** Bodies of `POST /api/facets`, in order. */
+  facetRequests: FilterBody[]
+}
+
+// --- Filters, sorts and facets (OP-036, server/README.md "Filters and facets") ------------------------------------
+// Rows may carry mock-only facts the real rows do not list: `cameraMake`, `cameraModel`, `lens`, `hasLocation`,
+// `bytes` and `uploadedBy` ({id, name}). The rules follow the server's: AND across fields, OR within a list, and
+// counts per facet computed with that facet's own selection left out.
+
+export type FilterBody = {
+  favorite?: boolean
+  albumId?: string
+  q?: string
+  years?: number[]
+  months?: string[]
+  takenFrom?: string
+  takenTo?: string
+  onThisDay?: string
+  kinds?: string[]
+  cameraMakes?: string[]
+  cameraModels?: string[]
+  lenses?: string[]
+  hasLocation?: boolean
+  fileTypes?: string[]
+  orientations?: string[]
+  uploadedBy?: string[]
+  sort?: string
+}
+
+const FACET_FIELDS = ['favorite', 'albumId', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'fileTypes', 'orientations', 'uploadedBy']
+const SORT_KEYS = ['taken-desc', 'taken-asc', 'uploaded-desc', 'uploaded-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc']
+
+/** The server's 422 codes for what the client must never send. */
+function invalidFilter(q: FilterBody, sortAllowed: boolean): string | null {
+  for (const key of Object.keys(q)) if (!FACET_FIELDS.includes(key) && !(sortAllowed && key === 'sort')) return 'extra_forbidden'
+  if (q.sort && !SORT_KEYS.includes(q.sort)) return 'literal_error'
+  if (q.months?.some((v) => !/^\d{4}-(0[1-9]|1[0-2])$/.test(v))) return 'invalid_month'
+  if (q.takenFrom && q.takenTo && q.takenFrom >= q.takenTo) return 'date_range_inverted'
+  if (q.kinds?.some((k) => !['photo', 'video', 'raw', 'screenshot'].includes(k))) return 'literal_error'
+  return null
+}
+
+const SCREENSHOT = /^(screenshot|screen[_ ]shot|bildschirmfoto|capture d_cran)/i
+
+function orientationOf(r: Row): string[] {
+  const w = Number(r.width ?? 0)
+  const h = Number(r.height ?? 0)
+  if (!w || !h) return []
+  const out: string[] = []
+  if (Math.abs(w - h) <= 0.02 * Math.max(w, h)) out.push('square')
+  else out.push(w > h ? 'landscape' : 'portrait')
+  if (Math.max(w, h) >= 2.5 * Math.min(w, h)) out.push('panorama')
+  return out
+}
+
+function kindsOf(r: Row): string[] {
+  const out = [String(r.kind)]
+  if (r.isRaw || r.pair) out.push('raw')
+  if (r.kind === 'photo' && SCREENSHOT.test(r.fileName)) out.push('screenshot')
+  return out
+}
+
+type Facet = 'date' | 'kind' | 'cameraMake' | 'cameraModel' | 'lens' | 'location' | 'fileType' | 'orientation' | 'favorite' | 'uploadedBy'
+
+/** Whether a row passes the filter, leaving out the selection of one facet (for its counts). */
+export function matchesFilter(r: Row, q: FilterBody, skip?: Facet): boolean {
+  const local = r.sortKey
+  if (skip !== 'favorite' && q.favorite && !r.favorite) return false
+  if (q.q && !r.fileName.toLowerCase().includes(q.q.toLowerCase())) return false
+  if (skip !== 'date') {
+    if ((q.years?.length || q.months?.length) && !(q.years?.includes(Number(local.slice(0, 4))) || q.months?.includes(local.slice(0, 7)))) return false
+    if (q.takenFrom && local < q.takenFrom) return false
+    if (q.takenTo && local >= q.takenTo) return false
+    if (q.onThisDay && local.slice(5, 10) !== q.onThisDay) return false
+  }
+  if (skip !== 'kind' && q.kinds?.length && !kindsOf(r).some((k) => q.kinds!.includes(k))) return false
+  if (skip !== 'cameraMake' && q.cameraMakes?.length && !q.cameraMakes.includes(String(r.cameraMake ?? ''))) return false
+  if (skip !== 'cameraModel' && q.cameraModels?.length && !q.cameraModels.includes(String(r.cameraModel ?? ''))) return false
+  if (skip !== 'lens' && q.lenses?.length && !q.lenses.includes(String(r.lens ?? ''))) return false
+  if (skip !== 'location' && typeof q.hasLocation === 'boolean' && !!r.hasLocation !== q.hasLocation) return false
+  if (skip !== 'fileType' && q.fileTypes?.length && !q.fileTypes.includes(String(r.mime).toLowerCase())) return false
+  if (skip !== 'orientation' && q.orientations?.length && !orientationOf(r).some((o) => q.orientations!.includes(o))) return false
+  const by = r.uploadedBy as { id: string } | undefined
+  if (skip !== 'uploadedBy' && q.uploadedBy?.length && !(by && q.uploadedBy.includes(by.id))) return false
+  return true
+}
+
+/** The server's orders: each key, then the id in the same direction. */
+export function sortRows(rows: Row[], sort: string): Row[] {
+  const value = (r: Row): string | number =>
+    sort.startsWith('uploaded') ? String(r.uploadedAt) : sort.startsWith('name') ? r.fileName.toLowerCase() : sort.startsWith('size') ? Number(r.bytes ?? 0) : r.sortKey
+  const dir = sort.endsWith('-asc') ? 1 : -1
+  return [...rows].sort((a, b) => {
+    const va = value(a)
+    const vb = value(b)
+    if (va !== vb) return (va < vb ? -1 : 1) * dir
+    return (a.id < b.id ? -1 : 1) * dir
+  })
+}
+
+function countBy(rows: Row[], values: (r: Row) => string[]): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const r of rows) for (const v of values(r)) out.set(v, (out.get(v) ?? 0) + 1)
+  return out
+}
+
+const listed = (counts: Map<string, number>, selected: string[] = []) => {
+  for (const s of selected) if (!counts.has(s)) counts.set(s, 0)
+  return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1))
+}
+
+/** `POST /api/facets` over a scope (the library, or an album's members). */
+export function facetsOf(scope: Row[], q: FilterBody, seq: number) {
+  const without = (facet: Facet) => scope.filter((r) => matchesFilter(r, q, facet))
+  const dated = without('date')
+  const years = new Map<number, Map<string, number>>()
+  for (const r of dated) {
+    const y = Number(r.sortKey.slice(0, 4))
+    const months = years.get(y) ?? new Map<string, number>()
+    months.set(r.sortKey.slice(0, 7), (months.get(r.sortKey.slice(0, 7)) ?? 0) + 1)
+    years.set(y, months)
+  }
+  const kinds = countBy(without('kind'), kindsOf)
+  const orientations = countBy(without('orientation'), orientationOf)
+  const located = without('location')
+  const uploaders = new Map<string, { id: string; name: string; count: number }>()
+  for (const r of without('uploadedBy')) {
+    const by = r.uploadedBy as { id: string; name: string } | undefined
+    if (!by) continue
+    const entry = uploaders.get(by.id) ?? { ...by, count: 0 }
+    entry.count++
+    uploaders.set(by.id, entry)
+  }
+  const models = new Map<string, { make: string; value: string; count: number }>()
+  for (const r of without('cameraModel')) {
+    if (!r.cameraModel) continue
+    const entry = models.get(String(r.cameraModel)) ?? { make: String(r.cameraMake ?? ''), value: String(r.cameraModel), count: 0 }
+    entry.count++
+    models.set(entry.value, entry)
+  }
+  return {
+    total: scope.filter((r) => matchesFilter(r, q)).length,
+    syncToken: String(seq),
+    facets: {
+      date: {
+        years: [...years]
+          .sort((a, b) => b[0] - a[0])
+          .map(([year, months]) => ({
+            year,
+            count: [...months.values()].reduce((a, b) => a + b, 0),
+            months: [...months].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([month, count]) => ({ month, count })),
+          })),
+      },
+      kind: ['photo', 'video', 'raw', 'screenshot'].map((value) => ({ value, count: kinds.get(value) ?? 0 })),
+      cameraMake: listed(countBy(without('cameraMake'), (r) => (r.cameraMake ? [String(r.cameraMake)] : [])), q.cameraMakes),
+      cameraModel: [...models.values()],
+      lens: listed(countBy(without('lens'), (r) => (r.cameraModel ? [String(r.lens ?? '')] : [])), q.lenses),
+      location: { withLocation: located.filter((r) => r.hasLocation).length, withoutLocation: located.filter((r) => !r.hasLocation).length },
+      fileType: listed(countBy(without('fileType'), (r) => [String(r.mime).toLowerCase()]), q.fileTypes),
+      orientation: ['landscape', 'portrait', 'square', 'panorama'].map((value) => ({ value, count: orientations.get(value) ?? 0 })),
+      favorite: without('favorite').filter((r) => r.favorite).length,
+      album: [],
+      uploadedBy: [...uploaders.values()],
+    },
+  }
 }
 
 const json = (route: Route, status: number, body: unknown) =>
@@ -145,6 +310,7 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
     retentionDays: 30,
     bytesPerPhoto: { original: 1_000_000, derivative: 200_000 },
     downloads: [],
+    facetRequests: [],
     requests: [],
     tileRequests: [],
     tileMaxInflight: 0,
@@ -224,21 +390,32 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
     // The timeline (OP-034, OP-035): the whole filtered list as one binary index, then rows for the tiles near the
     // viewport. Always a 200: a fulfilled 304 never completes in Playwright's WebKit (the client's revalidation is in
     // the unit tests).
-    if (path === '/api/timeline/index' && method === 'POST') {
-      const q = (body ?? {}) as { favorite?: boolean; albumId?: string; q?: string }
+    if ((path === '/api/timeline/index' || path === '/api/facets') && method === 'POST') {
+      const q = (body ?? {}) as FilterBody
       const shared = q.albumId ? m.sharedAlbumRows(q.albumId) : undefined
       const members = q.albumId && !shared ? m.albums.find((a) => a.id === q.albumId)?.members : undefined
       if (q.albumId && !shared && !members) return json(route, 404, { detail: { code: 'not_found', message: 'Not found.' } })
-      const list = [...(shared ?? m.rows)]
-        .filter((r) => !q.favorite || r.favorite)
-        .filter((r) => !members || members.has(r.id))
-        .filter((r) => !q.q || r.fileName.toLowerCase().includes(q.q.toLowerCase()))
-        .sort(order)
-      const etag = `"tl1-${m.seq}-${list.length}-${q.albumId ?? ''}-${q.favorite ? 'f' : ''}"`
+      const scope = [...(shared ?? m.rows)].filter((r) => !members || members.has(r.id))
+      const problem = invalidFilter(q, path === '/api/timeline/index')
+      if (problem) return json(route, 422, { detail: [{ type: problem, loc: ['body'], msg: problem }] })
+      if (path === '/api/facets') {
+        m.facetRequests.push(q)
+        return json(route, 200, facetsOf(scope, q, m.seq))
+      }
+      const list = sortRows(scope.filter((r) => matchesFilter(r, q)), q.sort ?? 'taken-desc')
+      const etag = `"tl1-${m.seq}-${list.length}-${JSON.stringify(q).length}"`
       const own = (r: Row) => m.rows.includes(r)
-      const entries = list.map((r) => entryFromRow(r as unknown as AssetRow, !own(r)))
+      const uploaded = (q.sort ?? '').startsWith('uploaded')
+      // For an upload-time order the keys are the upload time (server/README.md, "Sort").
+      const entries = list.map((r) =>
+        entryFromRow((uploaded ? { ...r, sortKey: String(r.uploadedAt).replace(/Z$/, '') } : r) as unknown as AssetRow, !own(r)),
+      )
       return route
-        .fulfill({ status: 200, headers: { 'content-type': MEDIA_TYPE, etag }, body: Buffer.from(encodeIndex(entries, m.seq)) })
+        .fulfill({
+          status: 200,
+          headers: { 'content-type': MEDIA_TYPE, etag, 'x-openphotos-index-key': uploaded ? 'uploaded' : 'taken' },
+          body: Buffer.from(encodeIndex(entries, m.seq)),
+        })
         .catch(() => {})
     }
     if (path === '/api/assets/rows' && method === 'POST') {

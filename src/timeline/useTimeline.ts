@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isApiError } from '../api/http'
-import type { GroupMode } from './groups'
+import type { GroupMode, LayoutMode } from './groups'
 import type { TimelineIndexLoader } from './indexLoader'
 import type { LayoutOptions, LayoutResult, PatchOp } from './layout'
 import { TimelineLayoutClient, type WorkerFactory } from './layoutClient'
@@ -24,15 +24,22 @@ export type TimelineData = {
   change: TimelineChange
   /** Increases with every committed layout. */
   seq: number
-  mode: GroupMode
+  mode: LayoutMode
+  /**
+   * The loader whose index the layout shows. While a new list (another filter or order) loads, the previous list's
+   * layout stays on screen, so nothing flashes; `source` then differs from the loader asked for and `pending` is set.
+   */
+  source: TimelineIndexLoader | null
+  pending: boolean
   /** The content width the layout is for; the component reports it (ResizeObserver). */
   setWidth: (width: number) => void
   retry: () => void
 }
 
 /** Row heights from 04-browse-sort-filter.md section 3.2; phones get smaller day rows. */
-export function layoutOptions(width: number, mode: GroupMode): LayoutOptions {
+export function layoutOptions(width: number, mode: LayoutMode): LayoutOptions {
   const phone = width < 600
+  if (mode === 'flat') return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight: 0, groupGap: 0 }
   if (mode === 'year') return { width, mode, targetRowHeight: 64, gap: 2, headerHeight: 48, groupGap: 16 }
   if (mode === 'month') return { width, mode, targetRowHeight: 110, gap: phone ? 2 : 4, headerHeight: 48, groupGap: 16 }
   return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight: 48, groupGap: 16 }
@@ -42,7 +49,7 @@ type Committed = { layout: LayoutResult | null; snapshot: TimelineSnapshot; chan
 
 const EMPTY = TimelineSnapshot.empty()
 
-export function useTimeline(loader: TimelineIndexLoader | null, mode: GroupMode, workerFactory?: WorkerFactory | null): TimelineData {
+export function useTimeline(loader: TimelineIndexLoader | null, mode: LayoutMode, workerFactory?: WorkerFactory | null): TimelineData {
   const [width, setWidthState] = useState(0)
   const [status, setStatus] = useState<{ loader: TimelineIndexLoader | null; status: TimelineStatus }>({ loader: null, status: 'loading' })
   const [committed, setCommitted] = useState<Committed>({ layout: null, snapshot: EMPTY, change: { kind: 'reset' }, seq: 0, loader: null })
@@ -51,7 +58,7 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: GroupMode,
   const engine = useRef<{
     client: TimelineLayoutClient
     snapshot: TimelineSnapshot
-    send: (request: Promise<LayoutResult | null>, snapshot: TimelineSnapshot, change: TimelineChange) => void
+    send: (request: Promise<LayoutResult | null>, snapshot: TimelineSnapshot, change: TimelineChange, commit?: boolean) => void
   } | null>(null)
   const options = useRef<LayoutOptions | null>(null)
 
@@ -61,12 +68,12 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: GroupMode,
     let disposed = false
     let sent = 0
     let done = 0
-    const send = (request: Promise<LayoutResult | null>, snapshot: TimelineSnapshot, change: TimelineChange) => {
+    const send = (request: Promise<LayoutResult | null>, snapshot: TimelineSnapshot, change: TimelineChange, commit = true) => {
       const mine = ++sent
       request.then(
         (layout) => {
           // Results arrive in order; a later one supersedes this, and a null (no options yet) changes nothing.
-          if (disposed || !layout || mine <= done) return
+          if (disposed || !layout || !commit || mine <= done) return
           done = mine
           setCommitted({ layout, snapshot, change, seq: mine, loader })
         },
@@ -77,7 +84,10 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: GroupMode,
     }
     const state = { client, snapshot: EMPTY, send }
     engine.current = state
-    if (options.current) send(client.layout(options.current), EMPTY, { kind: 'layout' })
+    // The options for the new engine. Its empty layout is not shown: the list on screen (this loader's last one, or
+    // another list's while this one loads) stays until the index's first layout, so the page neither flashes "no
+    // photos" nor loses its scroll anchor.
+    if (options.current) send(client.layout(options.current), EMPTY, { kind: 'layout' }, false)
     const reset = () => {
       const index = loader.index!
       state.snapshot = TimelineSnapshot.of(index)
@@ -127,13 +137,18 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: GroupMode,
 
   const current = committed.loader === loader
   const ownStatus = status.loader === loader ? status.status : 'loading'
+  // Another list is loading: keep the last one on screen until its first layout (not after an error or a fallback).
+  const keep = !current && loader !== null && committed.loader !== null && committed.layout !== null && ownStatus !== 'error' && ownStatus !== 'unsupported'
+  const shown = current || keep
   return {
     status: ownStatus,
-    layout: current ? committed.layout : null,
-    snapshot: current ? committed.snapshot : EMPTY,
+    layout: shown ? committed.layout : null,
+    snapshot: shown ? committed.snapshot : EMPTY,
     change: committed.change,
     seq: committed.seq,
     mode,
+    source: shown ? committed.loader : null,
+    pending: keep,
     setWidth,
     retry,
   }

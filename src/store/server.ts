@@ -110,8 +110,8 @@ export type ServerStoreOptions = {
   timelineFetch?: typeof fetch
 }
 
-/** Timeline loaders kept for lists visited recently (each holds its index, about 3 MB at 100 000 items). */
-export const TIMELINE_LOADERS = 4
+/** Timeline loaders kept for lists (and filters) visited recently (each holds its index, about 3 MB at 100 000 items). */
+export const TIMELINE_LOADERS = 6
 /** Rows fetched for timeline tiles that stay in memory; the oldest beyond this are let go (and fetched again if needed). */
 export const TIMELINE_ROWS = 4000
 
@@ -282,7 +282,11 @@ export class ServerLibraryStore implements LibraryStore {
   timeline(query: LibraryQuery): TimelineIndexLoader | null {
     const filter = filterOf(query)
     if (!filter || filter.trash) return null
-    const key = keyOf(filter)
+    // One loader per filtered view: the filter bar's fields and the order are part of the key (their arrays are in a
+    // canonical order, see `toServerFilter`), so going back to a recent filter revalidates its index (a 304).
+    const sort = query.sort && query.sort !== 'taken-desc' ? query.sort : undefined
+    const extra = query.filter && Object.keys(query.filter).length ? query.filter : undefined
+    const key = `${keyOf(filter)}\u0000${extra ? JSON.stringify(extra) : ''}\u0000${sort ?? ''}`
     let loader = this.timelines.get(key)
     if (loader) {
       this.timelines.delete(key)
@@ -290,7 +294,7 @@ export class ServerLibraryStore implements LibraryStore {
       return loader
     }
     loader = new TimelineIndexLoader({
-      filter: { favorite: filter.favorite, albumId: filter.albumId, q: filter.q || null },
+      filter: { ...extra, favorite: filter.favorite, albumId: filter.albumId, q: filter.q || null, sort },
       fetchImpl: this.timelineFetch,
       changes: (since) => this.api.changes(since),
       events: this.timelineEvents,
