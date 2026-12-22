@@ -495,6 +495,7 @@
     "head": {
       "active": "Uploading {done, number} of {total, number}",
       "paused": "Uploads paused",
+      "waitingStorage": "Uploads are waiting for a bucket",
       "done": "Uploads finished",
       "doneErrors": "Uploads finished with errors",
       "skipped": "Nothing to upload",
@@ -539,11 +540,16 @@
       "failed": "Failed",
       "interrupted": "Select the file again",
       "waitingNetwork": "Waiting for network",
+      "waitingStorage": "Waiting for a bucket",
+      "waitingServer": "Waiting for the server",
       "retrying": "Retrying"
     },
     "error": {
       "network": "The connection dropped. Check your network and retry.",
-      "server": "The server is busy or not answering. Retry in a moment.",
+      "server": "The server is busy or had a problem. Retry in a moment.",
+      "starting": "The server did not answer. It may still be starting: wait a minute, then retry.",
+      "bucket": "The bucket did not accept the file, or did not answer. If it happens again, the owner can check the bucket under Storage.",
+      "keys": "The server cannot open its encryption keys, so it cannot store files. The owner needs to look at the server.",
       "auth": "You are signed out. Sign in, then retry.",
       "setup": "Finish setting up your library keys, then retry.",
       "tooLarge": "This file is larger than the server accepts.",
@@ -570,6 +576,7 @@
       "select": "Select files",
       "discard": "Discard"
     },
+    "waitingStorage": "Files in this list are sent as soon as there is one; keep this tab open.",
     "keepOpen": "Keep this tab open while files upload. On an iPhone or iPad, uploads pause when the screen locks or you switch apps; reopen this page and select the files again to continue.",
     "drop": {
       "title": "Drop to upload",
@@ -580,6 +587,8 @@
       "progress": "{percent, number}% uploaded",
       "offline": "Offline. Uploads continue when you reconnect.",
       "online": "Back online. Uploads resumed.",
+      "noStorage": "Uploads are waiting: there is no bucket to store files in.",
+      "storageBack": "The bucket is ready. Uploads resumed.",
       "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed."
     }
   },
@@ -611,6 +620,10 @@
       "title": "Cannot reach your server",
       "body": "OpenPhotos could not get an answer from the server. Check that it is running and that you are online, then try again."
     },
+    "notStarted": {
+      "title": "Your server has not started",
+      "body": "It has been starting for a few minutes and is still not ready. Check it, or try again in a little while."
+    },
     "keyError": {
       "title": "The server needs attention",
       "body": "The server is running but will not open your library until its master key problem is fixed. The operator can find the fix in the server documentation."
@@ -618,6 +631,35 @@
     "ownerFinishing": {
       "title": "The owner is finishing setup",
       "body": "Your account is ready. The owner still has to finish setting up this server before photos can be added. Check back soon."
+    }
+  },
+  "start": {
+    "step": {
+      "connect": "Connecting to your server",
+      "session": "Checking your sign-in",
+      "library": "Opening your library"
+    },
+    "state": {
+      "done": "done",
+      "running": "in progress",
+      "waiting": "not started",
+      "failed": "failed"
+    },
+    "note": {
+      "starting": "Your server is starting. This can take a minute or two.",
+      "slow": "This is taking longer than usual. Your server may be starting, which can take a minute or two.",
+      "unreachable": "No answer yet. Trying again."
+    }
+  },
+  "noBucket": {
+    "title": "No bucket is connected",
+    "owner": "Photos are stored in a bucket you control. Connect one to add photos.",
+    "other": "Photos cannot be added yet. Ask the owner of this server to connect a bucket.",
+    "open": "Open Storage",
+    "unreadable": {
+      "title": "The bucket cannot be opened",
+      "owner": "A bucket is saved, but this server cannot open its credentials with the master key it has. Photos cannot be added until that is fixed.",
+      "other": "Photos cannot be added right now. Ask the owner of this server to check the bucket."
     }
   },
   "signIn": {
@@ -717,6 +759,7 @@
       "title": "Connect your bucket",
       "lead": "Photos are encrypted and stored in a bucket you control. Test the connection before saving.",
       "skip": "Skip for now",
+      "skipNote": "Without a bucket you can look around and invite people, but nobody can add photos. You can connect one later under Storage.",
       "managed": "The bucket ({bucket}) is set by the server's configuration.",
       "connected": "A bucket ({bucket}) is already connected.",
       "change": "Change bucket"
@@ -724,6 +767,9 @@
     "done": {
       "title": "Your server is ready",
       "lead": "You can add photos now, or invite the people you share this server with.",
+      "unknownLead": "Your account and recovery kit are set up.",
+      "noBucketTitle": "One thing is missing: a bucket",
+      "noBucketLead": "Your account and recovery kit are set up, but nobody can add photos until you connect a bucket to store them in.",
       "open": "Open my library",
       "invite": "Invite someone"
     }
@@ -844,6 +890,7 @@
       "noneTitle": "No bucket connected",
       "noneBody": "Photos cannot be uploaded until a bucket is connected.",
       "connect": "Connect a bucket",
+      "saved": "The bucket is connected.",
       "keys": {
         "title": "Encryption keys",
         "ok": "The bucket has a copy of every encryption key.",

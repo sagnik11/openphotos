@@ -445,7 +445,84 @@ describe('offline', () => {
   })
 })
 
+describe('no bucket', () => {
+  const noBucket = () => new TransportError('http', { status: 503, code: 'storage_not_configured', retryAfterMs: 30_000 })
+
+  it('sends nothing while there is no bucket, and everything once there is one', async () => {
+    const { engine, transport, state } = setup()
+    engine.setStorage('not_connected')
+    engine.add([makeFile('a.jpg', 40), makeFile('b.jpg', 40)])
+    await settle()
+    await tick(10 * 60_000)
+    expect(transport.putLog).toHaveLength(0)
+    expect(state()).toMatchObject({ state: 'queued', waiting: 'storage' })
+    expect(engine.getSnapshot().summary).toMatchObject({ storage: 'not_connected', busy: true, failed: 0 })
+
+    engine.setStorage(null)
+    await settle()
+    expect(engine.getSnapshot().items.every((i) => i.state === 'done')).toBe(true)
+    expect(engine.getSnapshot().summary.storage).toBeNull()
+  })
+
+  it('stops the whole queue when an upload is refused for it, without using up retries', async () => {
+    const { engine, transport, state } = setup({ maxFiles: 1, retry: { attempts: 1 } })
+    let missing = true
+    transport.partBehavior = () => (missing ? noBucket() : undefined)
+    engine.add([makeFile('a.jpg', 10), makeFile('b.jpg', 10)])
+    await settle()
+    await tick(10 * 60_000)
+    expect(transport.putLog).toHaveLength(1)
+    expect(state(0)).toMatchObject({ state: 'uploading', waiting: 'storage', error: null })
+    expect(state(1)).toMatchObject({ state: 'queued', waiting: 'storage' })
+
+    missing = false
+    engine.setStorage(null)
+    await settle()
+    expect(state(0).state).toBe('done')
+    expect(state(1).state).toBe('done')
+  })
+
+  it('waits for the network and the bucket, whichever comes back first', async () => {
+    const { engine, transport, state } = setup()
+    transport.partBehavior = () => (engine.getSnapshot().summary.storage === null && transport.putLog.length === 1 ? noBucket() : undefined)
+    engine.add([makeFile('a.jpg', 10)])
+    await settle()
+    engine.setOnline(false)
+    engine.setStorage(null)
+    await settle()
+    expect(state()).toMatchObject({ state: 'uploading', waiting: 'network' })
+    engine.setOnline(true)
+    await settle()
+    expect(state().state).toBe('done')
+  })
+
+  it('can be paused and cancelled while it waits', async () => {
+    const { engine, transport, state } = setup()
+    transport.partBehavior = () => noBucket()
+    engine.add([makeFile('a.jpg', 10)])
+    await settle()
+    engine.pause('id-1')
+    await settle()
+    expect(state()).toMatchObject({ state: 'paused', waiting: null })
+    engine.cancelAll()
+    await settle()
+    expect(engine.getSnapshot().items).toEqual([])
+  })
+})
+
 describe('classify', () => {
+  it('tells what is wrong behind a 503', () => {
+    const http = (status: number, code?: string) => classify(new TransportError('http', { status, code }))
+    expect(http(503, 'storage_not_configured')).toEqual({ action: 'wait-storage', problem: 'not_connected' })
+    expect(http(503, 'credentials_unreadable')).toEqual({ action: 'wait-storage', problem: 'unreadable' })
+    expect(http(503, 'storage_unavailable')).toMatchObject({ action: 'retry', error: { code: 'bucket' } })
+    expect(http(503, 'key_missing')).toMatchObject({ action: 'fatal', error: { code: 'keys', retryable: true } })
+    expect(http(503, 'keys_not_checked')).toMatchObject({ action: 'retry', error: { code: 'keys' } })
+    expect(http(503)).toMatchObject({ action: 'retry', error: { code: 'starting' } })
+    expect(http(502)).toMatchObject({ action: 'retry', error: { code: 'starting' } })
+    expect(http(500)).toMatchObject({ action: 'retry', error: { code: 'server' } })
+  })
+
   it('maps statuses to actions', () => {
     const http = (status: number, code?: string, detail?: Record<string, unknown>) =>
       classify(new TransportError('http', { status, code, detail }))

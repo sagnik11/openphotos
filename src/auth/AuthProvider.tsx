@@ -1,30 +1,50 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onApiEvent } from '../api/http'
-import { AuthContext, bootstrap, defaultBootstrap, setHint, type AuthState, type Bootstrap } from './session'
+import { serverForcedOff } from '../upload/api'
+import { AuthContext, bootstrap, defaultBootstrap, type AuthState, type Bootstrap } from './session'
 
 type ProviderProps = { children: ReactNode; deps?: Bootstrap }
 
 export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProps) {
-  const [state, setState] = useState<AuthState>({ status: 'probing' })
+  const [state, setState] = useState<AuthState>(() => ({ status: serverForcedOff() ? 'local' : 'probing' }))
   const live = useRef(true)
   const depsRef = useRef(deps)
+  /** The bootstrap that is running; a newer one takes over. */
+  const running = useRef<AbortController | null>(null)
 
-  const refresh = useCallback(async () => {
-    const next = await bootstrap(depsRef.current)
-    if (live.current) {
-      setHint(next.status !== 'local')
-      setState(next)
-    }
+  const refresh = useCallback(async ({ restart = false }: { restart?: boolean } = {}) => {
+    running.current?.abort()
+    const run = new AbortController()
+    running.current = run
+    if (restart) setState({ status: 'probing' })
+    const next = await bootstrap(depsRef.current, {
+      signal: run.signal,
+      // Only the start screen shows progress; a refresh behind another screen does not replace it.
+      onProgress: (progress) => {
+        if (!run.signal.aborted) setState((current) => (current.status === 'probing' ? { status: 'probing', progress } : current))
+      },
+    })
+    if (!run.signal.aborted) setState(next)
     return next
   }, [])
 
   useEffect(() => {
     live.current = true
-    void refresh()
+    if (!serverForcedOff()) void refresh()
     return () => {
       live.current = false
+      running.current?.abort()
     }
   }, [refresh])
+
+  // The network came back while the "cannot reach your server" screen is up: try again without being asked.
+  const stuck = state.status === 'unreachable'
+  useEffect(() => {
+    if (!stuck) return
+    const retry = () => void refresh({ restart: true })
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [stuck, refresh])
 
   // A request answered 401 (the session ended elsewhere) or 409 setup_incomplete (the keys are not ready).
   useEffect(

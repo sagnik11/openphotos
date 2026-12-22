@@ -45,6 +45,7 @@ function snapshot(items: UploadItemView[], over: Partial<UploadSummary> = {}): U
       speed: 500_000,
       etaSeconds: 6,
       offline: false,
+      storage: null,
       ...over,
     },
   }

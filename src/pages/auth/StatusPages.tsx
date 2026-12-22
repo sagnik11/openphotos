@@ -1,40 +1,39 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAuth } from '../../auth/session'
+import { useAuth, type StartStep } from '../../auth/session'
 import { Button } from '../../ui/Button'
+import { useDelayed } from '../../ui/useDelayed'
 import { AuthLayout } from './AuthLayout'
+import { StartSteps } from './StartScreen'
 
-/** Shown while the first answer from the server is outstanding and this browser has used a server before. */
+/** Shown while the code of a sign-in or setup screen loads. */
 export function Splash() {
   const { t } = useTranslation()
+  const visible = useDelayed(true)
   return (
     <div className="auth-shell">
-      <main id="top" className="auth-card" aria-busy="true">
-        <p role="status">{t('status.loading')}</p>
-      </main>
+      {visible && (
+        <main id="top" className="auth-card" aria-busy="true">
+          <p role="status">{t('status.loading')}</p>
+        </main>
+      )}
     </div>
   )
 }
 
-/** "Cannot reach your server", with retry. */
-export function Unreachable() {
+type UnreachableProps = { step?: StartStep; starting?: boolean; message?: string }
+
+/** The start did not finish: which step failed, why as far as it is known, and a retry (which shows the steps again). */
+export function Unreachable({ step, starting, message }: UnreachableProps) {
   const { t } = useTranslation()
   const { refresh } = useAuth()
-  const [busy, setBusy] = useState(false)
   return (
-    <AuthLayout title={t('status.unreachable.title')} lead={t('status.unreachable.body')}>
-      <Button
-        variant="primary"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true)
-          try {
-            await refresh()
-          } finally {
-            setBusy(false)
-          }
-        }}
-      >
+    <AuthLayout
+      title={starting ? t('status.notStarted.title') : t('status.unreachable.title')}
+      lead={starting ? t('status.notStarted.body') : t('status.unreachable.body')}
+    >
+      {step && <StartSteps current={step} failed />}
+      {message && <p className="auth-detail">{message}</p>}
+      <Button variant="primary" onClick={() => void refresh({ restart: true })}>
         {t('status.retry')}
       </Button>
     </AuthLayout>
@@ -48,7 +47,7 @@ export function KeyError({ message }: { message?: string }) {
   return (
     <AuthLayout title={t('status.keyError.title')} lead={t('status.keyError.body')}>
       {message && <p className="auth-detail">{message}</p>}
-      <Button variant="primary" onClick={() => void refresh()}>
+      <Button variant="primary" onClick={() => void refresh({ restart: true })}>
         {t('status.retry')}
       </Button>
     </AuthLayout>
@@ -62,7 +61,7 @@ export function OwnerFinishing() {
   return (
     <AuthLayout title={t('status.ownerFinishing.title')} lead={t('status.ownerFinishing.body')}>
       <div className="auth-actions">
-        <Button variant="primary" onClick={() => void refresh()}>
+        <Button variant="primary" onClick={() => void refresh({ restart: true })}>
           {t('status.checkAgain')}
         </Button>
         <Button onClick={() => void signOut()}>{t('account.signOut')}</Button>

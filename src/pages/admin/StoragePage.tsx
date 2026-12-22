@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router'
 import { fetchKeyStatus, fetchStorage, recheckStorage, type BucketKeys, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
@@ -11,9 +10,13 @@ import { Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
 import { ReportView } from '../storage/ReportView'
 import { isR2Endpoint } from '../storage/r2'
+import { StorageForm } from '../storage/StorageForm'
 
-/** Read-only summary of the connected bucket and its last checks, with Recheck. Owner only. */
-export function StoragePage() {
+/**
+ * The connected bucket and its last checks, with Recheck; without one, the form that connects it (the setup wizard's).
+ * Owner only. `onChanged` runs once a bucket is connected: files that wait for it can go.
+ */
+export function StoragePage({ onChanged }: { onChanged?: () => void }) {
   const { t } = useTranslation()
   const [config, setConfig] = useState<StorageConfig | null>(null)
   const [keys, setKeys] = useState<BucketKeys | null>(null)
@@ -91,9 +94,13 @@ export function StoragePage() {
       {config && !config.configured && (
         <Panel id="storage-none" title={t('admin.storage.noneTitle')}>
           <p>{t('admin.storage.noneBody')}</p>
-          <Link className="btn btn--primary" to="/setup/storage">
-            {t('admin.storage.connect')}
-          </Link>
+          <StorageForm
+            onSaved={() => {
+              setStatus(t('admin.storage.saved'))
+              onChanged?.()
+              void load()
+            }}
+          />
         </Panel>
       )}
       {config?.configured && (

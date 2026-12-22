@@ -26,6 +26,7 @@ import { createLibraryApi } from './store/api'
 import { useLibraryStore } from './store/useLibrary'
 import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
+import { useStorageGate } from './upload/useStorageGate'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
 import { useAlbumAdds } from './upload/useAlbumAdds'
 import type { AlbumUploads } from './components/AlbumUpload'
@@ -109,6 +110,7 @@ function Shell() {
   const addPhotos = useCallback((photos: Photo[]) => store.addPhotos(photos), [store])
   const importFiles = useImport(addPhotos, setToast)
   const uploads = useUploads(serverUploads)
+  const storage = useStorageGate(store, uploads.engine, uploads.snapshot)
   const albumAdds = useAlbumAdds(uploads.engine, store, auth.status === 'signed-in' ? auth.user.id : null, (albumId, reason, count) =>
     setToast(reason === 'gone' ? t('albumUpload.gone', { count }) : t('albumUpload.readOnly', { count, name: store.albumName(albumId) ?? '' })),
   )
@@ -164,6 +166,7 @@ function Shell() {
     onAddPhotos: () => inputRef.current?.click(),
     onClearSearch: () => setQuery(''),
     albumUploads,
+    storage: storage.problem,
   }
   const mapPage = (view: 'photos' | 'albums' | 'shared') => (
     <RouteBoundary>
@@ -253,7 +256,7 @@ function Shell() {
           <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
-          <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage /></Guarded>} />
+          <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage onChanged={() => void storage.recheck()} /></Guarded>} />
           <Route
             path="*"
             element={

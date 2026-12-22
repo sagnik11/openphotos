@@ -78,6 +78,7 @@ describe('createAnnouncer', () => {
     speed: 0,
     etaSeconds: null,
     offline: false,
+    storage: null,
     ...over,
   })
   const t = (key: string, o?: Record<string, unknown>) => `${key}${o ? JSON.stringify(o) : ''}`

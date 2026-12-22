@@ -20,8 +20,10 @@ import { useViewMode } from '../filters/viewMode'
 import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar, type BarAction } from '../components/SelectionBar'
 import { Timeline } from '../components/Timeline'
+import { StorageNotice } from '../components/StorageNotice'
 import { SaveError } from '../components/Toast'
 import { Viewer } from '../components/Viewer'
+import type { StorageProblem } from '../upload/engine'
 import type { ToastInput } from '../hooks/useToast'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
@@ -57,6 +59,8 @@ export type LibraryContext = {
   banner?: ReactNode
   /** Uploading straight into an album (with a server). */
   albumUploads?: AlbumUploads
+  /** Set while photos cannot be added because there is no bucket to store them in. */
+  storage?: StorageProblem | null
 }
 
 /** The photos of one place (OP-046): the page is `PlacePage`, which brings its header; the place is part of every filter. */
@@ -72,7 +76,7 @@ const PLACE_FACETS = ['place', 'location'] as const
 /** Dragging is for a mouse or pen: on touch a press selects, and the dialogs do the rest. */
 const finePointer = () => typeof matchMedia !== 'function' || !matchMedia('(pointer: coarse)').matches
 
-export function LibraryPage({ view, store, query, banner, albumUploads, place, ...actions }: Props) {
+export function LibraryPage({ view, store, query, banner, albumUploads, storage, place, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -391,6 +395,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
   const activeForeign = timelineOn && activeIndex >= 0 && snapshot.isForeign(activeIndex)
 
   let body: ReactNode = null
+  const emptyLibrary = () => <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} storage={storage} />
+  /** The empty library says itself that there is no bucket: the notice above would repeat it, so it waits to know. */
+  let saysStorage = false
   if (!albumList && timelineOn) {
     const empty = timeline.status === 'ready' && timeline.layout?.count === 0
     if (timeline.status === 'error' && !timeline.layout) {
@@ -426,9 +433,11 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
         </div>
       )
     } else if (empty) {
-      body = <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} />
+      body = emptyLibrary()
+      saysStorage = !query
     } else {
       // Also while loading: the grid measures its width, which the first layout needs.
+      saysStorage = !timeline.layout?.count
       body = (
         <Timeline
           data={timeline}
@@ -483,6 +492,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
         </div>
       )
     } else if (list.loading) {
+      saysStorage = true
       body = (
         <p className="library-status" role="status">
           {t('library.loading')}
@@ -497,7 +507,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
         </div>
       )
     } else {
-      body = <EmptyState query={query} onClearSearch={actions.onClearSearch} onAddPhotos={actions.onAddPhotos} />
+      body = emptyLibrary()
+      saysStorage = !query
     }
   }
 
@@ -525,6 +536,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, place, .
   return (
     <section className="content">
       {store.saveError() && <SaveError message={store.saveError()!} />}
+      {storage && !saysStorage && view !== 'shared' && <StorageNotice problem={storage} />}
       {banner}
       {place?.header}
       {!place && <div className="section-heading">

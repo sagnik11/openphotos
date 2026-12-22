@@ -258,7 +258,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
       if (!user) return apiError(route, 401, 'unauthenticated', 'Sign in first.')
       if (path === '/api/me') return json(route, 200, meBody(user))
       // An empty server library (OP-030; e2e/library.spec.ts covers a full one).
-      if (path === '/api/library') return json(route, 200, { assets: 0, favorites: 0, albums: 0, syncToken: '0' })
+      if (path === '/api/library') return json(route, 200, { assets: 0, favorites: 0, albums: 0, syncToken: '0', storage: world.storage ? 'connected' : 'not_connected' })
       if (path === '/api/assets') return json(route, 200, { items: [], nextCursor: null, syncToken: '0' })
       if (path === '/api/albums') return json(route, 200, [])
       if (path === '/api/changes') return json(route, 200, { assets: [], removedAssets: [], albums: [], removedAlbums: [], next: '0', more: false })

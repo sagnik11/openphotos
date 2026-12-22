@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createHttpTransport, detectServer, CSRF_HEADER } from './api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHttpTransport, detectServer, probeServer, CSRF_HEADER } from './api'
 import { TransportError } from './transport'
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -148,6 +148,7 @@ describe('part upload (XHR)', () => {
 })
 
 describe('detectServer', () => {
+  beforeEach(() => void vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', ''))
   const origin = (response: Response | Error) => (async () => {
     if (response instanceof Error) throw response
     return response
@@ -160,6 +161,14 @@ describe('detectServer', () => {
     expect(await detectServer(origin(new Response('<html>', { status: 200, headers: { 'Content-Type': 'text/html' } })))).toBe(false)
     expect(await detectServer(origin(new Response('no', { status: 404 })))).toBe(false)
     expect(await detectServer(origin(json(503, { status: 'down' })))).toBe(false)
+  })
+  it('tells a server that is starting from no server at all', async () => {
+    const edge = (status: number, headers: Record<string, string> = {}) => origin(new Response(null, { status, headers }))
+    expect(await probeServer(edge(503, { 'Retry-After': '10' }))).toEqual({ kind: 'starting', retryAfterMs: 10_000 })
+    expect(await probeServer(edge(502))).toEqual({ kind: 'starting', retryAfterMs: undefined })
+    expect(await probeServer(origin(json(503, { status: 'down' })))).toMatchObject({ kind: 'starting' })
+    expect(await probeServer(edge(404))).toEqual({ kind: 'none' })
+    expect(await probeServer(origin(new TypeError('x')))).toEqual({ kind: 'unreachable' })
   })
   it('is false when the request fails', async () => {
     expect(await detectServer(origin(new TypeError('x')))).toBe(false)

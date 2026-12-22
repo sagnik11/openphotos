@@ -32,9 +32,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field, model_validator
 
-from openphotos.api.assets import _store
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.keys import require_keys_ready
+from openphotos.api.keys import require_keys_ready, require_store
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, Db
@@ -123,7 +122,7 @@ async def _planned(
         assets = found
 
     async def store() -> EncryptedStore:
-        return EncryptedStore(await _store(request))
+        return EncryptedStore(await require_store(request))
 
     try:
         planned = await service.plan(
@@ -181,7 +180,7 @@ async def _archive(
     )
     name = f"{album.name}.zip" if album is not None else f"OpenPhotos ({len(planned.entries)}).zip"
     await db.rollback()  # no pooled connection is held while the archive streams
-    estore = EncryptedStore(await _store(request))
+    estore = EncryptedStore(await require_store(request))
     body = stream_zip(planned.entries, service.opener(estore, planned.keks))
     headers = {
         **SECURITY_HEADERS,

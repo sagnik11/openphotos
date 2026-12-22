@@ -7,6 +7,7 @@ import { toRequest, type DateEdit } from '../dates/edit'
 import type { LocationEdit } from '../locations/api'
 import { fetchRows } from '../timeline/indexLoader'
 import type { AlbumRole } from '../types'
+import type { StorageState } from './types'
 
 export type AssetRow = {
   id: string
@@ -81,7 +82,14 @@ export type Changes = {
 /** The answer of `POST /api/assets/dates`: files changed, and the photos that could not take the edit, with why. */
 export type DatesResult = { count: number; skipped: Array<{ id: string; reason: string }>; syncToken: string }
 
-export type LibrarySummary = { assets: number; favorites: number; albums: number; syncToken: string }
+export type LibrarySummary = {
+  assets: number
+  favorites: number
+  albums: number
+  syncToken: string
+  /** Whether uploads have a bucket to go to. Older servers do not say. */
+  storage?: StorageState
+}
 
 export type PageQuery = { favorite?: boolean; albumId?: string | null; q?: string; cursor?: string | null; limit?: number }
 

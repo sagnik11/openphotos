@@ -33,6 +33,7 @@ from openphotos.keys.publish import BucketKeysState
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.errors import StorageError
+from openphotos.storage.factory import StorageNotConfigured
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.saved import CredentialsUnreadable
 
@@ -72,14 +73,53 @@ async def get_store(request: Request) -> ObjectStore | None:
     ``app.state.store`` is an override (tests); otherwise it is the app's ``StoreProvider``: the
     connection saved through ``/api/admin/storage``, else the ``OPENPHOTOS_STORAGE_*`` settings.
     """
+    try:
+        return await _open_store(request)
+    except _NO_STORE_ERRORS as exc:
+        log.warning("no object store: %s", type(exc).__name__)
+        return None
+
+
+_NO_STORE_ERRORS = (StorageError, KeyLifecycleError, CredentialsUnreadable)
+
+StorageState = Literal["connected", "not_connected", "unreadable"]
+
+
+async def _open_store(request: Request) -> ObjectStore:
     state = request.app.state
     if getattr(state, "store", None) is not None:
         return state.store
+    return await state.storage.get()
+
+
+async def require_store(request: Request) -> ObjectStore:
+    """The bucket, or a 503 whose code says why there is none: ``storage_not_configured`` (the
+    owner has not connected one), ``credentials_unreadable`` (one is saved, but this server's
+    master key does not open its credentials) or ``storage_unavailable`` (anything else)."""
     try:
-        return await state.storage.get()
-    except (StorageError, KeyLifecycleError, CredentialsUnreadable) as exc:
-        log.warning("no object store for key envelopes: %s", type(exc).__name__)
-        return None
+        return await _open_store(request)
+    except StorageNotConfigured:
+        code, message = "storage_not_configured", "No storage bucket is connected."
+    except (KeyLifecycleError, CredentialsUnreadable) as exc:
+        log.warning("the bucket credentials cannot be opened: %s", type(exc).__name__)
+        code, message = "credentials_unreadable", "The saved bucket credentials cannot be opened."
+    except StorageError as exc:
+        log.warning("the bucket connection cannot be opened: %s", type(exc).__name__)
+        code, message = "storage_unavailable", "The bucket connection cannot be opened."
+    raise api_error(503, code, message, headers={"Retry-After": "30"})
+
+
+async def storage_state(request: Request) -> StorageState:
+    """Whether uploads have a bucket to go to, so the client can say so before anyone tries.
+    Opens the saved connection only; it does not ask the bucket."""
+    try:
+        await _open_store(request)
+    except StorageNotConfigured:
+        return "not_connected"
+    except _NO_STORE_ERRORS as exc:
+        log.warning("the bucket connection cannot be opened: %s", type(exc).__name__)
+        return "unreadable"
+    return "connected"
 
 
 KeyringDep = Annotated[Keyring, Depends(get_keyring)]

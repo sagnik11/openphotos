@@ -88,7 +88,81 @@
 }
 
 .auth-skip {
-  margin: var(--space-4) 0 0;
+  margin: var(--space-5) 0 0;
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--color-rule);
+}
+
+.auth-skip p {
+  margin: 0 0 var(--space-2);
+  color: var(--color-muted);
+  line-height: var(--line-height-body);
+}
+
+/* The start screen and the steps it shares with "Cannot reach your server". */
+.auth-shell--start {
+  place-items: center;
+}
+
+.start {
+  width: min(100%, 22rem);
+  min-height: 16rem;
+}
+
+.start h1 {
+  margin: 0 0 var(--space-6);
+}
+
+.start-steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  list-style: none;
+}
+
+.start-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-muted);
+}
+
+.start-steps li[data-state='running'],
+.start-steps li[data-state='failed'] {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-bold);
+}
+
+.start-steps__mark {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-rule);
+  border-radius: 50%;
+}
+
+.start-steps li[data-state='running'] .start-steps__mark {
+  border-color: transparent;
+}
+
+.start-steps li[data-state='failed'] .start-steps__mark {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.start-steps__mark .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.start-note {
+  min-height: calc(2em * var(--line-height-body));
+  margin: 0;
+  color: var(--color-muted);
+  line-height: var(--line-height-body);
 }
 
 .auth-points {

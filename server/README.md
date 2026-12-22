@@ -1661,7 +1661,9 @@ Errors are `{"detail": {"code", "message", ...}}`.
 | 415 | `unsupported_media_type` | Not a supported photo, RAW or video type (below) |
 | 429 | `too_many_uploads` (`limit`), `rate_limited` | Too many open sessions, or too many requests: wait `Retry-After` seconds and queue the rest |
 | 502 | `storage_integrity`, `upload_damaged` | The bucket returned something wrong; start again |
-| 503 | `storage_unavailable` | The bucket or its connection is unavailable: retry after `Retry-After` |
+| 503 | `storage_not_configured` | No bucket is connected yet: retrying does not help until the owner connects one. `storage` in `GET /api/library` says the same before an upload is tried |
+| 503 | `credentials_unreadable` | A bucket is saved, but this server's master key does not open its credentials: the owner must restore the key or enter the credentials again |
+| 503 | `storage_unavailable` | The bucket refused the request or did not answer: retry after `Retry-After` |
 
 ### Client algorithm
 
@@ -1905,7 +1907,7 @@ asset or album of another library, exactly as for one that does not exist. Unsaf
 
 | Route | What |
 |---|---|
-| `GET /api/library` | `{assets, favorites, albums, syncToken}` (assets not in the trash) |
+| `GET /api/library` | `{assets, favorites, albums, syncToken, storage}` (assets not in the trash). `storage` is `connected`, `not_connected` (no bucket yet) or `unreadable` (saved, but it cannot be opened with this server's keys) |
 | `GET /api/assets?limit=&cursor=&sort=&<filter>` | One page of the listing: `{items, nextCursor, syncToken}`. The filter (favorites, albums, dates, kinds, cameras, location, ...) and `sort` are in "Filters and facets". `limit` 1 to 500, default 100; 400 `bad_cursor` for a cursor this endpoint did not issue (the same in `POST /api/assets/query` and the trash) |
 | `POST /api/assets/query` | The same with the filter as a JSON body plus `limit`, `cursor` and `sort`; `q` searches file names (case-insensitive substring). Search text goes in the body so it stays out of proxy logs |
 | `POST /api/facets` | Counts per facet value for a filter, and the year and month histogram: "Filters and facets" |

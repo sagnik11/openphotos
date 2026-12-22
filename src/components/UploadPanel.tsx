@@ -3,12 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { formatList } from '../i18n/format'
 import { createAnnouncer, type UploadNotice } from '../upload/announce'
 import type { UploadError, UploadItemView, UploadSnapshot } from '../upload/engine'
+import { useStorageText } from '../storage/storageText'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
 import type { UploadActions } from '../upload/useUploads'
 import { Button, IconButton } from '../ui/Button'
 import { cx } from '../ui/cx'
 import { Icon } from './Icon'
-
+import { StorageAction } from './StorageNotice'
 
 type PanelProps = {
   snapshot: UploadSnapshot
@@ -56,6 +57,12 @@ function useErrorText() {
         return t('upload.error.network')
       case 'server':
         return t('upload.error.server')
+      case 'starting':
+        return t('upload.error.starting')
+      case 'bucket':
+        return t('upload.error.bucket')
+      case 'keys':
+        return t('upload.error.keys')
       case 'auth':
         return t('upload.error.auth')
       case 'setup':
@@ -80,10 +87,12 @@ function UploadRow({ item, actions, thumbnail }: { item: UploadItemView; actions
   const name = item.name
   const moving = item.state === 'queued' || item.state === 'hashing' || item.state === 'uploading' || item.state === 'finishing'
   const showBar = item.state !== 'done' && item.state !== 'duplicate' && item.state !== 'interrupted'
-  const indeterminate = item.state === 'hashing' || item.state === 'finishing'
+  const indeterminate = (item.state === 'hashing' || item.state === 'finishing') && item.waiting === null
 
   let chip: string = t(`upload.status.${item.state}`)
-  if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
+  if (moving && item.waiting === 'storage') chip = t('upload.status.waitingStorage')
+  else if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
+  else if (item.state === 'uploading' && item.waiting === 'server') chip = t('upload.status.waitingServer')
   else if (item.state === 'uploading' && item.waiting === 'retry') chip = t('upload.status.retrying')
 
   const detail: string[] = []
@@ -169,6 +178,7 @@ function UploadRow({ item, actions, thumbnail }: { item: UploadItemView; actions
  */
 export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSelectFiles }: PanelProps) {
   const { t } = useTranslation()
+  const storageText = useStorageText()
   const bodyId = useId()
   const [collapsed, setCollapsed] = useState(false)
   const { items, summary } = snapshot
@@ -191,8 +201,11 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
 
   const live = summary.total - summary.failed - summary.interrupted
   const finished = summary.done + summary.duplicate
+  // Finished and failed files need no bucket, so the queue is only "waiting" while some are left to send.
+  const blocked = summary.storage !== null && (summary.busy || summary.paused > 0) ? summary.storage : null
   let title: string
-  if (summary.busy) title = t('upload.head.active', { done: finished, total: live })
+  if (blocked && summary.busy) title = t('upload.head.waitingStorage')
+  else if (summary.busy) title = t('upload.head.active', { done: finished, total: live })
   else if (summary.paused > 0) title = t('upload.head.paused')
   else if (summary.interrupted > 0 && live === 0 && summary.failed === 0) title = t('upload.head.interrupted', { count: summary.interrupted })
   else if (summary.failed > 0) title = t('upload.head.doneErrors')
@@ -271,6 +284,14 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
               </Button>
             </div>
           )}
+          {blocked && (
+            <div className="upload-notice upload-notice--storage">
+              <p>
+                {storageText(blocked).body} {t('upload.waitingStorage')}
+              </p>
+              <StorageAction problem={blocked} />
+            </div>
+          )}
           {summary.interrupted > 0 && (
             <div className="upload-notice upload-notice--resume">
               <p>{t('upload.interrupted.body', { count: summary.interrupted })}</p>
@@ -321,7 +342,7 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
               ))}
             </ul>
           )}
-          {summary.busy && <p className="upload-keepopen">{t('upload.keepOpen')}</p>}
+          {summary.busy && !blocked && <p className="upload-keepopen">{t('upload.keepOpen')}</p>}
         </div>
       )}
     </section>

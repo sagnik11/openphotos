@@ -12,7 +12,7 @@
  * Unsafe requests carry `X-OpenPhotos-CSRF: 1`; everything is same-origin (the CSP allows `connect-src 'self'`).
  * Parts go through XMLHttpRequest because `fetch` reports no upload progress.
  */
-import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse } from '../api/http'
+import { ApiError, CSRF_HEADER, apiRequest, emitApiEvent, errorFromResponse, parseRetryAfter } from '../api/http'
 import {
   AbortedError,
   TransportError,
@@ -188,12 +188,19 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
 }
 
 
+/** This build never uses a server, so there is nothing to find out. */
+export const serverForcedOff = () => import.meta.env.VITE_OPENPHOTOS_UPLOADS === 'off'
+
 /** What `GET /api/health` says about the deployment. */
 export type ServerProbe =
   | { kind: 'none' }
   | { kind: 'ok' }
   /** The server is there but refuses to run (missing or wrong master key); `message` says why (server/README.md, "Startup checks"). */
   | { kind: 'key_error'; code?: string; message?: string }
+  /** Something answered for the server (a proxy, the edge) but the server itself did not: most likely it is starting. */
+  | { kind: 'starting'; retryAfterMs?: number }
+  /** No answer at all. That says nothing about whether there is a server. */
+  | { kind: 'unreachable' }
 
 /**
  * Decides, once at startup, whether this deployment has an OpenPhotos server behind it.
@@ -202,7 +209,9 @@ export type ServerProbe =
  * browser-only library stays in charge), `on` always does. Left unset, `GET /api/health` decides: a JSON answer
  * `{"status": "ok"}` means a server is there (`{"status": "key_error"}` with 503 means it is there but refusing
  * to run). A static host or `vite preview` answers that path with the app's HTML (or a 404), which is not JSON,
- * so the app stays in browser-only mode with no server to configure.
+ * so the app stays in browser-only mode with no server to configure. Only such an answer means "no server": a server
+ * that sleeps when idle answers through its proxy with an empty 502 or 503 while it starts, and a request that got no
+ * answer proves nothing.
  */
 export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(...args)): Promise<ServerProbe> {
   const forced = import.meta.env.VITE_OPENPHOTOS_UPLOADS
@@ -210,7 +219,14 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
   if (forced === 'on') return { kind: 'ok' }
   try {
     const response = await fetchImpl('/api/health', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    if (!(response.headers.get('Content-Type') ?? '').includes('json')) return { kind: 'none' }
+    if (!(response.headers.get('Content-Type') ?? '').includes('json')) {
+      // `npm run dev` without a server beside it: Vite's proxy answers 500 for the port nobody listens on.
+      if (import.meta.env.DEV && response.status === 500) return { kind: 'none' }
+      if (response.status >= 500 || response.status === 429) {
+        return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
+      }
+      return { kind: 'none' }
+    }
     const body = (await response.json()) as Json
     if (response.ok && body.status === 'ok') return { kind: 'ok' }
     if (body.status === 'key_error') {
@@ -220,9 +236,10 @@ export async function probeServer(fetchImpl: typeof fetch = (...args) => fetch(.
         message: typeof body.message === 'string' ? body.message : undefined,
       }
     }
+    if (response.status >= 500) return { kind: 'starting', retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')) }
     return { kind: 'none' }
   } catch {
-    return { kind: 'none' }
+    return { kind: 'unreachable' }
   }
 }
 

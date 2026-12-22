@@ -23,6 +23,7 @@ export function createAnnouncer(t: Translate) {
   let milestone = 0
   let busy = false
   let offline = false
+  let blocked = false
 
   return function next(summary: UploadSummary, notice: UploadNotice | null): string | null {
     const parts: string[] = []
@@ -38,6 +39,13 @@ export function createAnnouncer(t: Translate) {
       offline = summary.offline
       if (offline) parts.push(t('upload.announce.offline'))
       else parts.push(t('upload.announce.online'))
+    }
+
+    const nowBlocked = summary.storage !== null && summary.busy
+    if (nowBlocked !== blocked) {
+      if (nowBlocked) parts.push(t('upload.announce.noStorage'))
+      else if (summary.busy) parts.push(t('upload.announce.storageBack'))
+      blocked = nowBlocked
     }
 
     if (summary.busy) {
