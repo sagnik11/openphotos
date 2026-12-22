@@ -129,6 +129,7 @@ async def test_a_file_from_the_trash_comes_back_and_one_being_purged_has_to_wait
 async def test_what_it_refuses(app: FastAPI, api: httpx.AsyncClient, store: TestStore) -> None:
     data = payload(5000)
     large = payload(PART + 1)
+    await send(api, payload(10, seed=9))  # the first file also puts the copies of the keys there
     held = len(store.everything())
     cases = [
         (await send(api, large), 413, "too_large_for_one_request"),
@@ -149,7 +150,7 @@ async def test_what_it_refuses(app: FastAPI, api: httpx.AsyncClient, store: Test
         assert response.status_code == status, response.text
         assert code is None or error_code(response) == code
     assert cases[0][0].json()["detail"]["maxBytes"] == PART
-    assert await count(app, Asset) == 0
+    assert await count(app, Asset) == 1
     assert len(store.everything()) == held
 
 
@@ -157,6 +158,7 @@ async def test_a_failure_leaves_nothing_behind(
     app: FastAPI, api: httpx.AsyncClient, store: TestStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = payload(5000)
+    await send(api, payload(10, seed=9))  # the first file also puts the copies of the keys there
     held = len(store.everything())
     real_put, real_finalize = store.put, service.finalize
 
@@ -165,17 +167,12 @@ async def test_a_failure_leaves_nothing_behind(
 
     monkeypatch.setattr(store, "put", no_bucket)
     refused = await send(api, data)
-    assert refused.status_code == 503 and error_code(refused) in {
-        "storage_unavailable",
-        "key_copy_unavailable",
-    }
+    assert refused.status_code == 503 and error_code(refused) == "storage_unavailable"
     monkeypatch.setattr(store, "put", real_put)
 
     async def no_database(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("injected failure")
 
-    await send(api, payload(10, seed=9))  # the copy of the key is in the bucket now
-    held = len(store.everything())
     monkeypatch.setattr(service, "finalize", no_database)
     with pytest.raises(RuntimeError, match="injected"):
         await send(api, data)
