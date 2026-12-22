@@ -231,15 +231,19 @@ async def test_parts_do_not_depend_on_each_other(
     # New uploads and a deletion elsewhere do not move anything.
     await add_asset(app, alice, taken=T0, file_name="new.jpg")
     await api.post("/api/assets/trash", json={"assetIds": [str(photos[0])]})
-    assert await fetch(api, planned, 2) == second
+    again = await fetch(api, planned, 2)
+    # Only the album's total says that a photo is gone; its order and this part's photos stay.
+    before, after = (json.loads(f.pop("albums/Goa.json")) for f in (second, again))
+    assert again == second
+    assert (before.pop("photosInAlbum"), after.pop("photosInAlbum")) == (3, 2)
+    assert after == before
     third = await fetch(api, planned, 3)
     r = await api.post("/api/exports/links", json=link_body(planned, 1))
     assert r.status_code == 404
     # Each part names the album, with its own photos and what is needed to merge their order.
-    parts = [album_file(f, "Goa")["photos"] for f in (second, third)]
+    parts = [after["photos"], album_file(third, "Goa")["photos"]]
     assert [len(p) for p in parts] == [1, 1]
     assert parts[1][0]["position"] is not None
-    assert album_file(second, "Goa")["photosInAlbum"] == 2
 
 
 @pytest.mark.anyio
