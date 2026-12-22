@@ -26,10 +26,13 @@
     "i18next": "^27.2.16",
     "i18next-icu": "^2.7.1",
     "intl-messageformat": "^12.2.2",
+    "maplibre-gl": "^6.23.1",
+    "pmtiles": "^4.5.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-i18next": "^18.0.4",
     "react-router": "^8.5.5",
+    "supercluster": "^9.1.0",
     "thumbhash": "^0.1.1"
   },
   "devDependencies": {

@@ -176,9 +176,12 @@ Tiles, style and glyphs are served by the API under `/api/maps/*` (server/README
 session. The policy stays as it is (`default-src 'self'; img-src 'self' data: blob:; connect-src 'self'`
 and so on). What the client map (OP-045) must do to work under it:
 
-* Use MapLibre's **CSP build** (`maplibre-gl-csp`) and call `setWorkerUrl()` with the worker file served
-  from `'self'` (a hashed asset). The default build starts its worker from a `blob:` URL, which
-  `worker-src` (falling back to `script-src`, then `default-src 'self'`) would refuse. If that cannot be done,
+* Call MapLibre's `setWorkerUrl()` with the worker file served from `'self'` (a hashed asset). MapLibre 6 has no
+  separate CSP build any more: its one ES module build evaluates code only to load plugin scripts, which
+  OpenPhotos does not use, and `src/map/MapCanvas.tsx` bundles
+  `maplibre-gl-worker.mjs` as a same-origin module worker (`e2e/map.spec.ts` fails on any CSP violation). The
+  CSP build of versions up to 5 was needed because the default build starts its worker from a `blob:` URL, which
+  `worker-src` (falling back to `script-src`, then `default-src 'self'`) would refuse. If that could not be done,
   the alternative is to add `worker-src 'self' blob:` to the policy in `deploy/Caddyfile`, `vite.config.ts`
   and `index.html` together (`scripts/check-csp.mjs` keeps them equal). That is a loosening and is not
   needed for the assets served here.

@@ -43,6 +43,13 @@ class PairRef(ApiModel):
     original: str | None  # version of its original, for ``/api/assets/{id}/original?v=``
 
 
+class Location(ApiModel):
+    """Where the photo was taken, in degrees (WGS 84), for the map (OP-045)."""
+
+    lat: float
+    lon: float
+
+
 class AssetRow(ApiModel):
     id: uuid.UUID
     kind: str  # photo | video
@@ -83,6 +90,10 @@ class AssetRow(ApiModel):
     # ``mine: true`` and no name (smaller than a user object on every row).
     mine: bool = True
     owner_name: str | None = None
+    # GPS position for the map (OP-045), null when the file has none. Only on the viewer's own
+    # files: a row of another person's file in a shared album carries none (07 section 8, "Between
+    # members").
+    location: Location | None = None
 
 
 def _original(value: dict[str, Any] | None) -> TakenAt | None:
@@ -190,6 +201,9 @@ def to_row(
         preview_error=asset.preview_error,
         video_status=video_status,
         variants=variants,
+        location=Location(lat=asset.gps_lat, lon=asset.gps_lon)
+        if asset.gps_lat is not None and asset.gps_lon is not None
+        else None,
     )
 
 
@@ -246,6 +260,7 @@ async def build_rows(
                         "favorite": False,
                         "mine": False,
                         "owner_name": names.get(foreign[r.id], ""),
+                        "location": None,
                     }
                 )
                 if r.id in foreign

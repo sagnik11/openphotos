@@ -15,7 +15,7 @@ import { Timeline } from '../components/Timeline'
 import { SaveError } from '../components/Toast'
 import { Viewer } from '../components/Viewer'
 import type { ToastInput } from '../hooks/useToast'
-import { useQuerySearch } from '../hooks/useQuerySearch'
+import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
 import { useFacets } from '../filters/facets'
 import { activeFilterCount, clearAll, isDateSort, toServerFilter } from '../filters/model'
@@ -58,6 +58,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   // `/shared/:albumId` is an album someone else shared with the user (SHR-5): the same grid, with what they may do.
   const album = (view === 'albums' || view === 'shared') && albumId !== undefined ? albumId : null
   const search = useQuerySearch()
+  const mapSearch = useMapSearch()
   const viewer = useViewerParam()
   const [dialog, setDialog] = useState<AlbumDialog>(null)
 
@@ -419,6 +420,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
               <Link className="btn btn--secondary" to={{ pathname: `${albumBase}/${encodeURIComponent(albumInfo.id)}/add`, search }}>
                 <Icon name="plus" />
                 {t('albums.addPhotos')}
+              </Link>
+            )}
+            {server && albumInfo.count > 0 && (
+              <Link className="btn btn--ghost" to={{ pathname: `${albumBase}/${encodeURIComponent(albumInfo.id)}/map`, search: mapSearch }}>
+                <Icon name="map" />
+                {t('albums.showOnMap')}
               </Link>
             )}
             {albumInfo.count > 0 && (

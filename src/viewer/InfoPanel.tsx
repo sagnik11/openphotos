@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { Icon } from '../components/Icon'
 import { formatWallClock } from '../dates/format'
 import { formatDate } from '../i18n/format'
+import { formatPosition } from '../map/geo'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
 import { formatBytes } from '../upload/format'
@@ -33,6 +34,9 @@ type Props = {
   dateAction?: ReactNode
 }
 
+/** How close "Show on map" goes: the photo's neighbourhood. */
+const PLACE_ZOOM = 12
+
 function Row({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
     <div className={className ? `info-row ${className}` : 'info-row'}>
@@ -49,6 +53,7 @@ function Row({ label, children, className }: { label: string; children: ReactNod
  */
 export function InfoPanel({ photo, detail, failed, headingId, onClose, dateAction }: Props) {
   const { t } = useTranslation()
+  const { pathname } = useLocation()
   const media = photo.server
   const row = detail?.row
   const meta = detail?.metadata ?? null
@@ -62,6 +67,8 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
   const camera = [meta?.cameraMake, meta?.cameraModel].filter(Boolean).join(' ')
   const favorite = row?.favorite ?? photo.favorite
   const foreign = media?.ownerName !== null && media?.ownerName !== undefined
+  // The map draws the user's own photos outside the trash, and on the map itself there is nowhere to go.
+  const mapLink = !foreign && pathname !== '/trash' && !pathname.endsWith('/map')
 
   return (
     <section className="lightbox-panel" aria-labelledby={headingId}>
@@ -124,7 +131,14 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
           </Row>
         )}
         {meta?.latitude !== null && meta?.latitude !== undefined && meta.longitude !== null && (
-          <Row label={t('viewer.info.location')}>{formatCoordinates(meta.latitude, meta.longitude)}</Row>
+          <Row label={t('viewer.info.location')}>
+            {formatCoordinates(meta.latitude, meta.longitude)}
+            {mapLink && (
+              <Link to={{ pathname: '/map', search: new URLSearchParams(formatPosition({ lat: meta.latitude, lon: meta.longitude, zoom: PLACE_ZOOM })).toString() }}>
+                {t('viewer.info.showOnMap')}
+              </Link>
+            )}
+          </Row>
         )}
         {!media && photo.album && <Row label={t('viewer.info.albums')}>{photo.album}</Row>}
         {detail?.albums && detail.albums.length > 0 && (

@@ -41,6 +41,8 @@ type Props = {
   count: number | null
   /** Offer "Added by" (an album shared with the user, where several people add photos). */
   uploaders: boolean
+  /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
+  map?: boolean
 }
 
 type Data = FacetsAnswer['facets'] | null
@@ -51,7 +53,7 @@ type Data = FacetsAnswer['facets'] | null
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, uploaders, map = false }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -65,7 +67,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
   const [active, setActive] = useState(0)
   const [sheet, setSheet] = useState(false)
   const data = facets.data?.facets ?? null
-  const shown = FACETS.filter((f) => f !== 'uploadedBy' || uploaders)
+  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
 
@@ -119,12 +121,14 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
         <Button className="filter-bar__sheet-btn" aria-haspopup="dialog" onClick={() => setSheet(true)}>
           {t('filters.open', { count: filtered })}
         </Button>
-        <Menu
-          className="filter-bar__sort"
-          label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
-          align="end"
-          items={sortItems}
-        />
+        {!map && (
+          <Menu
+            className="filter-bar__sort"
+            label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
+            align="end"
+            items={sortItems}
+          />
+        )}
       </div>
       {chips.length > 0 && (
         <div className="filter-chips" role="group" aria-label={t('filters.active')}>
@@ -148,6 +152,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, up
         data={data}
         facets={shown}
         count={count}
+        sort={!map}
       />
     </div>
   )
@@ -528,10 +533,12 @@ type SheetProps = {
   data: Data
   facets: readonly FacetId[]
   count: number | null
+  /** Offer the sort (not on the map). */
+  sort: boolean
 }
 
 /** Small screens: every facet and the sort in one bottom sheet (a modal dialog), with 44 px targets. */
-function FilterSheet({ open, onClose, state, onChange, data, facets, count }: SheetProps) {
+function FilterSheet({ open, onClose, state, onChange, data, facets, count, sort }: SheetProps) {
   const { t } = useTranslation()
   const id = useId()
   return (
@@ -543,21 +550,23 @@ function FilterSheet({ open, onClose, state, onChange, data, facets, count }: Sh
         </IconButton>
       </div>
       <div className="filter-sheet__body">
-        <section className="filter-sheet__section" aria-labelledby={`${id}sort`}>
-          <h3 id={`${id}sort`}>{t('filters.sortTitle')}</h3>
-          <OptionList quiet legend={t('filters.sortTitle')}>
-            {SORTS.map((key: SortKey) => (
-              <Option
-                key={key}
-                type="radio"
-                name={`${id}sort-choice`}
-                label={t(`filters.sort.${key}`)}
-                checked={state.sort === key}
-                onToggle={() => onChange({ ...state, sort: key })}
-              />
-            ))}
-          </OptionList>
-        </section>
+        {sort && (
+          <section className="filter-sheet__section" aria-labelledby={`${id}sort`}>
+            <h3 id={`${id}sort`}>{t('filters.sortTitle')}</h3>
+            <OptionList quiet legend={t('filters.sortTitle')}>
+              {SORTS.map((key: SortKey) => (
+                <Option
+                  key={key}
+                  type="radio"
+                  name={`${id}sort-choice`}
+                  label={t(`filters.sort.${key}`)}
+                  checked={state.sort === key}
+                  onToggle={() => onChange({ ...state, sort: key })}
+                />
+              ))}
+            </OptionList>
+          </section>
+        )}
         {facets.map((facet) => (
           <section key={facet} className="filter-sheet__section" aria-labelledby={`${id}${facet}`}>
             <h3 id={`${id}${facet}`}>{t(`filters.facet.${facet}`)}</h3>

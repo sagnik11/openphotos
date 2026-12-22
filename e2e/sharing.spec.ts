@@ -339,7 +339,7 @@ test.describe('Shared with me', () => {
       await recipient(page, 'viewer')
       await page.goto('/')
       const tabs = page.getByRole('navigation', { name: 'Library tabs' })
-      await expect(tabs.getByRole('link')).toHaveCount(5)
+      await expect(tabs.getByRole('link')).toHaveCount(6)
       for (const link of await tabs.getByRole('link').all()) {
         const box = (await link.boundingBox())!
         expect(box.width).toBeGreaterThanOrEqual(44)

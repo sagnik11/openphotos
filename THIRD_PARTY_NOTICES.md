@@ -15,6 +15,9 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 | `better-auth` (the browser client `better-auth/client` and its admin plugin; brings `@better-fetch/fetch` and `nanostores`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
 | `@better-auth/passkey` (the passkey client plugin; brings `@simplewebauthn/browser`, MIT) | ^1.7.31 | MIT | https://better-auth.com/ |
 | `thumbhash` (decodes the tile placeholders the server computes) | ^0.1.1 | MIT | https://github.com/evanw/thumbhash |
+| `maplibre-gl` (draws the map, OP-045; loaded on the map page only. Its bundle contains `@mapbox/tiny-sdf` and `@mapbox/unitbezier`, BSD-2-Clause; `@mapbox/vector-tile` and `pbf`, BSD-3-Clause; `@mapbox/point-geometry`, `@maplibre/geojson-vt`, `@maplibre/maplibre-gl-style-spec`, `earcut`, `kdbush`, `potpack`, `quickselect` and `tinyqueue`, ISC; `@maplibre/mlt`, MIT OR Apache-2.0; `@maplibre/vt-pbf`, `bidi-js`, `gl-matrix`, `murmurhash-js`, `zustand` and `@mapbox/jsonlint-lines-primitives`, MIT) | ^6.23.1 | BSD-3-Clause | https://maplibre.org/ |
+| `pmtiles` (reads the map tile archives with byte ranges; brings `fflate`, MIT) | ^4.5.0 | BSD-3-Clause | https://github.com/protomaps/PMTiles |
+| `supercluster` (groups the photos on the map; brings `kdbush`, ISC) | ^9.1.0 | ISC | https://github.com/mapbox/supercluster |
 
 ## Fonts
 
