@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createHttpTransport, detectServer } from './api'
 import type { UploadNotice } from './announce'
+import { browserAdaptive } from './connection'
 import { UploadEngine, type UploadInput, type UploadSnapshot } from './engine'
 import { filterUploadable, isEmptyMedia, recheckEmpty } from './files'
 import { createWorkerHasher } from './hasher'
@@ -29,6 +30,7 @@ export function createDefaultEngine(): UploadEngine {
     transport: createHttpTransport(),
     hasher: createWorkerHasher(),
     store: createDefaultQueueStore(),
+    options: { adaptive: browserAdaptive() },
   })
 }
 

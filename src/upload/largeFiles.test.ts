@@ -239,7 +239,7 @@ describe('a reload before the server knows the file', () => {
       ['c.jpg', 'interrupted', 'al1'],
     ])
 
-    expect(second.engine.add([new HugeFile('b.mov', 5 * GB)])).toEqual({ added: 0, resumed: 1 })
+    expect(second.engine.add([new HugeFile('b.mov', 5 * GB)])).toEqual({ added: 0, resumed: 1, ids: ['id-2'] })
     await settle()
     expect(second.item('b.mov').state).toBe('done')
     expect([...first.store.records.values()].map((r) => r.name)).toEqual(['a.mov', 'c.jpg'])

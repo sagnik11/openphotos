@@ -330,7 +330,7 @@ describe('resume after a reload', () => {
     expect(engine.getSnapshot().items[0]).toMatchObject({ name: 'a.jpg', state: 'interrupted', file: null })
 
     // Re-select: same name, size and modified time.
-    expect(engine.add([makeFile('a.jpg', 40)])).toEqual({ added: 0, resumed: 1 })
+    expect(engine.add([makeFile('a.jpg', 40)])).toMatchObject({ added: 0, resumed: 1 })
     await settle()
     expect(transport.created).toHaveLength(0)
     expect(transport.statusCalls).toEqual(['s1'])
