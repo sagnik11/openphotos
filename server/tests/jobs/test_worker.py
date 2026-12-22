@@ -366,7 +366,7 @@ async def test_more_jobs_wait_than_decode(
         finally:
             counts[what] -= 1
 
-    @register("noop", version="1", concurrency=6, decodes="urgent", registry=registry)
+    @register("noop", version="1", concurrency=6, decodes=True, registry=registry)
     async def handler(ctx: JobContext) -> None:
         async with counted("flight"):
             await asyncio.sleep(0.1)

@@ -328,7 +328,7 @@ async def _scratch_input(
     concurrency=2,  # one reads or writes while the other has the decoder
     timeout=3600.0,
     lease=timedelta(minutes=15),
-    decodes="background",
+    decodes=True,
 )
 async def tiles(ctx: JobContext) -> None:
     if ctx.job.asset_id is None:
@@ -369,7 +369,7 @@ async def tiles(ctx: JobContext) -> None:
     try:
         async with (
             _input(ctx, store, original, is_raw=is_raw, long_edge=max(width, height)) as inp,
-            ctx.decoder(background=True),
+            ctx.decoder(),
         ):
             header, written = await make_tiles(
                 inp.data,

@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import pytest
 
-from openphotos.jobs.limits import Buffers, Decoders, Limits, background_slots, jobs_at_once
+from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once, long_slots
 from openphotos.jobs.queue import PRIORITY_FRESH, PRIORITY_TILES, ClaimedJob
 from openphotos.jobs.registry import JobContext
 
@@ -60,39 +60,44 @@ class Crowd:
 
 def test_sizes() -> None:
     assert [jobs_at_once(n) for n in (1, 2, 3, 4, 40)] == [8, 16, 24, 24, 40]
-    assert [background_slots(n) for n in (1, 2, 3)] == [1, 1, 2]
+    assert [long_slots(n) for n in (1, 2, 3)] == [1, 1, 2]
 
 
 async def test_the_most_urgent_waiter_gets_the_next_slot() -> None:
     decoders, crowd = Decoders(1), Crowd()
     await crowd.add("first", decoders.slot(10))
-    await crowd.add("tiles", decoders.slot(35, background=True))
+    await crowd.add("tiles", decoders.slot(35))
     await crowd.add("late", decoders.slot(90))
     await crowd.add("fresh-1", decoders.slot(10))
     await crowd.add("fresh-2", decoders.slot(10))
-    assert crowd.running == ["first"] and decoders.waiting == 3  # background ones do not count
+    assert crowd.running == ["first"] and decoders.waiting(10) == 2  # not the less urgent ones
     for name in ("first", "fresh-1", "fresh-2", "tiles", "late"):
         await crowd.finish(name)
     assert crowd.started == ["first", "fresh-1", "fresh-2", "tiles", "late"]
 
 
-async def test_background_work_leaves_a_slot_for_new_photos() -> None:
+async def test_transcodes_leave_a_slot_for_photos() -> None:
     decoders, crowd = Decoders(2), Crowd()
-    await crowd.add("video", decoders.slot(22, background=True))
-    await crowd.add("tiles", decoders.slot(35, background=True))
+    await crowd.add("video", decoders.slot(22, long=True))
+    await crowd.add("video-2", decoders.slot(22, long=True))
     assert crowd.running == ["video"] and not decoders.blocked  # one slot stays free
+    await crowd.add("tiles", decoders.slot(35))  # short: it may use that slot
+    await crowd.add("tiles-2", decoders.slot(35))
     await crowd.add("photo", decoders.slot(10))
-    assert crowd.running == ["video", "photo"]
+    assert crowd.running == ["video", "tiles"]
+    await crowd.finish("tiles")
+    assert crowd.running == ["video", "photo"]  # and a photo goes before the next one
     await crowd.finish("photo")
+    await crowd.finish("tiles-2")
     assert crowd.running == ["video"]
     await crowd.finish("video")
-    assert crowd.running == ["tiles"]
-    await crowd.finish("tiles")
+    assert crowd.running == ["video-2"]
+    await crowd.finish("video-2")
 
 
-async def test_with_one_slot_background_work_blocks_and_says_so() -> None:
+async def test_with_one_slot_a_transcode_blocks_and_says_so() -> None:
     decoders, crowd = Decoders(1), Crowd()
-    await crowd.add("video", decoders.slot(22, background=True))
+    await crowd.add("video", decoders.slot(22, long=True))
     assert decoders.blocked
     await crowd.finish("video")
     assert not decoders.blocked
@@ -104,7 +109,7 @@ async def test_a_cancelled_waiter_or_holder_gives_its_slot_back() -> None:
     await crowd.add("waiter", decoders.slot(10))
     await crowd.add("next", decoders.slot(10))
     await crowd.cancel("waiter")
-    assert decoders.waiting == 1
+    assert decoders.waiting(10) == 1
     await crowd.cancel("holder")
     assert crowd.running == ["next"]
     await crowd.finish("next")
@@ -187,4 +192,4 @@ async def test_waiting_for_a_turn_does_not_count_towards_the_timeout() -> None:
 
     with pytest.raises(TimeoutError):  # the clock runs again once it has the slot
         await slow()
-    assert not limits.decoders.blocked and limits.decoders.waiting == 0
+    assert not limits.decoders.blocked and limits.decoders.waiting(99) == 0

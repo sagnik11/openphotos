@@ -276,17 +276,17 @@ async def _mark_unsupported(ctx: JobContext, asset: Asset, reason: str) -> None:
 
 
 @register(
-    STAGE_THUMB, version=DERIVE_VERSION, concurrency=THUMBS_AT_ONCE, timeout=1800, decodes="urgent"
+    STAGE_THUMB, version=DERIVE_VERSION, concurrency=THUMBS_AT_ONCE, timeout=1800, decodes=True
 )
 async def thumb(ctx: JobContext) -> None:
     eager = ctx.settings.previews == "eager"
     asked = bool(ctx.job.payload.get("preview"))
-    decoders = ctx.limits.decoders
+    decoders, mine = ctx.limits.decoders, ctx.job.priority
     # Decided when the decoder is free: is a full round of other photos waiting for it?
-    await _derive(ctx, lambda: asked or (eager and decoders.waiting < decoders.slots))
+    await _derive(ctx, lambda: asked or (eager and decoders.waiting(mine) < decoders.slots))
 
 
-@register(STAGE_PREVIEW, version=DERIVE_VERSION, concurrency=2, timeout=1800, decodes="urgent")
+@register(STAGE_PREVIEW, version=DERIVE_VERSION, concurrency=2, timeout=1800, decodes=True)
 async def preview(ctx: JobContext) -> None:
     """The preview of a photo whose thumbnails went ahead."""
     await _derive(ctx, lambda: True, only=Role.PREVIEW2048)

@@ -7,8 +7,8 @@ a lot of memory take turns:
 * ``Decoders``: ``OPENPHOTOS_WORKER_MAX_CONCURRENCY`` slots for decoder children and ffmpeg. A
   large RAW or TIFF needs up to about 3 GiB in its child, so this is also what bounds the memory.
   The most urgent waiter (lowest priority number) goes first, then the one that waited longest.
-  Background work (deep-zoom tiles, video) leaves one slot free when there is more than one, so a
-  long transcode never keeps new photos without a thumbnail.
+  Transcodes (``long``) leave one slot free when there is more than one: they can take hours, and
+  new photos should not stay without a thumbnail for that time.
 * ``Buffers``: how many bytes of decrypted originals the jobs may hold together, waiting for a slot
   or decoding. Forty phone photos fit; an original that is larger than the whole budget is handled
   alone.
@@ -36,7 +36,7 @@ def jobs_at_once(slots: int) -> int:
     return max(slots, min(slots * JOBS_PER_SLOT, MAX_JOBS))
 
 
-def background_slots(slots: int) -> int:
+def long_slots(slots: int) -> int:
     return max(1, slots - 1)
 
 
@@ -44,7 +44,7 @@ def background_slots(slots: int) -> int:
 class _Waiter:
     priority: int
     order: int
-    background: bool = field(compare=False)
+    long: bool = field(compare=False)
     granted: asyncio.Future[None] = field(compare=False)
 
 
@@ -52,24 +52,23 @@ class Decoders:
     def __init__(self, slots: int = 1) -> None:
         self.slots = slots
         self._busy = 0
-        self._background = 0
+        self._long = 0
         self._waiting: list[_Waiter] = []
         self._order = itertools.count()
 
-    @property
-    def waiting(self) -> int:
-        """Urgent jobs that wait for a slot."""
-        return sum(not w.background and not w.granted.done() for w in self._waiting)
+    def waiting(self, priority: int) -> int:
+        """How many jobs at least as urgent as ``priority`` wait for a slot."""
+        return sum(w.priority <= priority and not w.granted.done() for w in self._waiting)
 
     @property
     def blocked(self) -> bool:
-        """Background work holds every slot (possible only with one): urgent jobs cannot start."""
-        return self._background >= self.slots
+        """A transcode holds the only slot: nothing else that decodes can start for a while."""
+        return self._long >= self.slots
 
     @contextlib.asynccontextmanager
-    async def slot(self, priority: int, *, background: bool = False) -> AsyncIterator[None]:
+    async def slot(self, priority: int, *, long: bool = False) -> AsyncIterator[None]:
         waiter = _Waiter(
-            priority, next(self._order), background, asyncio.get_running_loop().create_future()
+            priority, next(self._order), long, asyncio.get_running_loop().create_future()
         )
         heapq.heappush(self._waiting, waiter)
         self._grant()
@@ -77,7 +76,7 @@ class Decoders:
             await waiter.granted
         except asyncio.CancelledError:
             if waiter.granted.done() and not waiter.granted.cancelled():
-                self._release(background)  # granted and cancelled at the same moment
+                self._release(long)  # granted and cancelled at the same moment
             else:
                 waiter.granted.cancel()
                 self._grant()
@@ -85,11 +84,11 @@ class Decoders:
         try:
             yield
         finally:
-            self._release(background)
+            self._release(long)
 
-    def _release(self, background: bool) -> None:
+    def _release(self, long: bool) -> None:
         self._busy -= 1
-        self._background -= background
+        self._long -= long
         self._grant()
 
     def _grant(self) -> None:
@@ -98,11 +97,11 @@ class Decoders:
             waiter = heapq.heappop(self._waiting)
             if waiter.granted.done():  # cancelled while it waited
                 continue
-            if waiter.background and self._background >= background_slots(self.slots):
+            if waiter.long and self._long >= long_slots(self.slots):
                 held_back.append(waiter)
                 continue
             self._busy += 1
-            self._background += waiter.background
+            self._long += waiter.long
             waiter.granted.set_result(None)
         for waiter in held_back:
             heapq.heappush(self._waiting, waiter)

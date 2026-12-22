@@ -336,8 +336,7 @@ async def test_missing_asset_or_original_fail_permanently(world: World) -> None:
 class BusyDecoders(Decoders):
     """Other photos wait for the decoder all the time."""
 
-    @property
-    def waiting(self) -> int:
+    def waiting(self, priority: int) -> int:
         return 5
 
 

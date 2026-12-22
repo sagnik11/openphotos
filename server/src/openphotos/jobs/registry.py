@@ -14,9 +14,8 @@ and touch ``ctx.session`` (one pooled connection until the end) only for the wri
 
 Many jobs run at once. The parts that need a core or much memory take turns: ``ctx.decoder()``
 around a decoder child or ffmpeg, ``ctx.buffer(size)`` around an original held in memory
-(``openphotos.jobs.limits``). A stage that uses the decoder says so with ``decodes``: ``urgent``
-(what people wait for) or ``background`` (deep-zoom tiles, video), which is claimed only when no
-urgent job waits.
+(``openphotos.jobs.limits``). A stage that uses the decoder says so with ``decodes=True``: such
+stages are claimed strictly by priority, so deep-zoom tiles wait for the last thumbnail.
 
 ``version`` is recorded on every job that succeeds. Bump it when the handler's output changes
 (a new model, a parser fix) and call ``openphotos.jobs.queue.rerun_stale`` to re-queue the
@@ -32,7 +31,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,9 +100,9 @@ class JobContext:
                 self.log.warning("clean-up after the job failed", exc_info=True)
 
     @contextlib.asynccontextmanager
-    async def decoder(self, *, background: bool = False) -> AsyncIterator[None]:
+    async def decoder(self, *, long: bool = False) -> AsyncIterator[None]:
         """Hold a decoder slot. Waiting for it does not count towards the stage's timeout."""
-        slot = self.limits.decoders.slot(self.job.priority, background=background)
+        slot = self.limits.decoders.slot(self.job.priority, long=long)
         async with contextlib.AsyncExitStack() as stack:
             async with self._off_the_clock():
                 await stack.enter_async_context(slot)
@@ -146,7 +145,6 @@ class JobContext:
 
 
 Handler = Callable[[JobContext], Awaitable[None]]
-Decodes = Literal["urgent", "background"]
 
 
 @dataclass(frozen=True)
@@ -158,7 +156,7 @@ class StageSpec:
     timeout: float  # seconds; the handler is cancelled and the attempt fails
     lease: timedelta  # crash-recovery lease, extended by heartbeats while the job runs
     max_attempts: int
-    decodes: Decodes | None = None  # whether it takes a decoder slot, and how urgently
+    decodes: bool = False  # it takes a decoder slot
 
 
 REGISTRY: dict[str, StageSpec] = {}
@@ -172,7 +170,7 @@ def register(
     timeout: float = 300.0,
     lease: timedelta = DEFAULT_LEASE,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-    decodes: Decodes | None = None,
+    decodes: bool = False,
     registry: dict[str, StageSpec] | None = None,
 ) -> Callable[[Handler], Handler]:
     if not STAGE_RE.match(stage):

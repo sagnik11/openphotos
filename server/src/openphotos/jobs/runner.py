@@ -5,7 +5,7 @@ One ``Worker`` is one asyncio event loop. Its size is ``max_concurrency``: how m
 and for a database that may be far away, so many more of them are in flight
 (``limits.jobs_at_once``), each stage up to its ``concurrency``. One statement claims for all
 stages (``queue.claim_due``): what is urgent first, but a stage that runs nothing always gets its
-turn, and background decoding (deep-zoom tiles, video) only when no thumbnail waits for the place.
+turn, and stages that decode share their places by priority: deep-zoom tiles after thumbnails.
 Each running job has
 
 * its own database session (the handler's transaction, committed together with completion),
@@ -398,7 +398,7 @@ class Worker:
                 free=min(free, spec.concurrency - self._running.get(spec.stage, 0)),
                 lease=spec.lease,
                 idle=not self._running.get(spec.stage),
-                decodes=spec.decodes is not None,
+                decodes=spec.decodes,
             )
             for spec in self._registry.values()
             # With a single slot, a transcode that runs holds up every thumbnail claimed now.

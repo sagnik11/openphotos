@@ -881,8 +881,8 @@ uv run worker                 # or: uv run openphotos worker (same code)
   videos are decoded at once, which is what cores and memory limit. Jobs spend most of their time
   waiting for the bucket and the database, so eight times as many (at most 24) are in flight, each
   stage up to its own `concurrency`, holding at most `OPENPHOTOS_DECODE_MAX_ORIGINAL_BYTES` of
-  originals in memory together (`openphotos.jobs.limits`). Deep-zoom tiles and video leave one
-  decoder free for new photos when there is more than one. Run several worker processes if you need
+  originals in memory together (`openphotos.jobs.limits`). Transcodes leave one decoder free for
+  photos when there is more than one. Run several worker processes if you need
   more; they share the queue safely.
 * Round trips: with the database in another region each one costs a quarter of a second. One statement
   claims jobs for every stage, a handler reads what it needs in one query and writes in the
