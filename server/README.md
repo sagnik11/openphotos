@@ -34,6 +34,7 @@ server/
     api/trash.py, api/usage.py, library/purge.py, orphans.py   trash, purge, orphan sweep, storage meter (OP-031)
     api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
+    api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
     db/session.py              async engine and sessionmaker
@@ -2851,6 +2852,67 @@ navigates to the returned `url`.
 - Access is checked again when it is used.
 - A GET that only reads is not a CSRF risk. A cross-site page cannot mint a link without the
   header, and cannot read the archive.
+
+## Export
+
+Leaving with everything (OP-064): the originals with what OpenPhotos knows about them, as ZIP
+archives anyone can open. Code: `export/` and `api/exports.py`; page: `src/export/` in the client.
+
+| Route | What |
+|---|---|
+| `POST /api/exports/plan` | `{albumId}`, `{assetIds}` (up to 10 000) or neither (everything), and `partBytes` (default 1 GB, 1 MB to 1 TB). Answers `{exportId, started, parts: [{part, firstId, lastId, files, bytes}], files, bytes, albums, leftOut, missing}` |
+| `POST /api/exports/links` | The same scope, `exportId`, `started`, `part`, `parts`, `firstId`, `lastId`, and `leaveOut` (damaged photos to go without). 201 `{url, expiresAt, fileName, files, bytes}`; `bytes` is the archive's exact size |
+| `GET /api/exports/{token}?...` | The part: `application/zip`, exact `Content-Length`, `no-store` |
+| `GET /api/exports/{token}/progress` | `{state, sent, total, problem}`; `state` is `waiting`, `sending`, `sent` or `stopped`, `problem` the file it stopped at |
+
+**Whose photos.** Only the caller's own library. Photos other people added to the caller's album are
+left out and counted (`leftOut`), and an album shared with the caller is 404. So no rule about
+location in shared albums applies: everything in an export is the caller's own, location included.
+Also not included: the trash, place names, shares, and anything about how files are stored (object
+keys, encryption headers and keys, tokens); a test looks for them.
+
+**Parts.** A part is a range of asset ids (UUIDv7, so the order of upload), which later edits,
+uploads and deletions do not move. The server stores nothing about an export, and any part can be
+asked for again at any time without the others. A part closes at `partBytes` or 2 000 files; a file
+is never cut, so one larger than `partBytes` is a part of its own. 1 GB takes about 7 minutes at
+20 Mbit/s, since a single response on Cloudflare is not proven to survive 15 (docs/deploy-cloudflare.md
+section 19). 409 `export_changed` when a part has grown past twice the file limit.
+
+**Links** are download links (see "Downloads"): the caller's session only, five minutes to start.
+The rest of the URL labels the archive and decides nothing about what is in it.
+
+**Memory and work.** Originals stream through the ZIP writer above. A part's rows and sidecars are
+held, a few KB per photo. `test_memory_is_flat_for_20_gb` sends 20 GB through reading, decrypting
+and zipping and allows 8 MB. No job is queued, so the worker is not woken. Progress is kept in the api
+process's memory and is gone after a restart (404).
+
+### Format
+
+```
+openphotos-2026-12-22-part-01/
+  openphotos-export.json                 what is in this part, with SHA-256 sums
+  README.txt
+  photos/2024-05/IMG_0001.CR3            as uploaded ("no date" for photos without one)
+  photos/2024-05/IMG_0001.CR3.json
+  photos/2024-05/IMG_0001.CR3.xmp
+  albums/Goa.json
+```
+
+- Names are safe on Windows, macOS and Linux (`export/names.py`): no separators, control characters
+  or `<>:"|?*`, no reserved device names, at most 100 characters and 200 bytes, and unique without
+  regard to case or Unicode form. The JSON sidecar has the name as it was.
+- **JSON sidecar** (`format: "openphotos-photo"`, `version: 1`): `id`, `sha256`, `fileName`, `bytes`,
+  `mime`, `kind`, `isRaw`, `pairedWith`, `favorite`, `takenAt` (`local`, `tzOffsetMin`, `utc`,
+  `source`, `confidence`), `takenAtOriginal`, `location` (`lat`, `lon`, `alt`, `source`),
+  `locationOriginal`, `locationRemoved`, `uploadedAt`, `width`, `height`, `durationMs`, `camera`,
+  `albums`. `source: "user"` marks a correction; the `...Original` fields hold what the file says.
+- **XMP sidecar**: `exif:DateTimeOriginal`, `photoshop:DateCreated`, the `exif:GPS...` fields,
+  `xmp:Rating="5"` for a favorite, and `openphotos:Favorite` and `openphotos:LocationRemoved`.
+- **Album** (`format: "openphotos-album"`, `version: 1`): `id`, `name`, `createdAt`, `cover`
+  (SHA-256), `photosInAlbum`, `photosOfOthers`, and this part's `photos` in the album's order, each
+  with `path`, `sha256`, `position` (a decimal string, or null), `addedAt` and `tie`. Sorting the
+  photos of all parts by position (null last), then by `addedAt` plus `tie` microseconds, gives the
+  album's order.
 
 ## Live updates
 

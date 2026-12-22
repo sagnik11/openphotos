@@ -51,5 +51,8 @@ describe('classify (the routes of deploy/Caddyfile)', () => {
     expect(classify('GET', '/api/maps/world.pmtiles')).toMatchObject({ stream: 'pmtiles' });
     expect(classify('HEAD', '/api/maps/eu-2026.pmtiles')).toMatchObject({ stream: 'pmtiles' });
     expect(classify('GET', '/api/maps/style.json')).toMatchObject({ stream: 'default' });
+    // ZIP archives need no rule of their own: `default` passes the body on as it comes.
+    expect(classify('GET', '/api/downloads/token')).toMatchObject({ stream: 'default' });
+    expect(classify('GET', '/api/exports/token')).toMatchObject({ kind: 'api', stream: 'default' });
   });
 });

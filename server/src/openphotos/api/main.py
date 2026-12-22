@@ -20,6 +20,7 @@ from openphotos.api import (
     dates,
     downloads,
     events,
+    exports,
     facets,
     health,
     keys,
@@ -41,6 +42,7 @@ from openphotos.config import Settings, get_settings
 from openphotos.crypto.errors import MasterKeyError
 from openphotos.crypto.master import check_key_config
 from openphotos.db.session import create_sessionmaker, engine_from_settings, pooler_warning
+from openphotos.export.progress import Transfers
 from openphotos.jobs.runner import listen_dsn
 from openphotos.jobs.wake import WakeHeaderMiddleware
 from openphotos.keys.keyring import Keyring
@@ -132,6 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.share_limiter = RateLimiter()
     # How many originals may be checked for a location at once while a download waits (OP-063).
     app.state.location_checks = asyncio.Semaphore(cleaning.AT_ONCE)
+    # How far this process got with sending each part of an export (OP-064).
+    app.state.exports = Transfers()
     # Bundled world basemap and the bucket's map manifest (OP-044).
     app.state.maps = maps.MapsRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
@@ -161,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(usage.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
     app.include_router(downloads.router, prefix="/api")
+    app.include_router(exports.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app

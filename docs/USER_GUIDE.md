@@ -131,6 +131,7 @@ While photos are selected, a bar at the top shows how many and offers:
 - **Add to album**: choose an album or **New album…**.
 - **Set location**: say where they were taken.
 - **Download**: one file, or a single ZIP for several.
+- **Export**: your own photos with their dates, places and favorites in files next to them. See [Exporting your library](#exporting-your-library).
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
 - Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.
 
@@ -217,6 +218,21 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 
 ZIPs stream straight to your browser's downloads, so even albums of many gigabytes work. Files inside are the untouched originals, and RAW+JPEG pairs include both files. A single ZIP holds up to 10,000 files by default.
 
+### Exporting your library
+
+An export is a complete copy to keep or to take somewhere else: your files exactly as you uploaded them and, next to each one, two small files (JSON and XMP) with its date, place, favorite and camera, including your corrections. There is also a file per album with its name, cover and photos in order.
+
+1. Go to **Account → Export everything**. For less, open an album and click **Export**, or select photos and click **Export**.
+2. Check what is included and how big it is, and choose the **size of each part**. Large libraries are split into several ZIP files. Each works on its own. With 1 GB, a part takes about 7 minutes at 20 Mbit/s; bigger parts are more likely to break off.
+3. In Chrome and Edge on a computer, click **Choose a folder and start**. OpenPhotos saves the parts there one after another, checks that each is complete, and tries again when the connection drops. In other browsers, click **Start downloading**; the parts go to your browser's downloads.
+4. Keep the tab open. The list shows which parts are done, which failed and why, and you can download any part again without the others, also after a reload.
+
+If one photo's file is damaged in your storage, its part says which one. You can leave that photo out and download the rest.
+
+**Not included:** photos that belong to other people (they can export their own), the Trash, names you gave to places, and who your albums are shared with.
+
+**The export is not encrypted** and says where and when your photos were taken. Keep it somewhere safe.
+
 ## 11. Trash
 
 - **Move to Trash** from the selection bar or the viewer. **Undo** brings photos back straight away.
@@ -262,6 +278,7 @@ On **Account** you can:
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
+- **Export everything**: see [Exporting your library](#exporting-your-library).
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
 
 ## 15. Troubleshooting

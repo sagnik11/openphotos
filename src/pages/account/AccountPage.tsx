@@ -233,6 +233,12 @@ export function AccountPage() {
       <SessionsSection />
       <StorageSection />
       <LocalLibrarySection />
+      <Panel id="account-export" title={t('export.title')}>
+        <p className="panel-lead">{t('export.accountBody')}</p>
+        <Link className="btn btn--secondary" to="/export">
+          {t('export.accountAction')}
+        </Link>
+      </Panel>
       {admin && (
         <Panel id="account-admin" title={t('account.admin.title')}>
           <ul className="link-list">
