@@ -2312,7 +2312,7 @@ the CI log ("TimingReport: 100k facets") on every run.
 
 | Call | Target | Measured on CI (p95) |
 | --- | --- | --- |
-| `POST /api/facets`, eight filters mixed | 300 ms | 234 ms in the fastest run, 400 to 415 ms in the slowest |
+| `POST /api/facets`, eight filters mixed | 300 ms | 274 ms in a fast run, 440 ms in a slow one (with the place facet; 234 and 400 to 415 ms before it) |
 | `POST /api/timeline/index`, one year (14 000 items) | 150 ms | 74 ms |
 | the same, a camera and two years (9 500) | 150 ms | 67 ms |
 | the same, videos only | 150 ms | 75 ms |
@@ -2766,7 +2766,10 @@ from the gazetteer, never from that table for a place the user has no photos in.
 never shown to anyone else. An unknown personal place in a filter matches nothing, the same as someone else's.
 
 **Measured** on CI, `tests/library/test_places_api.py::test_a_100k_library` (80 000 of 100 000 photos in 500
-cities) prints the backfill rate and the p95 of each route in the log's warnings ("TimingReport: 100k places").
+cities; the figures are in the log's warnings, "TimingReport: 100k places"). On a slow run (one where
+`POST /api/facets` without places took 440 ms): backfill 2 900 photos a second; p95 of `GET /api/places` 198 ms,
+a country 184 ms, a city 125 ms, search 25 ms; facets with places 455 ms; the timeline index of one country 126 ms
+and of one city 15 ms.
 
 ### Setting
 
