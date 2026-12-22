@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { handle } from '../src/edge';
 import type { Env } from '../src/env';
 import { CONTENT_SECURITY_POLICY, DEFAULT_HEADERS, ENFORCED_HEADERS } from '../src/policy';
 import { fakeUpstreams, MiB, send, testEnv, text, within } from './helpers';
@@ -444,18 +445,20 @@ describe('one origin, https only', () => {
 });
 
 describe('/api/health/worker', () => {
-  it('reports a bare ok', async () => {
-    const response = await send('/api/health/worker', undefined, fakeUpstreams(undefined, async () => true));
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'ok' });
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expectSecurityHeaders(response);
+  it('is ok while the worker runs, starts or sleeps because nothing is due', async () => {
+    for (const state of ['running', 'starting', 'asleep'] as const) {
+      const response = await send('/api/health/worker', undefined, fakeUpstreams(undefined, async () => ({ state, lookout: 'ok' })));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'ok', state, lookout: 'ok' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
+    }
   });
 
   it('reports a bare fail, also when the check itself throws', async () => {
-    const down = await send('/api/health/worker', undefined, fakeUpstreams(undefined, async () => false));
+    const down = await send('/api/health/worker', undefined, fakeUpstreams(undefined, async () => ({ state: 'down' })));
     expect(down.status).toBe(503);
-    expect(await down.json()).toEqual({ status: 'fail' });
+    expect(await down.json()).toEqual({ status: 'fail', state: 'down' });
     const broken = await send(
       '/api/health/worker',
       undefined,
@@ -464,13 +467,58 @@ describe('/api/health/worker', () => {
       }),
     );
     expect(broken.status).toBe(503);
-    expect(await broken.text()).toBe('{"status":"fail"}');
+    expect(await broken.text()).toBe('{"status":"fail","state":"down"}');
   });
 
   it('is never forwarded to the api', async () => {
     const fake = fakeUpstreams();
     await send('/api/health/worker', undefined, fake);
     expect(fake.calls).toEqual([]);
+    expect(fake.wakes).toEqual([]);
     expect((await send('/api/health/worker', { method: 'POST' }, fake)).status).toBe(405);
+  });
+});
+
+describe('waking the worker', () => {
+  const marked = (service: string) => new Response(service, { headers: { 'x-openphotos-wake-worker': '1' } });
+
+  it('follows an api response that says a job was queued, and hides that from the browser', async () => {
+    const fake = fakeUpstreams((_request, service) => marked(service));
+    const response = await send('/api/uploads/1/complete', { method: 'POST' }, fake);
+    expect(await response.text()).toBe('api');
+    expect(response.headers.has('x-openphotos-wake-worker')).toBe(false);
+    expect(fake.wakes).toEqual([1]); // after the api answered: the job is committed
+  });
+
+  it('does not follow other responses, the auth service or a header of the client', async () => {
+    const quiet = fakeUpstreams();
+    await send('/api/library', { headers: { 'x-openphotos-wake-worker': '1' } }, quiet);
+    expect(quiet.wakes).toEqual([]);
+    const auth = fakeUpstreams((_request, service) => marked(service));
+    const response = await send('/api/auth/get-session', undefined, auth);
+    expect(auth.wakes).toEqual([]);
+    expect(response.headers.has('x-openphotos-wake-worker')).toBe(false);
+  });
+});
+
+describe('the deployed version', () => {
+  const env = { ...testEnv, CF_VERSION_METADATA: { id: 'edge-1', tag: '', timestamp: '' } } as Env;
+
+  it('is on the health responses, next to the one of the service that answered', async () => {
+    const fake = fakeUpstreams(
+      () => Response.json({ status: 'ok' }, { headers: { 'x-openphotos-service-version': 'object-1' } }),
+      async () => ({ state: 'asleep', lookout: 'ok', version: 'object-1' }),
+    );
+    for (const path of ['/api/health', '/api/auth/health', '/api/health/worker']) {
+      const response = await handle(new Request(`https://photos.example.com${path}`), env, fake.upstreams);
+      expect(response.headers.get('x-openphotos-version'), path).toBe('edge-1');
+      expect(response.headers.get('x-openphotos-service-version'), path).toBe('object-1');
+      expect(await response.text()).not.toContain('object-1');
+    }
+  });
+
+  it('is on no other response', async () => {
+    const response = await handle(new Request('https://photos.example.com/api/library'), env, fakeUpstreams().upstreams);
+    expect(response.headers.has('x-openphotos-version')).toBe(false);
   });
 });

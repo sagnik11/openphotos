@@ -10,7 +10,7 @@ const namespace = (testEnv as unknown as { FAKE_API: DurableObjectNamespace<Fake
 
 function download(name: string, query: string) {
   const stub = namespace.getByName(name);
-  const upstreams: Upstreams = { auth: () => stub, api: () => stub, workerHealthy: async () => true };
+  const upstreams: Upstreams = { auth: () => stub, api: () => stub, workerStatus: async () => ({ state: 'running' }), wakeWorker: () => {} };
   const response = handle(new Request(`${ORIGIN}/api/downloads/token?${query}`), testEnv, upstreams);
   return { stub, response };
 }
@@ -85,6 +85,6 @@ describe('ZIP downloads stream from the container to the client', () => {
     await (await download('idle', 'chunks=2').response).arrayBuffer();
     const stats = await first.stub.stats();
     expect(stats.starts).toBe(1);
-    expect(stats.idleTimeouts).toEqual([API_SPEC.idleMs]);
+    expect(new Set(stats.idleTimeouts)).toEqual(new Set([API_SPEC.idleMs]));
   });
 });

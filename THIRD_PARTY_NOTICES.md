@@ -27,6 +27,14 @@ OpenPhotos distributes the runtime dependencies below. Version ranges are the on
 
 The Open Font License 1.1 text is available at https://openfontlicense.org/. The font files are copied from the `@fontsource-variable/manrope` package, which carries the Manrope Project's copyright notice (2019 The Manrope Project Authors).
 
+## Cloudflare Worker
+
+Runtime dependencies of the edge Worker, declared in `cloudflare/package.json` (`dependencies`); exact versions are pinned in `cloudflare/package-lock.json`.
+
+| Package | Version | License | Homepage |
+|---|---|---|---|
+| `pg` (reads the job queue; brings `pg-cloudflare`, `pg-connection-string`, `pg-pool`, `pg-protocol`, `pg-types`, `postgres-array`, `postgres-bytea`, `postgres-date`, `postgres-interval`, `pgpass` and `xtend`, MIT, and `pg-int8` and `split2`, ISC) | 8.23.1 | MIT | https://node-postgres.com/ |
+
 ## Server (Python)
 
 Runtime dependencies of the self-hosted server, declared in `server/pyproject.toml` (`dependencies`); exact versions are pinned in `server/uv.lock`. Transitive dependencies of these packages (for example Starlette and Pydantic) are not yet listed one by one; the generated license bundle planned for the server image (OP-021) is meant to cover them. `cryptography` is listed with what its wheels bundle because it was added for encryption at rest (OP-018).

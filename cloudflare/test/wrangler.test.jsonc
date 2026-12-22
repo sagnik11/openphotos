@@ -4,9 +4,15 @@
 {
   "name": "openphotos-test",
   "main": "./worker.ts",
-  "durable_objects": { "bindings": [{ "name": "FAKE_API", "class_name": "FakeApiContainer" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FakeApiContainer"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "FAKE_API", "class_name": "FakeApiContainer" },
+      { "name": "FAKE_WORKER", "class_name": "FakeWorkerContainer" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FakeApiContainer", "FakeWorkerContainer"] }],
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "directory": "./fixtures/assets",
     "binding": "ASSETS",

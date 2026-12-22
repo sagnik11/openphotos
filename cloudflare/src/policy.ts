@@ -40,6 +40,22 @@ export const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
 /** Removed from every response (`-Server` in the Caddyfile). */
 export const REMOVED_RESPONSE_HEADERS: readonly string[] = ['server'];
 
+/**
+ * On an api response: the request queued a job, so the worker container has to run (server/
+ * src/openphotos/jobs/wake.py). For this Worker only; it is removed from the response. The api
+ * sends it only here (OPENPHOTOS_WORKER_SLEEP), so Caddy has nothing to remove.
+ */
+export const WAKE_HEADER = 'x-openphotos-wake-worker';
+
+/**
+ * On the health responses only: the version id of the edge that answered, and of the Durable Object
+ * in front of the service. An object answers for its container only once that runs the object's own
+ * image and settings, so equal ids prove that the deployed version runs (scripts/smoke.mjs).
+ */
+export const VERSION_HEADER = 'x-openphotos-version';
+export const SERVICE_VERSION_HEADER = 'x-openphotos-service-version';
+export const HEALTH_PATHS: ReadonlySet<string> = new Set(['/api/health', '/api/auth/health', '/api/health/worker']);
+
 /** Every header name the parity test compares with Caddy. */
 export const SECURITY_HEADER_NAMES: readonly string[] = [
   ...Object.keys(ENFORCED_HEADERS),

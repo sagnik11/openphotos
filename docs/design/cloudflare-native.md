@@ -16,10 +16,10 @@ Edge Worker  ── static web app (Workers Static Assets)
   ├──► auth container   (Node, Better Auth)        ─┐
   ├──► api container    (Python FastAPI)            ├─► PlanetScale Postgres (billed via Cloudflare)
   └──► worker container (Python jobs: libvips,      ─┘    direct TLS connection, port 5432
-         ffmpeg, LibRaw; always on, cron keeps it up)
+         ffmpeg, LibRaw; runs while there is work)
                          │
                          └──► bucket: R2 / S3 / GCS over HTTPS (user's choice)
-Cron Trigger Worker ── wakes the worker container, runs periodic sweeps
+Cron Trigger ── reads the job queue, starts the worker container when something is due
 Secrets: master key, DB URL, auth secret ── Worker secrets → container env
 ```
 
@@ -29,7 +29,7 @@ Secrets: master key, DB URL, auth secret ── Worker secrets → container env
 | Static web app | Caddy serves `/srv` | Workers Static Assets |
 | Auth | `auth` container | `auth` container. It may move to a Worker later (Hono runs on Workers) |
 | API | `api` container | `api` container. Requests reach it through a Durable Object |
-| Jobs | `worker` container | `worker` container, always on. A Cron Trigger restarts it if it stops |
+| Jobs | `worker` container | `worker` container, started when there is work and stopped when idle (section 4.4) |
 | Database | Postgres container | PlanetScale Postgres created from the Cloudflare dashboard, billed by Cloudflare |
 | Master key | `./keys/master.key` file | Worker secret `OPENPHOTOS_MASTER_KEY`, passed to the containers as an environment variable |
 | Bucket | Wizard: S3, GCS, R2, SeaweedFS | Wizard: R2 (default), S3, GCS |
@@ -127,13 +127,37 @@ Nothing else is written, and nothing but Postgres and the bucket has to survive 
 
 On a VPS the scratch is a tmpfs (Compose), so decrypted video never reaches a disk. On Cloudflare it is the instance's ephemeral disk: decrypted plaintext touches that disk while a job runs, within the trust model of section 3.
 
+While running jobs have their grace period after a SIGTERM, `phase` is already `stopping`. A second SIGTERM ends the grace period, so the platform looks before it sends one. With `OPENPHOTOS_WORKER_SLEEP=on` the same port answers `POST /sleep`, and the body has `sleepInSeconds` (section 4.4).
+
+### 4.4 The worker sleeps when there is nothing to do
+
+A container is billed for its full memory and disk while it runs. The worker therefore stops when it is idle (`OPENPHOTOS_WORKER_SLEEP`, on by default on Cloudflare, off everywhere else) and is started when there is work. The parts: the worker process decides whether it may stop (`server/src/openphotos/jobs/runner.py`), and its Durable Object starts and stops the container (`WorkerContainer` in `cloudflare/src/containers.ts`).
+
+**Starting.** Three things start it:
+
+1. *A request queued a job that is due now.* The api marks its response with the header `x-openphotos-wake-worker`. The edge removes the header and calls `wake()` on the Durable Object. There is no secret and no endpoint for this: only the edge can call the object, and it looks at the api's responses, not at what a client sends. Handlers commit before they respond, so the job is in the database by then.
+2. *The Cron Trigger*, every 2 minutes, reads the queue with one query over a direct TLS connection from the Worker (`cloudflare/src/lookout.ts`): due jobs, delayed retries that fell due, and jobs whose worker is gone (lease expired). It does not ask the api container: any call to that Durable Object renews its idle timeout and would keep it up all day.
+3. *The recurring stages.* When the worker stops it says when it has to be up again for them.
+
+**Stopping.** `/healthz` says in `sleepInSeconds` when asking is worth it: `OPENPHOTOS_WORKER_IDLE_MINUTES` after the last job, or a minute after recurring jobs that found nothing. The Durable Object then sends `POST /sleep`. The worker decides under the lock in which it claims jobs: no job runs, no recurring stage is due, and a last look at the queue finds nothing due within 5 minutes and no lease of another worker. If so it claims nothing more, answers 200 with the time of the next start, and exits. Otherwise it answers 409 and carries on. The platform's own inactivity timeout never stops it.
+
+**No gap.** A job committed before the last look is seen by it. A job committed after it comes with a `wake()` that is later still. `wake()` waits until the stop is complete, then starts the container. If the `wake()` is lost, the cron finds the job within 2 minutes. Nothing is claimed after the decision, so no job is interrupted or run twice.
+
+**Resets.** A deploy or a changed secret resets the Durable Object at once, at any point, while the container goes on. What counts is therefore not kept in memory. "Asleep" is written to the object's storage only after the worker agreed, and removed before each start; without it a stopped container counts as crashed and is started. A new object asks a running container whether it is already stopping, and then waits instead of sending a second SIGTERM. An alarm set before each start looks again if the start was cut off.
+
+**Recurring stages** (`jobs/periodic.py`) run together: a sleeping worker is started for them when the first one is due, at least `OPENPHOTOS_WORKER_WAKE_MINUTES` after its last run, and everything that came due in the meantime runs in the same start. They do not count as activity unless they did something (`ctx.did_work()`), so a 10-minute backfill with nothing to fill does not keep the worker up. A new stage needs only its entry in `periodic_stages`; a daily one, such as a database backup, is picked up by the first start after it is due.
+
+**Health.** `GET /api/health/worker` answers `{"status","state","lookout"}`: 200 for `running`, `starting` (for up to three minutes, and only a version that has been healthy before) and `asleep`; 503 for `down`. `asleep` is reported only when the worker agreed to stop, this deployment's image and settings have been up and healthy once, the cron has read the queue in the last 15 minutes, and the next start is not overdue. So each new image or setting is started once to prove itself, and a worker that cannot start fails the smoke test. `lookout` is `failing` when the cron cannot read the queue. The check starts nothing and does not touch the database.
+
+**Versions.** The health responses carry the edge's version id (`x-openphotos-version`) and that of the Durable Object that answered (`x-openphotos-service-version`). An object serves only after its container was compared with, or started from, the object's own image and settings, and the worker's state is about those too. The smoke test waits until all three match the deployed version.
+
 ## 5. Unknowns to verify on the first real deploy
 
 These can't be tested in CI without a Cloudflare account. The deploy workflow runs a post-deploy smoke test that checks them:
 
 1. The api and worker containers keep a direct TLS connection to PlanetScale, and `LISTEN` receives `NOTIFY`.
 2. An SSE stream through the Worker stays open longer than 5 minutes with heartbeats.
-3. The worker container stays running, and the Cron Trigger restarts it after a forced stop.
+3. The worker container sleeps when idle and wakes for an upload within seconds, and the Cron Trigger's direct connection to PlanetScale works from the Worker (section 4.4).
 4. A large original (more than 1 GiB, many parts) uploads and downloads byte for byte.
 5. Container image architecture and size fit the limits. Images are currently 1 to 2 GB, under the 8–20 GB disk per instance.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { API_SPEC, AUTH_SPEC, buildStartOptions, configFingerprint, WORKER_SPEC } from '../src/containers';
-import { apiEnv, authEnv, missingSettings, workerEnv, type Env } from '../src/env';
-import { keepWorkerAlive } from '../src/index';
+import { API_SPEC, AUTH_SPEC, buildStartOptions, configFingerprint, WORKER_SPEC, type WorkerStatus } from '../src/containers';
+import { apiEnv, authEnv, missingSettings, workerEnv, workerSleeps, type Env } from '../src/env';
+import { tendWorker } from '../src/index';
 import { assertStartable } from './startLimits';
 
 const settings = {
@@ -70,6 +70,20 @@ describe('container environments (compose.yml, per service)', () => {
     expect(auth).not.toHaveProperty('OPENPHOTOS_DB_POOL_SIZE');
   });
 
+  it('let the worker sleep unless it is switched off, and tell the api and the worker', () => {
+    const on = (value?: string) => ({ ...settings, OPENPHOTOS_WORKER_SLEEP: value }) as Env;
+    for (const value of [undefined, '', 'on', 'nonsense']) {
+      expect(workerSleeps(on(value))).toBe(true);
+      expect(apiEnv(on(value))).toMatchObject({ OPENPHOTOS_WORKER_SLEEP: 'on' });
+      expect(workerEnv(on(value))).toMatchObject({ OPENPHOTOS_WORKER_SLEEP: 'on' });
+      expect(authEnv(on(value))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
+    }
+    // Off is the server's default: the containers start as they did before there was a setting.
+    expect(workerSleeps(on(' off '))).toBe(false);
+    expect(apiEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
+    expect(workerEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
+  });
+
   it('names what is missing', () => {
     expect(missingSettings({} as Env, 'worker')).toEqual(['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_MASTER_KEY']);
     expect(missingSettings(settings, 'api')).toEqual([]);
@@ -85,7 +99,7 @@ describe('container specs', () => {
     expect(WORKER_SPEC.entrypoint).toEqual(['worker']);
     expect(AUTH_SPEC.image).toBe('auth');
     expect(API_SPEC.image).toBe(WORKER_SPEC.image);
-    // The worker never idles out between cron runs; the platform maximum is 6 hours.
+    // The timeout never stops the worker, only its own agreement does; the platform maximum is 6 hours.
     expect(WORKER_SPEC.idleMs).toBe(6 * 3_600_000);
     expect(API_SPEC.idleMs).toBeGreaterThanOrEqual(30 * 60_000);
   });
@@ -127,34 +141,30 @@ describe('container specs', () => {
 });
 
 describe('the Cron Trigger', () => {
-  function namespace(result: boolean | Error) {
+  function namespace(state: WorkerStatus['state']) {
     const names: string[] = [];
     return {
       names,
       WORKER: {
         getByName(name: string) {
           names.push(name);
-          return {
-            keepAlive: async () => {
-              if (result instanceof Error) throw result;
-              return result;
-            },
-          };
+          return { tend: async () => state };
         },
       },
     };
   }
 
-  it('keeps the single worker instance up and reports its health', async () => {
-    const ns = namespace(true);
-    expect(await keepWorkerAlive({ ...settings, WORKER: ns.WORKER } as unknown as Env)).toBe(true);
-    expect(ns.names).toEqual(['main']);
-    expect(await keepWorkerAlive({ ...settings, WORKER: namespace(false).WORKER } as unknown as Env)).toBe(false);
+  it('tends the single worker instance; asleep is as good as running', async () => {
+    for (const [state, healthy] of [['running', true], ['asleep', true], ['down', false]] as const) {
+      const ns = namespace(state);
+      expect(await tendWorker({ ...settings, WORKER: ns.WORKER } as unknown as Env)).toBe(healthy);
+      expect(ns.names).toEqual(['main']);
+    }
   });
 
   it('does not start the worker before the secrets are set', async () => {
-    const ns = namespace(true);
-    expect(await keepWorkerAlive({ WORKER: ns.WORKER } as unknown as Env)).toBe(false);
+    const ns = namespace('running');
+    expect(await tendWorker({ WORKER: ns.WORKER } as unknown as Env)).toBe(false);
     expect(ns.names).toEqual([]);
   });
 });

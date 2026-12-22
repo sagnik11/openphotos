@@ -4,10 +4,14 @@ on:
     branches: [main]
     paths:
       - "server/**"
+      # Its SQL runs against the real schema in tests/jobs/test_sleep.py.
+      - "cloudflare/src/lookout.ts"
       - ".github/workflows/server.yml"
   pull_request:
     paths:
       - "server/**"
+      # Its SQL runs against the real schema in tests/jobs/test_sleep.py.
+      - "cloudflare/src/lookout.ts"
       - ".github/workflows/server.yml"
 permissions:
   contents: read

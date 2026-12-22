@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import type { WorkerStatus } from '../src/containers';
 import { handle, type Upstream, type Upstreams } from '../src/edge';
 import type { Env } from '../src/env';
 
@@ -20,16 +21,19 @@ export interface Call {
  */
 export function fakeUpstreams(
   respond: (request: Request, service: Service) => Response | Promise<Response> = (_request, service) => Response.json({ service }),
-  workerHealthy: () => Promise<boolean> = async () => true,
-): { calls: Call[]; upstreams: Upstreams } {
+  workerStatus: () => Promise<WorkerStatus> = async () => ({ state: 'running' }),
+): { calls: Call[]; wakes: number[]; upstreams: Upstreams } {
   const calls: Call[] = [];
+  /** One entry per wakeWorker(): how many requests had reached a container by then. */
+  const wakes: number[] = [];
   const upstream = (service: Service): Upstream => ({
     async fetch(request) {
       calls.push({ service, request });
       return respond(request, service);
     },
   });
-  return { calls, upstreams: { auth: () => upstream('auth'), api: () => upstream('api'), workerHealthy } };
+  const wakeWorker = () => void wakes.push(calls.length);
+  return { calls, wakes, upstreams: { auth: () => upstream('auth'), api: () => upstream('api'), workerStatus, wakeWorker } };
 }
 
 export function send(

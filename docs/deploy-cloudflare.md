@@ -62,7 +62,7 @@ browser ──https──> Worker "openphotos" (your domain)
                      │ web app (static files), security headers, size limits, visitor address
                      ├── /api/auth/*  ──> auth container    (basic: Better Auth)       ─┐
                      ├── /api/*       ──> api container     (standard-2: FastAPI)       ├─> PlanetScale Postgres
-                     └── (cron, every 2 minutes) worker container (standard-4: jobs)   ─┘   direct TLS, port 5432
+                     └── (when there is work)    worker container (standard-4: jobs)   ─┘   direct TLS, port 5432
                                               api, worker ──https──> your bucket (R2, S3, GCS)
 ```
 
@@ -71,7 +71,11 @@ browser ──https──> Worker "openphotos" (your domain)
   `src/containers.ts` (the three containers).
 * There is one instance of each container. The api and auth containers stop after 45 minutes
   without requests and start again on the next one (that request waits while they start). The
-  worker runs all the time: a Cron Trigger checks it every 2 minutes and starts it if it stopped.
+  worker runs only while there is work: an upload starts it within seconds, and it stops after 10
+  minutes without a job. A Cron Trigger looks at the job queue in the database every 2 minutes and
+  starts the worker for anything that is due, and about once an hour for its regular chores (emptying
+  the trash, checking the key copies). `OPENPHOTOS_WORKER_SLEEP=off` keeps it running
+  ([section 15](#15-optional-settings)).
 * The deploy workflow is [`.github/workflows/deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml).
   It builds the web app, applies the database migrations, runs `wrangler deploy` (which builds the
   two container images and uploads them to Cloudflare), then runs a smoke test against your site.
@@ -110,8 +114,9 @@ Write the following down as you go; the steps say when to note each:
    visitor, but the database stays where you put it, so close to you means faster pages for you.
    **Size**: the smallest one whose **connection limit** is at least **30**. OpenPhotos opens at
    most 27 connections (api 11, worker 11 with its default three job slots, auth 5; each
-   with the default pool settings), and a deploy
-   briefly adds one for the migrations. You can resize later, and lower the pools instead
+   with the default pool settings). A deploy
+   briefly adds one for the migrations, and so does the Worker's look at the job queue every 2
+   minutes. You can resize later, and lower the pools instead
    ([section 15](#15-optional-settings)).
 3. Create it, and wait until it shows as ready.
 4. Create a password (also called a role or credentials) for OpenPhotos and copy the **connection
@@ -398,8 +403,10 @@ Cloudflare too, could technically see their photos ([section 17](#17-trust-what-
    run **Actions > Deploy to Cloudflare > Run workflow**.
 
 Each deploy applies new database migrations first, then deploys the new Worker and images. The
-containers restart with the new image on their next request or cron run. Deploys never run at the
-same time, and a running one is never cancelled.
+containers restart with the new image on their next request or cron run; a job that is running gets 30
+seconds to finish and otherwise starts over. The smoke test waits until all three containers run the
+new version, and fails if one does not. Deploys never run at the same time, and a running one is never
+cancelled.
 
 * Read the release notes before upgrading. Migrations are not undone by deploying an older
   version: going back means restoring the database (PlanetScale's backups) as well.
@@ -418,8 +425,11 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 |---|---|---|
 | `OPENPHOTOS_CLOUDFLARE_DEPLOY` | unset | `true`: every push to `main` deploys |
 | `OPENPHOTOS_MEMBERS_CAN_INVITE` | `false` | Members may share albums with new email addresses (which invites them) |
-| `OPENPHOTOS_WORKER_INSTANCE` | `standard-4` | Instance type of the worker container: `standard-1`, `standard-2`, `standard-3` or `standard-4`. The worker runs all the time, so this is the main cost lever. Smaller types process fewer files at once and have less disk for video (see below) |
+| `OPENPHOTOS_WORKER_INSTANCE` | `standard-4` | Instance type of the worker container: `standard-1`, `standard-2`, `standard-3` or `standard-4`. Together with how long the worker runs ([section 16](#16-costs)) this is the main cost lever. Smaller types process fewer files at once and have less disk for video (see below) |
 | `OPENPHOTOS_WORKER_MAX_CONCURRENCY` | per type: 1, 1, 2, 3 | Jobs the worker runs at once |
+| `OPENPHOTOS_WORKER_SLEEP` | `on` | The worker container stops when there is nothing to do and starts again when there is. `off`: it runs all the time, and the cron restarts it if it stops |
+| `OPENPHOTOS_WORKER_IDLE_MINUTES` | `10` | Minutes without a job before the worker stops (1 to 360) |
+| `OPENPHOTOS_WORKER_WAKE_MINUTES` | `60` | While nobody uploads, the worker is started for its regular chores at most this often (10 to 1440). They run together in one start. Longer costs less; expired trash and repairs then wait that long |
 | `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` | `5`, `5` | Database connections of the api and the worker, each (at most the sum; the api adds one for live updates). Lower them if PlanetScale reports too many connections |
 | `OPENPHOTOS_AUTH_DB_POOL_MAX` | `5` | Database connections of the auth service |
 | `OPENPHOTOS_RESTART` | unset | Any new value (for example today's date) restarts every container after the next deploy |
@@ -452,7 +462,7 @@ parts, and where to read the current prices:
 | What | How it is billed | Prices |
 |---|---|---|
 | Workers Paid plan | A monthly fee that includes an allowance of requests and CPU time | [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) |
-| Containers | Memory, CPU and disk for the time each container runs (in 10 ms steps), plus data sent out to the internet beyond an allowance. **The worker runs all the time**, so its instance type is most of this; the api and auth containers cost only while in use (and 45 minutes after) | [Containers pricing](https://developers.cloudflare.com/containers/pricing/) |
+| Containers | Memory, CPU and disk for the time each container runs (in 10 ms steps), plus data sent out to the internet beyond an allowance. The worker is the largest one and runs only while there is work; the api and auth containers run while in use (and 45 minutes after). How to work it out: below | [Containers pricing](https://developers.cloudflare.com/containers/pricing/) |
 | Durable Objects | Requests and duration of the objects in front of the containers | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) |
 | PlanetScale Postgres | The database size you chose, and storage | [PlanetScale pricing](https://planetscale.com/pricing) |
 | R2 | Storage per GB-month and operations; **no egress fees** | [R2 pricing](https://developers.cloudflare.com/r2/pricing/) |
@@ -461,8 +471,31 @@ parts, and where to read the current prices:
 GitHub Actions minutes for the deploys are free for public repositories; private ones use the
 account's included minutes.
 
-To see what you are paying: **Manage account > Billing** in the dashboard. To spend less: a smaller
-worker instance ([section 15](#15-optional-settings)), and a PlanetScale size that fits.
+**What a container costs.** Memory and disk are billed on the full size of the instance for as long as
+it runs, whether it is busy or not. CPU is billed only for what is used. So for each container:
+
+```
+memory   hours it ran × 3600 × GiB of memory × price per GiB-second
+disk     hours it ran × 3600 × GB of disk    × price per GB-second
+CPU      vCPU-seconds used                   × price per vCPU-second
+```
+
+The sizes are in [Containers limits](https://developers.cloudflare.com/containers/platform-details/limits/)
+(the worker: `OPENPHOTOS_WORKER_INSTANCE`; api: `standard-2`; auth: `basic`), the prices in
+[Containers pricing](https://developers.cloudflare.com/containers/pricing/). Add up all three
+containers, then subtract the monthly allowance of the Workers Paid plan listed there.
+
+An idle worker costs memory and disk only, and in proportion to its hours: one that runs all the
+time runs about 730 hours a month. To find the hours of yours, search the Worker's logs
+(**Workers & Pages > openphotos > Logs**) for `worker asleep after`: each time it stops it says for
+how many minutes it ran. What to expect:
+
+* **with nobody uploading**, one start per `OPENPHOTOS_WORKER_WAKE_MINUTES`, each for a minute or two;
+* **for each batch of photos**, the time to process it and `OPENPHOTOS_WORKER_IDLE_MINUTES` after it.
+
+To see what you are paying: **Manage account > Billing** in the dashboard. To spend less: leave
+`OPENPHOTOS_WORKER_SLEEP` on, a smaller worker instance, fewer regular starts
+([section 15](#15-optional-settings)), and a PlanetScale size that fits.
 
 ## 17. Trust: what Cloudflare can see
 
@@ -520,13 +553,22 @@ differs.
    (the server image is 1 to 2 GB).
 3. **Migrations reach PlanetScale** with `sslmode=verify-full` on port 5432, with the role
    PlanetScale gives you (step 3).
-4. **The api and auth containers answer**: `/api/health` and `/api/auth/health` (*smoke*). The
+4. **The api and auth containers answer** with the version just deployed: `/api/health` and
+   `/api/auth/health` (*smoke*). The headers `x-openphotos-version` (the Worker) and
+   `x-openphotos-service-version` (in front of the container) are equal. The
    first request after an idle period waits while the container starts; note how long.
 5. **Security headers** on `/`, a hashed asset and `/api/health` match the Compose stack
    (*smoke*). In the browser's console there are no CSP errors (zone features off, step 11).
-6. **The worker container stays up** (`/api/health/worker` says `ok`, *smoke*), and starts again
-   within a few minutes after you stop it (for example by setting `OPENPHOTOS_RESTART` and
-   deploying).
+6. **The worker container starts, sleeps and wakes.**
+   * After a deploy `/api/health/worker` says `ok` with `"lookout":"ok"` (*smoke*). `ok` means that
+     this version's worker has been up and healthy; `lookout` that the Worker can read the job queue in
+     PlanetScale (a direct connection from a Worker, which PlanetScale documents only through
+     Hyperdrive).
+   * Leave the app alone for 15 minutes: the state becomes `asleep`, and the Containers page shows no
+     running worker instance. It starts about once an hour and stops again after a minute or two.
+   * While it is `asleep`, upload a photo: the state turns to `starting` or `running` within seconds,
+     and the thumbnail appears after the container's start (note how long that takes).
+   * Look for `worker asleep after` in the logs the next day and add up the minutes.
 7. **Live updates**: an event stream stays open through Worker, Durable Object and container with
    heartbeats (*smoke*, 3 minutes, with the test account below). For longer:
    `SMOKE_SSE_SECONDS=330 node cloudflare/scripts/smoke.mjs https://photos.example.com` with the
@@ -576,7 +618,10 @@ and worker containers (**verify on first deploy**).
 | The run ends with "Set the Worker's secrets" | Step 10, then run the workflow again |
 | `/api/...` answers 503 and the Worker's log says `not configured: set ...` | The secrets it names are missing on the Worker (step 10) |
 | The first request after a while takes a long time, or answers 503 with `Retry-After` | The api or auth container is starting (after 45 idle minutes, a deploy or a secret change). The browser retries; it should answer within a minute or two |
-| `/api/health/worker` says `fail` | The worker is starting (wait for the next 2-minute cron run), or it is not configured: the Worker's log says `worker not started: set ...`. Otherwise its own log shows why it stopped |
+| `/api/health/worker` says `fail` | It should be running and is not (`asleep` is fine and says `ok`). After a deploy, wait for the next 2-minute cron run. If it stays, it is not configured: the Worker's log says `worker not started: set ...`. Otherwise the worker's own log shows why it stopped |
+| `/api/health/worker` says `"lookout":"failing"`, or the Worker's log says `could not read the job queue` | The Worker cannot connect to the database (the containers may still be able to). Uploads still start the worker, and it runs once an hour, but a retry may wait that long. The log line has the reason. A certificate from a private authority is not supported here. Until it works, set `OPENPHOTOS_WORKER_SLEEP=off` and deploy |
+| The smoke test says that a container `still runs version ...` | The deploy went through, but the old container is still in place. Run the workflow again; if it stays, open an issue with the message |
+| New photos show "Processing" for a minute or two | The worker was asleep and its container is starting. If that bothers you, raise `OPENPHOTOS_WORKER_IDLE_MINUTES` or set `OPENPHOTOS_WORKER_SLEEP=off` ([section 16](#16-costs)) |
 | `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5) |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Open the app at `https://<OPENPHOTOS_DOMAIN>` exactly. If you changed the domain, run the workflow again so the Worker gets the new address |
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
