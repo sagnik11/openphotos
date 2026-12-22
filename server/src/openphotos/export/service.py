@@ -196,6 +196,7 @@ class Member:
     added_at: datetime
     taken: datetime
     own: bool = True  # the user's, and not in the trash
+    tie: int = 0  # microseconds after ``added_at`` that keep this order without the ids
 
 
 @dataclass(slots=True)
@@ -208,11 +209,14 @@ class AlbumPart:
     cover: str | None = None  # the chosen cover's SHA-256
 
 
+_TICK = timedelta(microseconds=1)
+
+
 def in_order(members: Iterable[Member]) -> list[Member]:
     """The album's order (``openphotos.library.order``). Photos added at the same moment come in
-    the order they were taken, then by id; ids are not the same after an import, so each gets a
-    moment of its own, a microsecond after the one before. Takes every member, the trashed too:
-    then a part made after something was deleted still agrees with the parts made before."""
+    the order they were taken, then by id; ids are not the same after an import, so ``tie`` gives
+    each a moment of its own, a microsecond after the one before. Takes every member, the trashed
+    too: then a part made after something was deleted still agrees with the parts made before."""
     ordered = sorted(
         members,
         key=lambda m: (
@@ -224,16 +228,13 @@ def in_order(members: Iterable[Member]) -> list[Member]:
         ),
     )
     out: list[Member] = []
+    last: datetime | None = None  # the moment of the one before
     for member in ordered:
-        before = out[-1] if out else None
-        if (
-            before is not None
-            and before.position == member.position
-            and member.added_at <= before.added_at
-        ):
-            added = before.added_at + timedelta(microseconds=1)
-            member = replace(member, added_at=added)
-        out.append(member)
+        moment = member.added_at
+        if last is not None and out[-1].position == member.position and moment <= last:
+            moment = last + _TICK
+        out.append(replace(member, tie=(moment - member.added_at) // _TICK))
+        last = moment
     return out
 
 
@@ -466,6 +467,7 @@ async def build(
                     "sha256": shas[m.asset_id],
                     "position": format(m.position, "f") if m.position is not None else None,
                     "addedAt": sidecars.iso(m.added_at),
+                    "tie": m.tie,
                 }
                 for m in here
             ],

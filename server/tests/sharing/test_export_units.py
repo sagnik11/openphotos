@@ -242,9 +242,11 @@ def test_album_order_survives_new_ids() -> None:
     ]
     ordered = in_order(members)
     assert [m.asset_id for m in ordered] == [d, b, c, a]
-    assert ordered[0].added_at == now
-    moments = [m.added_at for m in ordered[1:]]
-    assert moments == [now, now + timedelta(microseconds=1), now + timedelta(microseconds=2)]
+    assert [m.tie for m in ordered] == [0, 0, 1, 2]
+    assert {m.added_at for m in ordered} == {now}  # the true time is not touched
+    # One that really was added a microsecond later still comes after them.
+    e = Member(ids(5)[4], None, now + timedelta(microseconds=1), T0)
+    assert [(m.asset_id, m.tie) for m in in_order([*members, e])][-1] == (e.asset_id, 2)
 
 
 def test_progress_is_per_user_and_bounded() -> None:

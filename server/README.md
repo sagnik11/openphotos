@@ -2910,8 +2910,9 @@ openphotos-2026-12-22-part-01/
   `xmp:Rating="5"` for a favorite, and `openphotos:Favorite` and `openphotos:LocationRemoved`.
 - **Album** (`format: "openphotos-album"`, `version: 1`): `id`, `name`, `createdAt`, `cover`
   (SHA-256), `photosInAlbum`, `photosOfOthers`, and this part's `photos` in the album's order, each
-  with `path`, `sha256`, `position` (a decimal string, or null) and `addedAt`. Sorting the photos of
-  all parts by position (null last), then `addedAt`, gives the album's order.
+  with `path`, `sha256`, `position` (a decimal string, or null), `addedAt` and `tie`. Sorting the
+  photos of all parts by position (null last), then by `addedAt` plus `tie` microseconds, gives the
+  album's order.
 
 ## Live updates
 
