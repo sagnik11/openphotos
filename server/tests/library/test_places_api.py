@@ -75,7 +75,8 @@ async def place_of(app: FastAPI, asset_id: uuid.UUID) -> tuple[str | None, str |
             .outerjoin(Place, Place.id == Asset.place_id)
             .where(Asset.id == asset_id)
         )
-        return row.one().tuple()
+        name, version = row.one()
+        return name, version
 
 
 async def get(api: httpx.AsyncClient, path: str, **params: Any) -> Any:
@@ -600,8 +601,8 @@ WITH spots AS (
     SELECT id, row_number() OVER (ORDER BY id) AS g FROM assets WHERE library_id = :lib
 )
 UPDATE assets SET {columns}
-FROM numbered JOIN spots ON spots.n = numbered.g % :count + 1
-WHERE assets.id = numbered.id AND numbered.g % 5 <> 0
+FROM numbered LEFT JOIN spots ON spots.n = numbered.g % :count + 1 AND numbered.g % 5 <> 0
+WHERE assets.id = numbered.id
 """
 
 
@@ -631,6 +632,7 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
         async with app.state.engine.begin() as conn:
             await conn.execute(text("ANALYZE assets"))
 
+    # One photo in five has no location (``bulk_library`` gave some of them one).
     await bulk("gps_lat = spots.lat, gps_lon = spots.lon")
     async with app.state.sessionmaker() as db:
         started = time.perf_counter()
