@@ -7,8 +7,9 @@ import { mockMap } from './mapMock'
 // which a headless engine may not have: those tests are skipped there (the reason is in the report), and the list that
 // stands in for the map is tested in every engine by turning WebGL off.
 
-const expect = baseExpect.configure({ timeout: 20_000 })
-test.describe.configure({ timeout: 90_000 })
+const expect = baseExpect.configure({ timeout: 45_000 })
+// Headless engines draw WebGL in software, a frame at a time: generous limits.
+test.describe.configure({ timeout: 180_000 })
 
 const at = (lat: number, lon: number) => ({ location: { lat, lon } })
 /** 1 to 4 around Paris, 5 in Sydney (the newest with a place), 6 to 8 without a location. */

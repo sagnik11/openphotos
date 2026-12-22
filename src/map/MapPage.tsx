@@ -145,6 +145,14 @@ function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; 
   )
 }
 
+/** The query string without the map's position. */
+function besidesPosition(search: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('ll')
+  params.delete('z')
+  return params.toString()
+}
+
 function MapView({ view, store, query, setToast }: Props) {
   const { t, i18n } = useTranslation()
   const { scope, albumId } = useScope(view, query)
@@ -215,7 +223,7 @@ function MapView({ view, store, query, setToast }: Props) {
       const position = formatPosition({ lat: viewport.center.lat, lon: viewport.center.lon, zoom: viewport.zoom })
       const url = urlRef.current
       // A navigation already under way (a link was just clicked) wins: writing the position then would undo it.
-      const settled = window.location.pathname === url.location.pathname && window.location.search === url.location.search
+      const settled = window.location.pathname === url.location.pathname && besidesPosition(window.location.search) === besidesPosition(url.location.search)
       if (settled && (url.params.get('ll') !== position.ll || url.params.get('z') !== position.z)) {
         url.setParams(
           (p) => {
