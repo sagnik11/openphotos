@@ -9,6 +9,10 @@ import { AlbumUploadButton, AlbumUploadProgress, type AlbumUploads } from '../co
 import { EmptyState } from '../components/EmptyState'
 import { FilterBar } from '../components/FilterBar'
 import { Icon } from '../components/Icon'
+import { DATA_COLUMNS, useListPrefs } from '../components/listColumns'
+import type { ListConfig } from '../components/ListView'
+import { ViewSwitcher } from '../components/ViewSwitcher'
+import { useViewMode } from '../filters/viewMode'
 import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar, type BarAction } from '../components/SelectionBar'
 import { Timeline } from '../components/Timeline'
@@ -18,7 +22,7 @@ import type { ToastInput } from '../hooks/useToast'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
 import { useFacets } from '../filters/facets'
-import { activeFilterCount, clearAll, isDateSort, toServerFilter } from '../filters/model'
+import { activeFilterCount, clearAll, isDateSort, toServerFilter, writeFilters } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { sharePhoto } from '../share/sharePhoto'
@@ -28,6 +32,7 @@ import { filterBody } from '../timeline/indexLoader'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
 import { Button } from '../ui/Button'
+import { Menu, type MenuItem } from '../ui/Menu'
 import { SegmentedControl } from '../ui/SegmentedControl'
 
 export type LibraryContext = {
@@ -80,7 +85,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
   const [mode, setMode] = useGroupMode(view)
   // Name and size orders are one flat run of rows: day headers would split it at random.
   const dateSort = isDateSort(sort)
-  const timeline = useTimeline(loader, dateSort ? mode : 'flat')
+  // Timeline, list or bento (OP-038), from the URL or what this kind of page showed last. The list has no groups;
+  // bento groups by month.
+  const [viewMode, setViewMode] = useViewMode(albumList ? 'albumList' : view)
+  const [listPrefs, setListPrefs] = useListPrefs()
+  const groupMode = !dateSort || viewMode === 'list' ? 'flat' : viewMode === 'bento' ? 'month' : mode
+  const timeline = useTimeline(loader, groupMode, undefined, viewMode === 'timeline' ? 'justified' : viewMode, listPrefs.compact)
   const timelineOn = loader !== null && timeline.status !== 'unsupported'
   const snapshot = timeline.snapshot
   const isFavorite = useCallback(
@@ -273,6 +283,46 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
     />
   )
 
+  // The map of the same photos: the library's or the album's own route, with the filters (there is none of Favorites).
+  const showMap =
+    view === 'favorites'
+      ? undefined
+      : () => {
+          const pathname = album === null ? '/map' : `${view === 'shared' ? '/shared' : '/albums'}/${encodeURIComponent(album)}/map`
+          void navigate({ pathname, search: writeFilters(new URLSearchParams(), filterState).toString() })
+        }
+  const sharedAlbum = view === 'shared' || (albumInfo?.sharedWith ?? 0) > 0
+  const listConfig: ListConfig = {
+    prefs: listPrefs,
+    onPrefs: setListPrefs,
+    sort,
+    onSort: (next) => setFilters((s) => ({ ...s, sort: next })),
+    onFilterCamera: (model) => setFilters((s) => (s.models.includes(model) ? s : { ...s, models: [...s.models, model] })),
+    shared: sharedAlbum,
+  }
+  const columnItems: MenuItem[] = [
+    ...DATA_COLUMNS.filter((c) => c !== 'addedBy' || sharedAlbum).map((column) => ({
+      id: column,
+      label: t(`list.column.${column}`),
+      checked: !listPrefs.hidden.includes(column),
+      multiple: true,
+      onSelect: () =>
+        setListPrefs((p) => ({
+          ...p,
+          hidden: p.hidden.includes(column) ? p.hidden.filter((c) => c !== column) : [...p.hidden, column],
+        })),
+    })),
+    {
+      id: 'compact',
+      label: t('list.compact'),
+      checked: listPrefs.compact,
+      multiple: true,
+      onSelect: () => setListPrefs((p) => ({ ...p, compact: !p.compact })),
+    },
+  ]
+  const toolbar =
+    viewMode === 'list' ? <Menu label={t('list.columns')} align="end" items={columnItems} /> : viewMode === 'timeline' && groupSwitch
+
   const activeForeign = timelineOn && activeIndex >= 0 && snapshot.isForeign(activeIndex)
 
   let body: ReactNode = null
@@ -316,7 +366,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           onOpen={(id) => viewer.open(id)}
           onToggleFavorite={owned ? toggleFavorite : undefined}
           onRetry={owned ? (id) => void store.retry(id) : undefined}
-          toolbar={groupSwitch}
+          toolbar={toolbar}
+          list={listConfig}
           uploaded={loader?.keyKind === 'uploaded'}
         />
       )
@@ -469,6 +520,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, ...actio
           facets={facets}
           count={timeline.layout && !timeline.pending ? snapshot.count : null}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
+          views={<ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
         />
       )}
       {!albumList && timelineOn && filtering && selection.hidden > 0 && (

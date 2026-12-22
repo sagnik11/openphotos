@@ -12,11 +12,13 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useLocation, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { FilterBar } from '../components/FilterBar'
 import { Icon } from '../components/Icon'
 import { NotFound } from '../components/NotFound'
 import { Viewer } from '../components/Viewer'
+import { ViewSwitcher } from '../components/ViewSwitcher'
+import { VIEW_PARAM, writeViewMode, type ViewMode } from '../filters/viewMode'
 import { useFacets } from '../filters/facets'
 import { activeFilterCount, clearAll, toServerFilter, writeFilters, type ServerFilter } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
@@ -167,6 +169,14 @@ function MapView({ view, store, query, setToast }: Props) {
   const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))
   const [params, setParams] = useSearchParams()
   const location = useLocation()
+  const navigate = useNavigate()
+  // Back to the timeline, list or bento grid of the same photos (the page the map was opened from), filters kept.
+  const showAs = (next: ViewMode) => {
+    writeViewMode(view, next)
+    const search = writeFilters(new URLSearchParams(), filters.state)
+    if (next !== 'timeline') search.set(VIEW_PARAM, next)
+    void navigate({ pathname: timelinePath(view, albumId), search: search.toString() })
+  }
   // Read when the viewport timer fires; a change of them alone is not a new view.
   const urlRef = useRef({ params, setParams, location })
   urlRef.current = { params, setParams, location }
@@ -410,7 +420,7 @@ function MapView({ view, store, query, setToast }: Props) {
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
-      <FilterBar map state={filterState} onChange={setFilters} facets={facets} count={null} uploaders={false} />
+      <FilterBar map state={filterState} onChange={setFilters} facets={facets} count={null} uploaders={false} views={<ViewSwitcher value="map" onChange={showAs} />} />
       {body}
       <ListViewer list={listPhotos} extra={extra} store={store} setToast={setToast} />
     </section>

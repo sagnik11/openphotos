@@ -29,6 +29,11 @@ export type ServerMedia = {
   pair: { id: string; fileName: string; mime: string; isRaw: boolean; downloadUrl: string } | null
   /** For If-Match on edits. */
   rev: number
+  /** The original's size in bytes, the camera and when it was uploaded (the list view's columns). */
+  bytes?: number | null
+  cameraMake?: string | null
+  cameraModel?: string | null
+  uploadedAt?: string
   /** The capture date as the server holds it: the wall clock as written, its zone offset when known, and where it came from (`user`: edited). */
   takenAt: { local: string | null; tzOffsetMin: number | null; source: string | null }
   /** For an edited date (`takenAt.source === 'user'`): the date the file said, which "Revert to original date" restores; null when unknown. */

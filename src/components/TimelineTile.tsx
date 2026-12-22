@@ -19,6 +19,8 @@ export type TileActions = {
   focus: (id: string) => void
   favorite?: (id: string) => void
   retry?: (id: string) => void
+  /** The list view's camera cell. */
+  filterCamera?: (model: string) => void
 }
 
 type Props = {
@@ -28,6 +30,8 @@ type Props = {
   x: number
   width: number
   height: number
+  /** A bento tile: a crop, with a caption on hover and focus. */
+  bento?: boolean
   /** From the index: dominant colour (RGB565), flags, video length. */
   color: number
   flags: number
@@ -78,6 +82,7 @@ export const TimelineTile = memo(function TimelineTile({
   x,
   width,
   height,
+  bento = false,
   color,
   flags,
   durationMs,
@@ -109,6 +114,8 @@ export const TimelineTile = memo(function TimelineTile({
   const favorite = photo ? photo.favorite : (flags & FLAG_FAVORITE) !== 0
   const background = media?.color ?? colorOf(color) ?? undefined
   const downloadUrl = media?.downloadUrl ?? `${mediaUrl(id, 'original')}?download=1`
+  // Panoramas wider than 3:1 are shown whole on their colour rather than cropped to a sliver (04 section 3.4).
+  const letterbox = bento && !!media?.width && !!media.height && media.width > 3 * media.height
   return (
     <div
       role="gridcell"
@@ -117,7 +124,7 @@ export const TimelineTile = memo(function TimelineTile({
       tabIndex={tabbable ? 0 : -1}
       data-id={id}
       data-index={index}
-      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder')}
+      className={cx('photo-card timeline-tile', selected && 'selected', !photo && 'is-placeholder', letterbox && 'is-letterbox')}
       style={{ transform: `translateX(${x}px)`, width, height, backgroundColor: background }}
       onFocus={() => actions.focus(id)}
       {...longPress}
@@ -138,6 +145,11 @@ export const TimelineTile = memo(function TimelineTile({
             <span>{state}</span>
           </span>
         ) : null}
+        {bento && (
+          <span className="bento-caption" aria-hidden="true">
+            {date}
+          </span>
+        )}
         {(raw || video) && ' '}
         {raw && (
           <span className="photo-badge photo-badge--end" title={media?.pair?.fileName}>

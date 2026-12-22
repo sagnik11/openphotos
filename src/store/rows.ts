@@ -73,6 +73,10 @@ export function rowToPhoto(row: AssetRow | TrashRow): Photo {
           }
         : null,
       rev: row.rev,
+      bytes: row.bytes ?? null,
+      cameraMake: row.cameraMake ?? null,
+      cameraModel: row.cameraModel ?? null,
+      uploadedAt: row.uploadedAt,
       takenAt: row.takenAt,
       takenAtOriginal: row.takenAtOriginal ?? null,
       sortKey: row.sortKey,

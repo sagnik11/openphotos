@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { syntheticLibrary } from '../src/test/timeline'
 import { aspectOf, encodeIndex, FLAG_VIDEO, MEDIA_TYPE, type IndexEntry } from '../src/timeline/format'
 import { mockLibrary, PNG } from './libraryMock'
@@ -14,6 +14,8 @@ import { mockLibrary, PNG } from './libraryMock'
 //  - A fast fling (two screens every 16 ms, with wheel events) asks for few thumbnails and few rows: tiles flown
 //    past are never fetched.
 //  - A scrubber click shows the target month's tiles within 100 ms.
+//
+// The same budgets hold for the list and the bento grid (OP-038). The list has a plain scrollbar, so no scrubber.
 
 const N = 100_000
 test.describe.configure({ timeout: 180_000 })
@@ -107,7 +109,7 @@ async function installSampler(page: Page) {
         frameStart = performance.now()
         // The first task after this frame's rendering: its time minus the frame's start is the frame's work.
         channel.port2.postMessage(0)
-        tiles.push(document.querySelectorAll('[role="gridcell"][data-index]').length)
+        tiles.push(document.querySelectorAll('.timeline [data-index]').length)
       } else {
         last = 0
       }
@@ -139,13 +141,20 @@ const scrollSteadily = (page: Page) =>
     return { work: [...perf.work], intervals: [...perf.intervals], tiles: [...perf.tiles] }
   })
 
-test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast scrubber jumps', async ({ page, browserName }, info) => {
+for (const view of ['timeline', 'list', 'bento'] as const) {
+  test(`100 000 items, ${view}: frame time, bounded DOM, bounded requests in a fling${view === 'list' ? '' : ', fast scrubber jumps'}`, async ({ page, browserName }, info) => {
+    await run(page, browserName, info, view)
+  })
+}
+
+async function run(page: Page, browserName: string, info: TestInfo, view: 'timeline' | 'list' | 'bento') {
   const counters = await mockBigLibrary(page)
   await installSampler(page)
-  await page.goto('/')
+  await page.goto(view === 'timeline' ? '/' : `/?view=${view}`)
   const grid = page.getByRole('grid', { name: 'Photos' })
   await expect(grid).toHaveAttribute('data-count', String(N), { timeout: 30_000 })
-  await expect(grid.locator('[role="gridcell"][data-index]').first()).toBeVisible()
+  await expect(grid).toHaveAttribute('data-view', view === 'timeline' ? 'justified' : view)
+  await expect(grid.locator('[data-index]').first()).toBeVisible()
   await page.waitForTimeout(1500)
   const scrollHeight = await page.evaluate(() => document.documentElement.scrollHeight)
   expect(scrollHeight).toBeGreaterThan(1_000_000)
@@ -154,6 +163,7 @@ test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast 
   const steady = await scrollSteadily(page)
   const result = {
     engine: browserName,
+    view,
     frames: steady.work.length,
     work_p50: Number(percentile(steady.work, 0.5).toFixed(2)),
     work_p95: Number(percentile(steady.work, 0.95).toFixed(2)),
@@ -172,7 +182,7 @@ test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast 
         const started = performance.now()
         let max = 0
         const timer = setInterval(() => {
-          max = Math.max(max, document.querySelectorAll('[role="gridcell"][data-index]').length)
+          max = Math.max(max, document.querySelectorAll('.timeline [data-index]').length)
           if (performance.now() - started > 1500) {
             clearInterval(timer)
             return resolve(max)
@@ -189,17 +199,17 @@ test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast 
 
   // 3. The scrubber: a click near the bottom of the track shows that month's tiles within 100 ms.
   const track = page.getByRole('slider', { name: 'Jump to date' })
-  const box = (await track.boundingBox())!
-  const jump = await page.evaluate(
+  const box = view === 'list' ? null : (await track.boundingBox())!
+  const jump = !box ? 0 : await page.evaluate(
     ({ x, y }) =>
       new Promise<number>((resolve) => {
         const target = document.elementFromPoint(x, y) as HTMLElement
-        const before = document.querySelector('[role="gridcell"][data-index]')?.getAttribute('data-index')
+        const before = document.querySelector('.timeline [data-index]')?.getAttribute('data-index')
         const started = performance.now()
         target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }))
         target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }))
         const check = () => {
-          const cells = [...document.querySelectorAll<HTMLElement>('[role="gridcell"][data-index]')]
+          const cells = [...document.querySelectorAll<HTMLElement>('.timeline [data-index]')]
           const visible = cells.find((c) => {
             const r = c.getBoundingClientRect()
             return r.bottom > 0 && r.top < innerHeight
@@ -224,7 +234,7 @@ test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast 
 
   const report = { ...result, floor_work_p95: floorP95, fling_tiles_max: flingTiles, fling_thumbs: flown.thumbs, fling_rows_requests: flown.rows, fling_row_ids: flown.rowIds, settled_thumbs: settled.thumbs, settled_row_ids: settled.rowIds, scrubber_jump_ms: Number(jump.toFixed(1)) }
   console.log(`timeline perf ${JSON.stringify(report)}`)
-  await info.attach('timeline-perf.json', { body: JSON.stringify(report, null, 1), contentType: 'application/json' })
+  await info.attach(`${view}-perf.json`, { body: JSON.stringify(report, null, 1), contentType: 'application/json' })
 
   expect(result.frames).toBeGreaterThan(200)
   if (floorP95 <= 16.7) {
@@ -243,4 +253,4 @@ test('100 000 items: frame time, bounded DOM, bounded requests in a fling, fast 
   expect(flown.rowIds).toBeLessThan(600)
   expect(settled.thumbs).toBeLessThan(160)
   expect(jump).toBeLessThan(100)
-})
+}

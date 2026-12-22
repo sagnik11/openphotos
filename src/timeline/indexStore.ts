@@ -17,6 +17,7 @@ import {
   previewCode,
   quantizeAspect,
   rgb565Of,
+  traitsOf,
   uuidAt,
   uuidBytes,
   type IndexEntry,
@@ -62,8 +63,15 @@ export class TimelineIndexStore {
   }
 
   /** The columns the layout worker needs, as views (copy before handing them over). */
-  layoutColumns(): { keys: Float64Array; aspects: Uint16Array } {
-    return { keys: this.keys.subarray(0, this.count), aspects: this.aspects.subarray(0, this.count) }
+  layoutColumns(): { keys: Float64Array; aspects: Uint16Array; traits: Uint8Array } {
+    const traits = new Uint8Array(this.count)
+    for (let i = 0; i < this.count; i++) traits[i] = this.traitsAt(i)
+    return { keys: this.keys.subarray(0, this.count), aspects: this.aspects.subarray(0, this.count), traits }
+  }
+
+  /** What the bento layout takes besides the shape (`traitsOf`). */
+  traitsAt(position: number): number {
+    return traitsOf(this.flags[position], this.ids, 16 * position)
   }
 
   idAt(position: number): string {

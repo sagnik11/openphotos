@@ -6,6 +6,12 @@ export type SegmentOption<T extends string> = {
   value: T
   label: string
   icon?: ReactNode
+  /** Shown but not choosable; arrow keys still reach it, so `hint` (why) can be read. */
+  disabled?: boolean
+  /** Arrow keys only focus it; it is chosen with a click, Enter or Space (an option that leaves the page). */
+  manual?: boolean
+  /** A tooltip, also the option's description. */
+  hint?: string
 }
 
 type Props<T extends string> = {
@@ -36,15 +42,18 @@ export function SegmentedControl<T extends string>({
   const tabStop = selected === -1 ? 0 : selected
 
   function move(to: number) {
-    const next = options[(to + options.length) % options.length]
-    onChange(next.value)
-    refs.current[(to + options.length) % options.length]?.focus()
+    const at = (to + options.length) % options.length
+    const next = options[at]
+    if (!next.disabled && !next.manual) onChange(next.value)
+    refs.current[at]?.focus()
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.altKey || e.ctrlKey || e.metaKey) return
     const rtl = getComputedStyle(e.currentTarget).direction === 'rtl'
-    const current = options.findIndex((o) => o.value === value)
+    // From the option that has focus (it may be a disabled one, which is never the chosen one).
+    const focused = refs.current.indexOf(e.target as HTMLButtonElement)
+    const current = focused >= 0 ? focused : options.findIndex((o) => o.value === value)
     const from = current === -1 ? 0 : current
     let to: number
     switch (e.key) {
@@ -86,7 +95,10 @@ export function SegmentedControl<T extends string>({
           aria-checked={option.value === value}
           tabIndex={index === tabStop ? 0 : -1}
           className="segmented__option"
-          onClick={() => onChange(option.value)}
+          aria-disabled={option.disabled || undefined}
+          title={option.hint}
+          aria-description={option.hint}
+          onClick={() => !option.disabled && onChange(option.value)}
         >
           {option.icon}
           {hideLabels ? <VisuallyHidden>{option.label}</VisuallyHidden> : <span>{option.label}</span>}

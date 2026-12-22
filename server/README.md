@@ -1896,7 +1896,8 @@ while the proxy is made, `failed`) and `variants`, a map of variant name to vers
 `GET /api/assets/{id}/{variant}?v=<version>`. Only variants that exist are listed; for a video
 whose original plays as it is, `video` carries the original's version. `location` is `{lat, lon}` in degrees
 when the file has GPS, else null (OP-045, for the map); a row of another person's file in a shared album
-never carries it.
+never carries it. `bytes` is the original's size, and `cameraMake` and `cameraModel` the camera that took
+it (null when the file names none), for the list view (OP-038).
 
 ### RAW+JPEG pairs
 

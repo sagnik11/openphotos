@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isApiError } from '../api/http'
 import type { GroupMode, LayoutMode } from './groups'
 import type { TimelineIndexLoader } from './indexLoader'
-import type { LayoutOptions, LayoutResult, PatchOp } from './layout'
+import type { LayoutOptions, LayoutResult, LayoutStyle, PatchOp } from './layout'
 import { TimelineLayoutClient, type WorkerFactory } from './layoutClient'
 import { TimelineSnapshot } from './snapshot'
 
@@ -36,9 +36,22 @@ export type TimelineData = {
   retry: () => void
 }
 
+/** The list's rows have two lines below this content width. */
+export const LIST_TWO_LINE_WIDTH = 720
+
 /** Row heights from 04-browse-sort-filter.md section 3.2; phones get smaller day rows. */
-export function layoutOptions(width: number, mode: LayoutMode): LayoutOptions {
+export function layoutOptions(width: number, mode: LayoutMode, style: LayoutStyle = 'justified', compact = false): LayoutOptions {
   const phone = width < 600
+  if (style === 'list') {
+    // Below 48rem the rows have two lines; touch layouts keep the taller rows (04 section 3.3).
+    const row = width < LIST_TWO_LINE_WIDTH ? 56 : compact ? 36 : 48
+    return { width, mode: 'flat', style, targetRowHeight: row, gap: 0, headerHeight: 44, groupGap: 0 }
+  }
+  if (style === 'bento') {
+    // By month under a date order, one run otherwise. The cell size follows from the width.
+    const flat = mode === 'flat'
+    return { width, mode: flat ? 'flat' : 'month', style, targetRowHeight: 180, gap: 8, headerHeight: flat ? 0 : 48, groupGap: flat ? 0 : 16 }
+  }
   if (mode === 'flat') return { width, mode, targetRowHeight: phone ? 110 : 180, gap: phone ? 2 : 4, headerHeight: 0, groupGap: 0 }
   if (mode === 'year') return { width, mode, targetRowHeight: 64, gap: 2, headerHeight: 48, groupGap: 16 }
   if (mode === 'month') return { width, mode, targetRowHeight: 110, gap: phone ? 2 : 4, headerHeight: 48, groupGap: 16 }
@@ -49,7 +62,13 @@ type Committed = { layout: LayoutResult | null; snapshot: TimelineSnapshot; chan
 
 const EMPTY = TimelineSnapshot.empty()
 
-export function useTimeline(loader: TimelineIndexLoader | null, mode: LayoutMode, workerFactory?: WorkerFactory | null): TimelineData {
+export function useTimeline(
+  loader: TimelineIndexLoader | null,
+  mode: LayoutMode,
+  workerFactory?: WorkerFactory | null,
+  style: LayoutStyle = 'justified',
+  compact = false,
+): TimelineData {
   const [width, setWidthState] = useState(0)
   const [status, setStatus] = useState<{ loader: TimelineIndexLoader | null; status: TimelineStatus }>({ loader: null, status: 'loading' })
   const [committed, setCommitted] = useState<Committed>({ layout: null, snapshot: EMPTY, change: { kind: 'reset' }, seq: 0, loader: null })
@@ -91,8 +110,8 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: LayoutMode
     const reset = () => {
       const index = loader.index!
       state.snapshot = TimelineSnapshot.of(index)
-      const { keys, aspects } = index.layoutColumns()
-      send(client.load(keys, aspects), state.snapshot, { kind: 'reset' })
+      const { keys, aspects, traits } = index.layoutColumns()
+      send(client.load(keys, aspects, traits), state.snapshot, { kind: 'reset' })
     }
     const unsubscribe = loader.subscribe((event) => {
       if (event.type === 'reset') return reset()
@@ -126,11 +145,11 @@ export function useTimeline(loader: TimelineIndexLoader | null, mode: LayoutMode
 
   useEffect(() => {
     if (width <= 0) return
-    const next = layoutOptions(width, mode)
+    const next = layoutOptions(width, mode, style, compact)
     options.current = next
     const state = engine.current
     if (state) state.send(state.client.layout(next), state.snapshot, { kind: 'layout' })
-  }, [width, mode])
+  }, [width, mode, style, compact])
 
   const setWidth = useCallback((w: number) => setWidthState((old) => (Math.abs(old - w) < 0.5 ? old : Math.floor(w))), [])
   const retry = useCallback(() => setAttempt((n) => n + 1), [])

@@ -37,6 +37,10 @@ export type AssetRow = {
   ownerName?: string | null
   /** Where it was taken (OP-045, the map); null without GPS, and never on another person's file. Absent from an older server. */
   location?: { lat: number; lon: number } | null
+  /** The original file's size, and the camera that took it (the list view). Absent from an older server. */
+  bytes?: number
+  cameraMake?: string | null
+  cameraModel?: string | null
 }
 
 /** A row of the Trash: a library row plus when it was trashed, when it is purged and the whole days left. */

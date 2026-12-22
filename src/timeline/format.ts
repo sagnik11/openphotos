@@ -112,6 +112,23 @@ export function compareIds(a: Uint8Array, aOffset: number, b: Uint8Array, bOffse
   return 0
 }
 
+/** What the bento layout needs to know about an item besides its shape (`traitsOf`). */
+export const TRAIT_FAVORITE = 1
+export const TRAIT_VIDEO = 2
+/** Picked by a hash of the id: one item in seven is a large bento tile. */
+export const TRAIT_FEATURE = 4
+
+/** The traits of an item from its flags and the 16 bytes of its id (FNV-1a, the same in every engine). */
+export function traitsOf(flags: number, ids: Uint8Array, offset: number): number {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < 16; i++) hash = Math.imul(hash ^ ids[offset + i], 0x01000193)
+  return (
+    (flags & FLAG_FAVORITE ? TRAIT_FAVORITE : 0) |
+    (flags & FLAG_VIDEO ? TRAIT_VIDEO : 0) |
+    ((hash >>> 0) % 7 === 0 ? TRAIT_FEATURE : 0)
+  )
+}
+
 // --- payload --------------------------------------------------------------------------------------------------
 
 /** The columns of a payload as views over its buffer (no copy). */

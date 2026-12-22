@@ -374,7 +374,7 @@ describe('worker protocol and client', () => {
     expect(handle({ id: 1, op: 'load', keys, aspects }).reply).toEqual({ id: 1, ok: true, result: null })
     const { reply, transfer } = handle({ id: 2, op: 'layout', options: DAY })
     expect(reply.ok && reply.result?.count).toBe(2)
-    expect(transfer.length).toBe(18)
+    expect(transfer.length).toBe(19)
     const bad = handle({ id: 3, op: 'patch', ops: [{ type: 'remove', position: 9 }] })
     expect(bad.reply).toMatchObject({ id: 3, ok: false })
   })

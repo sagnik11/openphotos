@@ -2,7 +2,7 @@
  * Keyboard movement in the justified timeline (04-browse-sort-filter.md section 9), as a pure function of the layout:
  * rows have different numbers of tiles, so up and down go to the tile of the next row whose centre is nearest.
  */
-import type { GridKey } from '../selection/selection'
+import { moveByBoxes, type GridKey } from '../selection/selection'
 import type { LayoutResult } from './layout'
 import { rowsIn } from './viewport'
 
@@ -48,6 +48,18 @@ export function moveInLayout(layout: LayoutResult, index: number, key: GridKey, 
     const start = layout.groupStart[group]
     if (key === 'ArrowUp') return index > start ? start : group > 0 ? layout.groupStart[group - 1] : index
     return group + 1 < layout.groupStart.length ? layout.groupStart[group + 1] : index
+  }
+  // Bento tiles span rows, so up and down are judged by the tiles' boxes, among those near in reading order.
+  if (layout.options.style === 'bento' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    const from = Math.max(0, index - 40)
+    const to = Math.min(count, index + 41)
+    const boxes = Array.from({ length: to - from }, (_, i) => {
+      const t = from + i
+      const left = layout.tileX[t]
+      const top = layout.rowTop[layout.tileRow[t]]
+      return { left, top, right: left + layout.tileWidth[t], bottom: top + layout.tileHeight[t] }
+    })
+    return from + moveByBoxes(key, index - from, boxes, 0)
   }
   switch (key) {
     case 'ArrowLeft':

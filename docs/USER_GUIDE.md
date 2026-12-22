@@ -91,6 +91,10 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - On a phone, one **Filters** button opens them all, with the sort order.
 - **Sort** by date taken, date uploaded, name or size. By name or size, photos are one run without date headings.
 - **Keep or share a view:** the filters and the order are in the page's address, so you can bookmark it, reload it or go back to it. Someone else opening the link sees their own photos, not yours.
+- **Views:** next to **Sort**, choose **Timeline**, **List**, **Bento** or **Map** (on a phone, the **View** button). The filters, the order and what you selected stay, and the photo at the top stays in view. Each kind of page (Photos, Favorites, albums, shared albums) remembers your last choice in this browser, and the view is in the address too.
+  - **List** is a table: name, date taken, type, size, dimensions, length, camera and, in shared albums, who added each photo. Click **Name**, **Date taken**, **Size** or **Uploaded** to sort, and again to reverse. **Columns** shows or hides columns and switches to compact rows; drag a column's edge to resize it. Click a camera to show only its photos. On a phone each photo takes two lines.
+  - **Bento** is a mosaic of small and large tiles, month by month. Favorites and some videos and others are shown large; tiles crop photos to fit (panoramas wider than 3:1 are shown whole). The same photos are always arranged the same way at the same window width.
+  - With the keyboard, the arrow keys move between photos (in the list, between cells), Enter opens, Space selects and Shift extends. On a list column header, Enter sorts and Alt with the left or right arrow resizes.
 - **Favorites:** click the heart on a photo to add it. The **Favorites** page lists them.
 - **Open a photo** by clicking it, or by pressing Enter on a focused photo.
   - Use the arrow keys to move between photos, and Escape to close.
