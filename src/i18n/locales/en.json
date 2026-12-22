@@ -1422,5 +1422,91 @@
     "creating": "Creating…",
     "deleting": "Deleting…",
     "removing": "Removing…"
+  },
+  "export": {
+    "title": "Export your library",
+    "action": "Export",
+    "back": "Account",
+    "accountBody": "Download all your photos as you uploaded them, with their dates, places, favorites and albums in files other programs can read.",
+    "accountAction": "Export everything",
+    "busy": "Another export is being downloaded. Wait for it or stop it before you start a new one.",
+    "tooMany": "An export can hold up to {limit, number} selected photos. Select fewer, or export an album or everything.",
+    "scope": {
+      "library": "Everything in your library",
+      "album": "Album {name}",
+      "selection": "Selected photos"
+    },
+    "included": "What you get",
+    "includes": {
+      "originals": "Your photos and videos, exactly as you uploaded them.",
+      "sidecars": "For each one, two small files (JSON and XMP) with its date, place, favorite and camera, including your corrections.",
+      "albums": "A file per album with its name, cover and photos in their order."
+    },
+    "excluded": "What is left out",
+    "excludes": {
+      "others": "Photos that belong to other people, in your albums or in albums shared with you. They can export their own.",
+      "rest": "The Trash, the names you gave to places, and who your albums are shared with."
+    },
+    "privacy": "The export is not encrypted. It holds everything known about your photos, including where and when they were taken. Keep it somewhere safe.",
+    "sizeTitle": "Size and parts",
+    "counting": "Counting your photos…",
+    "nothing": "There is nothing to export here.",
+    "total": "{files, plural, one {# file} other {# files}}, {bytes}, {albums, plural, =0 {no albums} one {# album} other {# albums}}",
+    "parts": "{count, plural, one {One ZIP file.} other {# ZIP files. Each works on its own and can be downloaded again without the others.}}",
+    "leftOut": "{count, plural, one {# photo of someone else is left out.} other {# photos of other people are left out.}}",
+    "missing": "{count, plural, one {The original of # photo is missing on the server and cannot be exported.} other {The originals of # photos are missing on the server and cannot be exported.}}",
+    "partSize": "Size of each part",
+    "partHint": "A part this size takes about {minutes, plural, one {# minute} other {# minutes}} at 20 Mbit/s.",
+    "partHintLong": "A part this size takes about {minutes, plural, one {# minute} other {# minutes}} at 20 Mbit/s. Long downloads can break off, and a part that breaks off starts again from the beginning.",
+    "folderHint": "Choose a folder and OpenPhotos saves the parts there one after another, checks that each is complete, and tries again when the connection drops.",
+    "browserHint": "The parts go to your browser’s downloads one after another. The browser may ask once whether this site may download several files.",
+    "replaces": "Starting this one clears the list of your last export. The files you already saved stay where they are.",
+    "folderFailed": "This folder cannot be used. Choose another one.",
+    "startFolder": "Choose a folder and start",
+    "startBrowserInstead": "Use the browser’s downloads instead",
+    "startBrowser": "Start downloading",
+    "run": {
+      "progress": "Downloading: {done, number} of {count, plural, one {# part} other {# parts}} done",
+      "allSaved": "{count, plural, one {The export is saved.} other {All # parts are saved.}}",
+      "allSent": "{count, plural, one {The export was sent to your browser.} other {All # parts were sent to your browser.}}",
+      "partly": "{done, number} of {count, plural, one {# part} other {# parts}} done{failed, plural, =0 {} other {, # failed}}{unsure, plural, =0 {} other {, # to check}}",
+      "overall": "Whole export",
+      "bytes": "{received} of {total}",
+      "keepOpen": "You can go on using OpenPhotos. Keep this tab open until the export is done.",
+      "checkDownloads": "Check in your browser’s downloads that every part finished.",
+      "stop": "Stop",
+      "rest": "{count, plural, one {Download the missing part} other {Download the # missing parts}}",
+      "new": "New export",
+      "parts": "Parts"
+    },
+    "part": {
+      "name": "Part {number, number} of {count, number}",
+      "size": "{files, plural, one {# file} other {# files}}, {bytes}",
+      "todo": "Not downloaded yet",
+      "interrupted": "Stopped before it was complete",
+      "preparing": "Preparing…",
+      "active": "{received} of {total}",
+      "retrying": "The connection broke off. Trying again soon…",
+      "saved": "Saved and complete: {file}",
+      "sent": "Sent to your browser: {file}",
+      "unsure": "OpenPhotos cannot tell whether this part arrived. Look for {file} in your browser’s downloads.",
+      "empty": "Nothing to download: its photos are no longer in your library.",
+      "without": "{count, plural, one {Without # damaged photo} other {Without # damaged photos}}",
+      "failed": {
+        "network": "Failed: the connection broke off.",
+        "server": "Failed: the server had a problem.",
+        "session": "Failed: you were signed out. Sign in and download it again.",
+        "file": "Failed: the file of {file} cannot be read from your storage.",
+        "disk": "Failed: the file could not be written. Is the disk full?",
+        "permission": "Failed: the browser may not write to this folder any more.",
+        "not-started": "Failed: the browser did not start the download. Allow downloads for this site and try again.",
+        "changed": "Failed: the library changed too much. Start a new export."
+      },
+      "leaveOut": "Leave it out and download again",
+      "leaveOutNamed": "Leave it out and download again: {name}",
+      "again": "Download again",
+      "againNamed": "Download again: {name}",
+      "downloadNamed": "Download: {name}"
+    }
   }
 }

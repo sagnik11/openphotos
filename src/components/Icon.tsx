@@ -72,6 +72,7 @@ const paths: Record<string, ReactNode> = {
       <path d="M5 20h14" />
     </>
   ),
+  export: <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />,
   check: <path d="m5 12 4 4L19 6" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   prev: <path d="m15 18-6-6 6-6" />,

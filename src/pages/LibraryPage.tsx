@@ -331,6 +331,9 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', busy: photoActions.busy('download'), onSelect: () => void photoActions.download(selected) })
     }
+    if (server && mine) {
+      barActions.push({ id: 'export', label: t('export.action'), icon: 'export', onSelect: () => void navigate('/export', { state: { assetIds: [...selected] } }) })
+    }
     if (mine) {
       barActions.push({
         id: 'trash',
@@ -587,6 +590,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
                 <Icon name="download" />
                 {t('albums.download')}
               </Button>
+            )}
+            {server && editAlbums && albumInfo.count > 0 && (
+              <Link className="btn btn--ghost" to={{ pathname: '/export', search: `?album=${encodeURIComponent(albumInfo.id)}` }}>
+                <Icon name="export" />
+                {t('export.action')}
+              </Link>
             )}
             {editAlbums && (
               <>
