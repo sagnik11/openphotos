@@ -13,7 +13,7 @@ Steps, in order (a step that cannot run because an earlier one failed is ``skipp
 ``range_read``         a byte-range read returns the right slice
 ``list``               listing the probe prefix finds the object
 ``conditional_write``  ``if_absent`` refuses to overwrite (``warn`` if the provider ignores it)
-``multipart``          a one-part multipart upload completes (and is cleaned up)
+``multipart``          a multipart upload of three parts, cut the way uploads are, completes
 ``delete``             delete removes the object
 then the inspector's checks, then ``public_access`` merged with an anonymous read of the probe.
 """
@@ -25,6 +25,8 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Protocol
+
+import anyio
 
 from openphotos.storage.checks.report import CheckReport, CheckResult, Outcome
 from openphotos.storage.errors import (
@@ -42,6 +44,12 @@ from openphotos.storage.types import ByteRange
 log = logging.getLogger("openphotos.storage.checks")
 
 PROBE_PREFIX = "meta/probe/"
+
+#: The multipart step sends two parts of S3's minimum size and a small last one. Three is the
+#: fewest that shows whether the provider takes parts the way uploads are cut (Cloudflare R2 wants
+#: equal ones). A slow connection must not fail the whole check, so the step has its own limit.
+MULTIPART_PART = 5 * 1024 * 1024
+MULTIPART_TIMEOUT_S = 40.0
 
 TITLES = {
     "connectivity": "Connectivity, authentication and write",
@@ -259,13 +267,28 @@ class _Runner:
                 "Large videos and RAW files cannot be uploaded without multipart support.",
             )
         self.pending_upload = upload_id
-        part = await self.store.upload_part(self.mp_key, upload_id, 1, self.body)
-        info = await self.store.complete_multipart(self.mp_key, upload_id, [part])
+        full = secrets.token_bytes(MULTIPART_PART)
+        bodies = [full, full, self.body]
+        expected = sum(map(len, bodies))
+        try:
+            with anyio.fail_after(MULTIPART_TIMEOUT_S):
+                parts = [
+                    await self.store.upload_part(self.mp_key, upload_id, n, body)
+                    for n, body in enumerate(bodies, start=1)
+                ]
+                info = await self.store.complete_multipart(self.mp_key, upload_id, parts)
+        except TimeoutError:
+            return Outcome(
+                "warn",
+                f"Sending {expected // 1024**2} MiB took longer than {MULTIPART_TIMEOUT_S:.0f} "
+                "seconds, so large uploads were not checked.",
+                "The connection to the bucket is slow. Uploads work, but take their time.",
+            )
         self.pending_upload = None
-        if info.size != len(self.body):
+        if info.size != expected:
             return Outcome(
                 "fail",
-                f"The assembled multipart object is {info.size} bytes, expected {len(self.body)}.",
+                f"The assembled multipart object is {info.size} bytes, expected {expected}.",
                 "The provider assembles multipart uploads incorrectly. Use another provider.",
             )
         return Outcome("ok", "A multipart upload was created, completed and verified.")

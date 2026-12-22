@@ -69,6 +69,8 @@ function useErrorText() {
         return t('upload.error.starting')
       case 'bucket':
         return t('upload.error.bucket')
+      case 'bucket-refused':
+        return t('upload.error.bucketRefused')
       case 'keys':
         return t('upload.error.keys')
       case 'auth':

@@ -78,6 +78,13 @@ def check_parts(parts: Sequence[PartRef], stored: Mapping[int, str]) -> None:
             raise InvalidPart(f"part {ref.part_number} has a different ETag than the one uploaded")
 
 
+def check_equal_parts(sizes: Sequence[int]) -> None:
+    """Cloudflare R2's rule for ``complete_multipart``: every part but the last has the same size,
+    and the last is not larger. The test stores apply it, so nothing that breaks it gets by."""
+    if any(size != sizes[0] for size in sizes[:-1]) or sizes[-1] > sizes[0]:
+        raise InvalidPart("all parts but the last must have the same size, and the last no more")
+
+
 def multipart_etag(part_etags: Sequence[str]) -> str:
     """S3-style composite ETag: md5 of the concatenated part digests, plus ``-<count>``."""
     digest = md5()

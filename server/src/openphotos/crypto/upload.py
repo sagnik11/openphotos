@@ -18,6 +18,12 @@ The rules:
   only the object's last chunk carries the final flag. Every part encrypts on its own; part 1
   also carries the header. The concatenation of the parts is exactly the object that
   ``ObjectEncryptor`` would have written with the same DEK.
+* **The bucket's parts are cut from that ciphertext.** Cloudflare R2 only assembles parts that all
+  have one size (the last may be smaller), and the header makes part 1 longer than the others. So
+  an upload of three or more parts (``equal_parts``) is cut every ``bucket_part_size`` bytes: the
+  108 bytes that stick out of part ``p`` (its *carry*) start bucket part ``p + 1``, and what sticks
+  out of the last one is a bucket part of its own. Only finished ciphertext moves; the object is
+  the same byte for byte, and nothing is encrypted for it.
 * **Write-ahead part hash.** A part is encrypted only through a ``PartCommitment``, and the only
   way to get one is ``PartSealer.commit``. It hashes the plaintext itself (SHA-256 over the exact
   bytes that will be encrypted, held as immutable ``bytes``), asks the caller's ``PartLedger``
@@ -92,6 +98,9 @@ class PartPlan:
     plaintext_bytes: int
     part_size: int
     log2_chunk: int = DEFAULT_LOG2_CHUNK
+    #: Cut the bucket's parts to one size. False: bucket part ``p`` is part ``p`` as it is, which
+    #: R2 accepts for one or two parts only.
+    equal_parts: bool = False
 
     def __post_init__(self) -> None:
         if not MIN_LOG2_CHUNK <= self.log2_chunk <= MAX_LOG2_CHUNK:
@@ -100,7 +109,7 @@ class PartPlan:
             raise ValueError("plaintext length out of range")
         if self.part_size <= 0 or self.part_size % self.chunk_size:
             raise ValueError("the part size must be a positive multiple of the chunk size")
-        if self.part_count > MAX_PARTS:
+        if self.bucket_part_count > MAX_PARTS:
             raise ValueError(f"an upload has at most {MAX_PARTS} parts")
 
     @property
@@ -152,6 +161,50 @@ class PartPlan:
         header = HEADER_LEN if part_number == 1 else 0
         return header + self.part_length(part_number) + p.TAG_LEN * chunks
 
+    # -- The bucket's parts ------------------------------------------------------------------
+
+    @property
+    def bucket_part_size(self) -> int:
+        """Ciphertext bytes of a full part, without the header: the size of the equal parts."""
+        return self.part_size + p.TAG_LEN * self.chunks_per_part
+
+    @property
+    def bucket_part_count(self) -> int:
+        """Parts in the bucket: ``part_count``, or one more when the last one sticks out."""
+        if not self.equal_parts:
+            return self.part_count
+        return -(-self.ciphertext_bytes // self.bucket_part_size)
+
+    def carry_length(self, part_number: int) -> int:
+        """Bytes at the end of the part's ciphertext that belong to the next bucket part."""
+        self.check_part(part_number)
+        if not self.equal_parts:
+            return 0
+        cut = part_number * self.bucket_part_size
+        return max(0, min(HEADER_LEN + cut, self.ciphertext_bytes) - cut)
+
+    def bucket_part_length(self, part_number: int) -> int:
+        """Bytes in the bucket part that is sent with part ``part_number``."""
+        before = self.carry_length(part_number - 1) if part_number > 1 else 0
+        own = self.ciphertext_part_length(part_number) - self.carry_length(part_number)
+        return before + own
+
+    def carry(self, part_number: int, ciphertext: bytes) -> bytes:
+        """The end of the part's ciphertext that the next bucket part starts with. It does not
+        depend on any other part, so it is known as soon as this one is encrypted."""
+        return ciphertext[len(ciphertext) - self.carry_length(part_number) :]
+
+    def bucket_part(self, part_number: int, previous: bytes, ciphertext: bytes) -> bytes:
+        """The bucket part for a part: the carry of the part before it, then its own ciphertext
+        without its carry."""
+        before = self.carry_length(part_number - 1) if part_number > 1 else 0
+        if len(previous) != before or len(ciphertext) != self.ciphertext_part_length(part_number):
+            raise ValueError("the pieces of this bucket part have the wrong length")
+        if not self.equal_parts:
+            return ciphertext
+        end = len(ciphertext) - self.carry_length(part_number)
+        return b"".join((previous, memoryview(ciphertext)[:end]))
+
 
 def choose_part_size(
     plaintext_bytes: int,
@@ -160,11 +213,12 @@ def choose_part_size(
     log2_chunk: int = DEFAULT_LOG2_CHUNK,
 ) -> int:
     """``preferred`` (a multiple of the chunk size), raised for very large files so that the
-    upload needs at most ``MAX_PARTS`` parts (design 7.1 item 2)."""
+    upload needs at most ``MAX_PARTS`` parts (design 7.1 item 2), counting the one that the
+    equal cut may add at the end."""
     chunk = 1 << log2_chunk
     if preferred <= 0 or preferred % chunk:
         raise ValueError("the part size must be a positive multiple of the chunk size")
-    needed = -(-plaintext_bytes // MAX_PARTS)
+    needed = -(-plaintext_bytes // (MAX_PARTS - 1))
     needed = -(-needed // chunk) * chunk
     return max(preferred, needed)
 

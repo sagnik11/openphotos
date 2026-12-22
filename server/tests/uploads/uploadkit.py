@@ -1,5 +1,6 @@
 """Helpers shared by the upload API tests."""
 
+import asyncio
 import hashlib
 import random
 import uuid
@@ -14,6 +15,7 @@ from sqlalchemy import select
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.db.models import Upload
 from openphotos.storage import MemoryStore, PartRef, StorageUnavailable
+from openphotos.storage._common import check_equal_parts
 from openphotos.storage.types import ObjectInfo
 
 PART = 2 * 64 * 1024  # 128 KiB parts keep the tests fast; the logic is the same at 8 MiB
@@ -90,7 +92,9 @@ class SinkStore(MemoryStore):
         self, key: str, upload_id: str, parts: Sequence[PartRef]
     ) -> ObjectInfo:
         self._upload(key, upload_id)
-        size = sum(self.sizes[(upload_id, p.part_number)] for p in parts)
+        sizes = [self.sizes[(upload_id, p.part_number)] for p in parts]
+        check_equal_parts(sizes)
+        size = sum(sizes)
         info = replace(self._store(key, b"", "sink", "application/octet-stream"), size=size)
         self._objects[key] = (b"", info)
         del self._uploads[upload_id]
@@ -160,6 +164,25 @@ async def send_all(
     for n in order or range(1, parts_in(data, part_size) + 1):
         response = await put(api, upload_id, n, part_of(data, n, part_size))
         assert response.status_code == 200, response.text
+
+
+async def send_together(
+    api: httpx.AsyncClient,
+    upload_id: str,
+    data: bytes,
+    order: Sequence[int],
+    *,
+    at_once: int = 8,
+    part_size: int = PART,
+) -> list[httpx.Response]:
+    """Send the parts in ``order``, ``at_once`` of them in flight, like the web client."""
+    slots = asyncio.Semaphore(at_once)
+
+    async def one(n: int) -> httpx.Response:
+        async with slots:
+            return await put(api, upload_id, n, part_of(data, n, part_size))
+
+    return list(await asyncio.gather(*(one(n) for n in order)))
 
 
 async def complete(api: httpx.AsyncClient, upload_id: str) -> httpx.Response:

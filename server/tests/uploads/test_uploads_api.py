@@ -28,6 +28,7 @@ from uploadkit import (
     put,
     put_then_disconnect,
     send_all,
+    send_together,
     sha,
     start,
     upload_file,
@@ -45,6 +46,7 @@ from openphotos.storage import ByteRange
 from openphotos.storage.factory import StorageConfigError, StorageNotConfigured
 from openphotos.storage.saved import CredentialsUnreadable
 from openphotos.uploads import service
+from openphotos.uploads.runtime import UploadRuntime
 
 pytestmark = pytest.mark.anyio
 
@@ -137,8 +139,8 @@ async def test_many_parts_out_of_order(
     assert upload["state"] == "uploading" and upload["kind"] == "photo"
     order = list(range(1, 9))
     random.Random(3).shuffle(order)  # noqa: S311 - test data
-    for n in order:
-        response = await put(api, upload["id"], n, part_of(data, n))
+    responses = await send_together(api, upload["id"], data, order)
+    for n, response in zip(order, responses, strict=True):
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["partNumber"] == n
@@ -256,7 +258,8 @@ async def test_large_file_is_verified_by_a_job(
     app.state.settings.upload_inline_verify_max_bytes = 0
     data = payload(4 * PART + 9, seed=4)
     upload = await start(api, data)
-    await send_all(api, upload["id"], data, order=[2, 1, 4, 3, 5])
+    await send_all(api, upload["id"], data)
+    app.state.uploads = UploadRuntime(app.state.settings)  # a restart: the running hash is gone
     response = await complete(api, upload["id"])
     assert response.status_code == 202, response.text
     assert response.json()["state"] == "verifying"
@@ -312,12 +315,12 @@ async def test_identical_resend_is_idempotent(
 ) -> None:
     data = payload(2 * PART + 5, seed=7)
     upload = await start(api, data)
-    first = await put(api, upload["id"], 2, part_of(data, 2))
-    again = await put(api, upload["id"], 2, part_of(data, 2))
+    first = await put(api, upload["id"], 1, part_of(data, 1))
+    again = await put(api, upload["id"], 1, part_of(data, 1))
     assert first.status_code == again.status_code == 200
     assert again.json()["alreadyStored"] is True
     assert again.json()["sha256"] == first.json()["sha256"]
-    assert store.part_calls == [2]  # the re-send wrote nothing
+    assert store.part_calls == [1]  # the re-send wrote nothing
     assert await count(app, UploadPart) == 1
     await send_all(api, upload["id"], data)
     assert (await complete(api, upload["id"])).status_code == 200
@@ -532,10 +535,10 @@ async def test_hash_mismatch_on_complete(
 async def test_parts_missing(api: httpx.AsyncClient) -> None:
     data = payload(3 * PART, seed=15)
     upload = await start(api, data)
-    await send_all(api, upload["id"], data, order=[2])
+    await send_all(api, upload["id"], data, order=[1])
     response = await complete(api, upload["id"])
     assert response.status_code == 409 and error_code(response) == "parts_missing"
-    assert response.json()["detail"]["missingParts"] == [1, 3]
+    assert response.json()["detail"]["missingParts"] == [2, 3]
 
 
 # --- Abort and expiry -------------------------------------------------------------------------

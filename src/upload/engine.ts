@@ -34,8 +34,10 @@ export type UploadErrorCode =
   /** Nothing behind the edge answered (an empty 502, 503 or 504): most likely the server is starting. */
   | 'starting'
   | 'server'
-  /** The bucket refused the request or did not answer. */
+  /** The bucket did not take the request this time, or did not answer. */
   | 'bucket'
+  /** The bucket refused the request for good: somebody has to look at it before a retry helps. */
+  | 'bucket-refused'
   /** The server cannot use its encryption keys. */
   | 'keys'
   | 'auth'
@@ -342,6 +344,8 @@ export function classify(e: TransportError): Verdict {
         const parts = Array.isArray(e.detail.missingParts) ? e.detail.missingParts.filter((p) => typeof p === 'number') : []
         return { action: 'missing', parts }
       }
+      case 'bucket_refused':
+        return { action: 'fatal', error: { code: 'bucket-refused', ...base, retryable: true } }
       case 'setup_incomplete':
         return { action: 'fatal', error: { code: 'setup', ...base, retryable: true } }
       default:

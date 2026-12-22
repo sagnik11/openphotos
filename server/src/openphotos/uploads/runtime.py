@@ -98,8 +98,76 @@ class RateLimiter:
         return 0.0
 
 
+class CarryBoard:
+    """The carries (``PartPlan.carry``) of the parts this process encrypted lately, for the
+    requests that send the parts after them. ``upload_parts.carry`` is the durable copy."""
+
+    def __init__(self, *, max_entries: int = 4096) -> None:
+        self._carries: OrderedDict[tuple[uuid.UUID, int], bytes] = OrderedDict()
+        self._max = max_entries
+        self._news: dict[tuple[uuid.UUID, int], asyncio.Event] = {}
+        self.waiting = 0  # requests that wait for a carry, with their ciphertext in memory
+
+    def put(self, upload_id: uuid.UUID, part_number: int, carry: bytes) -> None:
+        key = (upload_id, part_number)
+        self._carries[key] = carry
+        self._carries.move_to_end(key)
+        while len(self._carries) > self._max:
+            self._carries.popitem(last=False)
+        news = self._news.pop(key, None)
+        if news is not None:
+            news.set()
+
+    def get(self, upload_id: uuid.UUID, part_number: int) -> bytes | None:
+        return self._carries.get((upload_id, part_number))
+
+    async def wait(self, upload_id: uuid.UUID, part_number: int, seconds: float) -> bytes | None:
+        """The carry, waiting at most ``seconds`` for it."""
+        key = (upload_id, part_number)
+        if key not in self._carries:
+            news = self._news.setdefault(key, asyncio.Event())
+            try:
+                async with asyncio.timeout(seconds):
+                    await news.wait()
+            except TimeoutError:
+                pass
+            finally:
+                if self._news.get(key) is news:  # a second waiter then finds out by polling
+                    del self._news[key]
+        return self._carries.get(key)
+
+
+class PartSlot:
+    """One of the ``UploadRuntime.parts``, which its holder can give back while it waits."""
+
+    def __init__(self, parts: asyncio.Semaphore) -> None:
+        self._parts = parts
+        self._held = False
+
+    async def acquire(self) -> None:
+        await self._parts.acquire()
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._parts.release()
+
+    async def __aenter__(self) -> "PartSlot":
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.release()
+
+
 class UploadRuntime:
     def __init__(self, settings: Settings) -> None:
         self.hashes = HashTracker()
         self.limiter = RateLimiter()
         self.parts = asyncio.Semaphore(settings.upload_max_parallel_parts)
+        self.carries = CarryBoard()
+        # A part waits this long for the one before it, below the 45 s without news after which
+        # the web client gives a request up. It holds its ciphertext, so only so many may wait.
+        self.carry_wait_s = 20.0
+        self.max_waiting = settings.upload_max_parallel_parts
