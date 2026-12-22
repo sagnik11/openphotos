@@ -45,7 +45,8 @@ export interface ServiceSpec {
 /** A cold start may pull the image first, and the API imports libvips: be patient. */
 const START_TIMEOUT_MS = 180_000;
 const POLL_MS = 500;
-const CONFIG_LABEL = 'openphotos-config';
+/** Cloudflare allows label names of 1 to 16 bytes; start() throws for a longer one. */
+const CONFIG_LABEL = 'op-config';
 
 const MINUTE = 60_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -60,6 +61,21 @@ export async function configFingerprint(options: ContainerStartupOptions, restar
   const data = new TextEncoder().encode(JSON.stringify({ ...rest, env, restart }));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
   return Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Everything a container is started with. Its limits are checked in test/startLimits.ts. */
+export async function buildStartOptions(spec: ServiceSpec, image: string, env: Env): Promise<ContainerStartupOptions> {
+  const options: ContainerStartupOptions = {
+    image,
+    instance: spec.instance(env),
+    env: spec.env(env),
+    // Direct outbound connections: PostgreSQL on TCP 5432 to PlanetScale (LISTEN/NOTIFY needs a
+    // real session, so no Hyperdrive), HTTPS to the bucket, SMTP.
+    enableInternet: true,
+    ...(spec.entrypoint ? { entrypoint: spec.entrypoint } : {}),
+  };
+  const fingerprint = await configFingerprint(options, env.OPENPHOTOS_RESTART?.trim() ?? '');
+  return { ...options, labels: { [CONFIG_LABEL]: fingerprint } };
 }
 
 export abstract class ServiceContainer extends DurableObject<Env> {
@@ -95,17 +111,7 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   protected async startOptions(): Promise<ContainerStartupOptions> {
     const image = this.container.images[this.spec.image];
     if (!image) throw new Error(`image "${this.spec.image}" is not in this deployment (wrangler.jsonc)`);
-    const options: ContainerStartupOptions = {
-      image,
-      instance: this.spec.instance(this.env),
-      env: this.spec.env(this.env),
-      // Direct outbound connections: PostgreSQL on TCP 5432 to PlanetScale (LISTEN/NOTIFY needs a
-      // real session, so no Hyperdrive), HTTPS to the bucket, SMTP.
-      enableInternet: true,
-      ...(this.spec.entrypoint ? { entrypoint: this.spec.entrypoint } : {}),
-    };
-    const fingerprint = await configFingerprint(options, this.env.OPENPHOTOS_RESTART?.trim() ?? '');
-    return { ...options, labels: { [CONFIG_LABEL]: fingerprint } };
+    return buildStartOptions(this.spec, image, this.env);
   }
 
   /** Starts the container if needed and waits until its port answers. Concurrent callers share it. */
