@@ -4,6 +4,7 @@
 //   /api/health/worker               the edge itself: bare ok/fail of the worker container
 //   /api/auth/*                      auth container (Better Auth), 1 MiB bodies
 //   PUT /api/uploads/{id}/parts/{n}  api container, 16 MiB bodies
+//   PUT /api/uploads/file            the same (a small file as a whole)
 //   /api/events, /api/events/*       api container, server-sent events
 //   /api/*                           api container, 1 MiB bodies
 //   everything else                  the web client (static assets, SPA fallback)
@@ -21,7 +22,7 @@ export type Route =
   | { kind: 'api'; bodyLimit: number; stream: 'events' | 'pmtiles' | 'default' }
   | { kind: 'static'; hashedAsset: boolean };
 
-const UPLOAD_PART = /^\/api\/uploads\/[^/]+\/parts\/[0-9]+$/;
+const UPLOAD_BODY = /^\/api\/uploads\/(?:file|[^/]+\/parts\/[0-9]+)$/;
 const PMTILES = /^\/api\/maps\/[^/]+\.pmtiles$/;
 
 /** The path as matchers see it, or null if it is not valid percent-encoding. */
@@ -40,7 +41,7 @@ export function classify(method: string, pathname: string): Route {
   if (path === '/api/internal' || path.startsWith('/api/internal/')) return { kind: 'internal' };
   if (path === '/api/health/worker') return { kind: 'worker-health' };
   if (path.startsWith('/api/auth/')) return { kind: 'auth', bodyLimit: BODY_LIMITS.default };
-  if (method === 'PUT' && UPLOAD_PART.test(path)) {
+  if (method === 'PUT' && UPLOAD_BODY.test(path)) {
     return { kind: 'api', bodyLimit: BODY_LIMITS.uploadPart, stream: 'default' };
   }
   if (path === '/api/events' || path.startsWith('/api/events/')) {

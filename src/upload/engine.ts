@@ -6,7 +6,9 @@
  *    counts the files being sent as well as the part requests in flight. Without `adaptive` the numbers are fixed:
  *    `maxFiles`, `partsPerFile`, `maxParts`. Large files (`largeBytes`) never take all the places, so photos do not
  *    wait behind videos.
- *  - Per file: hash (worker) -> create session (a known hash ends here as a duplicate) -> send missing parts
+ *  - A small file (up to one part) goes to the server as a whole, in one request without a session. The files that
+ *    wait behind it are hashed meanwhile and looked for in the library together, so that their turn is spent sending.
+ *  - Per larger file: hash (worker) -> create session (a known hash ends here as a duplicate) -> send missing parts
  *    -> complete (poll while the server verifies).
  *  - A large file is sent at once, without its hash: reading all of it takes minutes. The hash is made meanwhile,
  *    slowly and for one file at a time, only to find out whether the library has the file already; then the
@@ -22,7 +24,7 @@
 import { start as startControl, tick, troubled, type Control } from './adaptive'
 import type { Adaptive } from './connection'
 import { Gate, type Room } from './gate'
-import { AbortedError, TransportError, type CreateRequest, type SessionInfo, type UploadTransport } from './transport'
+import { AbortedError, NEEDS_SESSION, TransportError, WHOLE_MAX_BYTES, type CreateRequest, type SessionInfo, type UploadTransport } from './transport'
 import { SUBTLE_MAX_BYTES } from './hashCore'
 import type { HashResult, Hasher } from './hasher'
 import type { QueueRecord, QueueStore } from './queueStore'
@@ -134,6 +136,8 @@ export type UploadSnapshot = { items: UploadItemView[]; summary: UploadSummary }
 export type UploadOptions = {
   /** Follow the connection. The app does; null (the default) uses the fixed numbers below. */
   adaptive: Adaptive | null
+  /** Waiting files that are hashed and looked for in the library before their turn. The app does; default 0. */
+  ahead: number
   /** Bytes of files read into memory at once to hash them. Default 64 MiB. */
   hashBytes: number
   /** Files uploading at once. Default 3. */
@@ -192,6 +196,7 @@ export type EngineDeps = {
 
 export const DEFAULT_OPTIONS: UploadOptions = {
   adaptive: null,
+  ahead: 0,
   hashBytes: SUBTLE_MAX_BYTES,
   maxFiles: 3,
   partsPerFile: 2,
@@ -213,6 +218,8 @@ const WANTS = 2
 const USUAL_PART = 8 * 1024 * 1024
 const MAX_HASHING = 4
 const EARLY_MS = 500
+/** A small file is sent as a whole this many times without an answer before it goes through a session. */
+const MAX_UNANSWERED = 2
 /** A failure asks for less only if something got through this recently. Before that, the server is simply not there. */
 const ALIVE_MS = 30_000
 const SPEED_WINDOW_MS = 5000
@@ -275,6 +282,16 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** Waits for `work`, but no longer than until `signal` says stop. `work` goes on. */
+function untilAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new AbortedError())
+    if (signal.aborted) return onAbort()
+    signal.addEventListener('abort', onAbort, { once: true })
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 /** The browser's answers when a file it was given cannot be read. */
 const isUnreadable = (e: unknown) =>
   e instanceof DOMException && ['NotReadableError', 'NotFoundError', 'SecurityError', 'InvalidStateError'].includes(e.name)
@@ -308,6 +325,7 @@ class MissingParts extends Error {
   }
 }
 class AlreadyComplete extends Error {}
+class NeedsSession extends Error {}
 
 type Verdict =
   /** `patient`: it will pass by itself, however long it takes, and does not use up the tries. */
@@ -318,8 +336,11 @@ type Verdict =
   | { action: 'missing'; parts: number[] }
   | { action: 'complete' }
 
-/** Codes of `KeyLifecycleError` (server/src/openphotos/keys) and of a server that refuses to run without its key. */
-const KEY_PROBLEM = /^(master_key|keys?|envelope)_/
+/**
+ * Codes of `KeyLifecycleError` (server/src/openphotos/keys) and of a server that refuses to run without its key.
+ * `key_copy_unavailable` is none: the bucket did not take the copy of a key, and the server tries again after 5 s.
+ */
+const KEY_PROBLEM = /^(?!key_copy_unavailable$)(master_key|keys?|envelope)_/
 
 /** Decides what a failed request means for the file. Exported for tests. */
 export function classify(e: TransportError): Verdict {
@@ -329,7 +350,7 @@ export function classify(e: TransportError): Verdict {
   if (e.kind === 'network') return { action: 'retry', error: { code: 'network', retryable: true } }
   if (status === 503 && code === 'storage_not_configured') return { action: 'wait-storage', problem: 'not_connected' }
   if (status === 503 && code === 'credentials_unreadable') return { action: 'wait-storage', problem: 'unreadable' }
-  if (status === 503 && code === 'storage_unavailable') return { action: 'retry', error: { code: 'bucket', ...base, retryable: true } }
+  if (status === 503 && (code === 'storage_unavailable' || code === 'key_copy_unavailable')) return { action: 'retry', error: { code: 'bucket', ...base, retryable: true } }
   if ((status === 503 || status === 409) && code === 'asset_being_deleted') {
     // The same file was deleted for good a moment ago. What was sent stays; only the last step has to wait.
     return { action: 'retry', patient: true, error: { code: 'server', ...base, retryable: true } }
@@ -419,6 +440,12 @@ type Item = {
   ctl: AbortController | null
   running: boolean
   cancelled: boolean
+  /** Hashes the file and looks for it in the library before its turn (small files). Never fails. */
+  ahead: Promise<void> | null
+  /** The library was asked, and does not have the file. */
+  checked: boolean
+  /** Requests with the whole file that got no answer. Any of them may have arrived. */
+  unanswered: number
   /** Looks for a copy in the library while the file is being sent (large files). */
   search: AbortController | null
   meter: SpeedMeter
@@ -456,8 +483,10 @@ export class UploadEngine {
   private storage: StorageProblem | null = null
   /** The searches for copies run one after another. */
   private searches: Promise<void> = Promise.resolve()
-  private checkQueue: Array<{ sha: string; resolve: (assetId: string | null) => void }> = []
+  private checkQueue: Array<{ sha: string; resolve: (assetId: string | null | undefined) => void }> = []
   private checkTimer: ReturnType<typeof setTimeout> | null = null
+  /** Whether the server takes files in one request, until it says that it does not. */
+  private whole = true
 
   private version = 0
   private cachedVersion = -1
@@ -724,7 +753,44 @@ export class UploadEngine {
       this.count(load, item)
       void this.run(item)
     }
+    this.lookAhead()
     this.updateTicker()
+  }
+
+  /**
+   * The next files are read and looked for in the library while others are being sent. A known one ends there and
+   * never takes a place; a new one can be sent the moment its turn comes.
+   */
+  private lookAhead() {
+    if (!this.online) return
+    let ahead = 0
+    for (const item of this.items.values()) {
+      if (item.state !== 'queued' || item.running || !item.file || item.sessionId || this.isLarge(item)) continue
+      if (++ahead > this.options.ahead) return
+      if (item.ahead || item.checked) continue
+      item.ahead = this.prepare(item).finally(() => {
+        item.ahead = null
+        if (FINISHED.includes(item.state)) this.pump()
+      })
+    }
+  }
+
+  private async prepare(item: Item) {
+    const open = () => !item.cancelled && !item.sessionId && item.sha256 !== null
+    try {
+      if (item.fingerprint === null) {
+        const { sha256, fingerprint } = await this.hashed(item, new AbortController().signal, true)
+        item.sha256 = sha256
+        item.fingerprint = fingerprint
+      }
+      if (!open()) return
+      const known = await this.checkKnown(item.sha256!)
+      if (known === undefined || !open()) return
+      if (known !== null) this.finish(item, 'duplicate', known)
+      else item.checked = true
+    } catch {
+      // It could not be read: its turn finds that out as well, and says so.
+    }
   }
 
   /** The files being sent. One the server is checking (`finishing`) sends nothing, so it does not take a place. */
@@ -862,6 +928,10 @@ export class UploadEngine {
 
     let verifying = false
     if (!item.sessionId) {
+      if (item.ahead) {
+        await untilAborted(item.ahead, signal)
+        if (FINISHED.includes(item.state)) return
+      }
       if (item.fingerprint === null) {
         this.setState(item, 'hashing')
         const hashed = await this.read(item, signal, !this.isLarge(item))
@@ -870,16 +940,19 @@ export class UploadEngine {
         this.persist(item)
       }
       this.setState(item, 'uploading')
-      // Ask in bulk first: a known file costs no session at all.
-      if (item.sha256) {
+      // Ask first: a known file costs no session at all, and is not sent.
+      if (item.sha256 && !item.checked) {
         const known = await this.checkKnown(item.sha256)
         if (signal.aborted) throw new AbortedError()
         if (known) return this.finish(item, 'duplicate', known)
       }
+      if (this.whole && item.sha256 && item.size <= WHOLE_MAX_BYTES && this.transport.sendWhole) {
+        if (await this.sendWhole(item, signal)) return
+      }
       const created = await this.call(item, signal, () =>
         this.transport.create(createRequest(item), { signal }),
       )
-      if (created.duplicate) return this.finish(item, 'duplicate', created.assetId)
+      if (created.duplicate) return this.finish(item, this.copyOrSame(item, true), created.assetId)
       this.adopt(item, created.session)
     } else {
       this.setState(item, 'uploading')
@@ -920,23 +993,30 @@ export class UploadEngine {
 
   /** Reads what identifies the file: its two ends, and all of it for the hash. */
   private async read(item: Item, signal: AbortSignal, wantSha: boolean): Promise<HashResult> {
-    // Hashing reads the file into memory: only so many bytes at once, however many files are being sent.
-    const ask = wantSha ? { size: item.size, large: false } : null
-    if (ask) await this.hashing.acquire(ask, signal)
     const slow = setTimeout(() => {
       if (signal.aborted) return
       item.waiting = 'file'
       this.bump(true, item)
     }, SLOW_READ_MS)
     try {
-      return await this.hasher.hash(item.file!, { signal, wantSha })
+      return await this.hashed(item, signal, wantSha)
     } catch (e) {
       if (isUnreadable(e)) throw new FatalError(UNREADABLE)
       throw e
     } finally {
-      if (ask) this.hashing.release(ask)
       clearTimeout(slow)
       if (item.waiting === 'file') item.waiting = null
+    }
+  }
+
+  /** Hashing reads the file into memory: only so many bytes at once, however many files are being sent. */
+  private async hashed(item: Item, signal: AbortSignal, wantSha: boolean): Promise<HashResult> {
+    const ask = wantSha ? { size: item.size, large: false } : null
+    if (ask) await this.hashing.acquire(ask, signal)
+    try {
+      return await this.hasher.hash(item.file!, { signal, wantSha })
+    } finally {
+      if (ask) this.hashing.release(ask)
     }
   }
 
@@ -969,7 +1049,7 @@ export class UploadEngine {
     const { sha256 } = await this.hasher.hash(item.file!, { signal, wantSha: true, background: true })
     if (sha256 === null || signal.aborted) return
     item.sha256 = sha256
-    let copy = await this.checkKnown(sha256)
+    let copy = (await this.checkKnown(sha256)) ?? null
     if (copy === null && !signal.aborted) {
       // The check does not name a file in the Trash. Creating an upload with the hash does, and takes the file out
       // of there. If there is no such file, the upload this creates is not needed.
@@ -984,8 +1064,11 @@ export class UploadEngine {
     if (sessionId) void this.transport.abort(sessionId).catch(() => {})
   }
 
-  /** Batches `POST /uploads/check` calls. A failed check is not an error: creating the session dedupes too. */
-  private checkKnown(sha: string): Promise<string | null> {
+  /**
+   * Batches `POST /uploads/check` calls. Null: the library does not have it. Undefined: it could not be asked, which
+   * is not an error, because the server looks again when the file is sent.
+   */
+  private checkKnown(sha: string): Promise<string | null | undefined> {
     return new Promise((resolve) => {
       this.checkQueue.push({ sha, resolve })
       if (this.options.checkBatchMs <= 0) queueMicrotask(() => void this.flushChecks())
@@ -997,13 +1080,13 @@ export class UploadEngine {
     this.checkTimer = null
     const batch = this.checkQueue.splice(0, 1000)
     if (this.checkQueue.length > 0) this.checkTimer = setTimeout(() => void this.flushChecks(), 0)
-    let known: Record<string, string> = {}
+    let known: Record<string, string> | null = null
     try {
       known = await this.transport.check([...new Set(batch.map((b) => b.sha))], { signal: new AbortController().signal })
     } catch {
-      known = {}
+      // `known` stays null.
     }
-    for (const b of batch) b.resolve(known[b.sha] ?? null)
+    for (const b of batch) b.resolve(known === null ? undefined : (known[b.sha] ?? null))
   }
 
   /** What a status answer means: finished, verifying, or fine to continue. Throws to restart a dead session. */
@@ -1068,47 +1151,97 @@ export class UploadEngine {
     if (failure !== null) throw failure
   }
 
+  /** The whole file in one request. False when it needs a session after all. */
+  private async sendWhole(item: Item, signal: AbortSignal): Promise<boolean> {
+    const ask = { size: item.size, large: false }
+    item.meter.reset()
+    item.meter.record(this.now(), 0)
+    await this.parts.acquire(ask, signal)
+    try {
+      const { assetId, duplicate } = await this.call(item, signal, () =>
+        this.sending(item, 1, item.file!, signal, (onProgress) =>
+          this.transport.sendWhole!(createRequest(item), item.file!, { signal, onProgress }).catch((e: unknown) => {
+            if (!(e instanceof TransportError) || (e.kind === 'http' && e.status < 500)) throw e
+            item.unanswered++
+            // A proxy that does not let the file through may just hang up. A session sends it another way.
+            if (e.kind === 'network' && this.online && item.unanswered >= MAX_UNANSWERED) throw new NeedsSession()
+            throw e
+          }),
+        ),
+      )
+      this.finish(item, this.copyOrSame(item, duplicate), assetId)
+      return true
+    } catch (e) {
+      if (!(e instanceof NeedsSession)) throw e
+      // The next files need not try.
+      this.whole = false
+      return false
+    } finally {
+      this.parts.release(ask)
+    }
+  }
+
+  /** If a request that got no answer did arrive, the "copy" the library has is this same upload. */
+  private copyOrSame(item: Item, duplicate: boolean): 'done' | 'duplicate' {
+    return duplicate && item.unanswered === 0 ? 'duplicate' : 'done'
+  }
+
+  /** One request with bytes of a file: counts them while they go, and finds out why when it breaks off. */
+  private async sending<T>(
+    item: Item,
+    part: number,
+    body: Blob,
+    signal: AbortSignal,
+    request: (onProgress: (loaded: number) => void) => Promise<T>,
+  ): Promise<T> {
+    let gone = 0
+    let goneAt = this.now()
+    item.inflight.set(part, 0)
+    try {
+      const answer = await request((loaded) => {
+        const bytes = Math.min(loaded, body.size)
+        if (bytes > gone) {
+          this.sent += bytes - gone
+          gone = bytes
+          goneAt = this.now()
+        }
+        item.inflight.set(part, bytes)
+        this.progress(item)
+      })
+      // From three parts on, the server holds an answer back until it has the part before: that time says nothing.
+      if (item.size <= 2 * (item.partSize || USUAL_PART)) this.answers.push(this.now() - goneAt)
+      return answer
+    } catch (e) {
+      // A request also breaks off when the browser cannot read the file any more. Trying again would not help.
+      if (e instanceof TransportError && e.kind === 'network' && !signal.aborted) {
+        const unreadable = await body.slice(0, 1).arrayBuffer().then(() => false, isUnreadable)
+        if (unreadable) throw new FatalError(UNREADABLE)
+      }
+      throw e
+    } finally {
+      item.inflight.delete(part)
+    }
+  }
+
   private async sendPart(item: Item, part: number, signal: AbortSignal) {
     const start = (part - 1) * item.partSize
     const end = Math.min(item.size, start + item.partSize)
     const length = end - start
     const sessionId = item.sessionId!
-    // From three parts on, the server holds an answer back until it has the part before: that time says nothing.
-    const measured = item.size <= 2 * item.partSize
+    const body = item.file!.slice(start, end)
     let tooEarly = false
     await this.call(item, signal, async () => {
       // The part before is being sent too (they start in order). Sending this one again sooner would be for nothing.
       while (tooEarly && !item.received.has(part - 1)) await sleep(EARLY_MS, signal)
-      let gone = 0
-      let goneAt = this.now()
-      item.inflight.set(part, 0)
       try {
-        await this.transport.putPart(sessionId, part, item.file!.slice(start, end), {
-          signal,
-          onProgress: (loaded) => {
-            const bytes = Math.min(loaded, length)
-            if (bytes > gone) {
-              this.sent += bytes - gone
-              gone = bytes
-              goneAt = this.now()
-            }
-            item.inflight.set(part, bytes)
-            this.progress(item)
-          },
-        })
-        if (measured) this.answers.push(this.now() - goneAt)
+        await this.sending(item, part, body, signal, (onProgress) =>
+          this.transport.putPart(sessionId, part, body, { signal, onProgress }),
+        )
         item.received.add(part)
         item.confirmed += length
       } catch (e) {
         tooEarly = e instanceof TransportError && e.code === 'previous_part_missing'
-        // A request also breaks off when the browser cannot read the file any more. Trying again would not help.
-        if (e instanceof TransportError && e.kind === 'network' && !signal.aborted) {
-          const unreadable = await item.file!.slice(start, start + 1).arrayBuffer().then(() => false, isUnreadable)
-          if (unreadable) throw new FatalError(UNREADABLE)
-        }
         throw e
-      } finally {
-        item.inflight.delete(part)
       }
     })
     this.progress(item)
@@ -1126,6 +1259,7 @@ export class UploadEngine {
       } catch (e) {
         if (signal.aborted) throw new AbortedError()
         if (!(e instanceof TransportError)) throw e
+        if (e.code === NEEDS_SESSION) throw new NeedsSession()
         this.notice(e)
         const verdict = classify(e)
         switch (verdict.action) {
@@ -1222,6 +1356,9 @@ export class UploadEngine {
       ctl: null,
       running: false,
       cancelled: false,
+      ahead: null,
+      checked: false,
+      unanswered: 0,
       search: null,
       meter: new SpeedMeter(),
       createdAt: this.now(),
@@ -1262,6 +1399,7 @@ export class UploadEngine {
     item.meter.reset()
     if (resetHash) {
       this.stopSearch(item)
+      item.checked = false
       item.sha256 = null
       item.fingerprint = null
     }

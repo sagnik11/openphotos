@@ -74,7 +74,7 @@ export const BODY_LIMITS = {
   /** /api/auth/*, /api/events and the rest of /api/*. */
   default: 1 * MiB,
   /**
-   * PUT /api/uploads/{id}/parts/{n}: 8 MiB parts by default (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES),
+   * PUT /api/uploads/{id}/parts/{n} and /api/uploads/file: 8 MiB parts by default (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES),
    * with headroom. The server rejects anything larger than the part size itself.
    */
   uploadPart: 16 * MiB,

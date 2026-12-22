@@ -7,12 +7,13 @@ finished key setup (``require_keys_ready``: 409 ``setup_incomplete``).
 Sessions belong to the user who created them; anyone else gets 404.
 """
 
+import base64
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Response
 from pydantic import AfterValidator, Field, StringConstraints
 from starlette.requests import ClientDisconnect
 
@@ -37,6 +38,8 @@ router = APIRouter(
     responses=error_responses(401, 403, 409, 503),
 )
 
+#: Carries what ``POST /uploads`` takes as its body when the body is the file itself.
+FILE_INFO_HEADER = "X-OpenPhotos-File"
 
 Sha256Hex = Annotated[
     str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$"), AfterValidator(str.lower)
@@ -187,6 +190,34 @@ class CheckOut(ApiModel):
     known: dict[str, uuid.UUID] = Field(description="Hashes already in your library -> asset id")
 
 
+def _create_request(body: CreateUploadRequest) -> service.CreateRequest:
+    try:
+        name = clean_file_name(body.file_name)
+        media = classify(name, body.mime)
+    except BadFileName as exc:
+        raise _http(UploadError(400, "file_name_invalid", str(exc))) from None
+    except UnsupportedMedia as exc:
+        raise _http(UploadError(415, "unsupported_media_type", str(exc))) from None
+    return service.CreateRequest(
+        file_name=name,
+        size=body.size,
+        media=media,
+        sha256=body.sha256,
+        client_modified_at=_aware(body.last_modified),
+        hints=body.hints.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if body.hints
+        else {},
+    )
+
+
+def _content_length(request: Request) -> int | None:
+    raw = request.headers.get("content-length")
+    try:
+        return None if raw is None else int(raw)
+    except ValueError:
+        raise _http(UploadError(400, "length_invalid", "Bad Content-Length header.")) from None
+
+
 def _out(upload: Upload, parts: list[int]) -> UploadOut:
     return UploadOut(
         id=upload.id,
@@ -228,30 +259,13 @@ async def create_upload(
 ) -> CreateUploadOut:
     """Start a session, or report that the library already has the file (``duplicate``, 200)."""
     try:
-        name = clean_file_name(body.file_name)
-        media = classify(name, body.mime)
-    except BadFileName as exc:
-        raise _http(UploadError(400, "file_name_invalid", str(exc))) from None
-    except UnsupportedMedia as exc:
-        raise _http(UploadError(415, "unsupported_media_type", str(exc))) from None
-    hints = (
-        body.hints.model_dump(mode="json", by_alias=True, exclude_none=True) if body.hints else {}
-    )
-    try:
         result = await service.create_upload(
             db,
             keyring=request.app.state.keyring,
             store=store,
             settings=settings,
             user_id=user_id,
-            request=service.CreateRequest(
-                file_name=name,
-                size=body.size,
-                media=media,
-                sha256=body.sha256,
-                client_modified_at=_aware(body.last_modified),
-                hints=hints,
-            ),
+            request=_create_request(body),
         )
     except UploadError as exc:
         raise _http(exc) from None
@@ -259,6 +273,63 @@ async def create_upload(
         response.status_code = 200
         return CreateUploadOut(duplicate=True, asset_id=result.duplicate_of, upload=None)
     return CreateUploadOut(duplicate=False, asset_id=None, upload=_out(result.upload, []))
+
+
+def _file_info(raw: str | None) -> CreateUploadRequest:
+    try:
+        return CreateUploadRequest.model_validate_json(base64.b64decode(raw or "", validate=True))
+    except ValueError:  # bad base64, bad JSON or a bad field
+        raise _http(
+            UploadError(400, "file_info_invalid", f"The {FILE_INFO_HEADER} header is not valid.")
+        ) from None
+
+
+@router.put(
+    "/file",
+    responses=error_responses(400, 411, 413, 415, 429, 502, 503),
+    dependencies=[Depends(rate_limit("create"))],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            },
+        }
+    },
+)
+async def upload_file(
+    user_id: UserId,
+    db: Db,
+    request: Request,
+    runtime: Runtime,
+    store: Store,
+    settings: AppSettings,
+    info: Annotated[
+        str | None,
+        Header(alias=FILE_INFO_HEADER, description="Base64 of the JSON that creates a session"),
+    ] = None,
+) -> CompleteOut:
+    """Store a file no larger than one part, without a session. The body is the raw file; what
+    ``POST /uploads`` takes (with ``sha256``) comes in the ``X-OpenPhotos-File`` header.
+
+    413 ``too_large_for_one_request`` means the file needs a session. Safe to repeat: a file that
+    is already stored is a duplicate."""
+    body = _file_info(info)
+    try:
+        outcome = await service.store_file(
+            db,
+            runtime=runtime,
+            keyring=request.app.state.keyring,
+            store=store,
+            settings=settings,
+            user_id=user_id,
+            request=_create_request(body),
+            content_length=_content_length(request),
+            body=_body(request),
+        )
+    except UploadError as exc:
+        raise _http(exc) from None
+    return _complete_out(outcome)
 
 
 @router.post("/check", responses=error_responses(429), dependencies=[Depends(rate_limit("create"))])
@@ -323,11 +394,7 @@ async def put_part(
     is a no-op; with different bytes it is refused with 409 ``part_mismatch`` and the session is
     cancelled (encryption design 7.1): start a new session.
     """
-    raw = request.headers.get("content-length")
-    try:
-        content_length = None if raw is None else int(raw)
-    except ValueError:
-        raise _http(UploadError(400, "length_invalid", "Bad Content-Length header.")) from None
+    content_length = _content_length(request)
     try:
         result = await service.put_part(
             db,
@@ -385,6 +452,12 @@ async def complete_upload(
         )
     except UploadError as exc:
         raise _http(exc) from None
+    if outcome.state == "verifying":
+        response.status_code = 202
+    return _complete_out(outcome)
+
+
+def _complete_out(outcome: service.Outcome) -> CompleteOut:
     if outcome.state == "failed":
         code = outcome.failure or "upload_failed"
         raise _http(
@@ -398,8 +471,6 @@ async def complete_upload(
                 extra={"failure": outcome.failure},
             )
         )
-    if outcome.state == "verifying":
-        response.status_code = 202
     return CompleteOut(state=outcome.state, asset_id=outcome.asset_id, duplicate=outcome.duplicate)
 
 

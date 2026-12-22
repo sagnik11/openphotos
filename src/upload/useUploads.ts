@@ -30,7 +30,7 @@ export function createDefaultEngine(): UploadEngine {
     transport: createHttpTransport(),
     hasher: createWorkerHasher(),
     store: createDefaultQueueStore(),
-    options: { adaptive: browserAdaptive() },
+    options: { adaptive: browserAdaptive(), ahead: 24 },
   })
 }
 

@@ -167,6 +167,29 @@ export class FakeHasher implements Hasher {
 export const makeFile = (name: string, size: number, lastModified = 1_700_000_000_000) =>
   new File([new Uint8Array(size)], name, { type: 'image/jpeg', lastModified })
 
+/** A server that also takes small files in one request. */
+export class WholeTransport extends FakeTransport {
+  readonly whole: string[] = []
+  /** Files whose request waits until the test calls `release`. */
+  holdWhole = false
+  readonly heldWhole: Array<{ name: string; release: () => void }> = []
+  wholeBehavior: (name: string, attempt: number) => { assetId: string; duplicate: boolean } | TransportError = (name) => ({
+    assetId: `asset-${name}`,
+    duplicate: false,
+  })
+
+  async sendWhole(request: CreateRequest) {
+    this.whole.push(request.fileName)
+    if (this.holdWhole) {
+      await new Promise<void>((release) => this.heldWhole.push({ name: request.fileName, release }))
+    }
+    const attempt = this.whole.filter((name) => name === request.fileName).length
+    const result = this.wholeBehavior(request.fileName, attempt)
+    if (result instanceof TransportError) throw result
+    return result
+  }
+}
+
 /** A file of any size that holds no bytes in memory: what is read from it is zeros, a slice at a time. */
 export class HugeFile extends File {
   /** The largest piece anyone asked the bytes of. */
@@ -193,6 +216,7 @@ export class HugeFile extends File {
         if (this.gone) throw new DOMException('gone', 'NotReadableError')
         return new ArrayBuffer(size)
       },
+      slice: (from = 0, to = size) => this.slice(start + from, Math.min(end, start + to)),
     } as Blob
   }
 

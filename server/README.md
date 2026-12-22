@@ -1739,6 +1739,7 @@ it does not exist (404). Files go into the user's own library; de-duplication is
 | Method and path | Body | Answer |
 |---|---|---|
 | `POST /api/uploads/check` | `{"sha256": [hex, ...]}` (1 to 1000) | `{"known": {hex: assetId}}`: files the library already has |
+| `PUT /api/uploads/file` | the raw bytes of a file no larger than one part, exact `Content-Length`; `X-OpenPhotos-File`: base64 of the JSON that `POST /api/uploads` takes, with `sha256` | 200 `{"state": "complete", "assetId", "duplicate"}` |
 | `POST /api/uploads` | `{"fileName", "size", "mime"?, "sha256"?, "lastModified"?, "hints"?}` | 201 `{"duplicate": false, "assetId": null, "upload": Upload}`, or 200 `{"duplicate": true, "assetId", "upload": null}` when the declared SHA-256 is already in the library (nothing to send) |
 | `PUT /api/uploads/{id}/parts/{n}` | the part's raw bytes, exact `Content-Length` | 200 `{"partNumber", "size", "sha256", "alreadyStored"}` |
 | `GET /api/uploads/{id}` | | `Upload` (below) |
@@ -1753,6 +1754,14 @@ it does not exist (404). Files go into the user's own library; de-duplication is
 zone means UTC) becomes the `metadata` job's `client_modified_at`, the last fallback for the capture date.
 `hints` (`relativePath`, `tzOffsetMin`, `takenAt`) travel in the same payload. The capture time stays
 unknown until that stage has read the file.
+
+**Small files.** `PUT /api/uploads/file` stores a file in one request, without a session. A session costs
+four requests and several times as many trips to the database, and with a database 230 ms away that is
+most of the time a photo takes (`tests/uploads/test_one_request.py` counts both). The file is hashed and
+compared with `sha256` before it is stored, encrypted with a new key on every try, and its asset, object
+row and jobs are written in one transaction. There is nothing to resume: after a failure send it again;
+if it had arrived after all, it is a duplicate. A proxy in front of the server must let this path have
+the same body size as the parts (`deploy/Caddyfile`).
 
 **Parts.** Part `n` (1-based) is bytes `[(n-1) * partSize, n * partSize)` of the file; every part but the
 last is exactly `partSize` bytes (8 MiB by default, larger for files that would need more than 10,000
@@ -1777,6 +1786,9 @@ Errors are `{"detail": {"code", "message", ...}}`.
 | 409 | `upload_not_active`, `upload_complete` | The session was aborted or already completed |
 | 409 | `setup_incomplete` | Keys are not set up yet |
 | 410 | `upload_expired` | Past `expiresAt`: start a new session |
+| 400 | `file_info_invalid` | `X-OpenPhotos-File` is missing or not valid |
+| 400 | `hash_required` | A file sent in one request must name its `sha256` |
+| 413 | `too_large_for_one_request` (`maxBytes`) | The file needs a session |
 | 411 | `length_required` | Send `Content-Length` (no chunked parts) |
 | 413 | `file_too_large` (`maxBytes`), `part_too_large` | Over `OPENPHOTOS_UPLOAD_MAX_FILE_BYTES`; or the body ran past `Content-Length` |
 | 415 | `unsupported_media_type` | Not a supported photo, RAW or video type (below) |
@@ -1793,6 +1805,7 @@ Errors are `{"detail": {"code", "message", ...}}`.
 for each file (a few files at a time):
     sha = SHA-256 of the file (streamed; Web Crypto or a wasm hasher)
     (batch) POST /uploads/check with many hashes; skip the known ones
+    if it is no larger than a part (8 MiB): PUT /uploads/file -> done, or 404, 405 or 413 -> go on
     r = POST /uploads {fileName, size, mime, sha256: sha, lastModified}
         429 -> wait Retry-After and try again; other files keep going
         r.duplicate -> done (r.assetId)

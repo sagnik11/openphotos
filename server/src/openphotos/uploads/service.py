@@ -22,6 +22,8 @@ process saw every part in order, otherwise by reading the object back and decryp
 compares it with the hash the client declared, de-duplicates within the library, and creates the
 asset, its ``stored_objects`` row and the first pipeline jobs in one transaction.
 
+A file no larger than one part needs none of this: ``store_file`` takes it in one request.
+
 No upload starts or completes under a library key that has no confirmed copy in the bucket
 (``confirm_key_copy``): with the recovery kit and the bucket every accepted file can be read, even
 without the database.
@@ -33,6 +35,7 @@ The functions take an ``AsyncSession`` and commit themselves where the protocol 
 step (the write-ahead record above all). They raise ``UploadError`` with the HTTP status and code.
 """
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -52,7 +55,7 @@ from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, FormatError
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, OpenedObject, Role
-from openphotos.crypto.store import CONTENT_TYPE
+from openphotos.crypto.store import CONTENT_TYPE, EncryptedStore
 from openphotos.crypto.upload import (
     PartMismatch,
     PartPlan,
@@ -176,6 +179,14 @@ async def library_kek(keyring: Keyring, db: AsyncSession, upload: Upload) -> Kek
         raise _key_error(exc) from None
 
 
+async def _active_kek(keyring: Keyring, db: AsyncSession, library_id: uuid.UUID) -> Kek:
+    """The key that new files of the library are encrypted with."""
+    try:
+        return await keyring.library_kek(SqlKeyRepository(db), library_id)
+    except KeyLifecycleError as exc:
+        raise _key_error(exc) from None
+
+
 async def confirm_key_copy(
     keyring: Keyring, db: AsyncSession, store: ObjectStore, library_id: uuid.UUID, version: int
 ) -> None:
@@ -243,6 +254,15 @@ async def existing_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -
     await trash.restore(db, library_id, [found])  # does nothing when it is not in the trash
     # Look again: the restore may have waited for a purge request that took the file.
     return await find_asset(db, library_id, sha256)
+
+
+def _being_deleted_error() -> UploadError:
+    return UploadError(
+        503,
+        "asset_being_deleted",
+        "This file is still being deleted; try again in a moment.",
+        headers={"Retry-After": "15"},
+    )
 
 
 async def being_deleted(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> bool:
@@ -378,16 +398,8 @@ async def create_upload(
             return CreateResult(duplicate_of=existing)
         if await being_deleted(db, library_id, request.sha256):
             # Completing fails while the old row holds the hash: wait before sending it all.
-            raise UploadError(
-                503,
-                "asset_being_deleted",
-                "This file is still being deleted; try again in a moment.",
-                headers={"Retry-After": "15"},
-            )
-    try:
-        kek = await keyring.library_kek(SqlKeyRepository(db), library_id)
-    except KeyLifecycleError as exc:
-        raise _key_error(exc) from None
+            raise _being_deleted_error()
+    kek = await _active_kek(keyring, db, library_id)
     await confirm_key_copy(keyring, db, store, library_id, kek.version)
 
     # One user's creates run one at a time, so the open-session count is exact.
@@ -927,32 +939,28 @@ async def finalize(db: AsyncSession, upload: Upload, sha256: str, *, now: dateti
     if upload.declared_sha256 is not None and upload.declared_sha256 != sha256:
         upload.state, upload.failure = "failed", "hash_mismatch"
         return Outcome("failed", failure="hash_mismatch", clean_up=True)
-    existing = await existing_asset(db, upload.library_id, sha256)
-    asset_id: uuid.UUID | None = None
-    if existing is None:
-        asset_id = await db.scalar(
-            pg_insert(Asset)
-            .values(
-                id=uuid7(),
-                library_id=upload.library_id,
-                sha256=sha256,
-                file_name=upload.file_name,
-                mime=upload.mime,
-                kind=upload.kind,
-                is_raw=upload.is_raw,
-                bytes=upload.bytes,
-                uploaded_at=now,
-                uploaded_by=upload.user_id,
-            )
-            .on_conflict_do_nothing(index_elements=["library_id", "sha256"])
-            .returning(Asset.id)
+    asset_id = await db.scalar(
+        pg_insert(Asset)
+        .values(
+            id=uuid7(),
+            library_id=upload.library_id,
+            sha256=sha256,
+            file_name=upload.file_name,
+            mime=upload.mime,
+            kind=upload.kind,
+            is_raw=upload.is_raw,
+            bytes=upload.bytes,
+            uploaded_at=now,
+            uploaded_by=upload.user_id,
         )
-        if asset_id is None:  # another upload of the same file won the race
-            existing = await existing_asset(db, upload.library_id, sha256)
-            if existing is None:  # ... or the asset of the same file is being purged (OP-031)
-                upload.state, upload.failure = "failed", "asset_being_deleted"
-                return Outcome("failed", failure="asset_being_deleted", clean_up=True)
-    if existing is not None or asset_id is None:
+        .on_conflict_do_nothing(index_elements=["library_id", "sha256"])
+        .returning(Asset.id)
+    )
+    if asset_id is None:  # the library has the file
+        existing = await existing_asset(db, upload.library_id, sha256)
+        if existing is None:  # ... and is deleting it for good (OP-031)
+            upload.state, upload.failure = "failed", "asset_being_deleted"
+            return Outcome("failed", failure="asset_being_deleted", clean_up=True)
         upload.state, upload.outcome = "complete", "duplicate"
         upload.asset_id, upload.completed_at = existing, now
         return Outcome("complete", asset_id=existing, duplicate=True, clean_up=True)
@@ -1067,6 +1075,164 @@ async def complete_upload(
     if outcome.clean_up:
         await clean_up_now(db, store, upload_id, now=now)
     return outcome
+
+
+# --- A whole file in one request ---------------------------------------------------------------
+
+
+@dataclass
+class _Ready:
+    """What ``store_file`` has to know before it stores anything."""
+
+    library_id: uuid.UUID
+    kek: Kek
+    duplicate_of: uuid.UUID | None = None
+
+
+async def _ready(
+    db: AsyncSession, keyring: Keyring, store: ObjectStore, user_id: uuid.UUID, sha256: str
+) -> _Ready:
+    library_id = await library_for(db, user_id)
+    kek = await _active_kek(keyring, db, library_id)
+    known = (
+        await db.execute(
+            select(Asset.purge_requested_at).where(
+                Asset.library_id == library_id, Asset.sha256 == sha256
+            )
+        )
+    ).one_or_none()
+    if known is not None:
+        if known.purge_requested_at is not None:
+            raise _being_deleted_error()
+        duplicate_of = await existing_asset(db, library_id, sha256)
+        await db.commit()  # it may have come out of the trash
+        return _Ready(library_id, kek, duplicate_of)
+    await db.commit()  # hold no connection while the file comes in
+    await confirm_key_copy(keyring, db, store, library_id, kek.version)
+    return _Ready(library_id, kek)
+
+
+def _hex_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def store_file(
+    db: AsyncSession,
+    *,
+    runtime: UploadRuntime,
+    keyring: Keyring,
+    store: ObjectStore,
+    settings: Settings,
+    user_id: uuid.UUID,
+    request: CreateRequest,
+    content_length: int | None,
+    body: AsyncIterator[bytes],
+    now: datetime | None = None,
+) -> Outcome:
+    """A file that is no larger than one part, without a session: it is checked, encrypted under
+    a key of its own, stored and turned into an asset by one request.
+
+    A session costs a small file four requests and some fifty trips to the database, which may be
+    far away; this costs one and about a dozen, half of them while the bytes come in. There is
+    nothing to resume. A request that failed is sent again as a whole and encrypted with a new
+    key, so no key ever encrypts two versions of the file. An object left by a crash between the
+    bucket and the database has no row, and the orphan sweep removes it.
+    """
+    now = now or utcnow()
+    sha256 = request.sha256
+    if sha256 is None:
+        raise UploadError(400, "hash_required", "A file sent in one request needs its SHA-256.")
+    limit = min(settings.upload_part_size_bytes, settings.upload_max_file_bytes)
+    if request.size > limit:
+        raise UploadError(
+            413,
+            "too_large_for_one_request",
+            f"Files over {limit} bytes need an upload session.",
+            extra={"maxBytes": limit},
+        )
+    if content_length is None:
+        raise UploadError(411, "length_required", "Send the file with a Content-Length header.")
+    if content_length != request.size:
+        raise UploadError(
+            400,
+            "part_size_invalid",
+            f"The body must be exactly {request.size} bytes.",
+            extra={"expectedBytes": request.size},
+        )
+
+    async with PartSlot(runtime.parts):
+        reading = asyncio.create_task(read_body(body, request.size))
+        try:
+            ready = await _ready(db, keyring, store, user_id, sha256)
+            data = await reading
+        finally:
+            reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)
+        if ready.duplicate_of is not None:
+            return Outcome("complete", asset_id=ready.duplicate_of, duplicate=True)
+        digest = await anyio.to_thread.run_sync(_hex_sha256, data)
+        if digest != sha256:
+            return Outcome("failed", failure="hash_mismatch")
+        object_id = uuid7()
+        key = object_key(object_id)
+        try:
+            stored = await EncryptedStore(store).put(
+                key,
+                data,
+                kek=ready.kek,
+                role=Role.ORIGINAL,
+                object_id=object_id,
+                size=request.size,
+            )
+        except StorageError as exc:
+            raise _storage_error(exc) from None
+        del data
+
+    # ``finalize`` works on an upload; this one is never saved.
+    upload = Upload(
+        library_id=ready.library_id,
+        user_id=user_id,
+        file_name=request.file_name,
+        bytes=request.size,
+        client_modified_at=request.client_modified_at,
+        state="uploading",
+        mime=request.media.mime,
+        kind=request.media.kind,
+        is_raw=request.media.is_raw,
+        object_id=object_id,
+        object_key=key,
+        crypto_header=stored.header,
+        library_key_version=ready.kek.version,
+        part_size=settings.upload_part_size_bytes,  # the file is its first and only part
+        part_count=1,
+        bucket_layout=LAYOUT_AS_SENT,
+        declared_sha256=sha256,
+        capture_hints=request.hints,
+    )
+    try:
+        outcome = await finalize(db, upload, digest, now=now)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        # The commit may have gone through although its answer was lost: look before deleting.
+        with anyio.CancelScope(shield=True):
+            await _drop_unused(db, store, key)
+        raise
+    if outcome.clean_up:
+        await _drop_unused(db, store, key)
+    if outcome.failure == "asset_being_deleted":
+        raise _being_deleted_error()
+    return outcome
+
+
+async def _drop_unused(db: AsyncSession, store: ObjectStore, key: str) -> None:
+    """Remove an object that did not become an asset. If that fails, the orphan sweep does it."""
+    try:
+        if not await _referenced(db, key):
+            await store.delete([key])
+        await db.rollback()
+    except Exception as exc:
+        log.warning("left an unused object in the bucket: %s", type(exc).__name__)
 
 
 # --- Abort, cleanup, expiry -------------------------------------------------------------------
