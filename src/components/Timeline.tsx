@@ -166,8 +166,9 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const pendingFocus = useRef<{ id: string; layout: LayoutResult } | null>(null)
   // The item focus was on last, and where: a Shift+click selects from it, and focus returns there (or next to it)
   // when a new layout takes its element away. `el` is null once it left the page for another reason (scrolling).
-  // `onScreen`: it was in view in the layout before this one, and is to stay in view.
-  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean; onScreen?: boolean } | null>(null)
+  // `onScreen`: it was in view in the layout before this one, and is to stay in view. `movedAway`: the list changed and
+  // put it more than a screen from what the page is looking at (a new date), which the page does not go after.
+  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean; onScreen?: boolean; movedAway?: boolean } | null>(null)
   const laidOut = useRef(layout)
   const clickFrom = useRef<string | null>(null)
 
@@ -247,6 +248,18 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       if (a && index < 0) {
         if (last.source !== source) window.scrollTo({ top: 0, behavior: instant })
         else index = Math.min(a.index, layout.count - 1)
+      }
+      // The page keeps its place (the anchor below) rather than follow a focused photo that the list moved far from it.
+      // In the same list, a photo only seems far while a shorter layout on the way holds the page back: it is followed.
+      if (focus?.el && last.snapshot !== snapshot) {
+        const at = snapshot.find(focus.id)
+        if (at >= 0 && at < layout.count && index >= 0) {
+          const apart = Math.abs(layout.rowTop[layout.tileRow[at]] - layout.rowTop[layout.tileRow[index]])
+          if (apart >= window.innerHeight) {
+            focus.onScreen = false
+            focus.movedAway = true
+          }
+        }
       }
       if (a && index >= 0) {
         const gridTop = el.getBoundingClientRect().top + window.scrollY
@@ -437,7 +450,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     // The new rows may come a render or two after the layout: it stays owed until its tile is there.
     last.lost = true
     if (!layout?.count || !snapshot.count) return
-    const at = snapshot.find(last.id)
+    // Gone from the list, or moved far off: the one now in its place.
+    const at = last.movedAway ? -1 : snapshot.find(last.id)
     const id = snapshot.idAt(at >= 0 ? at : Math.min(last.index, snapshot.count - 1, layout.count - 1))
     const cell = cellOf(id, focusColumn)
     // The page stays where it is: the user may have scrolled, and the layout keeps its own anchor. But a photo that was

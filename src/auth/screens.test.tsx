@@ -49,9 +49,12 @@ describe('sign-in', () => {
     expect(run).toHaveBeenCalledTimes(1)
     renderApp('/sign-in')
     await screen.findByRole('heading', { name: 'Sign in' })
-    const cancel = afterFirstPictures(run)
-    expect(run).toHaveBeenCalledTimes(1)
-    cancel()
+    // The pictures are forgotten in an effect of the signed-out screen, which may run after its heading is on the page.
+    await waitFor(() => {
+      const later = vi.fn()
+      afterFirstPictures(later)()
+      expect(later).not.toHaveBeenCalled()
+    })
   })
 
   it('answers a wrong password and an unknown email with the same message, and focuses the summary', async () => {

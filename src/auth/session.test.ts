@@ -82,11 +82,29 @@ describe('bootstrap', () => {
     expect(await bootstrap(fake({ me: async () => me('owner') }))).toMatchObject({ keys: 'ready' })
   })
 
-  it('an owner session too old for key status must sign in again', async () => {
-    const state = await bootstrap(
-      fake({ me: async () => me('owner'), keyState: async () => Promise.reject(new ApiError({ status: 403, code: 'reauth_required' })) }),
-    )
-    expect(state).toEqual({ status: 'signed-out', notice: 'reauth' })
+  describe('an owner who signed in too long ago to read the key state', () => {
+    const refused = async () => Promise.reject(new ApiError({ status: 403, code: 'reauth_required' }))
+    const notReady = async () => Promise.reject(new ApiError({ status: 409, code: 'setup_incomplete' }))
+    const signedIn = (hoursAgo: number) => async () => ({ user: { id: 'u', role: 'owner' }, session: { createdAt: new Date(Date.now() - hoursAgo * 3_600_000) } })
+
+    // The clock of this device only decides what is asked first.
+    it.each([
+      ['as the session says', signedIn(13)],
+      ['although the session looks recent', signedIn(1)],
+      ['of a session that does not say', async () => ({ user: { id: 'u' } })],
+    ])('opens the library when the keys are ready (%s)', async (_, session) => {
+      const owner = fake({ session, me: async () => me('owner'), keyState: refused })
+      expect(await bootstrap(owner)).toEqual({ status: 'signed-in', user: me('owner'), keys: 'ready' })
+      expect(await bootstrap({ ...owner, keysReady: notReady })).toEqual({ status: 'signed-out', notice: 'reauth' })
+      expect(await bootstrap({ ...owner, keysReady: async () => Promise.reject(new ApiError({ status: 401 })) })).toEqual({ status: 'signed-out', notice: 'expired' })
+      expect(await bootstrap({ ...owner, keysReady: async () => Promise.reject(new ApiError({ status: 500 })) })).toMatchObject({ status: 'unreachable', step: 'library' })
+    })
+
+    it('is told about an unconfirmed kit when the session is recent after all', async () => {
+      const keyState = async () => ({ status: 'kit_unconfirmed', keyFile: '/keys/k' }) as const
+      const state = await bootstrap(fake({ session: signedIn(13), me: async () => me('owner'), keysReady: notReady, keyState }))
+      expect(state).toMatchObject({ status: 'signed-in', keys: 'kit_unconfirmed', keyFile: '/keys/k' })
+    })
   })
 
   describe('the list that is asked for before the user is let in', () => {
@@ -102,6 +120,7 @@ describe('bootstrap', () => {
     it.each<[string, Partial<Bootstrap>]>([
       ['a member', {}],
       ['the owner', { me: async () => me('owner') }],
+      ['an owner who signed in long ago', { me: async () => me('owner'), keyState: refuse(403, 'reauth_required') }],
     ])('%s who may open the library gets it', async (_, overrides) => {
       const { library, kept, dropped } = await run(overrides)
       expect(library.mock.calls).toEqual([['u', at]])
@@ -126,7 +145,7 @@ describe('bootstrap', () => {
       ['the owner has yet to finish setup', { keysReady: refuse(409, 'setup_incomplete') }],
       ['the keys are not set up', { me: async () => me('owner'), keyState: async () => ({ status: 'setup_required', keyFile: null }) }],
       ['the recovery kit is not confirmed', { me: async () => me('owner'), keyState: async () => ({ status: 'kit_unconfirmed', keyFile: null }) }],
-      ['the owner has to sign in again', { me: async () => me('owner'), keyState: refuse(403, 'reauth_required') }],
+      ['the owner has to sign in again', { me: async () => me('owner'), keyState: refuse(403, 'reauth_required'), keysReady: refuse(409, 'setup_incomplete') }],
       ['the server fails', { me: refuse(500, 'internal') }],
     ])('is dropped when %s', async (_, overrides) => {
       const { kept, dropped } = await run(overrides)
@@ -195,6 +214,15 @@ describe('bootstrap', () => {
       const state = bootstrap(deps)
       expect(await rounds()).toEqual([['health'], ['session', 'setup'], [keys, 'me']])
       expect(await state).toMatchObject({ status: 'signed-in', keys: 'ready' })
+    })
+
+    it('no longer for an owner who signed in long ago, who is asked only what may be answered', async () => {
+      const { deps, asked, rounds } = held('owner')
+      const createdAt = new Date(Date.now() - 13 * 3_600_000).toISOString()
+      const state = bootstrap({ ...deps, session: async () => (asked.push('session'), { user: { id: 'u', role: 'owner' }, session: { createdAt } }) })
+      expect(await rounds()).toEqual([['health'], ['setup'], ['keysReady', 'me']])
+      expect(await state).toMatchObject({ status: 'signed-in', keys: 'ready' })
+      expect(asked).not.toContain('keyState')
     })
 
     it.each([

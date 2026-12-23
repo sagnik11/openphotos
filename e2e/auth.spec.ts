@@ -359,6 +359,58 @@ test.describe('account', () => {
   })
 })
 
+test.describe('an owner who signed in more than 12 hours ago', () => {
+  const again = (page: Page) => page.getByRole('button', { name: 'Sign in again' }).first()
+
+  test('sees their photos without signing in, also after a reload', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner', fresh: false, storage: { provider: 's3', bucket: 'photos' } }))
+    for (const open of [() => page.goto('/'), () => page.reload()]) {
+      await open()
+      await expect(page.getByRole('heading', { level: 1, name: 'Photos' })).toBeVisible()
+    }
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByLabel('Password')).toHaveCount(0)
+    expect(world.requests.filter((r) => r.path.startsWith('/api/admin/'))).toEqual([])
+  })
+
+  for (const [name, path, shown] of [
+    ['Users', '/admin/users', (page: Page) => page.getByRole('button', { name: 'Create invite link' })],
+    ['Keys', '/admin/keys', (page: Page) => page.getByText('/keys/openphotos.key').first()],
+    ['Storage', '/admin/storage', (page: Page) => page.getByText('photos-bucket').first()],
+  ] as const) {
+    test(`${name} asks for a new sign-in, shows nothing before it, and is there afterwards`, async ({ page }) => {
+      await mockServer(page, newWorld({ sessionUserId: 'u-owner', fresh: false, storage: { provider: 's3', bucket: 'photos-bucket' } }))
+      await page.goto(path)
+      await expect(again(page)).toBeVisible()
+      if (name !== 'Users') await expect(shown(page)).toHaveCount(0)
+      await again(page).click()
+      await expect(page).toHaveURL(new RegExp(`/sign-in\\?next=${encodeURIComponent(path)}$`))
+      await signIn(page)
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+      await expect(shown(page)).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Sign in again' })).toHaveCount(0)
+    })
+  }
+
+  test('an invite asks for a new sign-in too', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner', fresh: false }))
+    await page.goto('/admin/users')
+    await page.getByRole('button', { name: 'Create invite link' }).click()
+    await expect(again(page)).toBeVisible()
+    expect(world.invites).toHaveLength(0)
+  })
+
+  test('has to sign in when the recovery kit is not confirmed yet, and then comes to that step', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner', fresh: false, keys: 'kit_unconfirmed' }))
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/sign-in\?next=%2F$/)
+    await signIn(page)
+    await expect(page).toHaveURL(/\/setup\/kit$/)
+    // Asked early, and not again: there is nothing to show before the kit is confirmed.
+    expect(world.requests.filter((r) => r.path === '/api/timeline/index')).toHaveLength(1)
+  })
+})
+
 test.describe('administration', () => {
   test('invites with a role and changes a role', async ({ page }) => {
     const world = await mockServer(
