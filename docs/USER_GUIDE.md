@@ -57,7 +57,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 ## 3. Signing in
 
 - Sign in with your email and password, or with a **passkey** if you added one (see [Your account](#14-your-account)).
-- Sessions stay signed in on your device for a while. Some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago.
+- Sessions stay signed in on your device for a while, and you can look at your photos all that time. The **Admin** pages and some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago, and then bring you back to where you were.
 
 ### Installing the app
 

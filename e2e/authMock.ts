@@ -90,8 +90,8 @@ export function checkReport(bucket: string) {
   }
 }
 
-const sessionBody = (user: MockUser) => ({
-  session: { id: 'sess-current', token: 'tok-current', userId: user.id, createdAt: new Date().toISOString(), expiresAt: '2027-01-01T00:00:00Z', userAgent: 'Playwright', ipAddress: '127.0.0.1' },
+const sessionBody = (user: MockUser, fresh = true) => ({
+  session: { id: 'sess-current', token: 'tok-current', userId: user.id, createdAt: new Date(Date.now() - (fresh ? 0 : 13 * 3_600_000)).toISOString(), expiresAt: '2027-01-01T00:00:00Z', userAgent: 'Playwright', ipAddress: '127.0.0.1' },
   user: { id: user.id, email: user.email, name: user.name, role: user.role, banned: user.banned },
 })
 const meBody = (user: MockUser) => ({ id: user.id, email: user.email, displayName: user.name, role: user.role, libraryId: 'lib-1', createdAt: '2026-01-01T00:00:00Z' })
@@ -134,7 +134,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
       world.keys = 'setup_required'
       return json(route, 201, { user: meBody(owner) })
     }
-    if (path === '/api/auth/get-session') return json(route, 200, user ? sessionBody(user) : null)
+    if (path === '/api/auth/get-session') return json(route, 200, user ? sessionBody(user, world.fresh) : null)
     if (path === '/api/auth/sign-in/email') {
       if (world.rateLimitSignIn) return authError(route, 429, 'RATE_LIMIT', 'Too many requests', { 'X-Retry-After': '30' })
       const found = world.users.find((u) => u.email === b.email)

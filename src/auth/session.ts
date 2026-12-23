@@ -8,6 +8,9 @@
  *   4. Who, and is the library usable?        GET /api/me, then keys:
  *        owner:  GET /api/admin/keys/state  (not "ready" -> the wizard's key step)
  *        others: GET /api/uploads           (409 setup_incomplete -> "the owner is finishing setup")
+ *        an owner who signed in more than 12 hours ago may not read the key state: they learn what the others do,
+ *        and sign in again only when the keys are not ready. Looking at photos needs no recent sign-in; the pages
+ *        that do need one ask for it themselves (`ReauthPrompt`).
  *
  * The library opens only after all this, and each request can take a second, so 2 and 3 are asked at the same time, and
  * so are both parts of 4 (the session says which role to expect; `/api/me` has the last word). What the answers mean
@@ -79,7 +82,7 @@ type PageAddress = { pathname: string; search: string }
 export type Bootstrap = {
   probe: typeof probeServer
   setupStatus: typeof fetchSetupStatus
-  session: () => Promise<{ user: { id: string; role?: string | null } } | null>
+  session: () => Promise<{ user: { id: string; role?: string | null }; session?: { createdAt?: Date | string } } | null>
   me: typeof fetchMe
   keyState: typeof fetchKeyState
   keysReady: typeof probeKeysReady
@@ -133,6 +136,32 @@ const troubleOf = (error: unknown): 'starting' | 'unreachable' | null => {
   if (!(error instanceof ApiError)) return null
   if (error.network) return 'unreachable'
   return error.code === undefined && [502, 503, 504].includes(error.status) ? 'starting' : null
+}
+
+const isApi = (error: unknown, status: number, code: string) => error instanceof ApiError && error.status === status && error.code === code
+const KEYS_NOT_READY = (error: unknown) => isApi(error, 409, 'setup_incomplete')
+const REAUTH = (error: unknown) => isApi(error, 403, 'reauth_required')
+
+/** The server's `elevated_session_hours`. Only decides what is asked first: the server has the last word. */
+const RECENT_MS = 12 * 3_600_000
+
+/**
+ * What an owner may know of the keys. Null: they are ready, and that is all. `old`: the session is probably too old to
+ * read the state, so the question that everyone may ask comes first.
+ */
+async function askOwnerKeys(deps: Bootstrap, old: boolean): Promise<KeyState | null> {
+  const ready = () =>
+    deps.keysReady().catch((error: unknown) => {
+      if (KEYS_NOT_READY(error)) return false
+      throw error
+    })
+  if (old && (await ready())) return null
+  try {
+    return await deps.keyState()
+  } catch (error) {
+    if (!REAUTH(error) || old || !(await ready())) throw error
+    return null
+  }
 }
 
 const SERVER_DOWN = (error: unknown) => error instanceof ApiError && (error.network || error.status >= 500)
@@ -209,7 +238,9 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     if (!session) return { status: 'signed-out' }
     sessionUser = session.user.id
     if (at && !over.signal.aborted) early = deps.library?.(sessionUser, at) ?? null
-    const askKeys = (role: Role) => (role === 'owner' ? ahead<KeyState | null>('library', deps.keyState) : ahead('library', () => deps.keysReady().then(() => null)))
+    const signedInAt = session.session?.createdAt
+    const old = signedInAt !== undefined && Date.now() - new Date(signedInAt).getTime() > RECENT_MS
+    const askKeys = (role: Role) => ahead<KeyState | null>('library', () => (role === 'owner' ? askOwnerKeys(deps, old) : deps.keysReady().then(() => null)))
     const expected = ROLES.find((role) => role === session.user.role)
     const expectedKeys = expected && askKeys(expected)
     let user: Me
@@ -224,9 +255,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
       try {
         await keysOf
       } catch (error) {
-        if (error instanceof ApiError && error.status === 409 && error.code === 'setup_incomplete') {
-          return { status: 'signed-in', user, keys: 'owner_pending' }
-        }
+        if (KEYS_NOT_READY(error)) return { status: 'signed-in', user, keys: 'owner_pending' }
         // Any other answer (404, 503, ...) is not about key setup; the screens report it themselves.
       }
       return opens(user)
@@ -244,10 +273,9 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
         }
       }
     } catch (error) {
-      // An owner session older than the elevated window cannot read key status: sign in again.
-      if (error instanceof ApiError && (error.status === 401 || (error.status === 403 && error.code === 'reauth_required'))) {
-        return { status: 'signed-out', notice: error.status === 401 ? 'expired' : 'reauth' }
-      }
+      // The keys are not ready, and this session is too old to say why or to do something about it.
+      if (REAUTH(error)) return { status: 'signed-out', notice: 'reauth' }
+      if (error instanceof ApiError && error.status === 401) return { status: 'signed-out', notice: 'expired' }
       if (SERVER_DOWN(error)) throw error
     }
     return opens(user)
