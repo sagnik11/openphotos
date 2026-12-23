@@ -1803,7 +1803,7 @@
   },
   "import": {
     "title": "Import photos",
-    "back": "Account",
+    "back": "← Account",
     "accountBody": "Bring back an OpenPhotos export, or a folder of photos with the small files other programs keep next to them.",
     "accountAction": "Import an export or a folder",
     "notReady": "The server is not ready for uploads yet. Try again in a moment.",

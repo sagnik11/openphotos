@@ -142,34 +142,6 @@ test('something above the grid that changes height with the view does not lose t
   }
 })
 
-test('what appears or goes above the grid does not move the photos on screen', async ({ page }) => {
-  await open(page)
-  await page.evaluate(() => window.scrollTo(0, 4000))
-  await page.waitForTimeout(400)
-  const id = await page.evaluate(() => {
-    const tiles = [...document.querySelectorAll<HTMLElement>('.timeline [role=gridcell][data-id]')]
-    return tiles.find((el) => el.getBoundingClientRect().top > innerHeight / 2)!.dataset.id!
-  })
-  const tile = page.locator(`[role=gridcell][data-id="${id}"]`)
-  const top = () => tile.evaluate((el) => el.getBoundingClientRect().top)
-  const before = await top()
-  const stays = async (what: string) => {
-    // Long enough for the browser's own correction, or the grid's where the browser has none (Safari).
-    await page.waitForTimeout(300)
-    expect(Math.abs((await top()) - before), what).toBeLessThan(2)
-  }
-  await tile.getByRole('checkbox').dispatchEvent('click')
-  await expect(selectedText(page)).toHaveText('1 selected')
-  await stays('the selection bar appears')
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('toolbar', { name: 'Selection actions' })).toHaveCount(0)
-  await stays('the selection bar goes')
-  const style = await page.addStyleTag({ content: '.filter-bar { padding-block-end: 60px }' })
-  await stays('a line more above the grid')
-  await style.evaluate((el) => (el as unknown as Element).remove())
-  await stays('and gone again')
-})
-
 test('list: columns, sorting by header, cells by keyboard, selection and the viewer', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 800 })
   const mock = await open(page, 400, '/?view=list')

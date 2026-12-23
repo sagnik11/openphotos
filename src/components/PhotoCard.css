@@ -62,7 +62,7 @@
   inset-inline-start: 0.4rem;
 }
 
-/* An empty ring to tick, not a white disc over the picture. */
+/* An empty ring to tick, not a white disc over the picture. Over a photo, so the same in both themes. */
 .photo-card:not(.selected) .select-btn {
   border: 2px solid white;
   background: color-mix(in oklch, black 30%, transparent);

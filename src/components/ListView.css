@@ -226,7 +226,8 @@
 .timeline--narrow .list-row {
   display: flex;
   flex-wrap: wrap;
-  align-content: center;
+  align-content: flex-start;
+  padding-block-start: 5px;
   padding-inline-start: 96px;
   overflow: hidden;
 }
@@ -252,6 +253,9 @@
 
 .timeline--narrow .list-row .list-cell:not(.list-cell--select, .list-cell--name) {
   flex: none;
+  /* To the row's end, so that what does not fit in the line is not half in sight below it. */
+  height: 23px;
+  align-items: flex-start;
   padding: 0 0.6rem 0 0;
   color: var(--color-muted);
   font-size: var(--text-2xs);
