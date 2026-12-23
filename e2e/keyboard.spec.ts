@@ -154,6 +154,7 @@ test('global: search, the filter bar, regions, going places, views, grouping, a 
   await press(page, 'u')
   await expect(page.getByRole('menuitem').first()).toBeFocused()
   await press(page, 'Escape')
+  await expect(page.getByRole('menuitem')).toHaveCount(0)
 
   // goAlbums, goPlaces, goMap, goPhotos ("G then A" goes to Albums; it does not add to an album).
   await press(page, 'g', 'a')
@@ -231,9 +232,13 @@ test('grid: every movement, opening, selecting and Select all, without loading w
 
   // info: the viewer with its panel.
   await intoGrid(page)
+  const from = await focusedId(page)
   await press(page, 'i')
   await expect(page.locator('.lightbox-panel')).toBeVisible()
+  // The viewer closes through the history, a moment after the key: the grid's keys come back with it.
   await press(page, 'Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect.poll(() => focusedId(page)).toBe(from)
 
   // selectAll
   await press(page, 'ControlOrMeta+a')
@@ -251,6 +256,7 @@ test('Select all of more than 1,000 says how many and asks first', async ({ page
   await expect(ask).toContainText('including the ones not on screen')
   await expectNoSeriousViolations(page)
   await press(page, 'Escape')
+  await expect(ask).toHaveCount(0)
   await expect(selectedText(page)).toHaveText('')
   await press(page, 'ControlOrMeta+a')
   await tabTo(page, ask.getByRole('button', { name: 'Select 1,200' }))
@@ -341,6 +347,7 @@ test('list: rows, cells, opening, sorting and resizing from a header', async ({ 
   await press(page, 'Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
   await press(page, 'Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   // listSort, listResize
   await press(page, 'ArrowUp')
   const header = page.getByRole('columnheader', { name: 'Name' })
@@ -388,10 +395,13 @@ test('viewer: stepping, the actions, zoom, pan and full screen', async ({ page }
   await expect(page.locator('.zoom-stage')).toHaveAttribute('data-ready', 'true')
   const picture = () => page.locator('.lightbox-stage').evaluate((el) => [...el.querySelectorAll<HTMLElement>('[style*="transform"]')].map((e) => e.style.transform).join('|'))
   const fit = await picture()
-  await press(page, '+', '+', '+')
+  // Far enough in that there is something to pan to. Without the zoom animation: a key that lands while it runs
+  // zooms on from where the picture is then, so on a slow machine several presses add up to little.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await press(page, '+', '+', '+', '+', '+', '+')
   await expect.poll(picture).not.toBe(fit)
   const zoomed = await picture()
-  await press(page, 'Shift+ArrowRight')
+  await press(page, 'Shift+ArrowRight', 'Shift+ArrowDown')
   await expect.poll(picture).not.toBe(zoomed)
   await expect(viewer('IMG_0004')).toBeVisible()
   await press(page, '0')
@@ -435,6 +445,8 @@ test('viewer: stepping, the actions, zoom, pan and full screen', async ({ page }
   await press(page, 'Delete')
   await expect(page.getByRole('dialog', { name: 'Move 1 photo to Trash?' })).toBeVisible()
   await press(page, 'Escape')
+  await expect(page.getByRole('dialog', { name: 'Move 1 photo to Trash?' })).toHaveCount(0)
+  await expect(page.locator('.lightbox :focus')).toHaveCount(1)
   // viewerClose: focus returns to the tile.
   await press(page, 'Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
