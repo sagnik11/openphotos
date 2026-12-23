@@ -594,6 +594,19 @@ Full support is promised for Safari 17+ on macOS and iOS ([11 Q5](./11-decisions
 - [ ] VoiceOver passes on the timeline, list view and viewer.
 - [ ] The platform limits listed in [02 section 6.6](./02-product-requirements.md#66-browser-support) are verified and their wording corrected.
 
+Done in Playwright's WebKit at iPhone size (`e2e/ios.spec.ts`): Share with a second tap for large files, no zoom on focusing a field, controls clear of the notch and home indicator, a video picked again after a reload resumes. Open: everything below needs a real device, and so do macOS Safari, iPadOS and VoiceOver.
+
+Five minutes on an iPhone:
+
+1. Sign in with the password, then add a passkey and sign in with it.
+2. Open an album invite from the email app. It opens a form, and after it the album.
+3. Tap **Upload**, **Upload files**, **Photo Library**; pick an HEIC photo, a Live Photo and a video of a few minutes. All three arrive; note what the Live Photo became and the dates shown.
+4. While a long video uploads, lock the phone for a minute, unlock. It goes on. Then switch to another app until Safari reloads the page (or close the tab), pick the same video: it resumes, not from zero.
+5. Scroll the timeline fast, drag the date scrubber, long-press a photo to select.
+6. Open a photo (swipe, pinch) and a video (plays in the page, with sound). Turn the phone sideways: no button under the notch.
+7. **Share**, **Save Image** on a photo and **Save Video** on a large video: both appear in Photos.
+8. Tap the search field: the page does not zoom.
+
 ---
 
 ## Phase 4: Map and places (v0.6)

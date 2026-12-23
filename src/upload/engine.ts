@@ -688,8 +688,10 @@ export class UploadEngine {
 
   /**
    * Queues files. A file that matches an interrupted upload (same name, size and modified time) takes that
-   * upload's place and resumes it, once its content fingerprint agrees. Returns how many were new and resumed, and
-   * the item id of every input, in the same order.
+   * upload's place and resumes it, once its content fingerprint agrees. An upload that has a session also takes a
+   * file with the same name and size but another time: the photo picker of iPhones hands out a new copy at every
+   * pick, dated then, and the fingerprint still tells whether it is the same file. Returns how many were new and
+   * resumed, and the item id of every input, in the same order.
    * With `albumId`, each file is added to that album when it finishes (see `onFinished`); the album is kept
    * with the queue record, so an upload resumed after a reload still goes there.
    */
@@ -699,20 +701,34 @@ export class UploadEngine {
     let added = 0
     let resumed = 0
     const interrupted = new Map<string, Item[]>()
+    /** By name and size alone: only uploads whose content can be checked before anything more is sent. */
+    const redated = new Map<string, Item[]>()
     const keyOf = (f: Pick<File, 'name' | 'size' | 'lastModified'>) => `${f.size}/${f.lastModified}/${f.name}`
+    const looseKeyOf = (f: Pick<File, 'name' | 'size'>) => `${f.size}/${f.name}`
+    const note = (map: Map<string, Item[]>, key: string, item: Item) => {
+      const same = map.get(key)
+      if (same) same.push(item)
+      else map.set(key, [item])
+    }
     for (const item of this.items.values()) {
       if (item.state !== 'interrupted') continue
-      const same = interrupted.get(keyOf(item))
-      if (same) same.push(item)
-      else interrupted.set(keyOf(item), [item])
+      note(interrupted, keyOf(item), item)
+      if (item.sessionId !== null && item.fingerprint !== null) note(redated, looseKeyOf(item), item)
+    }
+    // An upload is in both maps: one already taken by an earlier file is passed over.
+    const take = (list: Item[] | undefined) => {
+      let item = list?.shift()
+      while (item && item.state !== 'interrupted') item = list!.shift()
+      return item
     }
     const fresh: Item[] = []
     for (const input of inputs) {
       const file = input instanceof File ? input : input.file
       const relativePath = input instanceof File ? null : (input.relativePath ?? null)
-      const match = interrupted.get(keyOf(file))?.shift()
+      const match = take(interrupted.get(keyOf(file))) ?? take(redated.get(looseKeyOf(file)))
       if (match) {
         match.file = file
+        match.lastModified = file.lastModified
         match.type = file.type || match.type
         match.needsVerify = match.sessionId !== null
         if (albumId) match.albumId = albumId

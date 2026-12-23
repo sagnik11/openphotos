@@ -339,6 +339,22 @@ describe('resume after a reload', () => {
     expect(first.store.records.size).toBe(0)
   })
 
+  it('resumes a file picked again with another date, as iPhones hand it out, once its content agrees', async () => {
+    const first = await interrupted()
+    const transport = new FakeTransport()
+    transport.seed('s1', 40, [1, 2])
+    transport.open = [transport.info('s1')]
+    const engine = new UploadEngine({ transport, hasher: new FakeHasher(), store: first.store, options: { checkBatchMs: 0 }, online: true })
+    await engine.restore()
+
+    const again = new File([makeFile('a.jpg', 40)], 'a.jpg', { type: 'image/jpeg', lastModified: 1_900_000_000_000 })
+    expect(engine.add([again])).toMatchObject({ added: 0, resumed: 1 })
+    await settle()
+    expect(transport.created).toHaveLength(0)
+    expect(transport.putLog.map((p) => p.part)).toEqual([3, 4])
+    expect(engine.getSnapshot().items[0].state).toBe('done')
+  })
+
   it('does not resume a different file with the same name, size and date', async () => {
     const first = await interrupted()
     const transport = new FakeTransport()
