@@ -117,7 +117,8 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 | `POST /setup` | anyone, until a user exists | `{setupToken, email, name, password}`: create the owner and sign in |
 | `POST /sign-in/email` | anyone | `{email, password}` (Better Auth) |
 | `POST /sign-out` | signed in | end the current session |
-| `GET /get-session` | anyone | the session and user, or `null`; also slides the expiry forward |
+| `GET /get-session` | anyone | the session and user, or `null`. Reads only; `needsRefresh: true` when the expiry is due to move |
+| `POST /get-session` | anyone | the same, and slides the expiry forward when it is due. The web client sends it after it has its answer |
 | `GET /list-sessions`, `POST /revoke-session`, `/revoke-sessions`, `/revoke-other-sessions` | signed in | own sessions (listing needs a fresh session) |
 | `POST /change-password` | signed in | `{currentPassword, newPassword}`; always ends the other sessions |
 | `POST /update-user` | signed in | `{name}` only |
@@ -158,11 +159,11 @@ voids the unused links they created that they could no longer create.
 |---|---|
 | Session cookie | `__Host-openphotos.session_token`: `HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`, `Max-Age` 30 days. The `__Host-` prefix comes from `advanced.cookiePrefix`; Better Auth's own secure prefix (`__Secure-`) would still let a sibling subdomain set the cookie. `openphotos.session_token` without `Secure` when `OPENPHOTOS_COOKIE_SECURE=false`. No cookie cache: every request reads the session row, so revocation is immediate |
 | Cookie value | `token.signature`, URL-encoded. The token is Better Auth's (32 alphanumeric characters from a CSPRNG, about 190 bits) and is stored as is in `sessions.token`; the signature is HMAC-SHA256 with `BETTER_AUTH_SECRET`, so a token read from the database cannot be replayed as a cookie without the secret. The bearer plugin is not enabled |
-| Session lifetime | 30-day sliding expiry (refreshed at most once a day through `get-session`), 90-day absolute lifetime (a database hook caps every refresh, and FastAPI checks `created_at`), 12 hours for owner and admin routes and for listing sessions |
+| Session lifetime | 30-day sliding expiry (refreshed at most once a day through `POST /get-session`), 90-day absolute lifetime (a database hook caps every refresh, and FastAPI checks `created_at`), 12 hours for owner and admin routes and for listing sessions |
 | Password hashing | argon2id through `@node-rs/argon2` (MIT; RustCrypto `argon2`; prebuilt for linux x64 and arm64, glibc and musl): m = 19 MiB, t = 2, p = 1, 16-byte salt, 32-byte hash, PHC strings, NFKC normalization first. The same parameters and format as the Python server, so existing hashes verify unchanged (tested with vectors made by `argon2-cffi`) |
 | Password policy | 12 to 1024 characters after NFKC, no composition rules; refused if common, a keyboard or alphabet run, a short repeated pattern, a common word with digits, or the user's own name or email. Applied on setup, invite acceptance, reset and password change |
 | Enumeration | Better Auth answers an unknown email and a wrong password with the same 401 `INVALID_EMAIL_OR_PASSWORD`, and hashes the submitted password for an unknown email, so the work is similar. A disabled account gets 403 `BANNED_USER` only after the correct password |
-| Rate limiting | Better Auth's limiter, counters in Postgres (`rate_limits`): they survive restarts and are shared by every auth process, like the old `auth_throttle`. Per client address and route: sign-in and password change 5 a minute, setup, invite acceptance and link routes 10 a minute, everything else 100 a minute; then 429 with `X-Retry-After` |
+| Rate limiting | Better Auth's limiter, counters in Postgres (`rate_limits`): they survive restarts and are shared by every auth process, like the old `auth_throttle`. Per client address and route: sign-in and password change 5 a minute, setup, invite acceptance and link routes 10 a minute, everything else 100 a minute; then 429 with `X-Retry-After`. The two routes every start of the app asks for, `get-session` and `setup/status`, have the same 100 a minute but are counted in the process (`src/read-limit.ts`): they give nobody a guess at a secret, and counting in Postgres took three round trips before the route began |
 | Client address | Resolved once by the HTTP server from the socket and, only when the peer is in `OPENPHOTOS_FORWARDED_ALLOW_IPS`, `X-Forwarded-For` (rightmost untrusted hop). Written into an internal header Better Auth reads, overwriting anything a client sent |
 | CSRF | Every `POST`, `PUT`, `PATCH` and `DELETE` needs `X-OpenPhotos-CSRF: 1` and must not be `Sec-Fetch-Site: cross-site` or `same-site`: the FastAPI rule, checked before Better Auth sees the request. It also covers cookie-less routes (sign-in, setup, invite acceptance) against login CSRF. Better Auth's origin check then requires a trusted `Origin` on every cookie-bearing state-changing request. `SameSite=Lax` is a third layer |
 | Allowlist | Only the routes above are reachable (`src/guard.ts`); `disabledPaths` also lists the unused password-reset, sign-up, deletion and email-change routes |
@@ -240,6 +241,21 @@ The integration tests need a migrated, throwaway Postgres database and are skipp
 They truncate the account tables. `OPENPHOTOS_REQUIRE_DB=1` makes a missing database a failure
 (CI sets it). `.github/workflows/auth.yml` also runs both services as processes on one database
 and checks sign-in through this service followed by authenticated FastAPI calls.
+
+## Round trips
+
+The photos wait for `GET /get-session`, and the database may be 230 ms away
+(`test/integration/start.test.ts` counts):
+
+| Request | Round trips |
+|---|---|
+| `GET /get-session`, signed in | 1: the session and its user (`advanced.database.joins`) |
+| `GET /get-session` without a session cookie | 0 |
+| `GET /setup/status` | 1 until there is an owner; then 0, because that never changes back while the process runs |
+
+There is still no session cache, in a cookie or in memory: a session that was revoked, a user who was
+disabled and an expiry are seen by the next request, here and in FastAPI. After a database is replaced
+by an empty one, restart the auth service: it remembers that there was an owner.
 
 ## Limits and follow-ups
 

@@ -39,6 +39,7 @@ from openphotos.api import (
     uploads,
     usage,
 )
+from openphotos.api.compress import CompressMiddleware
 from openphotos.api.keygate import KeyGateMiddleware, run_key_checks
 from openphotos.auth.csrf import CSRF_HEADER, CSRFMiddleware
 from openphotos.auth.session import SECURE_COOKIE_NAME
@@ -148,6 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         listen_dsn(settings.database_url), on_keys=lambda: app.state.keyring.announce()
     )
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
+    app.add_middleware(CompressMiddleware)
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
     if settings.worker_sleep == "on":

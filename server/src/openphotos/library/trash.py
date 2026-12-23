@@ -32,7 +32,14 @@ from openphotos.db.models import Asset
 from openphotos.library import albums as album_service
 from openphotos.library.listing import BadCursor
 from openphotos.library.pairs import with_partners
-from openphotos.library.rows import AssetRow, PairRef, build_rows, row_select, variant_versions
+from openphotos.library.rows import (
+    AssetRow,
+    Found,
+    PairRef,
+    build_rows,
+    row_select,
+    variant_versions,
+)
 
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
@@ -153,13 +160,13 @@ async def list_trash(
         .order_by(Asset.trashed_at.desc(), Asset.id.desc())
         .limit(limit + 1)
     )
-    found = [(a, s) for a, s in result.tuples()]
+    found = [Found(*row) for row in result.tuples()]
     more = len(found) > limit
     found = found[:limit]
     rows = await build_rows(db, found)
-    partners = await _partner_refs(db, [a for a, _ in found])
+    partners = await _partner_refs(db, [f.asset for f in found])
     items: list[TrashRow] = []
-    for (asset, _), row in zip(found, rows, strict=True):
+    for (asset, *_), row in zip(found, rows, strict=True):
         trashed_at = cast(datetime, asset.trashed_at)  # shown_in_trash() matches trashed assets
         items.append(
             TrashRow(
@@ -171,7 +178,7 @@ async def list_trash(
         )
     next_cursor = None
     if more and found:
-        last = found[-1][0]
+        last = found[-1].asset
         next_cursor = encode_cursor(cast(datetime, last.trashed_at), last.id)
     return TrashPage(items=items, next_cursor=next_cursor, total=total)
 

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { file, fileInput } from './test/helpers'
@@ -53,6 +53,31 @@ describe('a server without a bucket', () => {
     server.routes['GET /api/library'] = library('connected')
     act(() => void document.dispatchEvent(new Event('visibilitychange')))
     expect(await screen.findByText('Your library is quiet')).toBeInTheDocument()
+  })
+})
+
+describe('where the server runs', () => {
+  const STORED = { ...NO_BUCKET, configured: true, source: 'database', provider: 's3', bucket: 'photos' }
+
+  it('is told with the bucket, with the time the database takes', async () => {
+    const distance = { location: 'iad01', region: 'ENAM', country: 'US', databaseMs: 2.1, bucketMs: 31 }
+    mockServer({ ...signedInRoutes(owner), 'GET /api/admin/storage': { body: STORED }, 'GET /api/admin/storage/distance': { body: distance } })
+    renderApp('/admin/storage')
+    expect(await screen.findByText('iad01, ENAM, US')).toBeInTheDocument()
+    expect(screen.getByText('Database 2.1 ms, bucket 31 ms')).toBeInTheDocument()
+  })
+
+  it('is left out where nobody knows, and never in the way', async () => {
+    const distance = { location: null, region: null, country: null, databaseMs: 1, bucketMs: null }
+    const server = mockServer({ ...signedInRoutes(owner), 'GET /api/admin/storage': { body: STORED }, 'GET /api/admin/storage/distance': { body: distance } })
+    renderApp('/admin/storage')
+    expect(await screen.findByText('Database 1 ms')).toBeInTheDocument()
+    expect(screen.queryByText('Server runs in')).not.toBeInTheDocument()
+    cleanup()
+    server.routes['GET /api/admin/storage/distance'] = { status: 500, body: { code: 'internal', message: 'No.' } }
+    renderApp('/admin/storage')
+    expect(await screen.findByText('photos')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 

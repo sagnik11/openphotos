@@ -146,6 +146,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Album filter with counts, combined with the other filters | Available |
 | Manual order inside an album, by dragging, buttons or keyboard | Available |
 | **Trash** with **Undo**, restore, delete forever and empty trash. Items are deleted for good after 30 days by default | Available |
+| How far the server is from its database and bucket, on the storage page. On Cloudflare also where it runs, and a setting that moves it | Available |
 | Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
 | Automatic cleanup of leftover files in the bucket | Available |
 | Correct the date and time of one or many photos | Available |

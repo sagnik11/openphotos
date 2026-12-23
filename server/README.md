@@ -635,8 +635,8 @@ a check, a key that works stays in use. The start of the web client asks for `GE
 /api/admin/keys/state`, which tells `ready` from memory. The API checks first when a change was
 announced since the last check, and, as long as its `LISTEN` connection (opened with the first
 `/api/events` stream) is not up, when that check is more than a minute old. Any other status is
-always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 3
-for `/api/me`, 3 for the state and 10 for the full status.
+always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 1
+for `/api/me`, 1 for the state and at most 10 for the full status.
 
 ### Endpoints (owner only)
 
@@ -1047,6 +1047,7 @@ Every route is owner-only and needs a session younger than `OPENPHOTOS_ELEVATED_
 | `POST /api/admin/storage/test` | Runs the checks with the settings and credentials in the body. Stores nothing |
 | `PUT /api/admin/storage` | Runs the checks again and saves the connection, only if no step failed (422 `storage_check_failed` with the report otherwise) |
 | `GET /api/admin/storage` | The current connection and its last report. Credentials are never returned: only `stored`, the kind, and the last four characters of the key id |
+| `GET /api/admin/storage/distance` | Milliseconds until the database (`databaseMs`) and the bucket (`bucketMs`) answer this server, and on Cloudflare where its container runs (`location`, `region`, `country`) |
 | `POST /api/admin/storage/recheck` | Re-runs the checks on the saved connection with the saved credentials and stores the report |
 
 ```json
@@ -1155,7 +1156,8 @@ credentials answers 409 `credentials_unreadable`. Master-key rotation reseals th
 
 At runtime the app's store comes from `StoreProvider` (`storage/runtime.py`): the saved connection if there
 is one, otherwise the `OPENPHOTOS_STORAGE_*` settings (`file` in development and tests). It is cached,
-reloaded after a save, and refreshed every 60 seconds so other API processes follow a change.
+reloaded after a save, and compared with the saved connection every 60 seconds so other API processes
+follow a change. As long as nothing changed it keeps its open connections.
 `storage.save` and `storage.recheck` go to the audit log with the provider, bucket and result counts.
 
 ### Limits
@@ -2471,7 +2473,8 @@ the server time and prints it with the plan in the CI log's warnings summary.
 The database may be 230 ms away, so a request is as slow as the number of its round trips.
 `tests/auth/test_start_db.py` fails when one of those that an opening app waits for takes more: 3
 each for the index, a page and rows by id (2 for an index that has not changed; one more for an empty
-page, `library.listing.rows_and_seq`).
+page, `library.listing.rows_and_seq`), 3 for the facet counts and 2 for the storage meter. The session
+itself comes from the auth service, in one (auth/README.md, "Round trips").
 
 - The session, its user and their library are read in one statement (`auth.session.load_principal`).
 - A route marked `@reads_only` (`auth.deps`) runs each statement as a transaction of its own, without
@@ -2480,6 +2483,13 @@ page, `library.listing.rows_and_seq`).
   port (6432) nothing lasts longer than a transaction: there every scan sets them itself, in an
   ordinary transaction, for a few more round trips. Use the direct port 5432.
 - What a row needs from other tables is one statement for all rows (`library.rows`).
+
+Bytes take time too, on the way out as well: a line that was idle carries 14 KB, waits for the other
+side, then 29 KB, and so on. A page of 150 rows is about 137 KB of JSON, so routes marked `@compressed`
+(`api.compress`: a page, rows by id, changes and facet counts) answer with gzip when the client accepts
+it. The middleware touches nothing else: no stream, byte range, event stream or media. Caddy and
+Cloudflare pass such an answer on; Cloudflare would compress the JSON for the browser by itself, but
+only from its edge on, not on the way from this server to the edge.
 
 ## Filters and facets
 
@@ -2667,7 +2677,10 @@ both settable by any role.
 `POST /api/facets` is one statement: a materialised CTE with one narrow row per item (its facet
 values and `miss`, a bitmask of the facets whose selection it does not satisfy), then a
 `UNION ALL` of one aggregate row for the flag counts and one `GROUP BY` per grouped facet, each
-reading the rows with `miss` 0 or only that facet's bit. The cost is one pass over the viewer's
+reading the rows with `miss` 0 or only that facet's bit. The names of cameras, uploaders and places, the
+sync token and whether the viewer has personal places come with it, so the database is asked twice: for
+this and for the albums (more for a filter by album or personal place, and for each viewer with
+personal places). The cost is one pass over the viewer's
 live rows, whatever the number of facets or selections; albums are one membership join. The
 bitmap-index fallback of 04-browse-sort-filter.md is not needed.
 
@@ -2885,8 +2898,8 @@ Everything else that deletes from the bucket, and what it goes by:
 | `trashItems`, `trashBytes` | Items in the trash (a pair is one), and the stored bytes of everything in the trash, a part of `totalBytes` |
 | `objects` | Bucket objects |
 
-`server` adds `libraries`. **No counters are kept**: the numbers come from three small aggregate
-queries, so they cannot drift from `stored_objects` and no writer has to maintain them. The byte
+`server` adds `libraries`. **No counters are kept**: the numbers come from a few small
+aggregates in one statement, so they cannot drift from `stored_objects` and no writer has to maintain them. The byte
 sums are index-only scans of `ix_stored_objects_usage` `(library_id, role) include (bytes)`, the
 trash numbers follow the trash index and cost in proportion to the trash, and the counts scan the
 library's live assets once (the same cost as `GET /api/library`). Bucket traffic for the last 30

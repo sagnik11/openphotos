@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import require_keys_ready, require_store
 from openphotos.api.schemas import ApiModel, RequestModel
-from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db
+from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, reads_only
 from openphotos.auth.library import ensure_library
 from openphotos.crypto.upload import MAX_PARTS
 from openphotos.db.models import Upload
@@ -353,6 +353,7 @@ async def check_known(body: CheckRequest, user_id: UserId, db: Db) -> CheckOut:
 
 
 @router.get("")
+@reads_only
 async def list_uploads(user_id: UserId, db: Db) -> list[UploadOut]:
     """Your open sessions, newest first, to resume after a reload."""
     uploads = await service.open_uploads(db, user_id, service.utcnow())

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { fetchKeyStatus, fetchStorage, recheckStorage, type BackupHealth, type BucketKeys, type StorageConfig } from '../../auth/api'
+import { fetchDistance, fetchKeyStatus, fetchStorage, recheckStorage, type BackupHealth, type BucketKeys, type ServerDistance, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
 import { StorageMeter } from '../../components/StorageMeter'
@@ -28,6 +28,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
   const [config, setConfig] = useState<StorageConfig | null>(null)
   const [keys, setKeys] = useState<BucketKeys | null>(null)
   const [backup, setBackup] = useState<BackupHealth | null>(null)
+  const [distance, setDistance] = useState<ServerDistance | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reauth, setReauth] = useState(false)
   const [status, setStatus] = useState('')
@@ -54,6 +55,19 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  const configured = config?.configured
+  useEffect(() => {
+    if (!configured) return
+    let left = false
+    fetchDistance().then(
+      (found) => !left && setDistance(found),
+      () => {}, // only told if it can be
+    )
+    return () => {
+      left = true
+    }
+  }, [configured])
 
   const running = config?.bringBack?.state === 'running'
   useEffect(() => {
@@ -86,6 +100,19 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
           config.credentials.stored ? t('admin.storage.credentialsStored', { hint: config.credentials.hint ?? '' }) : t('admin.storage.credentialsAmbient'),
         ],
         ...(config.lastCheckAt ? ([[t('admin.storage.lastCheck'), formatDate(config.lastCheckAt)]] as [string, string][]) : []),
+        ...(distance?.location
+          ? ([[t('admin.storage.server'), [distance.location, distance.region, distance.country].filter(Boolean).join(', ')]] as [string, string][])
+          : []),
+        ...(distance
+          ? ([
+              [
+                t('admin.storage.distance'),
+                distance.bucketMs === null
+                  ? t('admin.storage.distanceDatabase', { database: distance.databaseMs })
+                  : t('admin.storage.distanceBoth', { database: distance.databaseMs, bucket: distance.bucketMs }),
+              ],
+            ] as [string, string][])
+          : []),
       ]
     : []
 

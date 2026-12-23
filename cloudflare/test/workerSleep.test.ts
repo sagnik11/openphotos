@@ -2,7 +2,7 @@
 // container (test/worker.ts) that behaves like the worker process. The process's own half, the
 // decision to stop, is tested against Postgres in server/tests/jobs/test_sleep.py.
 import { runDurableObjectAlarm } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { testEnv } from './helpers';
 import type { FakeWorkerContainer, WorkerKnobs } from './worker';
 
@@ -199,8 +199,10 @@ describe('a deploy resets the Durable Object at any moment', () => {
   it('starts the worker again for a job that finds it on its way out', async () => {
     const name = 'reset-leaving';
     const old = namespace.getByName(name);
-    await old.set({ exitTakes: 150 });
-    const worker = await resetDuring(old, name, old.tend(), 60); // it has agreed to stop
+    await old.set({ exitTakes: 300 });
+    const tended = old.tend();
+    await vi.waitFor(async () => expect(await old.stored()).toContain('nap'), { interval: 5 }); // it has agreed to stop
+    const worker = await resetDuring(old, name, tended, 0);
     expect(await worker.seen()).toMatchObject({ starts: 1, running: true });
     await worker.set({ sleepIn: 600 });
     await upload(worker, 'photo'); // no cron needed

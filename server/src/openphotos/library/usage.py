@@ -1,8 +1,8 @@
 """The storage meter (OP-031): what a library, and the whole server, keep in the bucket.
 
-No counters are maintained: the numbers come from three small aggregate queries, so they cannot
-drift from ``stored_objects`` (the source of truth for what is in the bucket) and no write path
-has to remember to update anything.
+No counters are maintained: the numbers come from a few small aggregates (in one statement, because
+the database may be far away), so they cannot drift from ``stored_objects`` (the source of truth for
+what is in the bucket) and no write path has to remember to update anything.
 
 * bytes by class: one ``sum ... filter`` over ``stored_objects`` for the library. Migration 0015's
   index ``(library_id, role) include (bytes)`` makes it an index-only scan, so it touches no table
@@ -18,14 +18,18 @@ still in the bucket); ``trash_bytes`` says how much of that total the trash acco
 """
 
 import uuid
+from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import Row, Select, func, literal, select, true, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from openphotos.api.schemas import ApiModel
 from openphotos.db.models import Asset, Library, StoredObject
 from openphotos.library import trash
 from openphotos.library.pairs import displayed
+
+Q = TypeVar("Q", bound=Select[*tuple[Any, ...]])
 
 
 class Usage(ApiModel):
@@ -43,75 +47,77 @@ class ServerUsage(Usage):
     libraries: int
 
 
-async def _bytes(db: AsyncSession, library_id: uuid.UUID | None) -> tuple[int, int, int]:
-    original = func.coalesce(
-        func.sum(StoredObject.bytes).filter(StoredObject.role == "original"), 0
+def _totals(library_id: uuid.UUID | None) -> Select[*tuple[Any, ...]]:
+    """One row: the numbers of a library, or of the whole server (None)."""
+
+    def scoped(query: Q, column: InstrumentedAttribute[uuid.UUID]) -> Q:
+        return query if library_id is None else query.where(column == library_id)
+
+    size = func.sum(StoredObject.bytes)
+    stored = scoped(
+        select(
+            func.coalesce(size.filter(StoredObject.role == "original"), 0).label("original"),
+            func.coalesce(size.filter(StoredObject.role != "original"), 0).label("derivative"),
+            func.count().label("objects"),
+        ).select_from(StoredObject),
+        StoredObject.library_id,
+    ).subquery("stored")
+    live = scoped(
+        select(
+            func.count().filter(Asset.kind == "photo").label("photos"),
+            func.count().filter(Asset.kind == "video").label("videos"),
+        )
+        .select_from(Asset)
+        .where(Asset.trashed_at.is_(None), Asset.purge_requested_at.is_(None), displayed()),
+        Asset.library_id,
+    ).subquery("live")
+    trash_items = scoped(
+        select(func.count()).select_from(Asset).where(trash.shown_in_trash()), Asset.library_id
     )
-    derivative = func.coalesce(
-        func.sum(StoredObject.bytes).filter(StoredObject.role != "original"), 0
-    )
-    query = select(original, derivative, func.count())
-    if library_id is not None:
-        query = query.where(StoredObject.library_id == library_id)
-    orig, deriv, objects = (await db.execute(query)).one()
-    return int(orig), int(deriv), int(objects)
-
-
-async def _counts(db: AsyncSession, library_id: uuid.UUID | None) -> tuple[int, int]:
-    query = (
-        select(Asset.kind, func.count())
-        .where(Asset.trashed_at.is_(None), Asset.purge_requested_at.is_(None), displayed())
-        .group_by(Asset.kind)
-    )
-    if library_id is not None:
-        query = query.where(Asset.library_id == library_id)
-    counts = {kind: int(n) for kind, n in (await db.execute(query)).tuples()}
-    return counts.get("photo", 0), counts.get("video", 0)
-
-
-async def _trash(db: AsyncSession, library_id: uuid.UUID | None) -> tuple[int, int]:
-    items = select(func.count()).select_from(Asset).where(trash.shown_in_trash())
-    stored = (
-        select(func.coalesce(func.sum(StoredObject.bytes), 0))
+    trash_bytes = scoped(
+        select(func.coalesce(size, 0))
         .select_from(StoredObject)
         .join(Asset, Asset.id == StoredObject.asset_id)
-        .where(Asset.trashed_at.is_not(None))
+        .where(Asset.trashed_at.is_not(None)),
+        Asset.library_id,
     )
-    if library_id is not None:
-        items = items.where(Asset.library_id == library_id)
-        stored = stored.where(Asset.library_id == library_id)
-    return int(await db.scalar(items) or 0), int(await db.scalar(stored) or 0)
+    libraries = select(func.count()).select_from(Library).scalar_subquery()
+    return select(
+        literal(library_id is None).label("server"),
+        stored.c.original,
+        stored.c.derivative,
+        stored.c.objects,
+        live.c.photos,
+        live.c.videos,
+        trash_items.scalar_subquery().label("trash_items"),
+        trash_bytes.scalar_subquery().label("trash_bytes"),
+        (libraries if library_id is None else literal(1)).label("libraries"),
+    ).join_from(stored, live, true())
 
 
-async def library_usage(db: AsyncSession, library_id: uuid.UUID) -> Usage:
-    original, derivative, objects = await _bytes(db, library_id)
-    photos, videos = await _counts(db, library_id)
-    trash_items, trash_bytes = await _trash(db, library_id)
+def _usage(row: Row[*tuple[Any, ...]]) -> Usage:
+    original, derivative = int(row.original), int(row.derivative)
     return Usage(
         original_bytes=original,
         derivative_bytes=derivative,
         total_bytes=original + derivative,
-        photos=photos,
-        videos=videos,
-        trash_items=trash_items,
-        trash_bytes=trash_bytes,
-        objects=objects,
+        photos=row.photos,
+        videos=row.videos,
+        trash_items=row.trash_items,
+        trash_bytes=int(row.trash_bytes),
+        objects=row.objects,
     )
 
 
-async def server_usage(db: AsyncSession) -> ServerUsage:
-    original, derivative, objects = await _bytes(db, None)
-    photos, videos = await _counts(db, None)
-    trash_items, trash_bytes = await _trash(db, None)
-    libraries = int(await db.scalar(select(func.count()).select_from(Library)) or 0)
-    return ServerUsage(
-        original_bytes=original,
-        derivative_bytes=derivative,
-        total_bytes=original + derivative,
-        photos=photos,
-        videos=videos,
-        trash_items=trash_items,
-        trash_bytes=trash_bytes,
-        objects=objects,
-        libraries=libraries,
-    )
+async def usage_of(
+    db: AsyncSession, library_id: uuid.UUID, *, server: bool
+) -> tuple[Usage, ServerUsage | None]:
+    """The library's numbers and, with ``server``, those of the whole server: one round trip."""
+    query = _totals(library_id)
+    found = await db.execute(union_all(query, _totals(None)) if server else query)
+    rows = {row.server: row for row in found}
+    mine = _usage(rows[False])
+    if not server:
+        return mine, None
+    whole = rows[True]
+    return mine, ServerUsage(**_usage(whole).model_dump(), libraries=whole.libraries)

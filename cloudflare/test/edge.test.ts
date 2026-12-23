@@ -359,6 +359,18 @@ describe('streaming pass-through (uploads, downloads, SSE, map tiles)', () => {
     expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual(Array.from(archive.slice(16, 32)));
   });
 
+  it('passes an answer that the api compressed on as it is, and tells the api what the browser accepts', async () => {
+    const packed = new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 1, 2, 3]);
+    const fake = fakeUpstreams(
+      () => new Response(packed, { headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', vary: 'Accept-Encoding' } }),
+    );
+    const response = await send('/api/assets?limit=150', { headers: { 'accept-encoding': 'gzip, br' } }, fake);
+    expect(fake.calls[0]!.request.headers.get('accept-encoding')).toBe('gzip, br');
+    expect(response.headers.get('content-encoding')).toBe('gzip');
+    expect(response.headers.get('vary')).toBe('Accept-Encoding');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(packed);
+  });
+
   it('passes HEAD and conditional answers for media through', async () => {
     const fake = fakeUpstreams((request) =>
       request.headers.get('if-none-match') === '"v1"' ? new Response(null, { status: 304, headers: { etag: '"v1"' } }) : new Response('x'),

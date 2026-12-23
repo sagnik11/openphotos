@@ -23,7 +23,7 @@ export function routeTable(routes: Record<string, string[]>): RouteTable {
 export const BASE_ROUTES: Record<string, string[]> = {
   // Better Auth core
   '/ok': ['GET'],
-  '/get-session': ['GET'],
+  '/get-session': ['GET', 'POST'],
   '/sign-in/email': ['POST'],
   '/sign-out': ['POST'],
   '/list-sessions': ['GET'],

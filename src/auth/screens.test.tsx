@@ -114,7 +114,7 @@ describe('guards', () => {
   })
 
   it('sends a fresh server to /setup', async () => {
-    mockServer({ 'GET /api/health': { body: { status: 'ok' } }, 'GET /api/auth/setup/status': { body: { needsSetup: true, setupTokenRequired: true } } })
+    mockServer({ 'GET /api/health': { body: { status: 'ok' } }, 'GET /api/auth/get-session': { body: null }, 'GET /api/auth/setup/status': { body: { needsSetup: true, setupTokenRequired: true } } })
     renderApp('/albums')
     expect(await screen.findByRole('heading', { name: 'Set up your server' })).toBeInTheDocument()
     expect(where().pathname).toBe('/setup/token')

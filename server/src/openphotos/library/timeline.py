@@ -23,6 +23,7 @@ video     uint32 x m, uint32 x m     positions (ascending) and durations in ms o
 That is 29 bytes per item plus 8 per video: 2.9 MB for 100 000 photos before compression.
 """
 
+import binascii
 import gzip
 import hashlib
 import json
@@ -32,7 +33,7 @@ import sys
 import uuid
 from array import array
 from collections.abc import Sequence
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -40,6 +41,8 @@ from sqlalchemy import (
     Float,
     Integer,
     LargeBinary,
+    Text,
+    TypeDecorator,
     and_,
     case,
     exists,
@@ -54,6 +57,7 @@ from sqlalchemy.orm import aliased
 
 from openphotos.db.models import Album, AlbumShare, Asset, Library, LibrarySequence
 from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
+from openphotos.library.listing import last_seq, seq_of
 from openphotos.library.order import ALBUM_SORT, in_album_order
 
 MAGIC = b"OPTL"
@@ -211,6 +215,18 @@ def gzip_payload(data: bytes) -> bytes:
 _Partner = aliased(Asset, name="tl_partner")
 
 
+class _Base64(TypeDecorator[bytes]):
+    """Bytes that travel as base64: as themselves they would be hex digits, half as long again. An
+    index has one id for every photo, and with the database far away its size counts
+    (``rows._COLUMNS``)."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Any) -> bytes | None:
+        return None if value is None else binascii.a2b_base64(value)
+
+
 def _flag(condition: ColumnElement[bool], bit: int) -> ColumnElement[int]:
     return case((condition, bit), else_=0)
 
@@ -267,7 +283,7 @@ def index_select(viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SOR
     # time (UTC epoch microseconds). See "Timeline index" in server/README.md.
     key = Asset.uploaded_at if spec.kind == "uploaded" else Asset.taken_at_sort
     query = select(
-        func.uuid_send(Asset.id, type_=LargeBinary),
+        func.encode(func.uuid_send(Asset.id, type_=LargeBinary), "base64", type_=_Base64),
         sql_cast(extract("epoch", key) * 1_000_000, BigInteger),
         aspect,
         color565,
@@ -287,6 +303,22 @@ async def index_rows(
     await no_jit(db)
     result = await db.execute(index_select(viewer_library, flt, sort))
     return cast("list[IndexTuple]", list(result))
+
+
+async def index_rows_and_seq(
+    db: AsyncSession, viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SORT
+) -> tuple[list[IndexTuple], int]:
+    """``index_rows`` and the library's ``last_seq``, as of the same moment and in one statement
+    (``listing.rows_and_seq``, which says why an empty answer is read again)."""
+    await no_jit(db)
+    statement = index_select(viewer_library, flt, sort).add_columns(seq_of(viewer_library))
+    read = list(await db.execute(statement))
+    if not read:
+        seq = await last_seq(db, viewer_library)
+        read = list(await db.execute(statement))
+        if not read:
+            return [], seq
+    return cast("list[IndexTuple]", [tuple(row[:-1]) for row in read]), int(read[0][-1] or 0)
 
 
 async def scope_libraries(

@@ -308,6 +308,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
           report: checkReport(world.storage.bucket),
         })
       }
+      if (path === '/api/admin/storage/distance') return json(route, 200, { location: 'iad01', region: 'ENAM', country: 'US', databaseMs: 2.1, bucketMs: 31 })
       if (path === '/api/admin/storage/recheck') return json(route, 200, checkReport(world.storage?.bucket ?? 'good'))
     }
     return json(route, 404, { code: 'NOT_FOUND', message: 'Not found.' })

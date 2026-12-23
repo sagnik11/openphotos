@@ -121,10 +121,15 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
   // State read in a before hook for the matching after hook of the same request.
   const previousRole = new WeakMap<object, Role>();
 
+  // Users are disabled, never deleted, and the last owner stays: once there is one, this is settled
+  // for as long as the process runs. (`/setup` looks for itself, under its lock.)
+  let ownerExists = false;
+
   const endpoints = {
     setupStatus: createAuthEndpoint('/setup/status', { method: 'GET' }, async (ctx) => {
       ctx.setHeader('cache-control', 'no-store');
-      return ctx.json({ needsSetup: !(await usersExist(pool)), setupTokenRequired: config.setupTokenRequired });
+      ownerExists ||= await usersExist(pool);
+      return ctx.json({ needsSetup: !ownerExists, setupTokenRequired: config.setupTokenRequired });
     }),
 
     /**

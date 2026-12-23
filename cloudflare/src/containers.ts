@@ -8,19 +8,23 @@
 // scheduling policy, so this file does the little it did for us: wait for the port, proxy
 // requests, keep the container up for a while, restart it when the image or settings change.)
 //
-// Scaling: each class has one named instance for now (INSTANCE; the edge and the cron address it
-// with getByName). The API keeps per-process state (SSE hub, upload rate limits, part-order
+// Scaling: each class has one named instance for now (placement.ts, instanceAt). The API keeps per-process state (SSE hub, upload rate limits, part-order
 // tracking), so spreading requests over several api instances needs sticky routing first, for
 // example by user id. More worker instances are safe (the job queue uses SKIP LOCKED): have the
 // cron call tend() on "main-2" and so on. Running instances count against the account's
 // Containers limits; Durable Object scheduling has no max_instances setting.
+//
+// Moving (OPENPHOTOS_SERVER_LOCATION): another place means another object, and never may the
+// containers of two of them run at the same time. The object of the default place, `main`, keeps
+// the record of who holds the service. An object asks it (claim) right before it starts a
+// container, and it answers only after the container of the last holder has stopped. Who is refused
+// passes the request on to the holder. So switching, there and back, is a change of the setting.
 
 import { DurableObject } from 'cloudflare:workers';
 import { apiEnv, authEnv, workerEnv, workerInstance, workerSleeps, WORKER_HEALTH_PORT, type ContainerEnv, type Env } from './env';
 import { workIsDue, type Lookup } from './lookout';
+import { instanceAt, placeOf, type Place } from './placement';
 import { SERVICE_VERSION_HEADER } from './policy';
-
-export const INSTANCE = 'main';
 
 type InstanceType = 'basic' | 'standard-1' | 'standard-2' | 'standard-3' | 'standard-4';
 
@@ -80,9 +84,46 @@ export async function buildStartOptions(spec: ServiceSpec, image: string, env: E
   return { ...options, labels: { [CONFIG_LABEL]: fingerprint } };
 }
 
+/**
+ * After a move the holder keeps the service at least this long. During a deploy the old and the new
+ * version of the edge both answer for a moment; without this they would move the service back and
+ * forth, a restart each time.
+ */
+export const SETTLE_MS = 5 * MINUTE;
+
+/** In the storage of the default object, once the service has been moved. */
+interface Holder {
+  place: Place;
+  since: number;
+}
+
+/** Another object holds the service: pass the request on. */
+class Elsewhere extends Error {
+  constructor(readonly place: Place) {
+    super(`the service runs in the object for "${place || 'the default place'}"`);
+  }
+}
+
+/** The object of the same service for another place, over RPC. */
+interface Sibling {
+  fetch(request: Request): Promise<Response>;
+  claim(place: Place): Promise<Place>;
+  holder(): Promise<Place>;
+  release(): Promise<void>;
+}
+
 export abstract class ServiceContainer extends DurableObject<Env> {
   /** A getter (not a field), so the base constructor can read it already. */
   protected abstract get spec(): ServiceSpec;
+  /** The objects of this class. */
+  protected abstract get namespace(): DurableObjectNamespace<ServiceContainer>;
+
+  /** Which place this object is for (placement.ts). */
+  protected readonly place: Place = placeOf(this.ctx.id);
+  /** How often this object gave the service up: a start that was allowed before may not go on. */
+  private releases = 0;
+  /** One change of the holder at a time. */
+  private claiming: Promise<unknown> = Promise.resolve();
 
   /** The port answered since the current container started. */
   private listening = false;
@@ -91,6 +132,7 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   private watching = false;
   private starting: Promise<void> | null = null;
   private launching: Promise<void> | null = null;
+  private stopping: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -109,6 +151,63 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     const container = this.ctx.container;
     if (!container) throw new Error(`${this.constructor.name} has no container (wrangler.jsonc: containers, exports)`);
     return container;
+  }
+
+  protected at(place: Place): Sibling {
+    return instanceAt(this.namespace, place) as unknown as Sibling;
+  }
+
+  /** Who holds the service. */
+  async holder(): Promise<Place> {
+    if (this.place !== '') return this.at('').holder();
+    return (await this.ctx.storage.get<Holder>('holder'))?.place ?? '';
+  }
+
+  /**
+   * Asked of the default object by whoever is about to start a container: returns the holder, which
+   * is `place` if that may start. By then the container of the last holder has stopped. If that
+   * cannot be made sure, this throws and nothing starts.
+   */
+  claim(place: Place): Promise<Place> {
+    const claimed = this.claiming.then(() => this.takeOver(place));
+    this.claiming = claimed.catch(() => {});
+    return claimed;
+  }
+
+  private async takeOver(place: Place): Promise<Place> {
+    const held = (await this.ctx.storage.get<Holder>('holder')) ?? { place: '', since: 0 };
+    if (held.place === place) return place;
+    if (Date.now() - held.since < SETTLE_MS) return held.place;
+    console.log(`${this.constructor.name}: moving from ${held.place || 'the default place'} to ${place || 'the default place'}`);
+    await (held.place === '' ? this.release() : this.at(held.place).release());
+    await this.ctx.storage.put<Holder>('holder', { place, since: Date.now() });
+    return place;
+  }
+
+  /** Stops the container, and any start that is under way. Returns when it has ended. */
+  async release(): Promise<void> {
+    this.releases += 1;
+    await this.stop();
+  }
+
+  /** Whether this object may start a container now; `Elsewhere` if another one holds the service. */
+  private async permit(): Promise<() => void> {
+    const { releases } = this;
+    const holder = await (this.place === '' ? this.claim('') : this.at('').claim(this.place));
+    if (holder !== this.place) throw new Elsewhere(holder);
+    return () => {
+      if (this.releases !== releases) throw new Error('the service was moved while it was starting');
+    };
+  }
+
+  /** `here`, or `there` in the object that holds the service. */
+  protected async whereverItRuns<T>(here: () => Promise<T>, there: (place: Place) => Promise<T>): Promise<T> {
+    try {
+      return await here();
+    } catch (error) {
+      if (!(error instanceof Elsewhere)) throw error;
+      return there(error.place);
+    }
   }
 
   /** The start options for the current deployment's image and settings. */
@@ -168,7 +267,9 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     this.verified = true;
     if (!container.running) {
       this.listening = false;
+      const stillMine = await this.permit();
       await this.beforeStart();
+      stillMine();
       container.start(options);
       this.watch();
       // Now already, and again when the port answers: without it the container stops soon after the
@@ -213,9 +314,17 @@ export abstract class ServiceContainer extends DurableObject<Env> {
 
   /**
    * SIGTERM, wait for the exit up to stopGraceMs, then SIGKILL. Without `terminate` the process is
-   * already on its way out and is only waited for.
+   * already on its way out and is only waited for. Concurrent callers share one stop: a second
+   * SIGTERM would take the grace period from the worker's running jobs.
    */
-  protected async stop({ terminate = true } = {}): Promise<void> {
+  protected stop({ terminate = true } = {}): Promise<void> {
+    this.stopping ??= this.end(terminate).finally(() => {
+      this.stopping = null;
+    });
+    return this.stopping;
+  }
+
+  private async end(terminate: boolean): Promise<void> {
     const container = this.container;
     if (!container.running) return;
     const exited = container.monitor().then(
@@ -233,6 +342,7 @@ export abstract class ServiceContainer extends DurableObject<Env> {
     try {
       await this.ensureRunning();
     } catch (error) {
+      if (error instanceof Elsewhere) return this.at(error.place).fetch(request);
       console.error(`${this.constructor.name}: container not available`, error);
       return new Response(null, { status: 503, headers: { 'retry-after': '10' } });
     }
@@ -274,6 +384,10 @@ export const AUTH_SPEC: ServiceSpec = {
 };
 
 export class AuthContainer extends ServiceContainer {
+  protected get namespace(): DurableObjectNamespace<ServiceContainer> {
+    return this.env.AUTH;
+  }
+
   protected get spec(): ServiceSpec {
     return AUTH_SPEC;
   }
@@ -295,6 +409,10 @@ export const API_SPEC: ServiceSpec = {
 };
 
 export class ApiContainer extends ServiceContainer {
+  protected get namespace(): DurableObjectNamespace<ServiceContainer> {
+    return this.env.API;
+  }
+
   protected get spec(): ServiceSpec {
     return API_SPEC;
   }
@@ -336,6 +454,8 @@ interface Nap extends Lookup {
   wakeAt: number;
 }
 
+type WorkerSibling = Sibling & Pick<WorkerContainer, 'tend' | 'wake' | 'status'>;
+
 /** The worker's /healthz, as far as it matters here. */
 interface Pulse {
   ok: boolean;
@@ -373,6 +493,21 @@ const LOOKOUT_STALE_MS = 15 * MINUTE;
 export class WorkerContainer extends ServiceContainer {
   private fallingAsleep: Promise<void> | null = null;
 
+  protected get namespace(): DurableObjectNamespace<ServiceContainer> {
+    return this.env.WORKER;
+  }
+
+  protected override at(place: Place): WorkerSibling {
+    return super.at(place) as WorkerSibling;
+  }
+
+  /** Another place takes over: it starts its own worker, so this one has nothing to come back for. */
+  override async release(): Promise<void> {
+    await super.release();
+    await this.ctx.storage.delete('nap');
+    await this.ctx.storage.deleteAlarm();
+  }
+
   protected get spec(): ServiceSpec {
     return WORKER_SPEC;
   }
@@ -383,7 +518,14 @@ export class WorkerContainer extends ServiceContainer {
   }
 
   /** The Cron Trigger. Returns the state it leaves the worker in. */
-  async tend(): Promise<WorkerStatus['state']> {
+  tend(): Promise<WorkerStatus['state']> {
+    return this.whereverItRuns(
+      () => this.tendThis(),
+      (place) => this.at(place).tend(),
+    );
+  }
+
+  private async tendThis(): Promise<WorkerStatus['state']> {
     await this.awake();
     if (workerSleeps(this.env)) {
       const nap = await this.nap();
@@ -405,7 +547,15 @@ export class WorkerContainer extends ServiceContainer {
   async wake(): Promise<void> {
     await this.awake();
     if (this.container.running) return; // the database notifies it
-    await this.launch();
+    let moved = false;
+    await this.whereverItRuns(
+      () => this.launch(),
+      (place) => {
+        moved = true;
+        return this.at(place).wake();
+      },
+    );
+    if (moved) return;
     // The rest of the start outlives this call (and the request behind it); the cron and the alarm
     // take over if it does not.
     this.ctx.waitUntil(this.ensureRunning().catch((error: unknown) => console.error('worker start failed', error)));
@@ -419,6 +569,10 @@ export class WorkerContainer extends ServiceContainer {
 
   /** For /api/health/worker. Public, so it never starts the worker or asks the database. */
   async status(): Promise<WorkerStatus> {
+    if (!this.container.running) {
+      const holder = await this.holder();
+      if (holder !== this.place) return this.at(holder).status();
+    }
     const sleeps = workerSleeps(this.env);
     const lookedAt = (await this.ctx.storage.get<number>('lookedAt')) ?? 0;
     const lookout = Date.now() - lookedAt < LOOKOUT_STALE_MS ? 'ok' : 'failing';
