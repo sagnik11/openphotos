@@ -36,6 +36,7 @@ server/
     api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
+    api/duplicates.py, library/similar.py   groups of photos that look alike, and the review (OP-066)
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -3017,6 +3018,35 @@ done; their code is `library/restore.py`:
 `tests/uploads/test_import_roundtrip.py` exports a library, deletes it from the database and the
 bucket, imports it, and compares counts, albums, order, covers, favorites, dates and places;
 `e2e-stack/tests/journey.spec.ts` does the same with a real browser against the whole stack.
+
+## Similar photos
+
+Reviewing photos that look alike (OP-066). Code: `library/similar.py` and `api/duplicates.py`; page:
+`/duplicates`, `src/duplicates/` in the client.
+
+| Route | What |
+|---|---|
+| `GET /api/duplicates` | `{groups, totalGroups, totalPhotos, compared, waiting}`: up to 500 groups of asset ids, the latest first. The client reads the rows it shows with `POST /api/assets/rows` |
+| `POST /api/duplicates/resolve` | `{keep, trash}`, up to 200 ids each, at least one to keep. Moves `trash` to the Trash, with the other file of each RAW+JPEG pair, and remembers that `keep` were kept together. Answers `{count}`, the files moved. All or nothing: 409 `keep_gone` when a photo to keep is no longer there, 422 `keep_and_trash` when one is on both lists |
+
+- **Nothing is removed automatically.** Only `resolve` moves files, only to the Trash, and
+  `POST /api/assets/restore` undoes it. The rows are locked and the photos to keep checked first, so
+  two tabs that keep different photos cannot trash a whole group between them.
+- **What looks alike.** The 64-bit dHash of the thumbnail (`assets.phash`) is compared. Up to 10
+  different bits count for photos taken within 2 minutes of the group's last one, if both have a real
+  capture time (bursts, brackets). Up to 3 count whenever they were taken (a resized or re-saved copy). A
+  picture with almost no structure, such as a black frame, is compared only with its neighbours in
+  time. Every photo of a group is within 10 bits of the group's first one.
+- **What is compared:** the caller's own photos outside the Trash. A RAW+JPEG pair is one photo.
+  Videos are left out (a phone's motion clip looks like its photo). So is a photo whose thumbnail or
+  metadata is not ready (`waiting`): until then a pair is not linked and would look like duplicates.
+- **Kept groups.** Photos kept together share a `review_id` in `similar_reviews` (migration 0026) and are
+  not shown again until another similar photo joins them. A review does not touch the asset's row, so
+  it moves neither its revision nor the change feed.
+- **Cost.** One query reads the hashes and the API process compares them in a thread, one library at a
+  time. Only hashes that share a 16-bit piece are compared, and the number per photo is capped.
+  100 000 photos took 2 to 4 s on a busy laptop. No Postgres extension is needed.
+- **Smart search** will add its nearest embeddings as another source of candidates in `Grouper.add`.
 
 ## Live updates
 

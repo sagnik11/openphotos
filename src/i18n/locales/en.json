@@ -12,6 +12,7 @@
     "users": "Users",
     "storage": "Storage",
     "trash": "Trash",
+    "duplicates": "Similar photos",
     "shared": "Shared with me",
     "sharedShort": "Shared"
   },
@@ -484,7 +485,8 @@
     "note": "Sizes are what the encrypted files take in your bucket. The Trash is part of the total until its photos are deleted for good.",
     "loading": "Loading storage use…",
     "loadFailed": "Storage use could not be loaded.",
-    "openTrash": "Open the Trash"
+    "openTrash": "Open the Trash",
+    "reviewSimilar": "Review similar photos"
   },
   "skip": {
     "reason": {
@@ -1050,6 +1052,38 @@
   "favorites": {
     "added": "Added {count, plural, one {# photo} other {# photos}} to favorites",
     "removed": "Removed {count, plural, one {# photo} other {# photos}} from favorites"
+  },
+  "duplicates": {
+    "lead": "Photos of yours that look alike: shots of the same scene, and copies of the same picture. Choose which to keep in each group. Nothing is removed until you confirm it, and then it goes to the Trash.",
+    "count": "{count, plural, one {# group} other {# groups}} with {photos, plural, one {# photo} other {# photos}}.",
+    "waiting": "{count, plural, one {# photo is} other {# photos are}} still being processed and not compared yet.",
+    "loading": "Comparing your photos…",
+    "loadingPhotos": "Loading the photos of these groups…",
+    "loadFailed": "Your photos could not be compared.",
+    "emptyTitle": "No similar photos to review",
+    "emptyBody": "{count, plural, =0 {There are no photos to compare yet.} one {# photo was compared.} other {# photos were compared. Groups you have kept come back only when another similar photo is added.}}",
+    "group": "{count, plural, one {# similar photo} other {# similar photos}}",
+    "suggested": "Suggested",
+    "keep": "Keep",
+    "keepNone": "Choose at least one photo to keep.",
+    "keepAll": "Keep all",
+    "trashOthers": "Keep {keep, number}, move {count, number} to Trash",
+    "working": "Saving…",
+    "confirmBody": "You keep {keep, plural, one {# photo} other {# photos}} of this group. {count, plural, one {The other one leaves} other {The others leave}} your library and albums, and can be restored from the Trash until they are deleted there.",
+    "confirmRaw": "A RAW file goes to the Trash with its JPEG.",
+    "kept": "Kept {count, plural, one {# photo} other {all # photos}}",
+    "changed": "A photo you wanted to keep is no longer in your library. Nothing was moved.",
+    "resolveFailed": "That did not work. Nothing was moved.",
+    "more": "Show more groups",
+    "dimensions": "{width} × {height}",
+    "raw": "RAW",
+    "compare": "Compare {name}",
+    "compareTitle": "Compare",
+    "zoom": "Zoom in",
+    "previous": "Previous",
+    "next": "Next",
+    "position": "Comparing with {at, number} of {count, plural, one {# other photo} other {# other photos}}",
+    "done": "Done"
   },
   "trash": {
     "move": "Move to Trash",

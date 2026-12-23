@@ -139,7 +139,7 @@ test('Restore from the selection bar: out of the list at once, back in the libra
   await expect(toast(page)).toContainText('Restored 1 photo')
   await expect(grid(page).getByRole('gridcell')).toHaveCount(1)
   expect(m.requests.find((r) => r.path === '/api/assets/restore')!.body).toEqual({ assetIds: [idOf(2)] })
-  await sidebar(page).getByRole('link', { name: 'Photos' }).click()
+  await sidebar(page).getByRole('link', { name: 'Photos', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Photos' })).toBeVisible()
   await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Open IMG_0002' })).toBeVisible()
