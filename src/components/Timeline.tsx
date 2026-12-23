@@ -161,6 +161,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const prefix = useId()
   const [band, setBand] = useState<Band | null>(null)
   const seen = useRef<Seen | null>(null)
+  /** The grid's top on the page when it was last looked at. */
+  const gridAt = useRef<number | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   /** A tile that is to take focus once it is drawn, and the layout the page was scrolled to it in. */
   const pendingFocus = useRef<{ id: string; layout: LayoutResult } | null>(null)
@@ -182,6 +184,51 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       history.scrollRestoration = before
     }
   }, [])
+
+  /** How far the grid moved on the page since the last call: something above it came, went or changed height. */
+  const takeShift = useCallback(() => {
+    if (!root.current) return 0
+    const top = root.current.getBoundingClientRect().top + window.scrollY
+    const shift = gridAt.current === null ? 0 : top - gridAt.current
+    gridAt.current = top
+    return shift
+  }, [])
+
+  /** Scrolls along with such a shift, so the photos stay where they are, unless the grid's top is in view. */
+  const followShift = useCallback(() => {
+    const shift = takeShift()
+    const last = seen.current
+    if (!last || gridAt.current === null || Math.abs(shift) <= 0.5) return
+    // At the end of the page the browser has pulled it back already: from where it was, not a second time.
+    const scrolled = scrolledSince(last.scrollY)
+    const target = (scrolled ? window.scrollY : last.scrollY) + shift
+    if (target <= gridAt.current) return
+    if (Math.abs(target - window.scrollY) > 0.5) window.scrollTo({ top: target, behavior: instant })
+    // Not a scroll of the user's: the anchor stays. (One not looked at yet still counts.)
+    last.scrollY = scrolled ? last.scrollY + shift : window.scrollY
+  }, [takeShift])
+
+  // The browser's own scroll anchoring is off meanwhile (Safari has none): it corrects at a moment of its own, and
+  // photos were in the wrong place until then. What the page puts above the grid mostly comes with a render of the page,
+  // and so of the grid; the observer is for the rest.
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const page = document.documentElement.style
+    const before = page.overflowAnchor
+    page.overflowAnchor = 'none'
+    const observer = new ResizeObserver(followShift)
+    for (let above = el.parentElement; above && above !== document.body; above = above.parentElement) observer.observe(above)
+    return () => {
+      page.overflowAnchor = before
+      observer.disconnect()
+    }
+  }, [followShift])
+
+  // A new layout takes the shift itself, below.
+  useLayoutEffect(() => {
+    if (!seen.current || seen.current.layout === layout) followShift()
+  })
 
   // The content width, for the layout.
   useLayoutEffect(() => {
@@ -234,16 +281,17 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     const last = seen.current
     const el = root.current
     if (last && el && last.layout !== layout) {
+      const shift = takeShift()
       const focus = lastFocus.current
       if (focus?.el && !(focus.lost && focus.onScreen)) {
         const moved = scrolledSince(last.scrollY) ? 0 : window.scrollY - last.scrollY
         const index = last.snapshot.find(focus.id)
-        focus.onScreen = index >= 0 && inView(last.layout, index, el.getBoundingClientRect().top + moved)
+        focus.onScreen = index >= 0 && inView(last.layout, index, el.getBoundingClientRect().top - shift + moved)
       }
       const switched = last.layout.options.style !== layout.options.style
       // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
       // now, in the layout that was on screen. The old one would undo the scroll.
-      const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, -el.getBoundingClientRect().top) : last.anchor
+      const a = scrolledSince(last.scrollY) ? anchorAt(last.layout, last.snapshot, shift - el.getBoundingClientRect().top) : last.anchor
       let index = a ? snapshot.find(a.id) : -1
       if (a && index < 0) {
         if (last.source !== source) window.scrollTo({ top: 0, behavior: instant })
@@ -276,7 +324,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       }
     }
     measure(true)
-  }, [layout, snapshot, measure, source])
+  }, [layout, snapshot, measure, source, takeShift])
 
   // Scrolling: the window follows once a frame; rows are fetched where the viewport is, once scrolling slows.
   const fetchRows = useCallback(() => {
@@ -314,6 +362,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       if (!frame) {
         frame = requestAnimationFrame(() => {
           frame = 0
+          // First, or the browser pulling the page back at its end would pass for the user's scroll.
+          followShift()
           // A resize alone keeps the anchor: what is above the grid may have wrapped and moved it, and the layout for
           // the new width then puts the photo back where it was before that.
           measure(false, resized)
@@ -332,7 +382,7 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
     }
-  }, [layout, measure, fetchRows, queue])
+  }, [layout, measure, fetchRows, queue, followShift])
 
   // What is rendered: the groups and rows that overlap the window.
   const view = useMemo(() => visibleParts(layout, band), [layout, band])
