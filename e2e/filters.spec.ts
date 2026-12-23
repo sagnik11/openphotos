@@ -1,4 +1,4 @@
-import { expect as baseExpect, test, type Page } from '@playwright/test'
+import { expect as baseExpect, test, type Page, type Locator } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
 import { idOf, loaded, makeRow, matchesFilter, mockLibrary, type FilterBody, type Row } from './libraryMock'
 import { mockSharing } from './sharingMock'
@@ -348,8 +348,72 @@ test('Favorites and albums have the bar; a shared album offers Added by', async 
   await expect(chips(page).getByText('Added by: Ana Lima')).toBeVisible()
 })
 
+/** Opens the library with the counts kept back until the returned function is called. */
+async function openWithoutCounts(page: Page, url = '/') {
+  await mockLibrary(page, rows)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  // After the mock's own route, so that it is asked first.
+  await page.route('**/api/facets', async (route) => {
+    await held
+    await route.fallback()
+  })
+  await page.goto(url)
+  return release
+}
+
+/** A press on `target` during which the counts arrive. Returns how far the target moved while the pointer was down. */
+async function pressWhileCountsArrive(page: Page, target: Locator, release: () => void) {
+  await target.scrollIntoViewIfNeeded()
+  const before = (await target.boundingBox())!
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  const answered = page.waitForResponse('**/api/facets')
+  release()
+  await (await answered).finished()
+  // Time for the page to move the target, which it must not: there is nothing to wait for.
+  await page.waitForTimeout(250)
+  const during = (await target.boundingBox())!
+  await page.mouse.up()
+  return Math.abs(during.y - before.y)
+}
+
+test('a date is not moved from under the pointer by the years arriving', async ({ page }) => {
+  const release = await openWithoutCounts(page)
+  await expect.poll(() => loaded(page)).toBe(48)
+  await facet(page, 'Date').click()
+  const box = option(page, 'On this day')
+  expect(await pressWhileCountsArrive(page, box, release)).toBeLessThan(1)
+  await expect(box).toBeChecked()
+  await expect(page).toHaveURL(/otd=/)
+  await expect(option(page, '2024')).toBeVisible()
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 } })
+
+  test('a box does not move when the counts arrive, and the tap on it counts', async ({ page }) => {
+    const release = await openWithoutCounts(page)
+    await expect.poll(() => loaded(page)).toBe(48)
+    await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    const sheet = page.getByRole('dialog', { name: 'Filters' })
+    const video = sheet.getByRole('checkbox', { name: /^Video\b/ })
+    expect(await pressWhileCountsArrive(page, video, release)).toBeLessThan(1)
+    await expect(video).toBeChecked()
+    await expect(page).toHaveURL(/type=video/)
+  })
+
+  test('a tap counts on a chosen value that the arriving counts would move', async ({ page }) => {
+    const release = await openWithoutCounts(page, '/?make=Canon')
+    await expect.poll(() => loaded(page)).toBe(count({ cameraMakes: ['Canon'] }))
+    await page.getByRole('button', { name: 'Filters (1)' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Filters' })
+    // A chosen value is listed before the counts are in; the years then arrive above it.
+    const canon = sheet.getByRole('checkbox', { name: /^Canon\b/ })
+    expect(await pressWhileCountsArrive(page, canon, release)).toBeLessThan(1)
+    await expect(page).not.toHaveURL(/make=/)
+    await expect.poll(() => loaded(page)).toBe(48)
+  })
 
   test('the facets collapse into a Filters button that opens a bottom sheet', async ({ page }) => {
     await open(page)
@@ -359,9 +423,6 @@ test.describe('on a phone', () => {
     await button.click()
     const sheet = page.getByRole('dialog', { name: 'Filters' })
     await expect(sheet).toBeVisible()
-    // Counts are in. They arrive after the sheet opens, and the years they bring above "Type" move its boxes down: a
-    // tap that is under way then lands on nothing.
-    await expect(sheet.locator('.facet-option__count').first()).toBeVisible()
     await sheet.getByRole('checkbox', { name: /^Video\b/ }).check()
     await expect(page).toHaveURL(/type=video/)
     const n = count({ kinds: ['video'] })
