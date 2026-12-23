@@ -60,17 +60,21 @@ def _http(exc: UploadError) -> HTTPException:
 # --- Dependencies -----------------------------------------------------------------------------
 
 
-async def current_user_id(principal: CurrentPrincipal, db: Db, request: Request) -> uuid.UUID:
+async def current_user_id(principal: CurrentPrincipal, request: Request) -> uuid.UUID:
     """The signed-in user's id, read once: later commits must not lazy-load the user row.
 
     Also makes sure the user has a library: the auth service creates users only, and this
     server creates each library (with its key) on the user's first request that needs it.
     """
     user_id, display_name = principal.user.id, principal.user.display_name
+    if principal.library_id is not None:
+        return user_id
     try:
-        await ensure_library(
-            db, request.app.state.keyring, user_id=user_id, display_name=display_name
-        )
+        # In a session of its own: this writes, and ``Db`` may be one that only reads.
+        async with request.app.state.sessionmaker() as db:
+            await ensure_library(
+                db, request.app.state.keyring, user_id=user_id, display_name=display_name
+            )
     except KeyLifecycleError as exc:
         raise api_error(503, exc.code, exc.message) from None
     return user_id

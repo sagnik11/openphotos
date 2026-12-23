@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import and_, func, select, tuple_
+from sqlalchemy import ScalarSelect, and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
@@ -43,11 +43,12 @@ __all__ = [
     "Filter",
     "Page",
     "conditions",
-    "count_assets",
+    "count_of",
     "decode_cursor",
     "encode_cursor",
     "last_seq",
     "list_assets",
+    "seq_of",
 ]
 
 
@@ -135,6 +136,16 @@ def _after(sort: str, cursor: str):
     return here < there if spec.descending else here > there
 
 
+def seq_of(library_id: uuid.UUID) -> ScalarSelect[int]:
+    """``last_seq`` as a column, for a statement that reads rows: both are then as of the same
+    moment. Null when nothing ever changed."""
+    return (
+        select(LibrarySequence.last_seq)
+        .where(LibrarySequence.library_id == library_id)
+        .scalar_subquery()
+    )
+
+
 async def last_seq(db: AsyncSession, library_id: uuid.UUID) -> int:
     value = await db.scalar(
         select(LibrarySequence.last_seq).where(LibrarySequence.library_id == library_id)
@@ -151,18 +162,22 @@ async def list_assets(
     cursor: str | None = None,
     sort: str = DEFAULT_SORT,
 ) -> Page:
-    """One page. ``sync_token`` is read before the rows, so changes after it may already show in
-    the page (applying them again is harmless) but none before it is missing."""
+    """One page. ``sync_token`` is read with the rows: no change before it is missing."""
     limit = max(1, min(limit, MAX_LIMIT))
-    token = await last_seq(db, library_id)
     await no_jit(db)
     where = conditions(library_id, flt)
     if cursor:
         where.append(_after(sort, cursor))
     result = await db.execute(
-        row_select().where(and_(*where)).order_by(*sort_spec(sort).order_by()).limit(limit + 1)
+        row_select()
+        .add_columns(seq_of(library_id))
+        .where(and_(*where))
+        .order_by(*sort_spec(sort).order_by())
+        .limit(limit + 1)
     )
-    found = [(a, s) for a, s in result.tuples()]
+    read = result.tuples().all()
+    token = int(read[0][2] or 0) if read else await last_seq(db, library_id)
+    found = [(a, s) for a, s, _ in read]
     more = len(found) > limit
     found = found[:limit]
     items = await build_rows(db, found, viewer_library=library_id)
@@ -172,8 +187,11 @@ async def list_assets(
     return Page(items=items, next_cursor=next_cursor, sync_token=token)
 
 
-async def count_assets(db: AsyncSession, library_id: uuid.UUID, flt: Filter) -> int:
-    value = await db.scalar(
-        select(func.count()).select_from(Asset).where(*conditions(library_id, flt))
+def count_of(library_id: uuid.UUID, flt: Filter) -> ScalarSelect[int]:
+    """How many assets match, as a column."""
+    return (
+        select(func.count())
+        .select_from(Asset)
+        .where(*conditions(library_id, flt))
+        .scalar_subquery()
     )
-    return int(value or 0)

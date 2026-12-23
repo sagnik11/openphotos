@@ -5,7 +5,7 @@ the number of its round trips. Real sessions, routes and Postgres; the bucket is
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
 
@@ -14,11 +14,13 @@ import pytest
 from pipelinekit import DistantDatabase
 from sessionkit import cookie
 from sitekit import Site, photo
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
 from openphotos.api.main import create_app
+from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.crypto.keks import KekKind
-from openphotos.db.models import Asset
+from openphotos.db.models import Asset, Camera
+from openphotos.db.session import SCAN_SETTINGS
 from openphotos.ids import uuid7
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
@@ -131,11 +133,34 @@ async def test_only_a_freshly_signed_in_owner_gets_the_state(site: Site) -> None
     assert (await site.api.get(STATE)).status_code == 401
 
 
-async def test_the_start_takes_few_round_trips(
+class Counted:
+    """The API on a database whose round trips are counted."""
+
+    def __init__(self, far: DistantDatabase, api: httpx.AsyncClient, who: str) -> None:
+        self.far, self.api, self.who = far, api, who
+        self.counts: dict[str, int] = {}
+
+    async def ask(self, method: str, path: str, **kw: Any) -> httpx.Response:
+        self.far.round_trips = 0
+        self.far.statements.clear()
+        headers = {CSRF_HEADER: "1", **cookie(self.who), **kw.pop("headers", {})}
+        answer = await self.api.request(method, path, headers=headers, **kw)
+        assert answer.status_code in (200, 304), answer.text
+        return answer
+
+    async def at_most(self, limit: int, method: str, path: str, **kw: Any) -> httpx.Response:
+        answer = await self.ask(method, path, **kw)
+        trips = self.far.round_trips
+        self.counts[path.partition("?")[0]] = trips
+        detail = "\n".join(f"{n:4d}  {t}" for t, n in self.far.statements.most_common())
+        assert trips <= limit, f"{path} takes {trips}:\n{detail}"
+        return answer
+
+
+@pytest.fixture
+async def counted(
     site: Site, migrated_url: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The start used to wait for the full key status, 6 s with the database 230 ms away.
-    Finding out who asks, with its transaction, takes three of each number."""
+) -> AsyncIterator[Counted]:
     await site.wizard()
     async with DistantDatabase(migrated_url, 0.0) as far:
         app = create_app(site.settings.model_copy(update={"database_url": far.url}))
@@ -143,24 +168,83 @@ async def test_the_start_takes_few_round_trips(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="https://testserver", timeout=60
         ) as api:
-
-            async def trips(path: str) -> tuple[int, str]:
-                far.round_trips = 0
-                far.statements.clear()
-                answer = await api.get(path, headers=cookie(site.owner))
-                assert answer.status_code == 200, answer.text
-                return far.round_trips, "\n".join(
-                    f"{n:4d}  {text}" for text, n in far.statements.most_common()
-                )
-
-            for path in ("/api/me", STATE):  # opens the connection, and checks the keys once
-                await trips(path)
-            me, me_detail = await trips("/api/me")
-            state, state_detail = await trips(STATE)
-            full, full_detail = await trips("/api/admin/keys")
+            counted = Counted(far, api, site.owner)
+            # Opens the connection, checks the keys and the bucket's settings once.
+            for path in ("/api/me", STATE, "/api/library"):
+                await counted.ask("GET", path)
+            yield counted
+        await app.state.storage.aclose()
         await app.state.engine.dispose()
     with capsys.disabled():
-        print(f"\nround trips: /api/me {me}, the key state {state}, the full key status {full}")
-    assert me <= 4, f"/api/me takes {me}:\n{me_detail}"
-    assert state <= 3, f"the key state takes {state}:\n{state_detail}"
-    assert full <= 10, f"the full key status takes {full}:\n{full_detail}"
+        print(f"\nround trips: {counted.counts}")
+
+
+async def test_the_start_takes_few_round_trips(counted: Counted) -> None:
+    """The start used to wait for the full key status, 6 s with the database 230 ms away."""
+    await counted.at_most(3, "GET", "/api/me")
+    await counted.at_most(3, "GET", STATE)
+    await counted.at_most(10, "GET", "/api/admin/keys")
+
+
+async def test_the_first_pictures_take_few_round_trips(site: Site, counted: Counted) -> None:
+    """The timeline index, the page of rows asked for with it, and what else the app asks for when
+    it opens. The rows include all that takes a look at another table: a camera, a RAW+JPEG pair
+    and an album cover."""
+    for n in range(4):
+        await site.upload(site.owner, photo(n), name=f"IMG_{n}.jpg")
+    async with site.apps[0].state.sessionmaker() as db:
+        jpeg, raw, *_ = ids = list(await db.scalars(select(Asset.id).order_by(Asset.id)))
+        library = (await db.scalars(select(Asset.library_id).limit(1))).one()
+        camera = Camera(library_id=library, make="Nikon", model="Z 8")
+        db.add(camera)
+        await db.flush()
+        await db.execute(update(Asset).values(camera_id=camera.id))
+        await db.execute(update(Asset).where(Asset.id == jpeg).values(paired_with=raw))
+        await db.execute(update(Asset).where(Asset.id == raw).values(paired_with=jpeg, is_raw=True))
+        await db.commit()
+    made = await site.call(
+        "POST", "/api/albums", json={"name": "Trip", "assetIds": [str(i) for i in ids]}
+    )
+    assert made.status_code == 201, made.text
+
+    index = await counted.at_most(3, "POST", "/api/timeline/index", json={})
+    tag = {"If-None-Match": index.headers["etag"]}
+    same = await counted.at_most(2, "POST", "/api/timeline/index", json={}, headers=tag)
+    assert same.status_code == 304
+
+    page = (await counted.at_most(3, "GET", "/api/assets?limit=100")).json()
+    assert page["syncToken"] == index.headers["x-openphotos-sync-token"]
+    row = next(r for r in page["items"] if r["id"] == str(jpeg))
+    assert (row["cameraModel"], row["pair"]["id"]) == ("Z 8", str(raw))
+    assert row["pair"]["original"] and "original" in row["variants"]
+    asked = {"ids": [r["id"] for r in page["items"]]}
+    rows = (await counted.at_most(3, "POST", "/api/assets/rows", json=asked)).json()
+    assert rows["items"] == page["items"] and rows["syncToken"] == page["syncToken"]
+
+    changes = f"/api/changes?since={page['syncToken']}"
+    assert (await counted.at_most(3, "GET", changes)).json()["assets"] == []
+    summary = (await counted.at_most(2, "GET", "/api/library")).json()
+    assert (summary["assets"], summary["albums"]) == (3, 1)
+    assert summary["syncToken"] == page["syncToken"]
+    await counted.at_most(3, "GET", "/api/albums")
+    await counted.at_most(3, "GET", "/api/shared-albums")
+    await counted.at_most(8, "POST", "/api/facets", json={})
+
+
+async def test_a_new_member_starts_with_an_empty_library(site: Site) -> None:
+    await site.wizard()
+    member = site.seed.session(site.seed.user("member"))
+    # Their very first request only reads, and still makes their library.
+    first = await site.call("POST", "/api/timeline/index", member, json={})
+    assert first.status_code == 200, first.text
+    page = await site.call("GET", "/api/assets", member)
+    assert (page.json()["items"], page.json()["syncToken"]) == ([], "0")
+    rows = await site.call("POST", "/api/assets/rows", member, json={"ids": [str(uuid7())]})
+    assert rows.json()["items"] == [] and len(rows.json()["missing"]) == 1
+    await site.upload(member, photo(1))  # the library has its key
+
+
+async def test_the_connections_are_ready_for_large_scans(site: Site) -> None:
+    async with site.apps[0].state.reader() as db:
+        for name, value in SCAN_SETTINGS.items():
+            assert await db.scalar(text(f"SHOW {name}")) == value

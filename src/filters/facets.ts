@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from 'react'
 import { postJson } from '../api/http'
+import { afterFirstPictures } from '../grid/firstPictures'
 
 export type ValueCount = { value: string; count: number }
 
@@ -53,7 +54,7 @@ export type FacetsState = {
 
 /**
  * The counts for a filter body, or null to ask nothing (no server, or no timeline). The body's JSON is the cache key:
- * the same filter asks once.
+ * the same filter asks once. The first pictures come first (`grid/firstPictures.ts`).
  */
 export function useFacets(body: Record<string, unknown> | null, fetchFacets = defaultFetch): FacetsState {
   const key = body ? JSON.stringify(body) : null
@@ -62,15 +63,20 @@ export function useFacets(body: Record<string, unknown> | null, fetchFacets = de
   useEffect(() => {
     if (key === null) return
     const controller = new AbortController()
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const ask = () => {
       fetchFacets(JSON.parse(key) as Record<string, unknown>, controller.signal).then(
         (data) => setState({ key, data, error: false }),
         () => {
           if (!controller.signal.aborted) setState((s) => ({ key, data: s.data, error: true }))
         },
       )
-    }, FACETS_DEBOUNCE_MS)
+    }
+    const cancel = afterFirstPictures(() => {
+      timer = setTimeout(ask, FACETS_DEBOUNCE_MS)
+    })
     return () => {
+      cancel()
       clearTimeout(timer)
       controller.abort()
     }

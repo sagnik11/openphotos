@@ -21,11 +21,11 @@ from openphotos.api.filters import FilterBody, prepare_filter
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
-from openphotos.auth.deps import Db
+from openphotos.auth.deps import Db, reads_only
 from openphotos.db.models import Asset, Library
 from openphotos.library import timeline
 from openphotos.library.filters import DEFAULT_SORT, Sort
-from openphotos.library.listing import last_seq
+from openphotos.library.listing import last_seq, seq_of
 from openphotos.library.order import ALBUM_SORT
 from openphotos.library.rows import AssetRow, build_rows, row_select
 from openphotos.media.access import can_read_filter
@@ -91,6 +91,7 @@ changed. A POST is never cached by a browser: keep the payload and the ETag your
         304: {"description": "Not modified"},
     },
 )
+@reads_only
 async def timeline_index(
     body: IndexQuery,
     lib: Lib,
@@ -143,14 +144,15 @@ class RowsOut(ApiModel):
 
 
 @router.post("/assets/rows", response_model=RowsOut)
+@reads_only
 async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
     """Rows (the listing's fields) for up to 500 ids: assets of the user's library that are not
     in the trash, and assets of albums shared with them. Anything else is in ``missing``, the
     same as an id that does not exist."""
     wanted = list(dict.fromkeys(body.ids))
-    token = await last_seq(db, lib.library_id)
     result = await db.execute(
         row_select()
+        .add_columns(seq_of(lib.library_id))
         .join(Library, Library.id == Asset.library_id)
         .where(
             Asset.id.in_(wanted),
@@ -159,7 +161,9 @@ async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
             can_read_filter(lib.user_id),
         )
     )
-    found = [(a, s) for a, s in result]
+    read = result.tuples().all()
+    token = int(read[0][2] or 0) if read else await last_seq(db, lib.library_id)
+    found = [(a, s) for a, s, _ in read]
     rows = {row.id: row for row in await build_rows(db, found, viewer_library=lib.library_id)}
     return RowsOut(
         items=[rows[i] for i in wanted if i in rows],

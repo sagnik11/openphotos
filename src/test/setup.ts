@@ -3,6 +3,7 @@ import { cleanup, configure } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 // Initialises i18next (English) before any test renders; tests that need the pseudo-locale switch to it.
 import '../i18n'
+import { picturesShown } from '../grid/firstPictures'
 
 // jsdom has HTMLDialogElement but not showModal()/close(); emulate the open state and close event.
 if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
@@ -23,6 +24,7 @@ configure({ asyncUtilTimeout: 5000 })
 
 // The browser-only library unless a test brings a server (`mockServer`): the app then knows at once that there is none.
 beforeEach(() => {
+  picturesShown() // jsdom loads no pictures to wait for
   vi.stubEnv('VITE_OPENPHOTOS_UPLOADS', 'off')
 })
 

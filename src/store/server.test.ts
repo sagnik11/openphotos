@@ -16,7 +16,7 @@ const rows = (n: number) =>
   Array.from({ length: n }, (_, i) => row({ id: `a${String(i).padStart(4, '0')}`, sortKey: `2024-01-01T00:00:00.${String(i).padStart(6, '0')}` }))
 
 function liveConnector() {
-  const handlers: { onChange?: () => void; onOpen?: () => void; onFail?: () => void } = {}
+  const handlers: Partial<Parameters<EventsConnector>[0]> = {}
   const close = vi.fn()
   const connector: EventsConnector = (h) => {
     Object.assign(handlers, h)
@@ -645,9 +645,9 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
   const uuidRows = (n: number) =>
     Array.from({ length: n }, (_, i) => row({ id: uuidFrom(n - i), sortKey: `2024-01-01T00:00:00.${String(n - i).padStart(6, '0')}` }))
 
-  function timelineStore(lib: ReturnType<typeof fakeLibrary>, all: AssetRow[]) {
+  function timelineStore(lib: ReturnType<typeof fakeLibrary>, all: AssetRow[], events: EventsConnector | null = null) {
     const fetchImpl = vi.fn(async () => new Response(encodeIndex(all.map((r) => entryFromRow(r)), 1), { status: 200, headers: { ETag: '"t"', 'Content-Type': MEDIA_TYPE } }))
-    const store = new ServerLibraryStore(lib.api, { events: null, syncDelayMs: 0, pollMs: 1000, timelineFetch: fetchImpl as unknown as typeof fetch })
+    const store = new ServerLibraryStore(lib.api, { events, syncDelayMs: 0, pollMs: 1000, timelineFetch: fetchImpl as unknown as typeof fetch })
     store.start()
     stores.push(store)
     return store
@@ -656,6 +656,7 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
   it('gives one loader per list, rows on request in chunks of 500, each id asked for once', async () => {
     const all = uuidRows(1200)
     const lib = fakeLibrary(all)
+    lib.api.firstRows.mockRejectedValue(new Error('offline')) // then every row is asked for by id
     const store = timelineStore(lib, all)
     const loader = store.timeline(timeline)!
     expect(store.timeline(timeline)).toBe(loader)
@@ -672,6 +673,86 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
     await store.loadPhotos([ids[0], uuidFrom(99_999)])
     await store.loadPhotos([uuidFrom(99_999)])
     expect(lib.api.rows.mock.calls.map(([chunk]) => chunk)).toEqual([ids.slice(0, 500), ids.slice(500, 1000), ids.slice(1000, 1100), [uuidFrom(99_999)]])
+  })
+
+  it('asks for the first rows together with the index; the tiles wait for them and ask only for the rest', async () => {
+    const all = uuidRows(400)
+    const lib = fakeLibrary(all)
+    let answer = () => {}
+    lib.api.firstRows.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (answer = resolve))
+      return { items: all.slice(0, 150), syncToken: '0' }
+    })
+    const store = timelineStore(lib, all)
+    const loader = store.timeline({ ...timeline, view: 'favorites', query: 'img' })!
+    expect(lib.api.firstRows).not.toHaveBeenCalled() // not while a page renders
+    await loader.load()
+    expect(lib.api.firstRows.mock.calls).toEqual([[loader.filter]])
+    const ids = all.map((r) => r.id)
+    const screen = store.loadPhotos(ids.slice(0, 100))
+    const more = store.loadPhotos(ids.slice(50, 160))
+    await flush()
+    expect(lib.api.rows).not.toHaveBeenCalled()
+    expect(store.photoState(ids[0])).toBe('loading')
+    answer()
+    await Promise.all([screen, more])
+    expect(store.photo(ids[0])).toBeDefined()
+    expect(lib.api.rows.mock.calls).toEqual([[ids.slice(150, 160)]])
+    // Only the first index of a list: one that is checked again has its rows.
+    await loader.load()
+    expect(lib.api.firstRows).toHaveBeenCalledTimes(1)
+    // Rows are not listed in an album's own order.
+    await store.timeline({ view: 'albums', album: 'al1', query: '', sort: 'album' })!.load()
+    expect(lib.api.firstRows).toHaveBeenCalledTimes(1)
+  })
+
+  /** Past the timers that gather a burst of events. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
+
+  it('reads again what changed between the first rows and what the store knows already', async () => {
+    const all = uuidRows(3)
+    const lib = fakeLibrary(all)
+    const old = { items: [...all], syncToken: '0' }
+    lib.upsert({ ...all[0], fileName: 'renamed.jpg', rev: 2 })
+    lib.api.firstRows.mockResolvedValueOnce(old)
+    const store = timelineStore(lib, all)
+    await flush() // the counts came first, with token 1
+    await store.timeline(timeline)!.load()
+    await settle()
+    expect(lib.api.changes).toHaveBeenCalledWith('0')
+    expect(store.photo(all[0].id)!.server!.fileName).toBe('renamed.jpg')
+  })
+
+  it('asks for changes when the live stream begins only if it is ahead', async () => {
+    const all = uuidRows(3)
+    const start = async (lib: ReturnType<typeof fakeLibrary>, hello: number, first: 'stream' | 'index') => {
+      const live = liveConnector()
+      const store = timelineStore(lib, all, live.connector)
+      const loader = store.timeline(timeline)!
+      const speak = () => {
+        live.handlers.onOpen!()
+        live.handlers.onHello!(hello)
+      }
+      if (first === 'stream') speak()
+      await loader.load()
+      await settle()
+      if (first === 'index') speak()
+      await settle()
+      return loader
+    }
+    for (const first of ['stream', 'index'] as const) {
+      const lib = fakeLibrary(all)
+      lib.upsert(all[0]) // the library is at 1, and so is the index
+      await start(lib, 1, first)
+      expect(lib.api.changes).not.toHaveBeenCalled()
+
+      const ahead = fakeLibrary(all)
+      ahead.upsert(all[0])
+      ahead.upsert({ ...all[1], favorite: true })
+      const loader = await start(ahead, 2, first)
+      expect(ahead.api.changes).toHaveBeenCalledWith('1')
+      expect(loader.index!.syncToken).toBe(2)
+    }
   })
 
   it('takes trashed photos out of the index at once, loaded or not', async () => {
