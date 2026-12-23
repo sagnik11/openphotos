@@ -517,6 +517,10 @@
   margin: 0;
 }
 
+.facts + .field-hint {
+  margin-block-start: var(--space-3);
+}
+
 .facts > div {
   display: grid;
   grid-template-columns: 9rem 1fr;
