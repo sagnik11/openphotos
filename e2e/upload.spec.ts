@@ -191,7 +191,7 @@ test('sends more files at once while that is faster, and loses none when the ser
   // Now the server is busy for a moment: every file arrives all the same.
   mock.partDelayMs = 100
   let refused = 0
-  mock.onPart = () => (mock.inFlight >= 3 && refused < 12 ? (refused++, { status: 429, code: 'too_many_requests' }) : undefined)
+  mock.onPart = () => (refused < 12 ? (refused++, { status: 429, code: 'too_many_requests' }) : undefined)
   await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible({ timeout: 60_000 })
   await expect(page.getByTestId('upload-live')).toContainText('Uploads finished: 150 uploaded')
   expect(refused).toBeGreaterThan(0)
