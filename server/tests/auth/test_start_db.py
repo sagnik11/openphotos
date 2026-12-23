@@ -139,6 +139,32 @@ async def test_only_a_freshly_signed_in_owner_gets_the_state(site: Site) -> None
     assert (await site.api.get(STATE)).status_code == 401
 
 
+async def test_an_owner_of_an_old_session_learns_whether_the_keys_are_ready_and_no_more(
+    site: Site,
+) -> None:
+    """The app asks this instead of the state, so that looking at photos needs no new sign-in."""
+    stale = site.seed.session(site.seed.user("owner"), age=timedelta(hours=13))
+
+    async def refused() -> str:
+        answer = await site.call("GET", "/api/uploads", stale)
+        assert answer.status_code == 409
+        assert set(answer.json()["detail"]) == {"code", "message"}
+        return answer.json()["detail"]["code"]
+
+    assert await refused() == "setup_incomplete"  # no keys
+    setup = await site.call("POST", "/api/admin/keys/setup")
+    assert setup.status_code == 201
+    assert (await site.call("GET", STATE)).json()["status"] == "kit_unconfirmed"
+    assert await refused() == "setup_incomplete"  # the kit is not confirmed
+    await site.confirm_challenge(setup.json()["challenge"]["groups"])
+    ready = await site.call("GET", "/api/uploads", stale)
+    assert (ready.status_code, ready.json()) == (200, [])
+    # The rules for everything else are as before.
+    for path in (STATE, "/api/admin/keys", "/api/admin/storage", "/api/admin/audit-log"):
+        answer = await site.call("GET", path, stale)
+        assert (answer.status_code, answer.json()["detail"]["code"]) == (403, "reauth_required")
+
+
 class Counted:
     """The API on a database whose round trips are counted."""
 
