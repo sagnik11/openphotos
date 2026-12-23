@@ -444,6 +444,12 @@ The base images are pinned by digest in the Dockerfiles and `compose.yml`. Secur
 reach you when a release updates the pins; `docker compose build --pull` alone does not change a
 pinned base.
 
+### Open tabs and installed apps after an upgrade
+
+The web app can be installed on phones and computers. Its service worker (`public/sw.js`) keeps only a small offline page, never the app or anything from your server, so an upgrade reaches every tab and installed app on its next load. A tab that stayed open may say "This page did not load" once, with a **Reload** button.
+
+If the worker ever causes trouble, switch it off for everyone: set `ENABLED` to `false` in `public/sw.js`, rebuild and deploy. Each browser removes it on its next visit. Do not delete the file: browsers would keep the old worker.
+
 ## 10. Monitoring
 
 * **Health.** `docker compose ps` shows each healthcheck. `GET /api/health` answers `200
