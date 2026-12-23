@@ -207,17 +207,29 @@ async def request_purge(
     return list(result.scalars())
 
 
+def expired(retention_days: int, now: datetime) -> ColumnElement[bool]:
+    """In the trash for more than ``retention_days`` before ``now``."""
+    return and_(in_trash(), Asset.trashed_at < now - timedelta(days=retention_days))
+
+
+async def expired_count(
+    db: AsyncSession, *, retention_days: int, now: datetime, library_id: uuid.UUID | None = None
+) -> int:
+    """How many files that is, in one library or in all."""
+    query = select(func.count()).select_from(Asset).where(expired(retention_days, now))
+    if library_id is not None:
+        query = query.where(Asset.library_id == library_id)
+    return int(await db.scalar(query) or 0)
+
+
 async def expire(
     db: AsyncSession, library_id: uuid.UUID, *, retention_days: int, now: datetime
 ) -> list[uuid.UUID]:
     """Marks for purge everything trashed more than ``retention_days`` before ``now``, with the
     partners of those (they were trashed together). Does not commit."""
-    cutoff = now - timedelta(days=retention_days)
     old = list(
         await db.scalars(
-            select(Asset.id).where(
-                Asset.library_id == library_id, in_trash(), Asset.trashed_at < cutoff
-            )
+            select(Asset.id).where(Asset.library_id == library_id, expired(retention_days, now))
         )
     )
     if not old:

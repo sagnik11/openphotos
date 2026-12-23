@@ -923,6 +923,8 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 
 **Labels:** `phase:8` `type:feature` `area:crypto` `security` · **Size:** M · **Depends on:** OP-019, OP-022
 
+In two parts: rotating the master key, and giving a library a new key. The second is **designed, parked; build when needed**: [library-rekey.md](../design/library-rekey.md).
+
 **Acceptance criteria**
 - [ ] Settings › Keys offers "Rotate master key" and "Re-key library", each explaining when it is the right one.
 - [ ] Re-key shows object count, bytes, estimated time and bucket traffic before starting, runs as a resumable background job, and keeps the library usable.
@@ -979,7 +981,6 @@ An original in the bucket without a row is never deleted, only counted in **Admi
 - [ ] The owner sees each such file with its date, size, library and, if it can be decrypted, a small picture, and starts everything: nothing happens by itself.
 - [ ] "Add to the library" checks the file with its library's key and hash, creates its rows and derivatives, and does not upload or copy it. A file the library already has is reported as a second copy.
 - [ ] "Delete" needs a confirmation with the number and the size, and is refused while the database looks like an older copy.
-- [ ] After a restore, the owner is asked to look through photos that came back into the trash before they are purged.
 - [ ] An upload whose file was finished but never recorded is checked and added instead of kept.
 
 ---
