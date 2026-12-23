@@ -59,7 +59,7 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Master key held by your server, with per-library keys derived from it | Available |
 | Recovery kit shown once at setup and confirmed by typing part of it back | Available |
 | A copy of every library key in the bucket, locked with the master key: checked before each upload and every 15 minutes, and shown on the storage page | Available |
-| A daily encrypted database backup in the bucket, made by the server itself, with its state on the storage page | Available |
+| An encrypted database backup in the bucket every day, and sooner after a large upload or many edits, made by the server itself, with its state on the storage page | Available |
 | Restoring it on any computer from the bucket and the recovery kit (`openphotos backup list / restore`) | Available |
 | No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
 | Replacing the master key from the settings page, with a new recovery kit and without uploading a photo again; both kits work until it is finished | Available |
@@ -132,7 +132,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
 | Setting, changing or removing the location of one or many photos: by place name, on the map, by coordinates, or the same as a photo taken around the same time. Photos without a location are listed by day, with a suggestion for each day. The original file is never changed | Available |
-| Graph view connecting photos by date, place and people | Planned |
+| Graph view connecting photos by date, place and people | Planned, once there are places or people to connect |
 
 ## 7. Organising
 

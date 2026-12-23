@@ -33,9 +33,10 @@ async function panel(backup: BackupHealth) {
 
 describe('database backups on the storage page', () => {
   it('shows the last good backup', { timeout: 20_000 }, async () => {
-    const shown = await panel({ state: 'ok', lastSuccessAt: '2026-12-21T03:00:00Z', problem: null, detail: null, failedAt: null })
-    expect(shown.getByText('The database is backed up to the bucket every day.')).toBeInTheDocument()
+    const shown = await panel({ state: 'ok', lastSuccessAt: '2026-12-21T03:00:00Z', problem: null, detail: null, failedAt: null, photosSince: 41 })
+    expect(shown.getByText('The database is backed up to the bucket every day, and sooner after larger changes.')).toBeInTheDocument()
     expect(shown.getByText(/^Last good backup: .*2026/)).toBeInTheDocument()
+    expect(shown.getByText('41 photos and videos added since the last backup')).toBeInTheDocument()
   })
 
   it('says why a backup failed, next to the last good one', async () => {
@@ -45,5 +46,6 @@ describe('database backups on the storage page', () => {
     expect(shown.getByText(/Update OpenPhotos/)).toBeInTheDocument()
     expect(shown.getByText(/runs PostgreSQL 19/)).toBeInTheDocument()
     expect(shown.getByText(/^Last good backup: /)).toBeInTheDocument()
+    expect(shown.queryByText(/since the last backup/)).toBeNull() // an older server does not say
   })
 })

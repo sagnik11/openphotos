@@ -1,4 +1,4 @@
-"""The daily backup, from the worker's job to a working server on an empty database.
+"""The scheduled backup, from the worker's job to a working server on an empty database.
 
 Real Postgres, ``pg_dump`` and ``pg_restore``. The restore uses what the owner still has after
 losing the server: the bucket and the recovery kit.
@@ -21,6 +21,7 @@ from sitekit import Site, originals, photo
 
 from openphotos import cli
 from openphotos.api.keygate import run_key_checks
+from openphotos.backups import service as backups
 from openphotos.backups.pg import PgTools
 from openphotos.jobs.periodic import next_due, schedule_due
 from openphotos.jobs.registry import PermanentError, load_handlers
@@ -63,6 +64,33 @@ async def downloads(site: Site, people: list[str], ids: list[uuid.UUID]) -> set[
     return found
 
 
+@asynccontextmanager
+async def restored(
+    site: Site, databases: Databases, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Site]:
+    """The server is gone. An empty database, the bucket and the kit are left: a new server on
+    what ``openphotos backup restore`` makes of them. The people are still signed in."""
+    target = databases.empty()
+    url_file, kit_file = tmp_path / "database-url", tmp_path / "kit"
+    url_file.write_text(target + "\n")
+    kit_file.write_text(site.kit + "\n")
+    kit_file.chmod(0o600)
+    monkeypatch.setattr(cli, "create_store", lambda _settings: site.bucket)
+    lost = site.settings.model_copy(update={"database_url": "postgresql+psycopg://gone.invalid/x"})
+    done = await cli.backup_restore(
+        lost, backup_id=None, database_url_file=url_file, key_file=kit_file
+    )
+    assert done == cli.EXIT_OK
+    new = Site(site.settings.model_copy(update={"database_url": target}), site.seed, site.bucket)
+    new.kit, new.owner = site.kit, site.owner
+    new.process()
+    try:
+        await run_key_checks(new.apps[0])
+        yield new
+    finally:
+        await new.aclose()
+
+
 async def test_a_scheduled_backup_brings_the_server_back(
     site: Site,
     pg_tools: PgTools,
@@ -88,53 +116,114 @@ async def test_a_scheduled_backup_brings_the_server_back(
     (backup,) = site.bucket.names("backups/")
     assert site.bucket.data(backup)[:4] == b"OPHE"
 
-    # The server is gone. An empty database, the bucket and the kit are left.
-    target = databases.empty()
-    url_file, kit_file = tmp_path / "database-url", tmp_path / "kit"
-    url_file.write_text(target + "\n")
-    kit_file.write_text(site.kit + "\n")
-    kit_file.chmod(0o600)
-    monkeypatch.setattr(cli, "create_store", lambda _settings: site.bucket)
-    lost = site.settings.model_copy(update={"database_url": "postgresql+psycopg://gone.invalid/x"})
-    done = await cli.backup_restore(
-        lost, backup_id=None, database_url_file=url_file, key_file=kit_file
-    )
-    assert done == cli.EXIT_OK
-
     everything = files | {late, under_way}
-    assert await originals(site.bucket, site.kit) == everything
-    engine = sa.create_engine(target)
-    with engine.connect() as conn:
-        ids = list(conn.scalars(sa.text("SELECT id FROM assets")))
-        names = set(conn.scalars(sa.text("SELECT email FROM users")))
-    engine.dispose()
-    assert len(ids) == 3 and len(names) == 2
-
-    # A server on the restored database: the same people are signed in and open the same photos.
-    restored = Site(
-        site.settings.model_copy(update={"database_url": target}), site.seed, site.bucket
-    )
-    restored.kit, restored.owner = site.kit, site.owner
-    restored.process()
-    try:
-        await run_key_checks(restored.apps[0])
-        assert await downloads(restored, [site.owner, member], ids) == files
-        assert (await restored.copies())["state"] == "ok"
-        await restored.upload(member, photo(23))
+    async with restored(site, databases, tmp_path, monkeypatch) as new:
+        assert await originals(site.bucket, site.kit) == everything
+        async with new.apps[0].state.sessionmaker() as db:
+            ids = list(await db.scalars(sa.text("SELECT id FROM assets")))
+            names = set(await db.scalars(sa.text("SELECT email FROM users")))
+        assert len(ids) == 3 and len(names) == 2
+        # The same people are signed in and open the same photos.
+        assert await downloads(new, [site.owner, member], ids) == files
+        assert (await new.copies())["state"] == "ok"
+        await new.upload(member, photo(23))
         # The clean-up of the next weeks does not take the two photos this database lacks.
         later = utcnow() + timedelta(days=30)
-        async with restored.apps[0].state.sessionmaker() as db:
+        async with new.apps[0].state.sessionmaker() as db:
             swept = await sweep_orphans(
                 db, site.bucket, grace=timedelta(days=2), dry_run=False, now=later
             )
-            library = await restored.library(site.owner)
+            library = await new.library(site.owner)
             expired = await uploads.sweep(db, site.bucket, library, now=later)
         assert (swept.held, swept.deleted) == (1, 0)  # the session still names the other
         assert swept.missed_backups == []  # this restore was ours, and is noted
         assert (expired.expired, expired.failed) == (1, 0)
         assert await originals(site.bucket, site.kit) == everything | {photo(23)}
-    finally:
-        await restored.aclose()
+
+
+async def seen(site: Site, who: str) -> dict[str, object]:
+    """What this person sees of their library: every photo, and each album with its photos."""
+
+    async def get(path: str) -> object:
+        answer = await site.call("GET", path, who)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    albums = await get("/api/albums")
+    assert isinstance(albums, list)
+    photos = {a["id"]: await get(f"/api/assets?album={a['id']}") for a in albums}
+    pages = [await get("/api/assets"), *photos.values()]
+    for page in pages:
+        assert isinstance(page, dict) and page["nextCursor"] is None
+        page.pop("syncToken")
+    return {"albums": albums, "pages": pages}
+
+
+async def test_a_large_upload_is_in_a_backup_the_same_day_with_its_albums_and_dates(
+    site: Site,
+    pg_tools: PgTools,
+    databases: Databases,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The daily backup was made in the morning; then people add their photos and sort them."""
+
+    async def backups_at(hours: float) -> int:
+        """How many there are after the worker looked, this long after the morning."""
+        clock = timedelta(hours=hours)
+        monkeypatch.setattr(backups, "utcnow", lambda: utcnow() + clock)
+        await site.run_periodic(STAGE_BACKUP, after=HOUR)
+        return len(site.bucket.names("backups/"))
+
+    async def do(method: str, path: str, body: object = None) -> None:
+        answer = await site.call(method, path, json=body)
+        assert answer.status_code in (200, 201), answer.text
+
+    await site.wizard()
+    member = site.seed.session(site.seed.user("member"))
+    await site.upload(site.owner, photo(100, 1000), name="before.jpg")
+    assert await backups_at(0) == 1
+    assert (await health(site))["photosSince"] == 0
+
+    mine = {f"DSC_{n}.jpg": photo(n, 1000) for n in range(101, 121)}
+    theirs = {f"IMG_{n}.jpg": photo(n, 1000) for n in range(121, 124)}
+    for who, files in ((site.owner, mine), (member, theirs)):
+        for name, data in files.items():
+            await site.upload(who, data, name=name)
+    assert (await health(site))["photosSince"] == 23  # everyone's
+    assert await backups_at(7) == 1  # 23 photos: too few
+
+    listed = await site.call("GET", "/api/assets")
+    ids = {row["fileName"]: row["id"] for row in listed.json()["items"]}
+    trip = [ids["DSC_105.jpg"], ids["DSC_101.jpg"], ids["before.jpg"]]
+    await do("POST", "/api/albums", {"name": "Müller's trip", "assetIds": trip})
+    await do("PUT", f"/api/assets/{ids['DSC_102.jpg']}/favorite")
+    day = {"local": "2019-08-03T18:30:00", "tzOffsetMin": 120}
+    await do("PATCH", f"/api/assets/{ids['DSC_103.jpg']}", {"takenAt": day})
+    await do("POST", "/api/assets/trash", {"assetIds": [ids["DSC_104.jpg"]]})
+    assert (await health(site))["photosSince"] == 22
+
+    # 23 photos, the older one that was put into the album, and the album: 25.
+    assert await backups_at(5.5) == 1  # the last one is not old enough
+    async with site.apps[0].state.sessionmaker() as db:
+        moved = "UPDATE library_changes SET changed_at = changed_at + interval '6 hours 50 minutes'"
+        await db.execute(sa.text(moved))
+        await db.commit()
+    assert await backups_at(7) == 1  # still at it ten minutes ago
+    assert await backups_at(7.5) == 2
+    after = await health(site)
+    assert (after["state"], after["photosSince"]) == ("ok", 0)
+
+    before = [await seen(site, who) for who in (site.owner, member)]
+    assert "Müller's trip" in str(before[0]) and "2019-08-03T18:30:00" in str(before[0])
+    async with restored(site, databases, tmp_path, monkeypatch) as new:
+        assert [await seen(new, who) for who in (site.owner, member)] == before
+        rows = (await new.call("GET", "/api/assets")).json()["items"]
+        for row in rows:
+            opened = await new.call("GET", f"/api/assets/{row['id']}/original")
+            expected = mine.get(row["fileName"], photo(100, 1000))
+            assert (opened.status_code, opened.content) == (200, expected), row["fileName"]
+        assert len(rows) == 20
 
 
 async def test_once_a_day_however_late_the_worker_wakes(site: Site, pg_tools: PgTools) -> None:

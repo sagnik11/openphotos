@@ -13,7 +13,7 @@ Design sections 5.1 (first run), 5.2 (kit and its confirmation), 5.4 (master-key
 import logging
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1055,6 +1055,8 @@ async def report(
     rotation = settings.get(S_ROTATION)
     ack = settings.get(S_DISK_ENCRYPTION_ACK)
     backup = health_from(settings, warn_hours=backup_warn_hours)
+    if status.code == READY and backup.last_success_at is not None:
+        backup = replace(backup, photos_since=await repo.photos_since_backup())
     kit_ok = status.master_key_id is None or kit_confirmed(settings, status.master_key_id)
     external = None
     if is_external(keyring.environ):
