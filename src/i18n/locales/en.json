@@ -1044,6 +1044,32 @@
     },
     "adding": "Adding…"
   },
+  "smart": {
+    "title": "Smart albums",
+    "eyebrow": "Smart album",
+    "save": "Save as smart album",
+    "saveBody": "It shows whatever matches these filters, new photos too. Only you can see it. To share photos, add them to an album.",
+    "saveFailed": "That could not be saved. Try again.",
+    "saveChanges": "Save changes",
+    "changesSaved": "Saved the changes to “{name}”",
+    "undoChanges": "Undo changes",
+    "ofFavorites": "Only your favorites are in it.",
+    "deleteBody": "Only the smart album is deleted. The photos stay in your library.",
+    "loading": "Loading the smart album…",
+    "loadingAll": "Loading your smart albums…",
+    "loadFailed": "Your smart albums could not be loaded.",
+    "gone": "This smart album does not exist",
+    "back": "All albums",
+    "empty": {
+      "title": "Nothing matches yet",
+      "body": "Photos that match show up here on their own."
+    },
+    "missing": {
+      "title": "An album in this filter is gone",
+      "body": "It was deleted, or is no longer shared with you.",
+      "without": "Show without it"
+    }
+  },
   "migration": {
     "title": "Photos saved in this browser",
     "offer": "This browser holds {count, plural, one {# photo} other {# photos}} from before you used a server. Upload {count, plural, one {it} other {them}} to your library, with favorites and albums?",

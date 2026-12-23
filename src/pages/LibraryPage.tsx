@@ -40,6 +40,9 @@ import { SelectAllConfirm } from '../components/SelectAllConfirm'
 import { useShortcuts } from '../keys/useShortcuts'
 import { dayOf } from '../timeline/groups'
 import { sharePhoto } from '../share/sharePhoto'
+import { createSmartAlbum, smartAlbumLink, toSaved } from '../smart/api'
+import { SaveSmartAlbum } from '../smart/SaveSmartAlbum'
+import { SmartAlbumList } from '../smart/SmartAlbumList'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import { isoDay, type GroupMode } from '../timeline/groups'
 import { filterBody } from '../timeline/indexLoader'
@@ -72,9 +75,18 @@ export type LibraryContext = {
 /** The photos of one place (OP-046): the page is `PlacePage`, which brings its header; the place is part of every filter. */
 export type PlaceScope = { id: string; title: string; header: ReactNode }
 
-type Props = LibraryContext & { view: View; place?: PlaceScope }
+/** A smart album (OP-066): its page puts the filter in the URL, and brings the buttons under the heading. */
+export type SmartScope = {
+  id: string
+  title: string
+  tools: ReactNode
+  /** The filter on screen is not the saved one. */
+  changed: boolean
+}
 
-type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | 'jump' | null
+type Props = LibraryContext & { view: View; place?: PlaceScope; smart?: SmartScope }
+
+type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | 'jump' | 'smart' | null
 
 const NO_PHOTOS: Photo[] = []
 const PLACE_FACETS = ['place', 'location'] as const
@@ -82,7 +94,7 @@ const PLACE_FACETS = ['place', 'location'] as const
 /** Dragging is for a mouse or pen: on touch a press selects, and the dialogs do the rest. */
 const finePointer = () => typeof matchMedia !== 'function' || !matchMedia('(pointer: coarse)').matches
 
-export function LibraryPage({ view, store, query, banner, albumUploads, storage, place, ...actions }: Props) {
+export function LibraryPage({ view, store, query, banner, albumUploads, storage, place, smart, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -172,7 +184,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
   // what is loaded; another view or album starts a new one. A filter or a search keeps it: what the filter hides stays
   // selected (and counted as hidden) and comes back when the filter is removed.
   const order = useMemo(() => (timelineOn ? () => snapshot.order() : visible.map((p) => p.id)), [timelineOn, snapshot, visible])
-  const selection = useSelection(order, `${view}\u0000${album ?? placeId ?? ''}`)
+  const selection = useSelection(order, `${view}\u0000${album ?? placeId ?? smart?.id ?? ''}`)
 
   // Live counts for the filter bar, for the same filter as the timeline (without the order).
   const facetBody = useMemo(
@@ -235,7 +247,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     }
   }
 
-  const title = place ? place.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
+  const title = place ? place.title : smart ? smart.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
   // "0 photos" is an answer: until there is one, the heading says it is waiting (or nothing, when loading failed).
@@ -492,6 +504,14 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       body = (
         <LoadFailed message={t('library.loadFailed')} onRetry={timeline.retry} />
       )
+    } else if (empty && smart && !smart.changed) {
+      body = (
+        <div className="empty" role="status">
+          <Icon name="smart" />
+          <h2>{t('smart.empty.title')}</h2>
+          <p>{t('smart.empty.body')}</p>
+        </div>
+      )
     } else if (empty && filtering && activeFilterCount({ ...filterState, q: '' }) > 0) {
       body = (
         <div className="empty" role="status">
@@ -627,8 +647,13 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
               {view === 'shared' ? t('shared.back') : t('library.backToAlbums')}
             </Link>
           )}
+          {smart && (
+            <Link className="back-link" to="/albums">
+              {t('library.backToAlbums')}
+            </Link>
+          )}
           <p className="eyebrow">
-            {view === 'shared' && albumInfo?.ownerName ? t('shared.by', { name: albumInfo.ownerName }) : t('library.eyebrow')}
+            {smart ? t('smart.eyebrow') : view === 'shared' && albumInfo?.ownerName ? t('shared.by', { name: albumInfo.ownerName }) : t('library.eyebrow')}
           </p>
           <h1>{title}</h1>
         </div>
@@ -636,6 +661,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           {counted ? (albumList ? t('library.albumCount', { count }) : t('library.photoCount', { count })) : counting ? t('status.loading') : '\u00a0'}
         </p>
       </div>}
+      {smart?.tools}
       {editAlbums && albumList && (
         <div className="album-tools">
           <Button onClick={() => setDialog('new')}>
@@ -714,6 +740,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
             <p>{server ? t('albums.none.body') : t('albums.none.local')}</p>
           </div>
         ))}
+      {albumList && server && <SmartAlbumList albumName={(id) => store.albumName(id)} />}
       {!albumList && timelineOn && (
         <FilterBar
           state={filterState}
@@ -725,6 +752,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           pending={timeline.pending}
           hide={place && PLACE_FACETS}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
+          onSave={server && album === null && !place && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
           views={<ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
         />
       )}
@@ -741,6 +769,14 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       {dialog === 'jump' && <JumpToDate onJump={jump} onClose={() => setDialog(null)} />}
       {dialog === 'move' && canReorder && selected.length > 0 && (
         <MoveDialog count={selected.length} onMove={moveStep} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'smart' && (
+        <SaveSmartAlbum
+          onClose={() => setDialog(null)}
+          onSave={async (name) => {
+            void navigate(smartAlbumLink(await createSmartAlbum({ name, filter: toSaved(filterState, view === 'favorites'), sort })))
+          }}
+        />
       )}
       {dialog === 'new' && (
         <NewAlbum

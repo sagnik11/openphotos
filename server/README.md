@@ -37,6 +37,7 @@ server/
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
     api/duplicates.py, library/similar.py   groups of photos that look alike, and the review (OP-066)
+    api/smart_albums.py   saved filters (OP-066)
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -3047,6 +3048,33 @@ Reviewing photos that look alike (OP-066). Code: `library/similar.py` and `api/d
   time. Only hashes that share a 16-bit piece are compared, and the number per photo is capped.
   100 000 photos took 2 to 4 s on a busy laptop. No Postgres extension is needed.
 - **Smart search** will add its nearest embeddings as another source of candidates in `Grouper.add`.
+
+## Smart albums
+
+A filter with a name (OP-066). Code: `api/smart_albums.py` and the table `smart_albums` (migration
+0027); page: `/albums/smart/:id`, `src/smart/` in the client.
+
+| Route | What |
+|---|---|
+| `GET /api/smart-albums` | The caller's own, by name: `[{id, name, filter, sort, missingAlbums, createdAt, updatedAt}]` |
+| `POST /api/smart-albums` | `{name, filter, sort?}`. `filter` is the shared filter ("Filters and facets"), only the fields that are set. 201, or 409 `too_many_smart_albums` at 200 |
+| `PATCH /api/smart-albums/{id}` | Any of `name`, `filter`, `sort` |
+| `DELETE /api/smart-albums/{id}` | 204. No photo is touched |
+
+- **Nothing is stored about the photos.** The client sends the saved filter to the timeline, the facets
+  and the listing like any other filter, so new photos are in it as soon as they match, and the rules
+  for shared albums and for locations (`filters.location_visible`) apply each time it is opened.
+- **It cannot be shared.** Every photo that matches later would be shared too, without anyone deciding
+  so. It has a table of its own, so nothing that shares, exports or uploads into `albums` can reach it.
+  Another user's id answers 404. To share the photos, add them to an album.
+- **An album in the filter that is gone** (deleted, or no longer shared with the user) is listed in
+  `missingAlbums`. The timeline answers 404 for such a filter; the page says so and offers to show it
+  without that album. A personal place that was deleted matches nothing.
+- **Refused with 422:** no filter at all (`empty_filter`), and fields the filter bar cannot show
+  (`filter_not_savable`: `bbox`, `includeRawPairs`, `albumId`, `kind`, a time of day in `takenFrom` or
+  `takenTo`).
+- The list has no counts or covers: each would be a query over the whole library.
+- An export does not contain smart albums. A database backup does.
 
 ## Live updates
 
