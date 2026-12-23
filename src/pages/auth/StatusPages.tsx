@@ -4,6 +4,7 @@ import { useAuth, type StartStep } from '../../auth/session'
 import { Button } from '../../ui/Button'
 import { useDelayed } from '../../ui/useDelayed'
 import { AuthLayout } from './AuthLayout'
+import { KeyRepair } from './KeyRepair'
 import { StartSteps } from './StartScreen'
 
 /** Shown while the code of a sign-in or setup screen loads. */
@@ -54,7 +55,7 @@ export function Unreachable({ step, starting, gone, message }: UnreachableProps)
 }
 
 /** The server runs but refuses to start (master key problem). `message` is the server's explanation. */
-export function KeyError({ message }: { message?: string }) {
+export function KeyError({ code, message }: { code?: string; message?: string }) {
   const { t } = useTranslation()
   const { refresh } = useAuth()
   return (
@@ -63,6 +64,7 @@ export function KeyError({ message }: { message?: string }) {
       <Button variant="primary" onClick={() => void refresh({ restart: true })}>
         {t('status.retry')}
       </Button>
+      {code === 'master_key_mismatch' && <KeyRepair />}
     </AuthLayout>
   )
 }

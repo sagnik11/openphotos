@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
 import { fetchKeyStatus, fetchStorage, recheckStorage, type BackupHealth, type BucketKeys, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
@@ -140,6 +141,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {keys.problem === 'bucket_instance_mismatch' && <p>{t('admin.storage.keys.otherServer')}</p>}
               <p className="field-hint">{t('admin.storage.keys.why')}</p>
               {keys.checkedAt && <p className="field-hint">{t('admin.storage.keys.checked', { date: formatDate(keys.checkedAt) })}</p>}
+              <Link to="/admin/keys">{t('admin.storage.keys.manage')}</Link>
             </Panel>
           )}
           {backup && (

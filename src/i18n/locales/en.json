@@ -385,7 +385,7 @@
       "invalid_setup_token": "The setup token is not correct.",
       "setup_complete": "This server is already set up. Sign in instead.",
       "acknowledgement_required": "Confirm that you understand the server operator can access your photos.",
-      "master_key_external": "The master key is managed outside OpenPhotos (OPENPHOTOS_MASTER_KEY), so it cannot be written or rotated here. Rotating it needs a new secret and a re-key, which is not available yet.",
+      "master_key_external": "The master key is a secret outside OpenPhotos, so it cannot be changed here. Add the new one as OPENPHOTOS_MASTER_KEY_NEXT first.",
       "kit_mismatch": "Those groups do not match the recovery kit. Check the kit and the group numbers, then try again.",
       "kit_invalid": "That is not a valid recovery kit group.",
       "keys_already_set_up": "The recovery kit was already created. Use the kit you saved.",
@@ -406,7 +406,27 @@
       "invite_required": "No account uses this email yet. Ask an admin of this server to invite them, then share again.",
       "too_many_files": "That is more files than this server allows in one download. Select fewer photos.",
       "location_not_removable": "The location can’t be removed from this file type, so the file isn’t shared. The person who added it can allow the download.",
-      "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes."
+      "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes.",
+      "next_key_same": "OPENPHOTOS_MASTER_KEY_NEXT holds the key that is already in use. Make a new one with openphotos keys init.",
+      "next_key_damaged": "OPENPHOTOS_MASTER_KEY_NEXT is not a whole recovery kit. Set it again, exactly as openphotos keys init printed it.",
+      "worker_key_old": "The worker has not started with the new secret yet. It restarts by itself within a few minutes. Then check again.",
+      "main_key_old": "OPENPHOTOS_MASTER_KEY is still the old key. Set it to the new recovery kit, wait a few minutes, then check again.",
+      "next_key_present": "OPENPHOTOS_MASTER_KEY_NEXT is still set. Delete it, wait a few minutes, then check again.",
+      "rotation_in_progress": "A change of the master key is already in progress. Finish or cancel it first.",
+      "rotation_needs_bucket": "The bucket did not answer. The new copies of your keys must be in it first, so nothing was changed. Try again.",
+      "kit_not_confirmed": "Confirm the recovery kit of the current key first. Nothing was deleted.",
+      "key_not_rewrapped": "One of your keys opens only with the old kit, so nothing was deleted. The server's log names it.",
+      "master_key_changed": "The master key was just changed. Try again in a moment.",
+      "no_kit_challenge": "This check is no longer valid. Reload the page and start again.",
+      "no_rotation": "There is nothing to finish. Reload the page.",
+      "rotation_cleanup_refused": "That file holds the key in use, so it was not deleted.",
+      "storage_unavailable": "The bucket did not answer. Try again.",
+      "bucket_marker_missing": "The bucket has no OpenPhotos keys in it. Is it the right bucket?",
+      "envelope_missing": "The bucket has no copy of one of the keys this database needs, so nothing was changed. The server's log names it.",
+      "keystore_auth_failed": "One of the copies in the bucket is damaged, so nothing was changed. The server's log names it.",
+      "credentials_required": "Enter the bucket's credentials.",
+      "repair_not_needed": "The keys fit again. Reload the page.",
+      "master_key_mismatch": "The server's master key is not the one your bucket uses, so nothing was changed. Give the server the recovery kit of the key the bucket uses."
     },
     "pageTitle": "This page did not load",
     "pageBody": "Part of the app could not be fetched. Check your connection, then reload."
@@ -682,6 +702,18 @@
     "ownerFinishing": {
       "title": "The owner is finishing setup",
       "body": "Your account is ready. The owner still has to finish setting up this server before photos can be added. Check back soon."
+    },
+    "repair": {
+      "title": "Was the database restored from an older copy?",
+      "when": "If your database provider put back an older copy, and you replaced the master key after that copy was made, the server and the database now have different keys. Your photos are not lost.",
+      "what": "The bucket has a copy of every key that the server can open. The owner can put those into the database. The bucket is only read.",
+      "open": "Repair from the bucket",
+      "signIn": "Sign in as the owner to continue.",
+      "bucket": "The keys are read from the bucket “{bucket}”.",
+      "credentials": "The database’s own copy of the bucket credentials is locked with the old key, so enter them again.",
+      "submit": "Repair the keys",
+      "working": "Checking every key…",
+      "otherServer": "This bucket belongs to another OpenPhotos server. Nothing was changed."
     }
   },
   "start": {
@@ -970,7 +1002,8 @@
         "unchecked": "The copies of the encryption keys have not been checked yet. Press Recheck to check now.",
         "otherServer": "Another OpenPhotos server uses this bucket.",
         "why": "If the database is ever lost, your photos can still be opened with your recovery kit and these copies.",
-        "checked": "Last checked {date}"
+        "checked": "Last checked {date}",
+        "manage": "Recovery kit and master key"
       },
       "backup": {
         "title": "Database backup",
@@ -985,6 +1018,84 @@
       },
       "loading": "Loading the bucket’s settings…",
       "loadFailed": "The bucket’s settings could not be loaded. {reason}"
+    },
+    "keys": {
+      "title": "Keys",
+      "loading": "Loading the keys…",
+      "loadFailed": "The keys could not be loaded. {reason}",
+      "summary": "Master key",
+      "current": "Key ID",
+      "keptIn": "Kept in",
+      "inSecret": "The secret OPENPHOTOS_MASTER_KEY",
+      "confirmed": "Recovery kit last confirmed",
+      "never": "Never",
+      "apiHas": "The server started with",
+      "workerHas": "The worker started with",
+      "notReported": "Not reported yet",
+      "unreadable": "A key that cannot be read",
+      "withNext": "next key {id}",
+      "nextDamaged": "a next key that cannot be read",
+      "idHint": "A key ID only names a key. It is not secret, and it is printed on the recovery kit.",
+      "check": {
+        "title": "Do you still have your recovery kit?",
+        "body": "Without the kit nobody can open your photos if the server is lost. Look it up now and then, and type two of its groups.",
+        "due": "It is time to check your recovery kit: type two of its groups, to be sure you can still find it.",
+        "start": "Check my kit",
+        "submit": "Check kit",
+        "done": "Your recovery kit is the right one."
+      },
+      "rotate": {
+        "title": "Rotate the master key",
+        "what": "This replaces the master key and gives you a new recovery kit.",
+        "when": "Do it if a copy of your recovery kit is missing, or if someone may have seen it.",
+        "photos": "No photo is uploaded again. Only the small keys are locked again with the new master key, and everyone can go on using the library.",
+        "oldKit": "The old kit works until the rotation is finished, and opens nothing after that. Keep it until then.",
+        "open": "Rotate the master key…",
+        "sure": "OpenPhotos makes a new key and shows its recovery kit once. Nothing changes until you have typed two groups of it. Have a safe place ready to save it.",
+        "create": "Create the new kit",
+        "lostPage": "The new kit was created but not confirmed, and it cannot be shown again. If you saved it, type two of its groups. If not, cancel and start again. The old kit is still the right one.",
+        "abandon": "Cancel the rotation",
+        "abandoned": "The rotation was cancelled. The new kit is void: destroy it. The old one is still the right one.",
+        "confirm": "Use the new key",
+        "confirming": "Copying the keys to the bucket and reading them back…",
+        "committed": "The new key is in use. The rotation is not finished yet, so keep both kits.",
+        "bucketWait": "The new key is in use, but the bucket did not answer when the old copies were to be deleted. The server tries again every 15 minutes, or you can finish now.",
+        "finishSure": "I have the new recovery kit. After this the old one opens nothing.",
+        "finish": "Finish",
+        "finishing": "Checking every copy, then deleting the old ones…",
+        "finished": "The rotation is finished. Only the new recovery kit works now. Database backups made before also open with it.",
+        "previous": "The old key file is still on the server: {path}. Delete it once the new kit is stored safely.",
+        "deletePrevious": "Delete the old key file",
+        "previousDeleted": "The old key file was deleted."
+      },
+      "external": {
+        "lead": "Your master key is a secret of the platform the server runs on, for example Cloudflare. OpenPhotos cannot change it, so you do that yourself, in this order. Do not change OPENPHOTOS_MASTER_KEY before step 4.",
+        "make": "1. Make the new key",
+        "makeBody": "On your own computer, run the command below and save the recovery kit it prints. It is the new key. OpenPhotos never shows it.",
+        "add": "2. Add it as a second secret",
+        "addBody": "Add a secret named {name} next to the one you have. Its value is the new kit, the part after the = sign. On Cloudflare: Workers & Pages, your Worker, Settings, Variables and Secrets, then Deploy.",
+        "restart": "The server gets it when it restarts. On Cloudflare that happens by itself: the server at the next request, the worker within a few minutes. Uploads that are interrupted go on by themselves.",
+        "confirm": "3. Confirm the new kit",
+        "confirmBody": "Compare the key ID with the one on the new kit, then type two of its groups. The server then puts copies of your keys under the new master key in the bucket, reads them back, and only then uses it.",
+        "newId": "Key ID of the new key",
+        "sameId": "It is the same ID",
+        "move": "4. Make it the main secret",
+        "moveBody": "Set {main} to the new kit, and delete {next}.",
+        "bothWork": "The order does not matter, and both kits work until step 5. If the server says that its key does not fit, one of the two secrets was mistyped: set it again.",
+        "end": "5. Finish",
+        "endBody": "When the server and the worker have started with the new key alone, the old copies can be deleted here.",
+        "endReady": "The server and the worker both run with the new key alone. Finishing deletes the copies that only the old kit opens.",
+        "abandoned": "The rotation was cancelled. Delete OPENPHOTOS_MASTER_KEY_NEXT, and destroy the new kit."
+      },
+      "copied": {
+        "title": "Someone may have copied my key",
+        "both": "A recovery kit is only of use together with the files in your bucket. If someone may have your kit, do this:",
+        "bucket": "If they may also have the bucket’s access keys, replace those at your storage provider.",
+        "rotate": "Rotate the master key, above. After that the old kit opens nothing in the bucket.",
+        "versions": "If your bucket keeps old versions of deleted files, delete the old versions under keys/ too.",
+        "already": "A rotation does not undo what has happened. Someone who had both the kit and your bucket may have copied your photos, or the key of a library. A library’s own key stays the same in a rotation, and OpenPhotos cannot replace it here yet.",
+        "system": "The key that locks the database backups (the system key) is not replaced either."
+      }
     }
   },
   "albums": {

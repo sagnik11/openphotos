@@ -27,9 +27,11 @@ import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
 import { CheckField, ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
 import { Loading, LoadFailed } from '../../ui/Loading'
-import { kitParts, stepFor, type Step } from './setupSteps'
+import { stepFor, type Step } from './setupSteps'
 import { StorageForm } from '../storage/StorageForm'
 import { AuthLayout } from './AuthLayout'
+import { KitGroupsForm } from './KitGroupsForm'
+import { KitSheet } from './KitSheet'
 import { Splash } from './StatusPages'
 
 const STEP_ORDER: Exclude<Step, 'confirm'>[] = ['token', 'account', 'kit', 'storage', 'done']
@@ -200,25 +202,6 @@ function AccountStep() {
   )
 }
 
-function kitDocument(kit: ShownKit): string {
-  const { prefix, groups } = kitParts(kit.kit)
-  return [
-    'OpenPhotos recovery kit',
-    '',
-    `Created: ${new Date().toISOString().slice(0, 10)}`,
-    `Key ID: ${kit.masterKeyId}`,
-    `Instance: ${kit.instanceId}`,
-    '',
-    kit.kit,
-    '',
-    `Prefix: ${prefix}`,
-    ...groups.map((g, i) => `Group ${i + 1}: ${g}`),
-    '',
-    kit.warning,
-    '',
-  ].join('\n')
-}
-
 function KitStep() {
   const { t } = useTranslation()
   const wizard = useWizard()
@@ -229,9 +212,6 @@ function KitStep() {
   const [missing, setMissing] = useState(false)
   const { kit } = wizard
   const external = state.status === 'signed-in' && state.keySource === 'environment'
-
-  const download = useMemo(() => (kit ? URL.createObjectURL(new Blob([kitDocument(kit)], { type: 'text/plain' })) : null), [kit])
-  useEffect(() => () => void (download && URL.revokeObjectURL(download)), [download])
 
   if (!kit && external) {
     const keyId = state.status === 'signed-in' ? state.masterKeyId : null
@@ -298,37 +278,10 @@ function KitStep() {
     )
   }
 
-  const { prefix, groups } = kitParts(kit.kit)
   return (
     <AuthLayout title={t('setup.kit.showTitle')} lead={t('setup.kit.showLead')} focusKey="kit-show" wide>
       <Progress step="kit" />
-      <section className="kit-sheet" aria-label={t('setup.kit.sheet')}>
-        <h2 className="kit-print-title">{t('setup.kit.printTitle')}</h2>
-        <p className="kit-meta">
-          {t('setup.kit.keyId')}: <code>{kit.masterKeyId}</code>
-        </p>
-        <p className="kit-prefix">
-          {t('setup.kit.prefix')}: <code>{prefix}</code>
-        </p>
-        <ol className="kit-groups">
-          {groups.map((group, i) => (
-            <li key={i}>
-              <span className="kit-n">{i + 1}</span>
-              <code>{group}</code>
-            </li>
-          ))}
-        </ol>
-        <p className="kit-warning">{kit.warning}</p>
-      </section>
-      <div className="auth-actions">
-        {download && (
-          <a className="btn btn--secondary" href={download} download="openphotos-recovery-kit.txt">
-            {t('setup.kit.download')}
-          </a>
-        )}
-        <Button onClick={() => window.print()}>{t('setup.kit.print')}</Button>
-      </div>
-      <p className="auth-notice">{t('setup.kit.noReload')}</p>
+      <KitSheet kit={kit} />
       <CheckField
         id="kit-saved"
         label={t('setup.kit.saved')}
@@ -350,17 +303,12 @@ function KitStep() {
   )
 }
 
-const normaliseGroup = (value: string) => value.replace(/[\s-]/g, '').toUpperCase()
-
 function ConfirmStep() {
   const { t } = useTranslation()
   const wizard = useWizard()
   const { state, refresh } = useAuth()
   const navigate = useNavigate()
-  const form = useForm()
   const [challenge, setChallenge] = useState<KeyChallenge | null>(wizard.kit?.challenge ?? null)
-  const [first, setFirst] = useState('')
-  const [second, setSecond] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const requested = useRef(false)
 
@@ -376,35 +324,6 @@ function ConfirmStep() {
 
   const keyFile = state.status === 'signed-in' ? state.keyFile : null
   const external = state.status === 'signed-in' && state.keySource === 'environment'
-  const [a, b] = challenge?.groups ?? []
-
-  const onSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    void form.submit(
-      () => {
-        const problems: FormProblem[] = []
-        if (!normaliseGroup(first)) problems.push({ fieldId: 'kit-group-1', message: t('setup.confirm.required', { n: a }) })
-        if (!normaliseGroup(second)) problems.push({ fieldId: 'kit-group-2', message: t('setup.confirm.required', { n: b }) })
-        return problems
-      },
-      async () => {
-        await confirmKit([normaliseGroup(first), normaliseGroup(second)])
-        wizard.setKit(null)
-        await refresh()
-      },
-      (error) => {
-        if (isApiError(error) && error.code === 'kit_mismatch') {
-          // After repeated misses the server picks new groups; ask again so the labels stay right.
-          fetchKitChallenge().then(setChallenge, () => {})
-          setFirst('')
-          setSecond('')
-          return [{ fieldId: 'kit-group-1', message: t('error.code.kit_mismatch') }]
-        }
-        return null
-      },
-    )
-  }
-
   return (
     <AuthLayout title={t('setup.confirm.title')} lead={t('setup.confirm.lead')} focusKey="confirm" wide>
       <Progress step="confirm" />
@@ -415,20 +334,21 @@ function ConfirmStep() {
           <p className="auth-notice">{t('setup.confirm.noKit', { path: keyFile ?? t('setup.confirm.noKitPath') })}</p>
         ))}
       {loadError && <LoadFailed inline message={loadError} onRetry={() => setLoadError(null)} />}
-      {challenge && a !== undefined && b !== undefined ? (
-        <form onSubmit={onSubmit} noValidate>
-          <ErrorSummary problems={form.problems} attempt={form.attempt} />
-          <TextField id="kit-group-1" label={t('setup.confirm.group', { n: a })} autoComplete="off" autoCapitalize="characters" maxLength={12} value={first} onChange={(e) => setFirst(e.target.value)} error={form.fieldErrors['kit-group-1']} />
-          <TextField id="kit-group-2" label={t('setup.confirm.group', { n: b })} autoComplete="off" autoCapitalize="characters" maxLength={12} value={second} onChange={(e) => setSecond(e.target.value)} error={form.fieldErrors['kit-group-2']} />
-          <div className="auth-actions">
-            {wizard.kit && (
-              <Button onClick={() => navigate('/setup/kit')}>{t('action.back')}</Button>
-            )}
-            <Button type="submit" variant="primary" size="lg" busy={form.pending} busyText={t('setup.confirm.submitting')}>
-              {t('setup.confirm.submit')}
-            </Button>
-          </div>
-        </form>
+      {challenge ? (
+        <KitGroupsForm
+          groups={challenge.groups}
+          submit={async (typed) => {
+            await confirmKit(typed)
+            wizard.setKit(null)
+            await refresh()
+          }}
+          onMismatch={() => void fetchKitChallenge().then(setChallenge, () => {})}
+          submitLabel={t('setup.confirm.submit')}
+          busyText={t('setup.confirm.submitting')}
+          size="lg"
+        >
+          {wizard.kit && <Button onClick={() => navigate('/setup/kit')}>{t('action.back')}</Button>}
+        </KitGroupsForm>
       ) : (
         !loadError && <Loading shape="rows" count={2} label={t('setup.confirm.loading')} />
       )}
