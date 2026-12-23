@@ -65,6 +65,7 @@ from openphotos.crypto.upload import (
     new_upload_header,
 )
 from openphotos.db.models import Asset, Job, Library, StoredObject, Upload, UploadPart
+from openphotos.db.session import autocommit_session, engine_of
 from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
@@ -500,7 +501,11 @@ class SqlPartLedger:
 
     The session row is read ``FOR SHARE``, so part records serialize with completion, abort
     and invalidation (which lock it ``FOR UPDATE``): no part is recorded for a session that has
-    left the ``uploading`` state.
+    left the ``uploading`` state. The parts of a session do not wait for each other. All this is
+    one statement that commits itself: with the database far away, every round trip under a lock
+    would be time in which no other part gets on.
+
+    ``db`` must not hold a connection: the statement runs on one of its own.
     """
 
     def __init__(
@@ -514,15 +519,16 @@ class SqlPartLedger:
         self.existed = False
 
     async def record_once(self, part_number: int, record: PartRecord) -> PartRecord:
-        db = self._db
-        try:
-            row = (
-                await db.execute(
-                    select(Upload.state, Upload.expires_at, Upload.failure)
-                    .where(Upload.id == self._upload_id)
-                    .with_for_update(read=True)
-                )
-            ).one_or_none()
+        values = {
+            "upload_id": self._upload_id,
+            "part_number": part_number,
+            "library_id": self._library_id,
+            "sha256": record.sha256,
+            "bytes": record.size,
+            "now": self._now,
+        }
+        async with autocommit_session(engine_of(self._db)) as db:
+            row = (await db.execute(_RECORD_PART, values)).one_or_none()
             if row is None or row.state != "uploading" or row.expires_at <= self._now:
                 state = "expired" if row is not None and row.state == "uploading" else None
                 stub = Upload(
@@ -531,20 +537,12 @@ class SqlPartLedger:
                     failure=row.failure if row else None,
                 )
                 require_uploading(stub, self._now)
-            inserted = await db.execute(
-                pg_insert(UploadPart)
-                .values(
-                    upload_id=self._upload_id,
-                    part_number=part_number,
-                    library_id=self._library_id,
-                    sha256=record.sha256,
-                    plaintext_bytes=record.size,
-                    hashed_at=self._now,
-                )
-                .on_conflict_do_nothing(index_elements=["upload_id", "part_number"])
-                .returning(UploadPart.part_number)
-            )
-            self.existed = inserted.first() is None
+                raise AssertionError("unreachable")  # pragma: no cover
+            self.existed = not row.inserted
+            if row.inserted:
+                return record
+            # A statement of its own: the first one does not see a record that was committed
+            # while it waited for it.
             stored = (
                 await db.execute(
                     select(UploadPart.sha256, UploadPart.plaintext_bytes, UploadPart.etag).where(
@@ -553,12 +551,23 @@ class SqlPartLedger:
                     )
                 )
             ).one()
-            await db.commit()
-        except BaseException:
-            await db.rollback()
-            raise
         self.stored_etag = stored.etag
         return PartRecord(bytes(stored.sha256), stored.plaintext_bytes)
+
+
+_RECORD_PART = text("""
+WITH session AS (
+    SELECT state, expires_at, failure FROM uploads WHERE id = :upload_id FOR SHARE
+), inserted AS (
+    INSERT INTO upload_parts
+        (upload_id, part_number, library_id, sha256, plaintext_bytes, hashed_at)
+    SELECT :upload_id, :part_number, :library_id, :sha256, :bytes, :now
+    FROM session WHERE state = 'uploading' AND expires_at > :now
+    ON CONFLICT (upload_id, part_number) DO NOTHING
+    RETURNING part_number
+)
+SELECT state, expires_at, failure, EXISTS (SELECT FROM inserted) AS inserted FROM session
+""")
 
 
 @dataclass
@@ -597,14 +606,15 @@ class MixedCut(Exception):  # noqa: N818
 
 
 async def _stored_carry(db: AsyncSession, upload_id: uuid.UUID, part_number: int) -> bytes | None:
-    row = (
-        await db.execute(
-            select(UploadPart.etag, UploadPart.carry).where(
-                UploadPart.upload_id == upload_id, UploadPart.part_number == part_number
+    """``db`` must not hold a connection (``SqlPartLedger``)."""
+    async with autocommit_session(engine_of(db)) as own:
+        row = (
+            await own.execute(
+                select(UploadPart.etag, UploadPart.carry).where(
+                    UploadPart.upload_id == upload_id, UploadPart.part_number == part_number
+                )
             )
-        )
-    ).one_or_none()
-    await db.commit()  # give the connection back
+        ).one_or_none()
     if row is None or row.etag is None:
         return None
     if row.carry is None:
@@ -775,38 +785,45 @@ async def _record_stored(
     carry: bytes,
     now: datetime,
 ) -> None:
-    try:
-        # Locks the session row; a session that left "uploading" meanwhile records nothing.
-        still = await db.scalar(
-            update(Upload)
-            .where(Upload.id == upload_id, Upload.state == "uploading")
-            .values(updated_at=now)
-            .returning(Upload.id)
-        )
-        if still is None:
-            await db.rollback()
-            upload = await db.get(Upload, upload_id, populate_existing=True)
-            if upload is None:
-                raise UploadError(404, "upload_not_found", "No such upload.")
-            require_uploading(upload, now)
-            raise UploadError(409, "upload_not_active", "This upload is no longer active.")
-        await db.execute(
+    """``db`` must not hold a connection (``SqlPartLedger``)."""
+    # Shared, so that the parts of a session do not wait for each other, only for whoever ends it.
+    still_open = (
+        select(Upload.id)
+        .where(Upload.id == upload_id, Upload.state == "uploading")
+        .with_for_update(read=True)
+        .subquery()
+    )
+    # Two parts may count at the same time. Whoever stores the last part counts them all, and a
+    # count that began before and ends after that must not take any away again.
+    counted = (
+        select(func.coalesce(func.sum(UploadPart.plaintext_bytes), 0))
+        .where(UploadPart.upload_id == upload_id, UploadPart.etag.is_not(None))
+        .scalar_subquery()
+    )
+    async with autocommit_session(engine_of(db)) as own:
+        recorded = await own.scalar(
             update(UploadPart)
-            .where(UploadPart.upload_id == upload_id, UploadPart.part_number == part_number)
+            .where(UploadPart.upload_id == still_open.c.id, UploadPart.part_number == part_number)
             .values(etag=etag, ciphertext_bytes=ciphertext_bytes, carry=carry, stored_at=now)
+            .returning(UploadPart.part_number)
+            .execution_options(synchronize_session=False)
         )
-        received = (
-            select(func.coalesce(func.sum(UploadPart.plaintext_bytes), 0))
-            .where(UploadPart.upload_id == upload_id, UploadPart.etag.is_not(None))
-            .scalar_subquery()
-        )
-        await db.execute(
-            update(Upload).where(Upload.id == upload_id).values(received_bytes=received)
-        )
-        await db.commit()
-    except BaseException:
-        await db.rollback()
-        raise
+        if recorded is not None:
+            await own.execute(
+                update(Upload)
+                .where(Upload.id == upload_id, Upload.state == "uploading")
+                .values(
+                    updated_at=now, received_bytes=func.greatest(Upload.received_bytes, counted)
+                )
+                .execution_options(synchronize_session=False)
+            )
+            return
+    # The session left "uploading" meanwhile: nothing is recorded.
+    upload = await db.get(Upload, upload_id, populate_existing=True)
+    if upload is None:
+        raise UploadError(404, "upload_not_found", "No such upload.")
+    require_uploading(upload, now)
+    raise UploadError(409, "upload_not_active", "This upload is no longer active.")
 
 
 async def invalidate(

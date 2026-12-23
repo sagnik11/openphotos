@@ -6,8 +6,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from sqlalchemy import ScalarSelect, Select, and_, func, literal_column, select
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy import ScalarSelect, Select, Text, and_, cast, func, literal_column, select
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased, load_only
 
@@ -131,6 +131,7 @@ class Found(NamedTuple):
 RowSelect = Select[Asset, str, str, str, str, str, str, bool, str]
 
 _Partner = aliased(Asset, name="row_partner")
+_PARTNER_ROLES = ("original",)
 
 # The columns of ``assets`` that rows are made of (and the cursors, ``library.listing``, and the
 # trash). The others stay in the database: a page of rows was a quarter of a megabyte, which takes
@@ -169,8 +170,15 @@ _COLUMNS = (
 def _objects_of(
     asset_id: InstrumentedAttribute[uuid.UUID], roles: Sequence[str]
 ) -> ScalarSelect[str]:
-    """The stored objects of an asset in one column, oldest first: ``role id keyVersion,...``."""
-    one = func.concat_ws(" ", StoredObject.role, StoredObject.id, StoredObject.library_key_version)
+    """The stored objects of an asset in one column, oldest first: ``n id keyVersion,...``, short
+    because there are five or six for every row. ``n`` is the place of the role in ``roles``,
+    from 1, and ``id`` has no dashes."""
+    one = func.concat_ws(
+        " ",
+        func.array_position(cast(list(roles), ARRAY(Text)), StoredObject.role),
+        func.replace(cast(StoredObject.id, Text), "-", ""),
+        StoredObject.library_key_version,
+    )
     order = aggregate_order_by(literal_column("','"), StoredObject.created_at, StoredObject.id)
     return (
         select(func.string_agg(one, order))
@@ -180,13 +188,16 @@ def _objects_of(
     )
 
 
-def _versions(objects: str | None) -> dict[str, str]:
+_ROLES = tuple(VARIANT_OF_ROLE)
+
+
+def _versions(objects: str | None, roles: Sequence[str] = _ROLES) -> dict[str, str]:
     """Variant name -> version, from ``_objects_of``."""
     out: dict[str, str] = {}
     for one in objects.split(",") if objects else ():
-        role, object_id, key_version = one.split(" ")
+        place, object_id, key_version = one.split(" ")
         tag = etag_of(uuid.UUID(object_id), int(key_version))
-        out[VARIANT_OF_ROLE[role]] = tag.strip('"')  # later ones win
+        out[VARIANT_OF_ROLE[roles[int(place) - 1]]] = tag.strip('"')  # later ones win
     return out
 
 
@@ -199,11 +210,11 @@ def row_select() -> RowSelect:
             AssetVideo.proxy_status,
             Camera.make,
             Camera.model,
-            _objects_of(Asset.id, tuple(VARIANT_OF_ROLE)),
+            _objects_of(Asset.id, _ROLES),
             _Partner.file_name,
             _Partner.mime,
             _Partner.is_raw,
-            _objects_of(_Partner.id, ("original",)),
+            _objects_of(_Partner.id, _PARTNER_ROLES),
         )
         .outerjoin(AssetVideo, AssetVideo.asset_id == Asset.id)
         .outerjoin(Camera, Camera.id == Asset.camera_id)
@@ -325,7 +336,7 @@ def _pair_of(found: Found) -> PairRef | None:
         file_name=found.partner_name,
         mime=found.partner_mime or "",
         is_raw=bool(found.partner_is_raw),
-        original=_versions(found.partner_objects).get("original"),
+        original=_versions(found.partner_objects, _PARTNER_ROLES).get("original"),
     )
 
 
