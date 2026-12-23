@@ -190,7 +190,8 @@ test('on a phone the buttons of a day have a line of their own', async ({ page }
   const button = (await use(page).boundingBox())!
   expect(button.y).toBeGreaterThanOrEqual(date.y + date.height)
   expect(button.y + button.height).toBeLessThanOrEqual(box.y + box.height + 1)
-  expect(button.height).toBeGreaterThanOrEqual(44)
+  // Rounded: Firefox reports 43.99997 for 44px at a fractional position.
+  expect(Math.round(button.height)).toBeGreaterThanOrEqual(44)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await expectNoSeriousViolations(page)
 })

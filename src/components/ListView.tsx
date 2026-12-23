@@ -284,7 +284,7 @@ export const ListRow = memo(function ListRow({
               <button type="button" tabIndex={-1} className="list-name" aria-label={t('photo.open', { name })}>
                 {name}
               </button>
-              {state && <span className={`list-state is-${status}`}>{state}</span>}
+              {state && <span className={`list-state is-${status}`} title={state}>{state}</span>}
               {rowFailed && !photo && (
                 <>
                   <span className="list-state">{t('photo.loadFailed')}</span>

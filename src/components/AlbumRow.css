@@ -193,14 +193,23 @@
 .album-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: start;
-  justify-content: space-between;
-  gap: var(--space-3);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   margin-block-end: var(--space-4);
 }
 
+.album-header .btn {
+  padding-inline: var(--space-3);
+  font-size: var(--text-base);
+}
+
+.album-header .btn--ghost {
+  padding-inline: var(--space-2);
+}
+
+/* One flow with the sharing controls after it, not two blocks. */
 .album-header .album-tools {
-  margin-block-end: 0;
+  display: contents;
 }
 
 .album-header__share:empty {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
@@ -29,12 +29,35 @@ type Props = {
  * The bar over a selection (OP-040): a status line saying how many are selected, and a toolbar of actions. The
  * status line is a live region that stays in the page while nothing is selected, so the count is announced as it
  * changes; the toolbar is one tab stop, with arrow keys, Home and End moving between its buttons. Every button has
- * the 44px target; on small screens the buttons show only their icons (their names stay for assistive technology).
+ * the 44px target; where the words do not all fit, the buttons show only their icons (the names stay for assistive
+ * technology and as tooltips). How many actions there are depends on the page, so that is measured.
  */
 export function SelectionBar({ count, actions, onClear }: Props) {
   const { t } = useTranslation()
   const [active, setActive] = useState(0)
   const refs = useRef<Array<HTMLButtonElement | null>>([])
+  const barRef = useRef<HTMLDivElement>(null)
+  const actionsRef = useRef<HTMLDivElement>(null)
+  const words = `${count > 0 ? count : ''} ${actions.map((a) => a.label).join(' ')}`
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    const column = bar?.parentElement
+    if (!bar || !column) return
+    const fit = () => {
+      const row = actionsRef.current
+      if (!row) return
+      const over = () => row.scrollWidth > row.clientWidth
+      delete bar.dataset.icons
+      delete bar.dataset.scrolls
+      if (over()) bar.dataset.icons = ''
+      if (over()) bar.dataset.scrolls = ''
+    }
+    fit()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(fit)
+    observer.observe(column)
+    return () => observer.disconnect()
+  }, [words])
   const total = actions.length + 1
   const current = Math.min(active, total - 1)
 
@@ -74,7 +97,7 @@ export function SelectionBar({ count, actions, onClear }: Props) {
   })
 
   return (
-    <div className={cx('selection-bar', count === 0 && 'is-empty')}>
+    <div ref={barRef} className={cx('selection-bar', count === 0 && 'is-empty')}>
       <p className="selection-bar__count" aria-live="polite" aria-atomic="true">
         {count > 0 && (
           <>
@@ -84,7 +107,7 @@ export function SelectionBar({ count, actions, onClear }: Props) {
         )}
       </p>
       {count > 0 && (
-        <div className="selection-bar__actions" role="toolbar" aria-label={t('selection.toolbar')} onKeyDown={onKeyDown}>
+        <div ref={actionsRef} className="selection-bar__actions" role="toolbar" aria-label={t('selection.toolbar')} onKeyDown={onKeyDown}>
           {actions.map((action, index) => (
             <Button
               key={action.id}
@@ -93,7 +116,7 @@ export function SelectionBar({ count, actions, onClear }: Props) {
               className={cx(action.primary && 'is-primary', action.danger && 'is-danger')}
               busy={action.busy}
               aria-disabled={action.disabled || undefined}
-              title={action.disabled ? action.hint : undefined}
+              title={(action.disabled && action.hint) || action.label}
               onClick={action.disabled ? undefined : action.onSelect}
             >
               <Icon name={action.icon} />

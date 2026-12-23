@@ -55,16 +55,26 @@
 .selection-bar__actions .btn {
   min-height: var(--target-min);
   gap: 0.4rem;
-  padding-inline: var(--space-3);
+  padding-inline: var(--space-2);
   border: 0;
   border-radius: var(--radius-pill);
   color: var(--color-paper);
   background: transparent;
+  font-size: var(--text-sm);
 }
 
 .selection-bar__actions .btn--icon {
   min-width: var(--target-min);
   padding-inline: 0.55rem;
+}
+
+.selection-bar__actions > .btn--icon:last-child {
+  position: sticky;
+  inset-inline-end: 0;
+  margin-inline-start: var(--space-3);
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  background: var(--color-ink);
+  box-shadow: calc(-1 * var(--space-3)) 0 var(--space-3) var(--color-ink);
 }
 
 .selection-bar__actions .btn.is-primary {
@@ -79,7 +89,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .selection-bar .btn:hover {
-    background: color-mix(in oklch, var(--color-paper) 12%, transparent);
+    background: color-mix(in oklch, var(--color-paper) 12%, var(--color-ink));
   }
 
   .selection-bar .btn.is-primary:hover {
@@ -87,37 +97,60 @@
   }
 }
 
-/* Small screens: the bar spans the column and its buttons show icons only, each a 44px target. */
-@media (max-width: 39.99rem) {
+/* Where the words do not all fit (SelectionBar measures it), icons only, each a 44px target. */
+.selection-bar[data-icons] .btn {
+  min-width: var(--target-min);
+  padding-inline: 0;
+}
+
+.selection-bar[data-icons] .btn:not(.is-primary) .selection-bar__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.selection-bar[data-icons] .btn.is-primary {
+  padding-inline: var(--space-3);
+}
+
+/* Small screens, up to where nine icons fit beside the count: the bar spans the column, with the count and Clear above the actions, so that most of those show. */
+@media (max-width: 43.99rem) {
   .selection-bar:not(.is-empty) {
     width: 100%;
+    flex-wrap: wrap;
+    gap: 0;
+    padding: var(--space-1);
     border-radius: var(--radius-md);
   }
 
   .selection-bar__count {
+    flex: 1 0 100%;
+    min-height: var(--target-min);
     padding-inline: var(--space-2);
   }
 
   .selection-bar__actions {
-    margin-inline-start: auto;
+    flex: 1 0 100%;
+    justify-content: space-between;
+    gap: 0;
   }
 
-  .selection-bar__actions .btn {
-    min-width: var(--target-min);
-    padding-inline: 0;
+  /* More actions than fit: the last one in sight is half cut, which says that the row scrolls. */
+  .selection-bar[data-scrolls] .btn:not(.btn--icon) {
+    min-width: calc(100% / 6.5);
   }
 
-  .selection-bar__actions .btn:not(.is-primary) .selection-bar__label {
+  /* Placed in the bar, not in the row that scrolls. */
+  .selection-bar__actions > .btn--icon:last-child {
     position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .selection-bar__actions .btn.is-primary {
-    padding-inline: var(--space-3);
+    inset-block-start: var(--space-1);
+    inset-inline-end: var(--space-1);
+    margin: 0;
+    border-radius: var(--radius-sm);
+    box-shadow: none;
   }
 }
 

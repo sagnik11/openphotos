@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, utimesSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
@@ -202,15 +202,23 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 test.describe('dark screenshots', () => {
-  // As e2e/visual.spec.ts: Chromium, against the platform's own baselines. Skipped where there is none yet.
+  // As e2e/visual.spec.ts: Chromium, against the platform's own baselines. A developer machine without one skips them.
   test.skip(({ browserName }) => browserName !== 'chromium', 'screenshots are generated on Chromium only')
   test.use({ colorScheme: 'dark' })
 
   const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 
+  // Their date is the file's: a fixed one, or the info panel wraps on some days (see e2e/visual.spec.ts).
+  test.beforeAll(() => {
+    for (const [name, date] of [['sunset.png', '2024-05-05T12:00:00Z'], ['forest.png', '2024-05-05T11:00:00Z']] as const) {
+      utimesSync(fixture(name), new Date(date), new Date(date))
+    }
+  })
+
   test('the library, the viewer and the Account page', async ({ page }, info) => {
     // `--update-snapshots=all` writes them.
-    test.skip(!existsSync(info.snapshotPath('dark-photos.png')) && info.config.updateSnapshots !== 'all', `no ${process.platform} baseline yet`)
+    test.skip(!process.env.CI && !existsSync(info.snapshotPath('dark-photos.png')) && info.config.updateSnapshots !== 'all', `no ${process.platform} baseline yet`)
+    // Soft: one run says of all three whether they changed, and keeps each picture.
     const shot = { animations: 'disabled', caret: 'hide', maxDiffPixelRatio: 0.002 } as const
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/')
@@ -218,14 +226,14 @@ test.describe('dark screenshots', () => {
     await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(2)
     await expect(page.getByRole('status')).toHaveCount(0, { timeout: 10_000 })
     await page.waitForFunction(() => [...document.images].every((img) => img.complete && img.naturalWidth > 0))
-    await expect(page).toHaveScreenshot('dark-photos.png', { ...shot, mask: [page.locator('.timeline h2, .timeline h3')] })
+    await expect.soft(page).toHaveScreenshot('dark-photos.png', { ...shot, mask: [page.locator('.timeline h2, .timeline h3')] })
     await page.getByRole('button', { name: /^Open / }).first().click()
     await expect(page.locator('.zoom-stage')).toHaveAttribute('data-ready', 'true')
-    await expect(page).toHaveScreenshot('dark-viewer.png', { ...shot, mask: [page.locator('.lightbox-title p'), page.locator('.info-row--date dd')] })
+    await expect.soft(page).toHaveScreenshot('dark-viewer.png', { ...shot, mask: [page.locator('.lightbox-title p'), page.locator('.info-row--date dd')] })
     await mockServer(page, owner())
     await page.goto('/account')
     await expect(choice(page, 'Same as this device')).toBeVisible()
     await expect(page.locator('.loading')).toHaveCount(0)
-    await expect(page).toHaveScreenshot('dark-account.png', shot)
+    await expect.soft(page).toHaveScreenshot('dark-account.png', shot)
   })
 })
