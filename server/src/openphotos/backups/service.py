@@ -26,7 +26,7 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
 from sqlalchemy import text
@@ -43,7 +43,7 @@ from openphotos.backups.pg import (
     drain,
     stop,
 )
-from openphotos.backups.restores import note_restore
+from openphotos.backups.restores import backup_time, note_restore
 from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, CryptoError, FormatError
 from openphotos.crypto.keks import KekKind, unwrap_kek
@@ -83,6 +83,13 @@ WEEKLY_EVERY = timedelta(days=7) - timedelta(hours=1)  # a little slack for a ni
 BACKUP_EVERY = timedelta(days=1)
 #: The worker looks once an hour. Without the slack every backup would be later than the last one.
 BACKUP_SLACK = timedelta(hours=1)
+#: Sooner than after a day when this many photos and albums changed since the last backup, nothing
+#: changed for a while (half an import would be the wrong moment), and the last one is this old.
+CHANGES_ENOUGH = 25
+CHANGES_SETTLED = timedelta(minutes=30)
+CHANGES_EVERY = timedelta(hours=6)
+#: Retention keeps one daily backup for each day, but every backup of the newest days.
+KEEP_ALL_DAYS = 7
 BACKUP_SECONDS = 2 * 3600.0
 DETAIL_LIMIT = 500
 
@@ -218,17 +225,28 @@ async def prune_backups(
 ) -> list[uuid.UUID]:
     """Apply the retention policy to the backups recorded in ``db_backups``.
 
-    Keeps the newest ``keep_daily`` daily and ``keep_weekly`` weekly backups and always the
-    newest backup of all. Objects under ``backups/`` that the table does not know are left
-    alone. Returns the ids deleted.
+    Keeps the newest ``keep_weekly`` weekly backups, one daily backup (the newest) for each of the
+    last ``keep_daily`` days besides those, always the newest backup of all, and every backup of
+    the last week (or of ``keep_daily`` days, if fewer): there can be several a day, and they must
+    not push out the older days, nor take the place of the one from before a mistake. Objects under
+    ``backups/`` that the table does not know are left alone. Returns the ids deleted.
     """
     rows = await repo.list_backups()
     await repo.rollback()
     keep: set[uuid.UUID] = set()
     if rows:
         keep.add(rows[0].id)
-    keep.update(r.id for r in [r for r in rows if r.kind == "daily"][:keep_daily])
-    keep.update(r.id for r in [r for r in rows if r.kind == "weekly"][:keep_weekly])
+        recent = rows[0].created_at - timedelta(days=min(KEEP_ALL_DAYS, keep_daily))
+        keep.update(r.id for r in rows if r.created_at > recent)
+    weekly = [r for r in rows if r.kind == "weekly"][:keep_weekly]
+    keep.update(r.id for r in weekly)
+    # A day with a weekly backup is covered. Counting it would make the daily ones reach less far.
+    covered = {_day(r) for r in weekly}
+    days: dict[date, uuid.UUID] = {}
+    for row in rows:  # newest first
+        if row.kind == "daily" and _day(row) not in covered:
+            days.setdefault(_day(row), row.id)
+    keep.update(list(days.values())[:keep_daily])
     deleted: list[uuid.UUID] = []
     for row in rows:
         if row.id in keep:
@@ -241,18 +259,30 @@ async def prune_backups(
     return deleted
 
 
-# --- the daily backup ---------------------------------------------------------------------
+def _day(row: BackupRow) -> date:
+    return row.created_at.astimezone(UTC).date()
+
+
+# --- the scheduled backup -----------------------------------------------------------------
 
 
 async def backup_due(repo: KeyRepository, store: ObjectStore, now: datetime | None = None) -> bool:
-    """Whether the last good backup is about a day old, or is not in this bucket."""
+    """Whether the last good backup is about a day old, or is not in this bucket, or is
+    ``CHANGES_EVERY`` old and much has changed since (``CHANGES_ENOUGH``, ``CHANGES_SETTLED``)."""
+    now = now or utcnow()
     last = parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
     rows = await repo.list_backups()
     await repo.rollback()
     if last is None or not rows:
         return True
-    if not -BACKUP_SLACK < (now or utcnow()) - last < BACKUP_EVERY - BACKUP_SLACK:
+    if not -BACKUP_SLACK < now - last < BACKUP_EVERY - BACKUP_SLACK:
         return True
+    if now - last >= CHANGES_EVERY:
+        # Since it was begun: what changed while it ran may not be in it.
+        count, newest = await repo.changed_since(backup_time(rows[0].id))
+        await repo.rollback()
+        if count >= CHANGES_ENOUGH and newest is not None and now - newest >= CHANGES_SETTLED:
+            return True
     return not await store.exists(rows[0].key)
 
 

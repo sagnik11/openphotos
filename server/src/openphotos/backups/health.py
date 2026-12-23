@@ -30,6 +30,8 @@ class BackupHealth:
     problem: str | None = None
     detail: str | None = None
     failed_at: datetime | None = None
+    #: Photos and videos added since the last backup. ``None``: there is none yet.
+    photos_since: int | None = None
 
 
 async def backup_health(repo: KeyRepository, *, warn_hours: int) -> BackupHealth:

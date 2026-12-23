@@ -216,6 +216,15 @@ class KeyRepository(Protocol):
 
     async def delete_backup(self, backup_id: uuid.UUID) -> None: ...
 
+    async def changed_since(self, since: datetime) -> tuple[int, datetime | None]:
+        """How many different photos and albums, of everyone, changed after ``since`` (new ones,
+        and photos put into an album, too), and when the last change was."""
+        ...
+
+    async def photos_since_backup(self) -> int:
+        """Photos and videos added after the newest backup was begun, as the library shows them."""
+        ...
+
 
 @dataclass
 class _MemoryState:
@@ -243,6 +252,8 @@ class MemoryKeyRepository:
         self._lock = asyncio.Lock()
         self._locked = False
         self.fault: Callable[[str], None] | None = None
+        #: For tests: when each photo or album last changed.
+        self.changes: list[datetime] = []
 
     # --- transaction ---------------------------------------------------------------------
 
@@ -408,3 +419,10 @@ class MemoryKeyRepository:
 
     async def delete_backup(self, backup_id: uuid.UUID) -> None:
         self._write("delete_backup").backups.pop(backup_id, None)
+
+    async def changed_since(self, since: datetime) -> tuple[int, datetime | None]:
+        changes = [at for at in self.changes if at > since]
+        return len(changes), max(changes, default=None)
+
+    async def photos_since_backup(self) -> int:
+        return 0

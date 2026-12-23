@@ -415,6 +415,51 @@ async def test_when_a_backup_is_due(inst: Instance) -> None:
     assert await backups.backup_due(repo, store)
 
 
+async def test_a_backup_is_due_sooner_after_many_changes(inst: Instance) -> None:
+    repo, store = inst.h.repo, inst.store
+    assert isinstance(repo, MemoryKeyRepository)
+    repo.changes = [utcnow() - timedelta(minutes=5)] * 100  # before the backup: they are in it
+    await inst.backup()
+    now = utcnow()
+
+    async def due(hours: float) -> bool:
+        return await backups.backup_due(repo, store, now + timedelta(hours=hours))
+
+    assert not await due(7)
+    repo.changes += [now + timedelta(hours=1)] * 24
+    assert not await due(7)
+    repo.changes.append(now + timedelta(hours=6))
+    assert not await due(5)  # at most every six hours
+    assert not await due(6.4)  # somebody may still be at it
+    assert await due(6.6)
+    await inst.backup()
+    assert not await due(5)
+
+
+async def test_more_backups_do_not_push_out_the_older_days(store: MemoryStore) -> None:
+    now = utcnow().replace(hour=22, minute=0)
+
+    async def left(per_day: int) -> list[timedelta]:
+        """The ages of what is left after 90 days with so many backups a day, pruned each time."""
+        repo = MemoryKeyRepository()
+        for n in range(90 * per_day):
+            at = now - timedelta(days=90) + timedelta(days=(n + 1) / per_day)
+            row_id = uuid.uuid4()
+            kind = await backups.choose_kind(repo, at)
+            row = BackupRow(row_id, f"backups/{row_id}", 10, 5, b"\x00" * 108, kind, at)
+            await store.put(row.key, b"x")
+            await repo.insert_backup(row)
+            await repo.commit()
+            await backups.prune_backups(repo, store, keep_daily=14, keep_weekly=8)
+        return [now - row.created_at for row in await repo.list_backups()]
+
+    once, often = await left(1), await left(4)
+    assert {age.days for age in often} >= {age.days for age in once}
+    # One for each day, and all of the last week: the one from before a mistake is among them.
+    assert len([age for age in often if age < timedelta(days=7)]) == 4 * 7
+    assert len(often) <= 4 * 7 + (len(once) - 7) + 1
+
+
 # --- tools and the command line -----------------------------------------------------------
 
 

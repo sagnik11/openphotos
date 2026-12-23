@@ -186,7 +186,7 @@ class BucketKeysOut(ApiModel):
 
 
 class BackupHealthOut(ApiModel):
-    """The daily encrypted database backups in the bucket."""
+    """The encrypted database backups in the bucket: daily, and after larger changes."""
 
     state: BackupState = Field(
         description="ok; failing (the last try failed; the worker tries again every hour); overdue "
@@ -197,6 +197,10 @@ class BackupHealthOut(ApiModel):
     problem: str | None = Field(description="Error code of the last failure")
     detail: str | None = Field(description="What the server or the backup tool said about it")
     failed_at: datetime | None
+    photos_since: int | None = Field(
+        description="Photos and videos of everyone, not in the trash, added since the last good "
+        "backup; null: there is none yet"
+    )
 
 
 class ProcessKeysOut(ApiModel):

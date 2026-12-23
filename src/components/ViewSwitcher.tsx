@@ -6,14 +6,13 @@ import { SegmentedControl } from '../ui/SegmentedControl'
 import { Icon } from './Icon'
 import './ViewSwitcher.css'
 
-type Option = ViewMode | 'map' | 'graph'
+type Option = ViewMode | 'map'
 
 const ICONS: Record<Option, string> = {
   timeline: 'view-timeline',
   list: 'view-list',
   bento: 'view-bento',
   map: 'map',
-  graph: 'view-graph',
 }
 
 type Props = {
@@ -25,20 +24,19 @@ type Props = {
 }
 
 /**
- * The view switcher (04-browse-sort-filter.md section 3.1): Timeline, List, Bento, Map and Graph as a radio group,
- * and as one button with a menu on phones. Map is a route of its own, so arrows only move focus to it (Enter or a
- * click goes there). Graph is not built yet, and Favorites has no map: those are shown disabled, with why.
+ * The view switcher (04-browse-sort-filter.md section 3.1): Timeline, List, Bento and Map as a radio group, and
+ * as one button with a menu on phones. Map is a route of its own, so arrows only move focus to it (Enter or a click
+ * goes there). Favorites has no map: there it is shown disabled, with why. Graph joins them when it is built (OP-058).
  */
 export function ViewSwitcher({ value, onChange, onMap, mapHint }: Props) {
   const { t } = useTranslation()
-  const later = t('views.later')
   // The choice shows at once, as the filter bar's do: the URL follows a moment later, and a second click made in
   // between must be compared with what was just chosen, not with the view still on screen.
   const [chosen, setChosen] = useState({ from: value, to: value })
   if (chosen.from !== value) setChosen({ from: value, to: value })
   const current = chosen.from === value ? chosen.to : value
-  const options = (['timeline', 'list', 'bento', 'map', 'graph'] as const).map((option) => {
-    const hint = option === 'graph' ? later : option === 'map' && !onMap && value !== 'map' ? mapHint : undefined
+  const options = (['timeline', 'list', 'bento', 'map'] as const).map((option) => {
+    const hint = option === 'map' && !onMap && value !== 'map' ? mapHint : undefined
     return {
       value: option as Option,
       label: t(`views.${option}`),
@@ -49,7 +47,7 @@ export function ViewSwitcher({ value, onChange, onMap, mapHint }: Props) {
     }
   })
   const choose = (next: Option) => {
-    if (next === current || next === 'graph') return
+    if (next === current) return
     if (next === 'map') return onMap?.()
     setChosen({ from: value, to: next })
     onChange(next)

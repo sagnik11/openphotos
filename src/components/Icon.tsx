@@ -64,14 +64,6 @@ const paths: Record<string, ReactNode> = {
       <circle cx="12" cy="9.5" r="2.5" />
     </>
   ),
-  'view-graph': (
-    <>
-      <circle cx="6" cy="6" r="2.5" />
-      <circle cx="18" cy="9" r="2.5" />
-      <circle cx="10" cy="18" r="2.5" />
-      <path d="m8.4 6.5 7.2 1.9M7 8.3l2.3 7.4M16.3 11l-4.6 5.3" />
-    </>
-  ),
   search: (
     <>
       <circle cx="11" cy="11" r="7" />
