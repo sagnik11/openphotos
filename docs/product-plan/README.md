@@ -24,6 +24,7 @@ Read `01` to learn what exists, `11` for what the owner decided, `02` for what w
 | [10-backlog.md](./10-backlog.md) | 70 issue-ready backlog items grouped by phase. |
 | [11-decisions.md](./11-decisions.md) | Owner decisions of 2026-12-20. The source of truth where anything else disagrees. |
 | [12-graph-view.md](./12-graph-view.md) | Graph view: nodes, edges, summarisation, interaction, rendering library, endpoints, accessibility fallback. |
+| [smart-search-costs.md](./smart-search-costs.md) | Decision paper: what smart search, tags and people would cost on Cloudflare, their model licences and privacy, and the smallest first version. |
 
 ## Terminology
 
