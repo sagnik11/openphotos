@@ -345,15 +345,20 @@ class BucketKeys:
 
 
 async def bucket_keys(
-    repo: KeyRepository, instance_id: uuid.UUID | None, mkid: str | None, *, overdue_after: float
+    repo: KeyRepository,
+    instance_id: uuid.UUID | None,
+    mkid: str | None,
+    *,
+    recorded: object,
+    overdue_after: float,
 ) -> BucketKeys | None:
-    """The recorded state, compared with the keys the database has now. ``None`` before setup."""
+    """The state in the setting ``S_BUCKET_KEYS`` (``recorded``), compared with the keys the
+    database has now. ``None`` before setup."""
     if instance_id is None or mkid is None:
         return None
     rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=bytes.fromhex(mkid))
     rows += await repo.key_rows(KekKind.LIBRARY, master_key_id=bytes.fromhex(mkid))
-    raw = await repo.get_setting(S_BUCKET_KEYS)
-    record: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    record: dict[str, Any] = recorded if isinstance(recorded, dict) else {}
     live = {
         env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid)
         for row in rows

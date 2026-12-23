@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from openphotos.backups.health import BackupHealth, backup_health
+from openphotos.backups.health import BACKUP_SETTINGS, BackupHealth, health_from
 from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
 from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
 from openphotos.crypto.master import (
@@ -47,6 +47,7 @@ from openphotos.keys.repo import (
     KEY_ACTIVE,
     KEY_RETIRED,
     KEY_RETIRING,
+    S_BUCKET_KEYS,
     S_CREATED_AT,
     S_DISK_ENCRYPTION_ACK,
     S_INSTANCE_ID,
@@ -893,6 +894,17 @@ class KeyReport:
     bucket_keys: BucketKeys | None
 
 
+_REPORTED = (
+    S_KIT_CONFIRMED_AT,
+    S_KIT_REMINDED_AT,
+    S_KIT_CHALLENGE,
+    S_ROTATION,
+    S_DISK_ENCRYPTION_ACK,
+    S_BUCKET_KEYS,
+    *BACKUP_SETTINGS,
+)
+
+
 async def report(
     keyring: Keyring,
     repo: KeyRepository,
@@ -901,16 +913,18 @@ async def report(
     backup_warn_hours: int,
 ) -> KeyReport:
     status = keyring.status
-    confirmed = parse_time(await repo.get_setting(S_KIT_CONFIRMED_AT))
-    reminded = parse_time(await repo.get_setting(S_KIT_REMINDED_AT)) or confirmed
-    challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
-    rotation = await repo.get_setting(S_ROTATION)
-    ack = await repo.get_setting(S_DISK_ENCRYPTION_ACK)
-    backup = await backup_health(repo, warn_hours=backup_warn_hours)
+    settings = await repo.get_settings(_REPORTED)  # one query: the database may be far away
+    confirmed = parse_time(settings.get(S_KIT_CONFIRMED_AT))
+    reminded = parse_time(settings.get(S_KIT_REMINDED_AT)) or confirmed
+    challenge = Challenge.from_json(settings.get(S_KIT_CHALLENGE))
+    rotation = settings.get(S_ROTATION)
+    ack = settings.get(S_DISK_ENCRYPTION_ACK)
+    backup = health_from(settings, warn_hours=backup_warn_hours)
     copies = await bucket_keys(
         repo,
         status.instance_id,
         status.master_key_id,
+        recorded=settings.get(S_BUCKET_KEYS),
         overdue_after=KEY_COPIES_OVERDUE.total_seconds(),
     )
     await repo.rollback()

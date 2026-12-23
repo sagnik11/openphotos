@@ -578,6 +578,15 @@ name only.
 Unwrapped library and system keys are cached in memory for `OPENPHOTOS_KEY_CACHE_TTL_SECONDS`
 (default 600) in a bounded LRU; an MKID change empties the cache.
 
+A check runs beside the state in use (`Keyring.check`): requests and jobs keep the working key while
+it reads the database, and its verdict replaces the state in one step. If the database fails during
+a check, a key that works stays in use. The start of the web client asks for `GET
+/api/admin/keys/state`, which tells `ready` from memory. The API checks first when a change was
+announced since the last check, and, as long as its `LISTEN` connection (opened with the first
+`/api/events` stream) is not up, when that check is more than a minute old. Any other status is
+always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 4
+for `/api/me`, 3 for the state and 10 for the full status.
+
 ### Endpoints (owner only)
 
 All are under `/api/admin/keys`, use `require_role("owner")` (with its 12-hour session rule) and
@@ -586,6 +595,7 @@ need the CSRF header on writes.
 | Route | Purpose |
 |---|---|
 | `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning, `bucketKeys` (the key copies in the bucket) |
+| `GET /api/admin/keys/state` | For the start of the app: `status`, `masterKeyId`, `keyFile` and `keySource` only, from memory when `ready` |
 | `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201). External key mode: registers the configured key, `kit` is null |
 | `POST /api/admin/keys/challenge` | The current kit challenge (two group numbers) |
 | `POST /api/admin/keys/confirm` | `{"groups": ["ABCDE", "FGHIJ"]}`: confirm the kit |

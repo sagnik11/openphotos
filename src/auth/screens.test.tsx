@@ -107,7 +107,7 @@ describe('guards', () => {
   it('holds an owner in the wizard until the kit is set up', async () => {
     mockServer({
       ...signedInRoutes(),
-      'GET /api/admin/keys': { body: { status: 'setup_required', message: '', keyFile: null, kitConfirmedAt: null, challenge: null } },
+      'GET /api/admin/keys/state': { body: { status: 'setup_required', keyFile: null, keySource: 'file', masterKeyId: null } },
     })
     renderApp('/')
     expect(await screen.findByRole('heading', { name: 'Your recovery kit' })).toBeInTheDocument()
@@ -129,7 +129,7 @@ describe('guards', () => {
     })
     const server = mockServer({
       ...signedInRoutes(),
-      'GET /api/admin/keys': status,
+      'GET /api/admin/keys/state': status,
       'POST /api/admin/keys/setup': () => {
         keys = 'kit_unconfirmed'
         return {

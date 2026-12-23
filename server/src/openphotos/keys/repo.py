@@ -33,7 +33,7 @@ keys again instead of waiting for its periodic re-check.
 import asyncio
 import copy
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -126,6 +126,10 @@ class KeyRepository(Protocol):
     async def rollback(self) -> None: ...
 
     async def get_setting(self, key: str) -> Any: ...
+
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        """Several settings in one query; those that are not set are left out."""
+        ...
 
     async def set_setting(
         self, key: str, value: Any, *, actor_id: uuid.UUID | None = None
@@ -281,6 +285,10 @@ class MemoryKeyRepository:
 
     async def get_setting(self, key: str) -> Any:
         return copy.deepcopy(self._state.settings.get(key))
+
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        found = {key: await self.get_setting(key) for key in keys}
+        return {key: value for key, value in found.items() if value is not None}
 
     async def set_setting(self, key: str, value: Any, *, actor_id: uuid.UUID | None = None) -> None:
         self._write("set_setting").settings[key] = copy.deepcopy(value)
