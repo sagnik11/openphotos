@@ -426,7 +426,10 @@
       "keystore_auth_failed": "One of the copies in the bucket is damaged, so nothing was changed. The server's log names it.",
       "credentials_required": "Enter the bucket's credentials.",
       "repair_not_needed": "The keys fit again. Reload the page.",
-      "master_key_mismatch": "The server's master key is not the one your bucket uses, so nothing was changed. Give the server the recovery kit of the key the bucket uses."
+      "master_key_mismatch": "The server's master key is not the one your bucket uses, so nothing was changed. Give the server the recovery kit of the key the bucket uses.",
+      "rotation_cleanup_pending": "The key file from the last rotation is still on the server. Delete it first, once the new kit is stored safely.",
+      "master_key_file_unwritable": "The server cannot write to its key folder. Set OPENPHOTOS_KEY_DIR_READ_ONLY=false, restart it, and try again.",
+      "rotation_file_damaged": "The new key is damaged, or it is not the one this rotation was started with. Cancel the rotation and start again. The old key is still in use."
     },
     "pageTitle": "This page did not load",
     "pageBody": "Part of the app could not be fetched. Check your connection, then reload."

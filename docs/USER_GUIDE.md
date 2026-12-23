@@ -354,6 +354,8 @@ On **Account** you can:
 - Turn single-key [keyboard shortcuts](#keyboard) off, and see the list.
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
 
+**For the owner: Keys.** **Account > Administration > Keys** shows which master key the server uses. Every six months it asks you to type two groups of your recovery kit, to be sure you still have it. There you can also **rotate the master key**: you get a new kit, and the old one stops working once you finish. Do that if a copy of the kit is missing or someone may have seen it. No photo is uploaded again. On Cloudflare you change the secret yourself, and the page says when: see [Replace the master key](./deploy-cloudflare.md#24-replace-the-master-key).
+
 ## 15. Troubleshooting
 
 | Problem | What to do |
@@ -367,7 +369,7 @@ On **Account** you can:
 | A file is listed as "not being uploaded" | The upload panel names each such file and says why. Files a camera writes next to its videos (XML, THM, LRF, SRT) are not needed. For a video with 0 bytes, see [Uploading photos](#4-uploading-photos). |
 | "Cannot reach your server" says no server was found | The address answers, but not with OpenPhotos. Try again in a few minutes; if it stays, tell the owner. Your photos on the server are not affected. |
 | Uploads stopped on my iPhone | iOS stops uploads when the screen locks. Reopen the page, select the same files again, and only the missing parts are sent. |
-| I lost my recovery kit | If the server still has its key file, everything keeps working. Ask the owner to make a fresh backup of the key. Without both the key file and the kit, photos cannot be decrypted. |
+| I lost my recovery kit | As long as the server still runs, everything keeps working. As the owner, open **Account > Keys** and rotate the master key now: that gives you a new kit. If the server's key is lost as well, photos cannot be decrypted. |
 
 ## 16. Privacy: what to know
 

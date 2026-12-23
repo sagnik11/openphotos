@@ -56,6 +56,7 @@ it the first time you go through the step, and tell us if it differs. They are c
 21. [What CI tests without a Cloudflare account](#21-what-ci-tests-without-a-cloudflare-account)
 22. [Backups and restore](#22-backups-and-restore)
 23. [Get your files back without the site](#23-get-your-files-back-without-the-site)
+24. [Replace the master key](#24-replace-the-master-key)
 
 ## 1. How it fits together
 
@@ -364,7 +365,7 @@ Open `https://photos.example.com` (your domain).
 3. **Recovery kit**: because the master key is already set on Cloudflare, the wizard does not
    create one. It shows the key as **managed outside OpenPhotos**, with its key id, and asks you
    to type two groups of the kit you saved in step 6, to check you have it (the "external key"
-   mode). Rotating the master key from the app is not available in this mode.
+   mode). To replace the key later, see [section 24](#24-replace-the-master-key).
 4. **Storage**: **Connect your bucket**.
    1. **Provider**: **Cloudflare R2** (or S3 or Google Cloud Storage, if you made such a bucket).
    2. **Cloudflare account ID**: from step 5. The form checks it is 32 hexadecimal characters.
@@ -630,7 +631,7 @@ and worker containers (**verify on first deploy**).
 | `/api/health/worker` says `"lookout":"failing"`, or the Worker's log says `could not read the job queue` | The Worker cannot connect to the database (the containers may still be able to). Uploads still start the worker, and it runs once an hour, but a retry may wait that long. The log line has the reason. A certificate from a private authority is not supported here. Until it works, set `OPENPHOTOS_WORKER_SLEEP=off` and deploy |
 | The smoke test says that a container `still runs version ...` | The deploy went through, but the old container is still in place. Run the workflow again; if it stays, open an issue with the message |
 | New photos show "Processing" for a minute or two | The worker was asleep and its container is starting. If that bothers you, raise `OPENPHOTOS_WORKER_IDLE_MINUTES` or set `OPENPHOTOS_WORKER_SLEEP=off` ([section 16](#16-costs)) |
-| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5) |
+| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5). If PlanetScale restored an older copy of the database after you replaced the master key, use **Repair from the bucket** on that page ([section 24](#24-replace-the-master-key)) |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Open the app at `https://<OPENPHOTOS_DOMAIN>` exactly. If you changed the domain, run the workflow again so the Worker gets the new address |
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
 | The page loads without styles or scripts and the console shows CSP errors | A zone feature injects scripts: turn off Rocket Loader, Email Address Obfuscation and automatic Web Analytics for the host (step 11) |
@@ -832,3 +833,56 @@ and what was in the trash, or deleted shortly before, is among the other photos.
 
 When it is done, the command exits with 0 if nothing is missing. It exits with 1 if something is, or if there are
 backups but none of them can be read, and with 2 if it had to stop before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).
+
+## 24. Replace the master key
+
+Do this if a copy of your recovery kit is missing, or if someone may have seen it. No photo is
+uploaded again, and people can go on using the site. It takes about ten minutes, most of it waiting
+for containers to restart. Have the old kit at hand until you are done: **both kits work until step 6.**
+
+**Settings > Keys** (the link is on **Account**) shows the same steps, says which one is next, and
+shows which key the server and the worker were started with. If anything is not ready it refuses, and nothing
+is deleted.
+
+1. **Make the new key** on your own computer, as in [step 6](#6-create-the-master-key):
+
+   ```sh
+   docker run --rm --network none openphotos-server openphotos keys init
+   ```
+
+   Save the kit it prints the same way as the first one, and write "new" on it. Do **not** change the
+   secret `OPENPHOTOS_MASTER_KEY` yet.
+2. **Add it as a second secret.** In the dashboard: **Workers & Pages**, your Worker, **Settings**,
+   **Variables and Secrets**, **Add**, type **Secret**, name `OPENPHOTOS_MASTER_KEY_NEXT`, value the new
+   kit (the part after `=`). Press **Deploy**. Or, in `cloudflare/`:
+
+   ```sh
+   npx wrangler secret put OPENPHOTOS_MASTER_KEY_NEXT
+   ```
+
+   A secret reaches the containers when they restart, and the Worker does that by itself: the server
+   at the next request, the worker within a few minutes. An upload that is cut off goes on by itself.
+3. In **Settings > Keys**, press **Check again** until it shows the ID of the new key and does not
+   say that the worker is missing. Compare the ID with the new kit. Then press **It is the same ID**.
+4. **Type two groups of the new kit** and press **Use the new key**. The server puts copies of your
+   keys under the new master key into the bucket, reads them back, and then uses the new key.
+5. **Make it the main secret**: set `OPENPHOTOS_MASTER_KEY` to the new kit, and delete
+   `OPENPHOTOS_MASTER_KEY_NEXT`. The order does not matter. If you mistype one, the site says that its
+   key does not fit, and shows the ID of the key it needs. Nothing is lost: set the secret again.
+6. When **Settings > Keys** says that the server and the worker both run with the new key alone, press
+   **Finish**. From then on only the new kit works, also for the database backups made before. Destroy the old
+   kit.
+
+To stop before step 4, press **Cancel the rotation** and delete `OPENPHOTOS_MASTER_KEY_NEXT`. After step 4,
+finish it, then start another one if you want a different key.
+
+**If someone may have copied the kit**, this alone is not enough. The kit is of use only together with
+your bucket, so also replace the R2 API token (step 5) if they may have it. Someone who had both may have
+copied photos, or the keys of a library. Those keys, and the key of the database backups (the system key),
+stay the same.
+
+**If PlanetScale restores an older copy of the database** from before you replaced the key, the site
+says that the key does not fit. Give the server the new kit (the bucket uses it), open the site, press
+**Repair from the bucket**, sign in as the owner, and enter the bucket's access keys again. The keys are read from the
+bucket, and nothing in it changes. Photos uploaded after that copy was made are not in that database:
+they stay in the bucket, and [section 23](#23-get-your-files-back-without-the-site) gets them out.

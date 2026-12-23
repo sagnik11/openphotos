@@ -278,8 +278,9 @@ both, plus the bucket, is everything). Every six months the status asks you to t
 the kit again; do it.
 
 Lost the key file but have the kit: `docker compose run --rm api openphotos keys restore-file`
-(with `OPENPHOTOS_KEY_DIR_READ_ONLY=false`). Kit lost or exposed: rotate the master key
-(`server/README.md`, "Master-key rotation" and "Compromise response").
+(with `OPENPHOTOS_KEY_DIR_READ_ONLY=false`). Kit lost or exposed: rotate the master key on
+**Account > Keys** (also with `OPENPHOTOS_KEY_DIR_READ_ONLY=false`; details in `server/README.md`,
+"Master-key rotation" and "Compromise response").
 
 ## 7. The bucket
 
