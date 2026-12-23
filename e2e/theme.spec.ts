@@ -161,7 +161,12 @@ for (const theme of ['light', 'dark'] as const) {
       }
     })
 
-    test('the map and its controls', async ({ page }) => {
+    test('the map and its controls', async ({ page, browserName }) => {
+      const webgl = await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        return !!(canvas.getContext('webgl2') ?? canvas.getContext('webgl'))
+      })
+      test.skip(!webgl, `headless ${browserName} has no WebGL here, so there is no map to look at`)
       const m = await mockLibrary(page, [1, 2].map((n) => makeRow(n, { location: { lat: 48.8, lon: 2.2 + n / 4 }, hasLocation: true })))
       await mockMap(page, m)
       const style = page.waitForRequest(/\/api\/maps\/style\.json/)
