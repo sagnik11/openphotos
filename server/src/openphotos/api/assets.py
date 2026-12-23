@@ -214,7 +214,7 @@ async def get_tile(
         int(level),
         int(m.group(1)),
         int(m.group(2)),
-        EncryptedStore(await require_store(request)),
+        EncryptedStore(await require_store(request, db)),
         kek,
         requested_version=v,
         cache=getattr(request.app.state, "ciphertext_cache", None),
@@ -229,7 +229,7 @@ async def _without_location(
     that is not possible and the owner did not allow such files."""
 
     async def store() -> EncryptedStore:
-        return EncryptedStore(await require_store(request))
+        return EncryptedStore(await require_store(request, db))
 
     try:
         decision = await cleaning.decide(
@@ -314,7 +314,7 @@ async def get_media(
         target = await _without_location(request, db, user_id, target, kek)
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
-    estore = EncryptedStore(await require_store(request))
+    estore = EncryptedStore(await require_store(request, db))
     return await deliver(
         request,
         target,

@@ -160,7 +160,7 @@ async def library_summary(lib: Lib, db: Db, request: Request) -> LibrarySummary:
         favorites=await count_assets(db, lib.library_id, Filter(favorite=True)),
         albums=int(albums or 0),
         sync_token=str(token),
-        storage=await storage_state(request),
+        storage=await storage_state(request, db),
     )
 
 
