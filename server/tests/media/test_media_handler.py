@@ -266,6 +266,24 @@ async def test_unparseable_file_records_the_fallback_date_then_fails_permanently
     assert asset.taken_at_confidence == "low"
 
 
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("00001.MTS", b"".join(bytes(4) + b"\x47" + bytes(187) for _ in range(5))),
+        ("C0001.MXF", bytes.fromhex("060e2b34020501010d01020101020400") + bytes(200)),
+        ("A001.R3D", bytes(4) + b"RED2" + bytes(200)),
+        ("MOV001.MPG", b"\x00\x00\x01\xba" + bytes(200)),
+    ],
+)
+async def test_a_format_without_a_metadata_reader_gets_the_fallback_date_and_succeeds(
+    world: World, name: str, data: bytes
+) -> None:
+    asset_id = await world.add(data, name=name, kind="video")
+    await world.run(asset_id)
+    asset = await world.asset(asset_id)
+    assert (asset.taken_at_source, asset.taken_at_utc) == ("upload-time", UPLOADED)
+
+
 async def test_hostile_exif_does_not_fail_the_job(world: World) -> None:
     good = mk.jpeg(mk.full_exif())
     corrupt = bytearray(good)

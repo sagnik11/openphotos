@@ -10,6 +10,9 @@ export type StackState = {
   s3Secret: string
   /** A short H.264 clip made by the worker image's ffmpeg. */
   clip: string
+  /** MPEG-2 clips in MXF and in a program stream, as video cameras write them. */
+  mxf: string
+  mpg: string
 }
 
 export const STATE_FILE = process.env.E2E_STACK_STATE ?? fileURLToPath(new URL('../.stack/stack.json', import.meta.url))

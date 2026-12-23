@@ -260,6 +260,17 @@ function file(dir: string, name: string, data: Buffer): Upload {
   return { name, path, sha256: sha256(data), bytes: data.length }
 }
 
+/** What video cameras write: two files the server can open, and two it has no decoder for. */
+export function makeCameraFiles(dir: string, clips: { clip: string; mxf: string; mpg: string }): { opened: Upload[]; stored: Upload[] } {
+  // A sound MOV whose codec has a name (Blackmagic RAW's) that ffmpeg knows nothing about.
+  const strange = Buffer.from(readFileSync(clips.clip).toString('latin1').replaceAll('avc1', 'brxq'), 'latin1')
+  const r3d = Buffer.concat([Buffer.from([0, 0, 1, 0]), Buffer.from('RED2'), randomBytes(3 * 1024 * 1024)])
+  return {
+    opened: [file(dir, 'C0001.MXF', readFileSync(clips.mxf)), file(dir, 'MOV001.MPG', readFileSync(clips.mpg))],
+    stored: [file(dir, 'A001_C001.mov', strange), file(dir, 'A002_C002.R3D', r3d)],
+  }
+}
+
 export async function makeMedia(browser: Browser, dir: string, clipPath: string, pngPath: string): Promise<Media> {
   mkdirSync(dir, { recursive: true })
   const exifJpeg = file(dir, 'sunset-exif.jpg', withExifDate(await renderJpeg(browser, 1600, 1067, 20, 'sunset'), EXIF_JPEG_TAKEN))

@@ -26,6 +26,12 @@ from openphotos.uploads.runtime import HashTracker, RateLimiter
         ("clip.MP4", "video/mp4", ("video/mp4", "video", False)),
         ("clip.mts", "model/vnd.mts", None),
         ("clip.mkv", "", ("video/x-matroska", "video", False)),
+        ("clip.mxf", "application/mxf", ("video/mxf", "video", False)),
+        ("clip.MPG", "video/mpeg", ("video/mpeg", "video", False)),
+        ("A001_C001.R3D", "", ("video/x-r3d", "video", False)),
+        ("A001.braw", "application/octet-stream", ("video/x-braw", "video", False)),
+        ("photo.jfif", "image/jpeg", ("image/jpeg", "photo", False)),
+        ("B0001.fff", "", ("image/x-hasselblad-fff", "photo", True)),
     ],
 )
 def test_classify(name: str, mime: str | None, expected: tuple[str, str, bool] | None) -> None:
@@ -46,6 +52,8 @@ def test_classify(name: str, mime: str | None, expected: tuple[str, str, bool] |
         ("noext", "image/jpeg"),
         ("photo.jpg", "video/mp4"),  # contradiction
         ("clip.mp4", "image/jpeg"),
+        ("clip.mp4", "application/mxf"),  # that name is for .mxf only
+        ("clip.r3d", "application/mxf"),
         ("photo.jpg", "text/html"),
         ("photo.svg", "image/svg+xml"),  # not a photo format the pipeline decodes
     ],

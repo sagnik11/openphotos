@@ -320,6 +320,29 @@ async def test_a_video_that_plays_as_the_original_is_cleaned(
     assert r.headers["cache-control"] == "private, no-cache"  # a later choice shows at once
 
 
+async def test_cinema_raw_is_never_sent_as_cleaned(
+    app: FastAPI, who: Who, api: httpx.AsyncClient
+) -> None:
+    """It is built like an MP4, but nobody can say what the camera wrote between the frames."""
+
+    def box(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", 8 + len(body)) + kind + body
+
+    clip = box(b"wide", b"") + box(b"mdat", bytes(2000)) + box(b"moov", box(b"mvhd", bytes(100)))
+    alice = who.library("alice")
+    mp4, braw = [
+        await add_asset(app, alice, file_name=name, mime=mime, data=clip, checked=False, taken=T0)
+        for name, mime in (("a.mov", "video/quicktime"), ("a.braw", "video/x-braw"))
+    ]
+    await shared_album(api, [mp4, braw])
+    assert await run_stage(app, "location-check") == 1
+    assert (await get(api, braw)).content == clip  # the owner's own
+    who.be("bob")
+    assert (await get(api, mp4)).status_code == 200
+    r = await get(api, braw)
+    assert (r.status_code, code(r)) == (403, "location_not_removable")
+
+
 async def test_zip_with_pairs_and_contributors(
     app: FastAPI, who: Who, api: httpx.AsyncClient
 ) -> None:

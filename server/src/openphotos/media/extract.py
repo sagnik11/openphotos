@@ -10,7 +10,8 @@ decides where bytes come from (the decrypting object store, or a ``bytes`` in te
 * Canon CR3: the CMT boxes (EXIF IFD0, Exif and GPS IFDs) of the ``moov`` box.
 
 Nothing here raises for malformed content: sections that fail are skipped and named in
-``errors``. ``recognized`` is False only when the bytes are none of the formats above.
+``errors``. ``recognized`` is False when the bytes are none of the formats above; ``known`` is True
+then if they are another format OpenPhotos stores (Matroska, AVI, MPEG, MXF, R3D, some old RAW).
 """
 
 import json
@@ -22,7 +23,9 @@ from typing import Any
 
 from openphotos.media import bmff, embedded, images, tiff
 from openphotos.media.bmff import Reader
+from openphotos.media.containers import container_of
 from openphotos.media.dates import DateCandidates, Stamp, parse_exif_datetime
+from openphotos.media.rawscan import sniff_raw
 
 HEAD_BYTES = 2 * 1024 * 1024
 RAW_JSON_LIMIT = 48 * 1024
@@ -52,6 +55,7 @@ class Gps:
 class Extracted:
     format: str = "unknown"
     recognized: bool = False
+    known: bool = False  # not ``recognized``, but a format we store and read no metadata from
     make: str | None = None
     model: str | None = None
     lens: str | None = None
@@ -343,7 +347,11 @@ async def _dispatch(
             out.errors.append("no moov or meta box found")
             out.recognized = False
     else:
-        out.errors.append("unrecognized file format")
+        head = await _read_clamped(read, 0, 4096, size)
+        if found := container_of(head) or sniff_raw(head):
+            out.format, out.known = found, True
+        else:
+            out.errors.append("unrecognized file format")
 
 
 def _is_tiff_magic(sniff: bytes) -> bool:

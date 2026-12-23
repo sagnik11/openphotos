@@ -1149,7 +1149,9 @@ are refused), PNG XMP inflation is capped, and the whole extraction has a 90 sec
 timeout is 120 seconds). Corrupt metadata in a recognized format yields what could be read, and the
 problems are listed in the dump under `errors`. A file that is none of the supported formats gets
 the fallback date (file name, mtime or upload time), which is committed, and the job then fails
-permanently (`PermanentError`) so it is visible in the dead-letter list.
+permanently (`PermanentError`) so it is visible in the dead-letter list. A format that is stored but
+has no metadata reader (Matroska, AVI, MPEG, MXF, R3D, and CRW, MRW and X3F) gets the same date and the
+job succeeds.
 
 ### Choices and licences
 
@@ -1615,6 +1617,7 @@ kept as it is. An HDR video is tone mapped to BT.709.
 | `direct` | `browser_playable` | the **original**: an MP4 (not QuickTime) of 8-bit H.264 (baseline, main or high) with AAC or no audio, not HDR, 1920 px or less on the long edge, index first (`moov` before `mdat`), at most `OPENPHOTOS_VIDEO_DIRECT_MAX_BYTES` (1 GiB) and `OPENPHOTOS_VIDEO_DIRECT_MAX_KBPS` (8000) |
 | `off` | `disabled` | the original (`OPENPHOTOS_VIDEO_PROXY=off`; the poster and facts are still made). Not every browser plays an HEVC or MOV original: that is the operator's choice. |
 | `skipped` | `duration` or `size` | the original: longer than `OPENPHOTOS_VIDEO_MAX_DURATION_SECONDS` (4 h; the poster is still made), or too large: over `OPENPHOTOS_VIDEO_MAX_ORIGINAL_BYTES` (16 GiB) or than the scratch directory can hold (then nothing is read, `preview_status` is `unsupported` with `too_large`, and the job succeeds). One that fits the scratch directory only without a proxy gets its poster |
+| `skipped` | `format` | the original, which no browser plays: nothing here has a decoder for it. `preview_status` is `unsupported` with `format`, the app says that there is no preview and offers the download, and the job succeeds. Cinema RAW (BRAW, R3D, CRM, NEV: `NO_DECODER` in `uploads/media.py`), of which only the first 4 KiB are read, and any other video whose codec ffmpeg cannot decode (ProRes RAW in a MOV) |
 | `pending` | | nothing yet, or the previous proxy while a rerun makes a new one |
 | `failed` | `timeout`, `memory`, `crashed`, `corrupt`, `failed` | 404: no proxy could be made; the client offers the original as a download |
 
@@ -1626,7 +1629,7 @@ the original.
 
 A video that cannot be read sets `preview_status = failed` with `preview_error` one of `corrupt`
 (no moov, truncated, no video stream, implausible size), `unsupported` (not MP4/MOV/3GP, Matroska/
-WebM, AVI or MPEG-TS by its first bytes), `too_large`, `timeout`, `memory` or `crashed`, and the
+WebM, AVI, MPEG-TS, MPEG-PS or MXF by its first bytes), `too_large`, `timeout`, `memory` or `crashed`, and the
 job fails permanently (dead-letter list; `retry_dead` after a limit is raised). A proxy that fails
 after the poster succeeded keeps `preview_status = ready` and sets `proxy_status = failed`; the job
 then also fails permanently so it is visible. A missing `ffmpeg`, a full scratch directory or a
@@ -1650,8 +1653,9 @@ decoder: in a child process, never in the server (`media/ffmpeg.py`, `media/_too
   (`OPENPHOTOS_VIDEO_TRANSCODE_TIMEOUT_FACTOR`); at the deadline the whole process group is killed.
 * **No URLs, no playlists**: every command carries `-protocol_whitelist file,pipe`, so ffmpeg cannot
   open an `http:` or `tcp:` input even if a file asks it to. Before ffmpeg starts, the first bytes
-  of the file must identify one of four containers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS) and
-  that demuxer is forced with `-f`. HLS and DASH manifests, `concat` and `subfile` scripts, SDP
+  of the file must identify one of four containers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS), or
+  MPEG-PS in a file named `.mpg`/`.mpeg` and MXF in one named `.mxf`, and that demuxer is forced with
+  `-f`. HLS and DASH manifests, `concat` and `subfile` scripts, SDP
   files and everything else are refused with `unsupported` without ffmpeg ever seeing them. The
   input has the fixed name `input` and is opened as `file:input`.
 * **Output**: `ffprobe`'s JSON is capped at 4 MiB and parsed defensively (wrong types, missing
@@ -1839,9 +1843,12 @@ the server prove that the stored file is the one the client read.
 
 The file extension decides the type; a declared MIME type must be generic (empty,
 `application/octet-stream`) or of the same family, or the request is refused. Photos: JPEG, PNG, GIF,
-WebP, TIFF, HEIC/HEIF, AVIF. RAW (stored as photos with `isRaw`): DNG, CR2, CR3, CRW, NEF, NRW, ARW, SRF,
-SR2, RAF, ORF, RW2, RWL, PEF, SRW, X3F, 3FR, IIQ, ERF, KDC, DCR, MRW, MOS. Video: MP4, M4V, MOV, MKV, WebM,
-AVI, MTS/M2TS, 3GP/3G2. The content itself is checked by the pipeline stages, not here.
+WebP, TIFF, HEIC/HEIF/HIF, AVIF. RAW (stored as photos with `isRaw`): DNG, CR2, CR3, CRW, NEF, NRW, ARW, SRF,
+SR2, RAF, ORF, ORI, RW2, RAW, RWL, PEF, PTX, SRW, X3F, 3FR, FFF, IIQ, ERF, KDC, DCR, K25, MRW, MOS, MEF, GPR.
+Video: MP4, M4V, MOV, MKV, WebM, AVI, MTS/M2TS/M2T/TOD, MPG/MPEG, MXF, 3GP/3G2, and stored without a preview
+BRAW, R3D, CRM and NEV. The content itself is checked by the pipeline stages, not here. The table is
+`uploads/media.py`; the web app's list (`src/upload/files.ts`) must be the same, which
+`src/upload/formats.test.ts` checks.
 
 Memory: a part request holds about two parts (plaintext and ciphertext), so the default needs about
 8 x 2 x 8 MiB per API process for part bodies, and at most 8 x 8 MiB more for parts that wait for the one
