@@ -43,6 +43,7 @@ from openphotos.keys.publish import (
     BucketKeys,
     PublishReport,
     bucket_keys,
+    copy_unknown,
     failure_code,
     is_kit_confirmed,
     kit_confirmed,
@@ -764,6 +765,8 @@ async def commit_master_rotation(
         counts = await _rewrap_all(repo, old, new, instance_id)
         if store is not None:
             await copy_keys(repo, store, new, instance_id)
+            rows = await repo.key_rows(KekKind.SYSTEM) + await repo.key_rows(KekKind.LIBRARY)
+            await copy_unknown(store, old, new, instance_id, rows)
         now = utcnow()
         await repo.set_setting(S_MASTER_KEY_ID, new.key_id_hex, actor_id=actor_id)
         await repo.set_setting(

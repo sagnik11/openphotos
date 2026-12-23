@@ -28,7 +28,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from openphotos.crypto.errors import AuthError, FormatError
-from openphotos.crypto.keks import Kek, KekKind, unwrap_kek
+from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
 from openphotos.crypto.master import MasterKey
 from openphotos.keys import envelopes as env
 from openphotos.keys.errors import KeyLifecycleError
@@ -227,9 +227,7 @@ async def publish_envelopes(
             report = await _confirm_all(store, master, instance_id, live)
             if library_id is None:
                 keep = await _still_needed(repo, master.key_id_hex)
-                unknown = await _delete_stale(
-                    store, instance_id, master.key_id_hex, rows, report, keep
-                )
+                unknown = await _delete_stale(store, instance_id, master, rows, report, keep)
                 report = replace(report, unknown=unknown)
     except TimeoutError:
         raise StorageUnavailable("the bucket did not answer in time") from None
@@ -255,6 +253,66 @@ async def confirm_copies(
             return await _confirm_all(store, master, instance_id, live)
     except TimeoutError:
         raise StorageUnavailable("the bucket did not answer in time") from None
+
+
+async def _read_copy(
+    store: ObjectStore, master: MasterKey, instance_id: uuid.UUID, name: str
+) -> tuple[env.Envelope, Kek] | None:
+    """The copy called ``name`` and its key, if ``master`` opens it and it is what it is called."""
+    try:
+        data = await env.read_object(store, name)
+        found = env.Envelope.parse(data, where=name) if data is not None else None
+    except KeyLifecycleError:
+        return None
+    if found is None or (found.key, found.instance_id) != (name, instance_id):
+        return None
+    kek = _open(master, found)
+    return (found, kek) if kek is not None else None
+
+
+async def copy_unknown(
+    store: ObjectStore,
+    old: MasterKey,
+    new: MasterKey,
+    instance_id: uuid.UUID,
+    rows: Sequence[KeyRow],
+) -> int:
+    """For a rotation from ``old`` to ``new``: copies under ``new`` of the keys that only the bucket
+    has (``rows``: all of the database's), read back. After an older copy of the database was put
+    back, those are the keys of people who joined since. Photos in the bucket need them, and a
+    backup that knows these people cannot be restored without them. Once the rotation is finished,
+    nobody has ``old`` any more. A copy that ``old`` does not open is of no use and is left out."""
+    known = {
+        env.envelope_key(r.kind, r.owner(instance_id), r.version, old.key_id_hex) for r in rows
+    }
+    unknown: list[str] = []
+    copied = 0
+    try:
+        async with asyncio.timeout(PUBLISH_SECONDS) as limit:
+            for name in await env.envelope_keys(store):
+                if env.envelope_mkid(name) == old.key_id_hex and name not in known:
+                    unknown.append(name)
+            limit.reschedule(
+                asyncio.get_running_loop().time()
+                + PUBLISH_SECONDS
+                + PUBLISH_SECONDS_PER_KEY * len(unknown)
+            )
+            for name in unknown:
+                found = await _read_copy(store, old, instance_id, name)
+                if found is None:
+                    log.warning(
+                        "a key copy the database does not know does not open; left as it is"
+                    )
+                    continue
+                envelope, kek = found
+                wrapped = wrap_kek(new, kek, instance_id=instance_id)
+                await _confirm(
+                    store, new, replace(envelope, master_key_id=new.key_id_hex, wrapped=wrapped)
+                )
+                copied += 1
+    except TimeoutError:
+        raise StorageUnavailable("the bucket did not answer in time") from None
+    return copied
 
 
 async def is_kit_confirmed(repo: KeyRepository, master_key_id: str) -> bool:
@@ -317,32 +375,39 @@ async def _confirm_all(
 async def _delete_stale(
     store: ObjectStore,
     instance_id: uuid.UUID,
-    mkid: str,
+    master: MasterKey,
     rows: Sequence[KeyRow],
     report: PublishReport,
     keep: frozenset[str] | None,
 ) -> tuple[str, ...]:
     """Delete the copies the database proves are not needed; returns the ones it does not know.
-    ``keep`` (``_still_needed``): older master keys whose copies stay, ``None`` for all."""
+    ``keep`` (``_still_needed``): older master keys whose copies stay, ``None`` for all. Of a key it
+    does not know, a copy under an older master key goes only if there is one that ``master``
+    opens (``copy_unknown``)."""
+    mkid = master.key_id_hex
     known = {
         env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid): row for row in rows
     }
     stale: list[str] = []
     unknown: list[str] = []
-    for name in await env.envelope_keys(store):
+    names = await env.envelope_keys(store)
+    for name in names:
         name_mkid = env.envelope_mkid(name)
         if name_mkid is None:
             continue  # not a name this code writes: left for the operator
         now = f"{name.rsplit('.', 2)[0]}.{mkid}.json"  # the same key under the current master key
         row = known.get(now)
+        replaced = name_mkid != mkid and keep is not None and name_mkid not in keep
         if row is None:
-            unknown.append(name)
-        elif row.state == KEY_RETIRED or (
-            name_mkid != mkid
-            and now in report.confirmed
-            and keep is not None
-            and name_mkid not in keep
-        ):
+            if (
+                replaced
+                and now in names
+                and await _read_copy(store, master, instance_id, now) is not None
+            ):
+                stale.append(name)
+            else:
+                unknown.append(name)
+        elif row.state == KEY_RETIRED or (replaced and now in report.confirmed):
             stale.append(name)
     if stale:
         await store.delete(stale)
