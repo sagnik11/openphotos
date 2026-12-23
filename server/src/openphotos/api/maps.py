@@ -3,7 +3,7 @@
 Member routes (any signed-in user; nothing here is public, owner decision Q20):
 
 * ``GET /api/maps``                           what the client needs: style, archives, credit
-* ``GET /api/maps/style.json``                the MapLibre style (``?lang=de`` for another name)
+* ``GET /api/maps/style.json``                the MapLibre style (``?lang=de``, ``?theme=dark``)
 * ``GET|HEAD /api/maps/{name}.pmtiles``       byte ranges of one archive (``Accept-Ranges``, 206)
 * ``GET /api/maps/fonts/{fontstack}/{range}.pbf``  glyphs
 
@@ -27,7 +27,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -226,6 +226,7 @@ async def map_style(
     runtime: Maps,
     store: Store,
     lang: Annotated[str, Query(max_length=12, description="Label language, e.g. de")] = "en",
+    theme: Annotated[Literal["light", "dark"], Query(description="Colours")] = "light",
 ) -> Response:
     """The MapLibre style. Every URL in it is this server's own."""
     if not style.valid_lang(lang):
@@ -237,6 +238,7 @@ async def map_style(
         world,
         (record.name, record.attribution) if record else None,
         lang=lang,
+        theme=theme,
     )
     body = style.style_bytes(doc)
     etag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'

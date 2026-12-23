@@ -1,3 +1,4 @@
+import { browserStorage } from '../browserStorage'
 import { isApiError } from '../api/http'
 import { transferActivity } from './activity'
 import { exportApi, type ExportApi, type ExportPlan, type ExportScope, type Problem } from './api'
@@ -38,7 +39,7 @@ export type RunnerSnapshot = {
 
 export type RunnerDeps = {
   api?: ExportApi
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
   /** Waits before each automatic new try of a part. */
   retryMs?: number[]
   toFolder?: typeof saveToFolder
@@ -64,7 +65,7 @@ export class ExportRunner {
     this.key = `openphotos.export.${userId}`
     this.deps = {
       api: exportApi,
-      storage: localStorage,
+      storage: browserStorage(),
       retryMs: RETRY_MS,
       toFolder: saveToFolder,
       withBrowser: saveWithBrowser,
@@ -241,8 +242,8 @@ export class ExportRunner {
   private set(change: Partial<RunnerSnapshot>) {
     this.snapshot = { ...this.snapshot, ...change }
     try {
-      if (this.snapshot.run) this.deps.storage.setItem(this.key, JSON.stringify(this.snapshot.run))
-      else this.deps.storage.removeItem(this.key)
+      if (this.snapshot.run) this.deps.storage?.setItem(this.key, JSON.stringify(this.snapshot.run))
+      else this.deps.storage?.removeItem(this.key)
     } catch {
       // Private browsing or a full storage: the export works, but a reload forgets it.
     }
@@ -255,7 +256,7 @@ export class ExportRunner {
 
   private restore(): ExportRun | null {
     try {
-      const run = JSON.parse(this.deps.storage.getItem(this.key) ?? 'null') as ExportRun | null
+      const run = JSON.parse(this.deps.storage?.getItem(this.key) ?? 'null') as ExportRun | null
       if (!run || !Array.isArray(run.parts) || run.parts.length !== run.plan.parts.length) return null
       const parts = run.parts.map((p): PartState => {
         if (p.status !== 'active' && p.status !== 'retrying') return p

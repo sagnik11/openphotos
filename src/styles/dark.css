@@ -1,0 +1,47 @@
+/* What the dark theme needs beyond its tokens (tokens.css): the places where a token changes its meaning when the
+ * colours turn round. Imported last. The light theme takes nothing from this file. Photos are never filtered. */
+
+/* A dimmed page stays dim: `ink` is light here. */
+:root[data-theme='dark'] .dialog--card::backdrop,
+:root[data-theme='dark'] .filter-sheet::backdrop {
+  background: oklch(0% 0 0 / 0.65);
+}
+
+/* White text on a cover, also before the cover has arrived. */
+:root[data-theme='dark'] .album-row a.has-cover {
+  background-color: var(--color-paper-3);
+}
+
+/* `white` is the raised surface here, not white. */
+:root[data-theme='dark'] .bento-caption {
+  color: var(--color-ink);
+}
+
+/* `paper` is dark, and so is `accent-ink` behind it. */
+:root[data-theme='dark'] .map-marker,
+:root[data-theme='dark'] .map-marker__count {
+  color: var(--color-ink);
+}
+
+/* MapLibre's own buttons are white with dark drawings. */
+:root[data-theme='dark'] .map-canvas .maplibregl-ctrl-group {
+  background: var(--color-paper-2);
+}
+
+:root[data-theme='dark'] .map-canvas .maplibregl-ctrl-group button + button {
+  border-top-color: var(--color-rule);
+}
+
+@media (forced-colors: none) {
+  :root[data-theme='dark'] .map-canvas .maplibregl-ctrl-icon {
+    filter: invert(1);
+  }
+}
+
+/* The recovery kit prints black on white (auth.css), every line of it. */
+@media print {
+  :root[data-theme='dark'] .kit-sheet * {
+    color: black;
+    background: transparent;
+  }
+}

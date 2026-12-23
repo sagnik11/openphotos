@@ -38,3 +38,5 @@
 @import '../pages/trash.css';
 @import '../components/Sharing.css';
 @import '../export/export.css';
+
+@import './dark.css';

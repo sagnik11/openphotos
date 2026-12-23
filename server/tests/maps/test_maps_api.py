@@ -362,6 +362,20 @@ def test_style_is_cacheable_by_validator_and_follows_lang(api: TestClient) -> No
     assert api.get("/api/maps/style.json", params={"lang": "../x"}).status_code == 422
 
 
+def test_style_has_a_dark_theme(api: TestClient) -> None:
+    light = api.get("/api/maps/style.json")
+    dark = api.get("/api/maps/style.json", params={"theme": "dark"})
+    assert dark.headers["etag"] != light.headers["etag"]
+
+    def rest(style: dict) -> list:
+        return [{k: v for k, v in layer.items() if k != "paint"} for layer in style["layers"]]
+
+    # The same map in other colours.
+    assert rest(dark.json()) == rest(light.json())
+    assert dark.json()["layers"] != light.json()["layers"]
+    assert api.get("/api/maps/style.json", params={"theme": "sepia"}).status_code == 422
+
+
 def test_glyphs(api: TestClient) -> None:
     r = api.get("/api/maps/fonts/Noto%20Sans%20Medium/0-255.pbf")
     assert r.status_code == 200

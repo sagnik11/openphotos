@@ -69,6 +69,10 @@ OpenPhotos can sit on your home screen or in your dock and open in a window of i
 
 The installed app is the same app as in the browser and updates with your server; there is nothing to update yourself. It needs a connection: without one it says that you are offline and comes back by itself. No photos are stored on the device for offline use.
 
+### Light and dark
+
+OpenPhotos uses your device's theme and follows it when it changes. To choose yourself, open **Account > Appearance** and pick **Light** or **Dark**; **Same as this device** goes back. The choice is kept in that browser, so each device can have its own. Your photos look the same in both.
+
 ## 4. Uploading photos
 
 **To upload:**
@@ -360,6 +364,7 @@ On **Account** you can:
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
+- Choose [light or dark](#light-and-dark).
 - **Export everything**: see [Exporting your library](#exporting-your-library).
 - **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
 - Turn single-key [keyboard shortcuts](#keyboard) off, and see the list.
