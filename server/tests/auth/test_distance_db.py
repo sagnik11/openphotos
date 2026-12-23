@@ -238,7 +238,7 @@ async def test_pictures_and_their_rows_ask_little_of_the_database(
         upload = await _start_upload(far, video)
         seen: dict[str, tuple[int, int, int]] = {}
         for name, limit, asked in (
-            ("index", (2, 30_000, 0), (*INDEX, {"json": {}})),
+            ("index", (2, 20_500, 0), (*INDEX, {"json": {}})),
             ("rows", (2, 101_000, 0), (*ROWS, {"json": ROWS_BODY})),
             ("thumbnail", (2, 6_000, 1), ("GET", pictures.thumbs[0], {})),
             ("tile", (2, 6_000, 1), ("GET", pictures.tiles[0], {})),

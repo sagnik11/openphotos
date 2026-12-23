@@ -23,6 +23,7 @@ video     uint32 x m, uint32 x m     positions (ascending) and durations in ms o
 That is 29 bytes per item plus 8 per video: 2.9 MB for 100 000 photos before compression.
 """
 
+import binascii
 import gzip
 import hashlib
 import json
@@ -32,7 +33,7 @@ import sys
 import uuid
 from array import array
 from collections.abc import Sequence
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -40,6 +41,8 @@ from sqlalchemy import (
     Float,
     Integer,
     LargeBinary,
+    Text,
+    TypeDecorator,
     and_,
     case,
     exists,
@@ -212,6 +215,18 @@ def gzip_payload(data: bytes) -> bytes:
 _Partner = aliased(Asset, name="tl_partner")
 
 
+class _Base64(TypeDecorator[bytes]):
+    """Bytes that travel as base64: as themselves they would be hex digits, half as long again. An
+    index has one id for every photo, and with the database far away its size counts
+    (``rows._COLUMNS``)."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_result_value(self, value: Any, dialect: Any) -> bytes | None:
+        return None if value is None else binascii.a2b_base64(value)
+
+
 def _flag(condition: ColumnElement[bool], bit: int) -> ColumnElement[int]:
     return case((condition, bit), else_=0)
 
@@ -268,7 +283,7 @@ def index_select(viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SOR
     # time (UTC epoch microseconds). See "Timeline index" in server/README.md.
     key = Asset.uploaded_at if spec.kind == "uploaded" else Asset.taken_at_sort
     query = select(
-        func.uuid_send(Asset.id, type_=LargeBinary),
+        func.encode(func.uuid_send(Asset.id, type_=LargeBinary), "base64", type_=_Base64),
         sql_cast(extract("epoch", key) * 1_000_000, BigInteger),
         aspect,
         color565,

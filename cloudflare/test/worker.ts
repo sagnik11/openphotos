@@ -203,7 +203,8 @@ export class FakeWorkerContainer extends WorkerContainer {
 
   protected override async beforeStart(): Promise<void> {
     await super.beforeStart();
-    await scheduler.wait(this.world.knobs.startTakes);
+    const { startTakes } = this.world.knobs;
+    if (startTakes) await scheduler.wait(startTakes);
   }
 
   // --- For the tests ---

@@ -120,9 +120,9 @@ describe('moving the worker', () => {
   });
 
   it('gives up a start that was allowed before the move', async () => {
-    await home.set({ startTakes: 100 });
+    await home.set({ startTakes: 500 });
     const starting = home.tendOrError();
-    await scheduler.wait(40);
+    await vi.waitFor(async () => expect(await home.stored()).toContain('startedAt'), { interval: 5 });
     expect(await away.tend()).toBe('running');
     expect(await starting).toContain('moved while it was starting');
     expect(await running()).toEqual([false, true, false]);
