@@ -37,11 +37,17 @@ const anchorNow = (page: Page) =>
     return best
   })
 
+/** The grid is there before its photos are laid out; until then the page is too short to scroll that far. */
+async function scrollDown(page: Page) {
+  await expect(grid(page).locator('[role="gridcell"][data-index]').first()).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, 4000))
+  expect(await page.evaluate(() => scrollY)).toBe(4000)
+}
+
 test('a bulk edit moves the photos to their new place and keeps the scroll anchor', async ({ page }) => {
   const m = await mockLibrary(page, dated(400))
   await page.goto('/')
-  await expect(grid(page)).toBeVisible()
-  await page.evaluate(() => window.scrollTo(0, 4000))
+  await scrollDown(page)
   await expect.poll(() => anchorNow(page)).toBeTruthy()
   const before = (await anchorNow(page))!
 
@@ -97,8 +103,7 @@ test('a scroll made just before the edited photos move is kept, not undone', asy
   })
   await mockLibrary(page, dated(400))
   await page.goto('/')
-  await expect(grid(page)).toBeVisible()
-  await page.evaluate(() => window.scrollTo(0, 4000))
+  await scrollDown(page)
   await expect.poll(async () => (await anchorNow(page))?.index ?? 0).toBeGreaterThan(20)
   const id = (await anchorNow(page))!.id
   await page.locator(`[role="gridcell"][data-id="${id}"]`).getByRole('checkbox').click()
