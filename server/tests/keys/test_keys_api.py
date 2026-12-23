@@ -157,6 +157,28 @@ def test_abandon_rotation_over_http(ctx: Ctx) -> None:
     assert not keyfile.next_path(ctx.env.key_file).exists()
 
 
+def test_a_new_kit_outlasts_other_tabs_and_a_restart(ctx: Ctx) -> None:
+    """The owner has saved the new kit and has not typed its groups yet."""
+    body = ctx.post("/api/admin/keys/setup").json()
+    groups = tuple(body["challenge"]["groups"])
+    ctx.post("/api/admin/keys/confirm", {"groups": answers_for(body["kit"], groups)})
+    prepared = ctx.post("/api/admin/keys/rotation").json()
+
+    def look() -> None:
+        for path in ("/api/admin/keys", "/api/admin/keys/state"):
+            ctx.app.state.keyring.announce()  # so that this read has to check the keys
+            assert ctx.client.get(path).status_code == 200
+        assert ctx.client.get("/api/admin/keys").json()["rotation"] == "prepared"
+
+    look()
+    ctx.app.state.keyring = Keyring(ctx.env.mapping)
+    look()
+    answers = answers_for(prepared["kit"], tuple(prepared["challenge"]["groups"]))
+    done = ctx.post("/api/admin/keys/rotation/confirm", {"groups": answers})
+    assert done.status_code == 200, done.text
+    assert done.json()["masterKeyId"] == prepared["masterKeyId"]
+
+
 def test_key_error_mode_serves_only_health(ctx: Ctx) -> None:
     import anyio
 
