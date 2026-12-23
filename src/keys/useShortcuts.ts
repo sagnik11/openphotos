@@ -2,7 +2,7 @@
  * The page-wide shortcuts: one `keydown` listener, and whoever can carry a command out registers for it. A component
  * that handles its own keys (the grid's arrows, the viewer) runs first and calls `preventDefault`.
  */
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { isTextEntry } from '../selection/selection'
 import { COMMAND_IDS, COMMANDS, isCharacterKey, matchCommand, singleKeysOn, subscribeSingleKeys, type Combo, type CommandId } from './shortcuts'
 
@@ -72,10 +72,11 @@ function onKeyDown(e: KeyboardEvent) {
 /** Registers handlers while `enabled`. */
 export function useShortcuts(handlers: Handlers, enabled = true) {
   const latest = useRef(handlers)
-  useEffect(() => {
+  // In the commit itself: a key that follows what is on screen at once must find the handlers that go with it.
+  useLayoutEffect(() => {
     latest.current = handlers
   })
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) return
     const entry: Entry = latest
     entries.push(entry)
