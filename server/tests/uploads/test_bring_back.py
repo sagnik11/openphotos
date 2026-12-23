@@ -30,7 +30,7 @@ from openphotos.jobs import bring_back as job
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext
 from openphotos.jobs.stages import STAGE_BRING_BACK
-from openphotos.keys.repo import S_HELD_FILES
+from openphotos.keys.repo import S_HELD_FILES, S_MASTER_KEY_ID
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import bring_back, trash_hold
 
@@ -217,6 +217,12 @@ async def test_what_cannot_come_back_stays_and_is_counted(
     await change(no_key, 40, (77).to_bytes(4))
     await store.put(f"o/ab/{uuid7()}", b"not a file of ours")
     await make_old(store)
+    async with app.state.sessionmaker() as db:
+        # As key setup leaves it. Without it, a missing key reads as a master key that changed.
+        key_id = app.state.keyring.status.master_key_id
+        assert key_id is not None
+        await SqlKeyRepository(db).set_setting(S_MASTER_KEY_ID, key_id)
+        await db.commit()
     before = {key: store.get_bytes(key) for key in await originals(store)}
 
     assert await begin(app)
