@@ -102,6 +102,8 @@ export type UploadItemView = {
   assetId: string | null
   /** A duplicate that was in the Trash and is back in the library. */
   restored?: boolean
+  /** Files chosen together have the same number (see `nextBatch`). Null: added by an import, not chosen. */
+  batch?: number | null
   /** The album the file goes into once it is uploaded (or found to be a duplicate), if any. */
   albumId: string | null
   waiting: Waiting | null
@@ -450,6 +452,7 @@ type Item = {
   error: UploadError | null
   assetId: string | null
   restored: boolean
+  batch: number | null
   albumId: string | null
   sessionId: string | null
   partSize: number
@@ -520,6 +523,7 @@ export class UploadEngine {
   private whole = true
   private wholeFailed = 0
 
+  private batches = 0
   private version = 0
   private cachedVersion = -1
   private cached: UploadSnapshot = { items: [], summary: emptySummary() }
@@ -636,6 +640,11 @@ export class UploadEngine {
 
   // --- commands ---------------------------------------------------------------------------------------------
 
+  /** A number for files that are chosen together, for `add`. */
+  nextBatch(): number {
+    return ++this.batches
+  }
+
   /** Loads uploads that were interrupted by a reload. They wait, without a file, until it is selected again. */
   async restore(): Promise<void> {
     const records = await this.store.list()
@@ -695,7 +704,7 @@ export class UploadEngine {
    * With `albumId`, each file is added to that album when it finishes (see `onFinished`); the album is kept
    * with the queue record, so an upload resumed after a reload still goes there.
    */
-  add(inputs: UploadInput[], options: { albumId?: string | null } = {}): { added: number; resumed: number; ids: string[] } {
+  add(inputs: UploadInput[], options: { albumId?: string | null; batch?: number } = {}): { added: number; resumed: number; ids: string[] } {
     const albumId = options.albumId ?? null
     const ids: string[] = []
     let added = 0
@@ -733,6 +742,7 @@ export class UploadEngine {
         match.needsVerify = match.sessionId !== null
         if (albumId) match.albumId = albumId
         match.state = 'queued'
+        match.batch = options.batch ?? null
         match.view = null
         ids.push(match.id)
         resumed++
@@ -748,6 +758,7 @@ export class UploadEngine {
         file,
       })
       item.albumId = albumId
+      item.batch = options.batch ?? null
       item.state = 'queued'
       fresh.push(item)
       ids.push(item.id)
@@ -1454,6 +1465,7 @@ export class UploadEngine {
       error: null,
       assetId: null,
       restored: false,
+      batch: null,
       albumId: null,
       sessionId: null,
       partSize: 0,
@@ -1646,6 +1658,7 @@ export class UploadEngine {
       error: item.error,
       assetId: item.assetId,
       restored: item.restored,
+      batch: item.batch,
       albumId: item.albumId,
       waiting: item.waiting ?? (item.state === 'queued' && this.storage !== null ? 'storage' : null),
       partsDone: item.received.size,

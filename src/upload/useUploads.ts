@@ -8,6 +8,7 @@ import { filterUploadable, isEmptyMedia, recheckEmpty } from './files'
 import { createWorkerHasher } from './hasher'
 import { keepForSignIn, keptFor, takeOver } from './keep'
 import { createDefaultQueueStore } from './queueStore'
+import { NONE_LEFT_OUT, type LeftOut } from './tally'
 
 /** Whether an OpenPhotos server is there to upload to. Checked once at startup; false until proven. */
 export function useServerAvailable(detect: () => Promise<boolean> = detectServer): boolean {
@@ -59,6 +60,9 @@ const EMPTY: UploadSnapshot = {
 }
 const noopSubscribe = () => () => {}
 
+/** Kept with the engine, which outlives this hook while someone signs in again (keep.ts). */
+const leftOf = new WeakMap<UploadEngine, LeftOut>()
+
 export type UploadActions = Pick<
   UploadEngine,
   'pause' | 'resume' | 'cancel' | 'retry' | 'pauseAll' | 'resumeAll' | 'cancelAll' | 'clearFinished'
@@ -70,6 +74,8 @@ export type Uploads = {
   actions: UploadActions | null
   snapshot: UploadSnapshot
   notice: UploadNotice | null
+  /** Files that were chosen and are not in the list, since it was last empty or cleared. */
+  left: LeftOut
   /** Filters unsupported files (reported in `notice`) and queues the rest; with `albumId`, into that album. */
   addFiles: (inputs: UploadInput[], albumId?: string | null) => void
   dismissNotice: () => void
@@ -85,12 +91,17 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   const engine = useMemo(() => (enabled ? (keptFor(userId) ?? makeEngine()) : null), [enabled, makeEngine, userId])
   const snapshot = useSyncExternalStore(engine ? engine.subscribe : noopSubscribe, engine ? engine.getSnapshot : () => EMPTY)
   const [notice, setNotice] = useState<UploadNotice | null>(null)
+  const [left, setLeft] = useState(NONE_LEFT_OUT)
   const noticeId = useRef(0)
   /** Counts up when files that are still being looked at must not be queued any more. */
   const intake = useRef(0)
+  /** How many files those are. */
+  const looking = useRef(0)
 
   useEffect(() => {
     intake.current++ // nobody would see what the engine before this one still queued
+    looking.current = 0
+    setLeft((engine && leftOf.get(engine)) ?? NONE_LEFT_OUT)
     if (!engine) return
     takeOver(engine)
     const detach = engine.attach()
@@ -101,29 +112,46 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
     }
   }, [engine, userId])
 
+  const changeLeft = useCallback(
+    (change: (left: LeftOut) => LeftOut) => {
+      if (!engine) return
+      const next = change(leftOf.get(engine) ?? NONE_LEFT_OUT)
+      leftOf.set(engine, next)
+      setLeft(next)
+    },
+    [engine],
+  )
+
   const addFiles = useCallback(
     (inputs: UploadInput[], albumId: string | null = null) => {
       if (!engine || inputs.length === 0) return
+      if (engine.getSnapshot().items.length === 0 && looking.current === 0) changeLeft(() => NONE_LEFT_OUT)
+      const leftOut = (skipped: number) => changeLeft((l) => ({ ...l, skipped: l.skipped + skipped }))
+      const batch = engine.nextBatch()
       const empty = new Set(inputs.filter(isEmptyMedia))
       let first: number | null = null
       if (empty.size < inputs.length) {
         const { accepted, skipped } = filterUploadable(inputs.filter((input) => !empty.has(input)))
-        const { added, resumed } = engine.add(accepted, { albumId })
+        const { added, resumed } = engine.add(accepted, { albumId, batch })
+        leftOut(skipped.length)
         first = ++noticeId.current
         setNotice({ id: first, added, resumed, skipped })
       }
       if (empty.size === 0) return
       // The others do not wait for the second look at these.
       const began = intake.current
+      looking.current += empty.size
       void recheckEmpty([...empty]).then(({ accepted, skipped }) => {
         if (intake.current !== began) return
-        const { added, resumed } = engine.add(accepted, { albumId })
+        looking.current -= empty.size
+        const { added, resumed } = engine.add(accepted, { albumId, batch })
+        leftOut(skipped.length)
         const id = ++noticeId.current
         // The files skipped at first stay named, if that notice is still the one shown.
         setNotice((shown) => ({ id, added, resumed, skipped: shown?.id === first ? [...shown.skipped, ...skipped] : skipped }))
       })
     },
-    [engine],
+    [engine, changeLeft],
   )
 
   const actions = useMemo<UploadActions | null>(
@@ -131,20 +159,33 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
       engine && {
         pause: (id) => engine.pause(id),
         resume: (id) => engine.resume(id),
-        cancel: (id) => engine.cancel(id),
+        cancel: (id) => {
+          // An interrupted upload was not chosen this time, so nobody counts on seeing it.
+          const chosen = engine.getSnapshot().items.some((i) => i.id === id && i.batch != null)
+          if (chosen) changeLeft((l) => ({ ...l, removed: l.removed + 1 }))
+          engine.cancel(id)
+        },
         retry: (id) => engine.retry(id),
         pauseAll: () => engine.pauseAll(),
         resumeAll: () => engine.resumeAll(),
         cancelAll: () => {
           intake.current++
+          const chosen = () => engine.getSnapshot().items.filter((i) => i.batch != null).length
+          const before = chosen() + looking.current
+          looking.current = 0
           engine.cancelAll()
+          const removed = before - chosen()
+          changeLeft((l) => ({ ...l, removed: l.removed + removed }))
         },
-        clearFinished: () => engine.clearFinished(),
+        clearFinished: () => {
+          changeLeft(() => NONE_LEFT_OUT)
+          engine.clearFinished()
+        },
       },
-    [engine],
+    [engine, changeLeft],
   )
 
-  return { engine, actions, snapshot, notice, addFiles, dismissNotice: useCallback(() => setNotice(null), []) }
+  return { engine, actions, snapshot, notice, left, addFiles, dismissNotice: useCallback(() => setNotice(null), []) }
 }
 
 /**

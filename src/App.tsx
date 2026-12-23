@@ -295,10 +295,12 @@ function Shell() {
       {uploads.engine && uploads.actions && (
         <>
           <UploadDropZone onInputs={dropInto} albumName={dropTarget?.name ?? null} />
-          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} processing={processing} />
+          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} left={uploads.left} processing={processing} />
           <UploadPanel
             snapshot={uploads.snapshot}
             notice={uploads.notice}
+            left={uploads.left}
+            library={store}
             actions={uploads.actions}
             onDismissNotice={uploads.dismissNotice}
             onSelectFiles={() => inputRef.current?.click()}
