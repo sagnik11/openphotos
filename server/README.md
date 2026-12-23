@@ -225,6 +225,11 @@ extension.
 | `OPENPHOTOS_DB_POOL_TIMEOUT_SECONDS` | `30` | Wait for a free connection before failing |
 | `OPENPHOTOS_DB_POOL_RECYCLE_SECONDS` | `1800` | Retire connections older than this (idle timeouts in between) |
 
+A request never waits for a second connection while it holds one, nor for a lock whose holder has yet
+to get one: with every connection in such hands, all of them would wait until the timeout. It passes
+its session on (`StoreProvider.get(db)`), or gives its connection back first
+(`tests/auth/test_one_connection.py`).
+
 A connection that was idle for 10 s is checked before use, and the worker keeps its extra connections
 open instead of making them anew. Each API and worker process also holds one
 LISTEN connection of its own. The auth service has its own pool (`OPENPHOTOS_AUTH_DB_POOL_MAX`,

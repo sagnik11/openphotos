@@ -254,7 +254,7 @@ def test_bucket_archive_missing_object_is_a_clean_502(
 
 def test_without_a_bucket_only_the_bundled_map_is_served(app: FastAPI, api: TestClient) -> None:
     class NoBucket:
-        async def get(self) -> None:
+        async def get(self, _db: object) -> None:
             raise StorageNotConfigured("no bucket yet")
 
     app.state.store = None

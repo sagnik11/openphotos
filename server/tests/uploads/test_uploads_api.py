@@ -440,7 +440,7 @@ class NoStore:
     def __init__(self, exc: Exception) -> None:
         self.exc = exc
 
-    async def get(self) -> TestStore:
+    async def get(self, _db: object) -> TestStore:
         raise self.exc
 
     async def aclose(self) -> None:
