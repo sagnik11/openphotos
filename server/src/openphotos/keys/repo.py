@@ -22,6 +22,7 @@ Settings (``settings`` table, encryption design section 8):
   checked and what went wrong (``openphotos.keys.publish``); names and versions only
 * ``backup.last_success_at``: when the last database backup finished
 * ``backup.restores``: the backups this database was restored from (``openphotos.backups.restores``)
+* ``storage.held_files``: originals that no row names, as of the last ``openphotos.library.orphans``
 * ``backup.failure``: why the last try did not, ``{"code", "detail", "at"}``; gone after a success
 
 ``notify_changed`` tells other processes that the key state changed (setup, kit confirmation, a
@@ -52,6 +53,7 @@ S_BUCKET_KEYS = "crypto.bucket_keys"
 S_BACKUP_LAST_SUCCESS = "backup.last_success_at"
 S_BACKUP_FAILURE = "backup.failure"
 S_RESTORES = "backup.restores"
+S_HELD_FILES = "storage.held_files"
 
 # ``BackupRow`` has a field named ``bytes``, which shadows the builtin inside the class body.
 Blob = bytes

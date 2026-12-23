@@ -96,8 +96,9 @@ async def test_the_sweep_keeps_photos_uploaded_after_the_older_copy(
 
     for key in (*known, later):
         age(store, key, days=400)  # nobody noticed for a year
-    await sweep(app, store)
+    report = await sweep(app, store)
     assert await originals(store) == known | {later}
+    assert (report.held, report.deleted) == (1, 0)
 
 
 @pytest.mark.parametrize("ending", ["expired", "aborted"])
@@ -126,3 +127,18 @@ async def test_an_upload_that_was_finished_after_the_older_copy_keeps_its_file(
     age(store, row.object_key, days=400)
     await sweep(app, store)
     assert store.has(row.object_key)
+
+
+async def test_a_second_copy_is_deleted_only_while_the_first_is_there(
+    app: FastAPI, api: httpx.AsyncClient, store: TestStore
+) -> None:
+    """The row of a photo can come back with an older copy although its file was purged since."""
+    data = payload(PART + 5, seed=4)
+    assert (await upload_file(api, data)).status_code == 200
+    (first,) = await originals(store)
+    upload = await start(api, data, declare=False, name="again.jpg")
+    await send_all(api, upload["id"], data)
+    await store.delete([first])
+    assert (await complete(api, upload["id"])).json()["duplicate"] is True
+    row = await upload_row(app, upload["id"])
+    assert row.cleaned_at is not None and store.has(row.object_key)

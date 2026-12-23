@@ -397,7 +397,11 @@ for an earlier version, you can remove it; with both you only get a few more bac
 5. `docker compose up -d` (migrations run first, see below).
 
 Photos uploaded after the backup was made are still in the bucket, but the restored server does not
-show them. It never deletes them.
+show them. It never deletes them, and **Admin > Storage** says how many there are.
+
+Prefer this restore to your database host's own, or to an old snapshot of the database's disk. Those put an
+older copy back without OpenPhotos knowing. The originals stay in the bucket then too, but photos you took
+out of the trash since are in the trash again: look through it before it is emptied.
 
 **Only the files, without a server.** `openphotos recover` writes every original to a folder, decrypted
 and checked, with nothing but the bucket and the recovery kit: no database and no running server. It takes

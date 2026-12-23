@@ -7,7 +7,7 @@ that was written in that time is deleted for having no row. It stays until someo
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,13 +15,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.db.models import Setting
+from openphotos.db.models import DbBackup, Setting
 from openphotos.keys.repo import S_RESTORES, KeyRepository, parse_time, utcnow
-from openphotos.storage.protocol import ObjectStore
 
 #: Before the backup: a large original can be in the bucket for hours before its row is written.
 #: After the restore: the old server may still take uploads until the new one replaces it.
 MARGIN = timedelta(days=1)
+#: A backup younger than this may be stored and not recorded yet (it is given two hours).
+IN_PROGRESS = timedelta(hours=3)
+LONG_AGO = datetime(1970, 1, 2, tzinfo=UTC)  # leaves room for ``MARGIN``
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,10 +65,42 @@ def is_kept(known: Sequence[Restore], written: datetime) -> bool:
     return any(restore.covers(written) for restore in known)
 
 
-async def keeps(db: AsyncSession, store: ObjectStore, key: str) -> bool:
-    """Whether this object may be a photo the restored database does not know."""
-    known = await restores(db)
-    if not known:
-        return False
-    found = await store.head(key)
-    return found is not None and is_kept(known, found.last_modified)
+# --- a database that was put back without a word ------------------------------------------
+
+
+async def recorded_backups(db: AsyncSession) -> set[uuid.UUID]:
+    return set(await db.scalars(select(DbBackup.id)))
+
+
+def missed_backups(
+    recorded: Iterable[uuid.UUID],
+    in_bucket: Iterable[uuid.UUID],
+    noted: Sequence[Restore],
+    now: datetime,
+) -> list[uuid.UUID]:
+    """The backups that show that the host of this database put an older copy back, oldest first.
+
+    Nobody notes such a restore. But a backup is stored in the bucket and then recorded in the
+    database, so one that only the bucket has was made by a later state of the database. (One that
+    could not be recorded looks the same. Then a few files too many are kept.)
+    """
+    return sorted(
+        backup_id
+        for backup_id in set(in_bucket) - set(recorded)
+        if (made := backup_time(backup_id)) <= now - IN_PROGRESS and not is_kept(noted, made)
+    )
+
+
+def missed_times(
+    recorded: Iterable[uuid.UUID], missed: Iterable[uuid.UUID], now: datetime
+) -> list[Restore]:
+    """When this database missed something. The older copy is at least as new as the last recorded
+    backup before the missed one, and was put back before the next recorded one. Where there is
+    no such backup (any more), the time is open on that side."""
+    known = sorted(backup_time(b) for b in recorded)
+    times: set[Restore] = set()
+    for made in map(backup_time, missed):
+        before = [k for k in known if k <= made]
+        after = [k for k in known if k > made]
+        times.add(Restore(before[-1] if before else LONG_AGO, after[0] if after else now))
+    return sorted(times, key=lambda r: r.backed_up_at)

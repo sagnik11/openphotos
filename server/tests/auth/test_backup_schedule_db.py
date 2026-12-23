@@ -129,7 +129,8 @@ async def test_a_scheduled_backup_brings_the_server_back(
             )
             library = await restored.library(site.owner)
             expired = await uploads.sweep(db, site.bucket, library, now=later)
-        assert (swept.kept, swept.deleted) == (1, 0)  # the session still names the other
+        assert (swept.held, swept.deleted) == (1, 0)  # the session still names the other
+        assert swept.missed_backups == []  # this restore was ours, and is noted
         assert (expired.expired, expired.failed) == (1, 0)
         assert await originals(site.bucket, site.kit) == everything | {photo(23)}
     finally:
