@@ -182,9 +182,10 @@ jobs:
       - run: uv run pytest -rs
 
   backups:
-    # The backup round trip on the other versions a hosted database may run (PlanetScale); the
-    # verify job runs it on 16. The tools are those of our image, which has all versions side by
-    # side, and the commands in docs/deploy-cloudflare.md, sections 22 and 23, run as written there.
+    # The backup round trip, and upgrades of a filled library, on the other versions a hosted
+    # database may run (PlanetScale); the verify job runs them on 16. The tools are those of our
+    # image, which has all versions side by side, and the commands in docs/deploy-cloudflare.md,
+    # sections 22 and 23, run as written there.
     name: backups (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     strategy:
@@ -257,7 +258,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
-      - run: uv run pytest -rs tests/keys/test_backup_postgres.py tests/auth/test_backup_schedule_db.py tests/auth/test_recover_db.py
+      - run: uv run pytest -rs tests/keys/test_backup_postgres.py tests/auth/test_backup_schedule_db.py tests/auth/test_recover_db.py tests/upgrade
 
   docker:
     runs-on: ubuntu-latest

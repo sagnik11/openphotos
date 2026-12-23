@@ -1,0 +1,144 @@
+-- The library at version 0015: two people, their photos, an album, keys, a backup.
+-- Everything here is made up, the keys and the credentials too. See README.md in this directory.
+-- Never change this file: it says what a database at 0015 holds.
+
+-- People: the owner, a member, and a member who was locked out.
+INSERT INTO users (id, email, email_verified, display_name, image, role, created_at, updated_at, banned, ban_reason, ban_expires) VALUES
+    ('00000000-0000-7000-8000-000000000001', 'owner@example.test', true, 'Olga Owner', 'data:image/png;base64,AA==', 'owner', '2026-12-20 08:00:00+00', '2026-12-20 08:00:00+00', false, NULL, NULL),
+    ('00000000-0000-7000-8000-000000000002', 'member@example.test', false, 'Max Müller', NULL, 'member', '2026-12-21 08:00:00+00', '2026-12-21 08:00:00+00', false, NULL, NULL),
+    ('00000000-0000-7000-8000-000000000003', 'left@example.test', false, 'Lea Left', NULL, 'admin', '2026-12-21 09:00:00+00', '2026-12-22 09:00:00+00', true, 'Disabled', '2099-01-01 00:00:00+00');
+
+-- A session ends a while after it began, so these begin when the test does.
+INSERT INTO sessions (id, user_id, token, expires_at, created_at, updated_at, ip_address, user_agent, impersonated_by) VALUES
+    ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000001', 'ownerownerownerownerownerowner01', now() + interval '30 days', now(), now(), '192.0.2.1', 'Test browser', NULL),
+    ('00000000-0000-7000-8000-000000000012', '00000000-0000-7000-8000-000000000002', 'membermembermembermembermember02', now() + interval '30 days', now(), now(), '192.0.2.2', 'Test browser', NULL),
+    ('00000000-0000-7000-8000-000000000013', '00000000-0000-7000-8000-000000000003', 'leftleftleftleftleftleftleftle03', '2026-12-23 09:00:00+00', '2026-12-21 09:00:00+00', '2026-12-21 09:00:00+00', '192.0.2.3', 'Test browser', '00000000-0000-7000-8000-000000000001');
+
+INSERT INTO accounts (id, account_id, provider_id, user_id, access_token, refresh_token, id_token, access_token_expires_at, refresh_token_expires_at, scope, password, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-000000000021', '00000000-0000-7000-8000-000000000001', 'credential', '00000000-0000-7000-8000-000000000001', NULL, NULL, NULL, NULL, NULL, NULL, 'not-a-hash-1', '2026-12-20 08:00:00+00', '2026-12-20 08:00:00+00'),
+    ('00000000-0000-7000-8000-000000000022', '00000000-0000-7000-8000-000000000002', 'credential', '00000000-0000-7000-8000-000000000002', NULL, NULL, NULL, NULL, NULL, NULL, 'not-a-hash-2', '2026-12-21 08:00:00+00', '2026-12-21 08:00:00+00'),
+    ('00000000-0000-7000-8000-000000000023', 'someone', 'elsewhere', '00000000-0000-7000-8000-000000000002', 'made-up-1', 'made-up-2', 'made-up-3', '2026-12-22 08:00:00+00', '2026-12-23 08:00:00+00', 'openid', NULL, '2026-12-21 08:00:00+00', '2026-12-21 08:00:00+00');
+
+INSERT INTO passkeys (id, name, public_key, user_id, credential_id, counter, device_type, backed_up, transports, created_at, aaguid) VALUES
+    ('00000000-0000-7000-8000-000000000031', 'Phone', 'not-a-public-key', '00000000-0000-7000-8000-000000000002', 'credential-1', 4294967295, 'multiDevice', true, 'internal,hybrid', '2026-12-21 08:30:00+00', '00000000-0000-0000-0000-000000000000');
+
+INSERT INTO verifications (id, identifier, value, expires_at, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-000000000032', 'challenge', '{"made": "up"}', '2026-12-21 08:35:00+00', '2026-12-21 08:30:00+00', '2026-12-21 08:30:00+00');
+
+INSERT INTO rate_limits (id, key, count, last_request) VALUES
+    ('00000000-0000-7000-8000-000000000033', '192.0.2.1|/sign-in/email', 3, 1798000000000);
+
+-- A used invite, an open one, and a link to set a new password.
+INSERT INTO invites (id, token_hash, created_by, role, created_at, expires_at, used_at, used_by, purpose, user_id) VALUES
+    ('00000000-0000-7000-8000-000000000041', '\x01', '00000000-0000-7000-8000-000000000001', 'member', '2026-12-20 09:00:00+00', '2026-12-27 09:00:00+00', '2026-12-21 08:00:00+00', '00000000-0000-7000-8000-000000000002', 'invite', NULL),
+    ('00000000-0000-7000-8000-000000000042', '\x02', '00000000-0000-7000-8000-000000000001', 'member', '2026-12-22 09:00:00+00', '2099-01-01 00:00:00+00', NULL, NULL, 'invite', NULL),
+    ('00000000-0000-7000-8000-000000000043', '\x03', '00000000-0000-7000-8000-000000000001', 'member', '2026-12-22 09:00:00+00', '2026-12-23 09:00:00+00', NULL, NULL, 'reset', '00000000-0000-7000-8000-000000000002');
+
+INSERT INTO libraries (id, owner_id, name, key_version, created_at) VALUES
+    ('00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000001', 'Library', 1, '2026-12-20 08:00:01+00'),
+    ('00000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000002', 'Library', 1, '2026-12-21 08:00:01+00');
+
+-- Keys, wrapped with the master key in bucket.json; and those of an earlier master key.
+INSERT INTO library_keys (library_id, version, master_key_id, wrapped_key, state) VALUES
+    ('00000000-0000-7000-8000-0000000000a1', 1, '\xc82ce32b42fdf5f3', '\x01c82ce32b42fdf5f3b8f23f18bd310d492a8178c58ebf858581c9ea9ff756e8121c1c93d01a95923a81796437a6572ee16242cb91272fc62b38e73aca895b29682fda847b', 'active'),
+    ('00000000-0000-7000-8000-0000000000a2', 1, '\xc82ce32b42fdf5f3', '\x01c82ce32b42fdf5f322249e0c96524ed02ea9e6143275d1186185394a93729e01ffff7fe735fe4defd7878736f07ddcbadb5a01f88a2121b661851bfb46b6ccaa2b1a992a', 'active');
+INSERT INTO system_keys (version, master_key_id, wrapped_key, state) VALUES
+    (1, '\xc82ce32b42fdf5f3', '\x01c82ce32b42fdf5f3fc6b275c671089351090d6da4ca3ac9247d8c0b6465f53569a435458488c27b71d7166e97069e6703112e39951ccf9d3ce2fb57f693e8d010e743cb6', 'active');
+INSERT INTO library_keys (library_id, version, master_key_id, wrapped_key, state, created_at, retired_at) VALUES
+    ('00000000-0000-7000-8000-0000000000a1', 1, '\x0101010101010101', NULL, 'retired', '2026-12-20 08:00:01+00', '2026-12-20 12:00:00+00');
+INSERT INTO system_keys (version, master_key_id, wrapped_key, state, created_at, retired_at) VALUES
+    (1, '\x0101010101010101', NULL, 'retired', '2026-12-20 08:00:01+00', '2026-12-20 12:00:00+00');
+
+INSERT INTO settings (key, value, updated_by, updated_at)
+SELECT s.key, s.value::jsonb, '00000000-0000-7000-8000-000000000001', '2026-12-20 12:00:00+00' FROM (VALUES
+    ('crypto.bucket_keys', '{"checked_at": "2026-12-23T19:22:56.236606+00:00", "confirmed": ["keys/lib/00000000-0000-7000-8000-0000000000a1/v1.c82ce32b42fdf5f3.json", "keys/lib/00000000-0000-7000-8000-0000000000a2/v1.c82ce32b42fdf5f3.json", "keys/sys/v1.c82ce32b42fdf5f3.json"], "problems": {}}'),
+    ('crypto.created_at', '"2026-12-23T19:22:56.229814+00:00"'),
+    ('crypto.kit_confirmed_at', '"2026-12-23T19:22:56.229814+00:00"'),
+    ('crypto.kit_confirmed_key_id', '"c82ce32b42fdf5f3"'),
+    ('crypto.kit_reminded_at', '"2026-12-23T19:22:56.229814+00:00"'),
+    ('crypto.master_key_id', '"c82ce32b42fdf5f3"'),
+    ('instance.id', '"01a2a45b-4b65-76b3-8ce2-851e1b8f4c3c"')
+) AS s (key, value);
+
+INSERT INTO storage_config (id, provider, bucket, region, endpoint, path_style, key_prefix, options, credentials_enc, last_check_at, last_check_report, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-0000000000c1', 's3', 'photos', 'auto', 'https://storage.example.test', true, 'home/', '{"checksum_mode": "when_required", "credentials_kind": "access_key", "credentials_hint": "MPLE"}', '\x01c82ce32b42fdf5f38df2e9549902dc43aacc574db7ada1596346d90a06167e85ec52f1d60b14db78b2b12555900abc45d068cc2f5b72ceadc0dd6c8f27bac3befbe6e7a836c58171c8df470d44fecdc14485cebca03b67db0c1e673e9d7668f00d0050d3845f64acbaa39f6bb53fd8816c1b33b42ed2f8ac8bc58e37ad8714c743ff', '2026-12-20 12:00:00+00', '{"provider": "s3", "bucket": "photos", "checked_at": "2026-12-20T12:00:00+00:00", "results": [{"id": "write", "title": "Write", "status": "ok", "message": "Works", "remediation": null, "details": {}, "duration_ms": 12}]}', '2026-12-20 12:00:00+00', '2026-12-20 12:00:00+00');
+
+INSERT INTO audit_log (id, at, actor_id, action, target, detail) VALUES
+    ('00000000-0000-7000-8000-0000000000d1', '2026-12-20 12:00:00+00', '00000000-0000-7000-8000-000000000001', 'keys.confirm', 'instance', '{"by": "test"}');
+
+INSERT INTO db_backups (id, key, bytes, plaintext_bytes, crypto_header, kind, created_at) VALUES
+    ('019c1a55-9400-7000-8000-0000000000b1', 'backups/019c1a55-9400-7000-8000-0000000000b1', 134, 10, '\x4f5048450101104001a2a45b4b6576b38ce2851e1b8f4c3c019c1a559400700080000000000000b10000000102000000774ae41064e6d8828666b0793e6e734f7f45272e293a18206527e59b23efbea2fb4bccfc9cfa2627774d6332af75eae7987132e2b233717e408639c0', 'daily', '2026-12-23 03:00:00+00');
+
+-- Photos and videos.
+INSERT INTO cameras (id, library_id, make, model, lens) VALUES
+    ('00000000-0000-7000-8000-0000000000e1', '00000000-0000-7000-8000-0000000000a1', 'NIKON', 'Z 6', '24-70mm f/4');
+
+INSERT INTO assets (id, library_id, sha256, file_name, mime, kind, is_raw, bytes, width, height, orientation, taken_at_local, tz_offset_min, taken_at_utc, taken_at_source, taken_at_confidence, uploaded_at, uploaded_by, favorite, trashed_at, purge_requested_at, gps_lat, gps_lon, gps_alt, gps_source, camera_id, caption, phash, dominant_color, thumbhash, preview_status, preview_error, preview_source, rev) VALUES
+    -- a favorite with everything
+    ('00000000-0000-7000-8000-000000000101', '00000000-0000-7000-8000-0000000000a1', 'f3afbc0941aa6c19fd51dde8a3d846253fad95a77418d017b2918a85731eed3b', 'beach.jpg', 'image/jpeg', 'photo', false, 21, 6000, 4000, 6, '2024-06-15 14:03:00.25', 120, '2024-06-15 12:03:00.25+00', 'exif', 'high', '2026-12-20 13:00:00+00', '00000000-0000-7000-8000-000000000001', true, NULL, NULL, 48.8584, 2.2945, 35.5, 'exif', '00000000-0000-7000-8000-0000000000e1', 'At the river', -81985529216486896, '\xaabbcc', '\x0102030405', 'ready', NULL, 'image', 3),
+    -- its date was changed by hand
+    ('00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-0000000000a1', '8c1667bdd2e9cd7e9f7c35331d017b12f1ebc3c22a4b5d9dbcebc02095f0f911', 'dinner.jpg', 'image/jpeg', 'photo', false, 22, 4000, 6000, 1, '2019-08-03 18:30:00', 120, '2019-08-03 16:30:00+00', 'user', 'high', '2026-12-20 13:01:00+00', '00000000-0000-7000-8000-000000000001', false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'ready', NULL, 'image', 2),
+    -- in the trash
+    ('00000000-0000-7000-8000-000000000104', '00000000-0000-7000-8000-0000000000a1', '752ffa54bf0f306f74700de3c60a9ae6719fec0648e31ea6b76e95edb3305664', 'blurred.jpg', 'image/jpeg', 'photo', false, 23, NULL, NULL, NULL, '2024-06-16 10:05:00', NULL, NULL, 'exif-no-tz', 'medium', '2026-12-20 13:03:00+00', '00000000-0000-7000-8000-000000000001', false, '2026-12-22 10:00:00+00', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'failed', 'corrupt', NULL, 2),
+    -- RAW and JPEG, paired below
+    ('00000000-0000-7000-8000-000000000105', '00000000-0000-7000-8000-0000000000a1', '6be8882a39613ebc503d00318986a7f89ce94639efce6bf9cd87bfa7f3e88b6f', 'DSC_7.JPG', 'image/jpeg', 'photo', false, 21, 6000, 4000, 1, '2024-07-01 08:00:00', 120, '2024-07-01 06:00:00+00', 'exif', 'high', '2026-12-20 13:04:00+00', '00000000-0000-7000-8000-000000000001', false, NULL, NULL, NULL, NULL, NULL, NULL, '00000000-0000-7000-8000-0000000000e1', NULL, NULL, NULL, NULL, 'ready', NULL, 'image', 1),
+    ('00000000-0000-7000-8000-000000000106', '00000000-0000-7000-8000-0000000000a1', '8ad1afdd99253512382bb8cc78595ca0cc819f998ddd001849bc7757100c0b06', 'DSC_7.NEF', 'image/x-nikon-nef', 'photo', true, 21, 6000, 4000, 1, '2024-07-01 08:00:00', 120, '2024-07-01 06:00:00+00', 'exif', 'high', '2026-12-20 13:05:00+00', '00000000-0000-7000-8000-000000000001', false, NULL, NULL, NULL, NULL, NULL, NULL, '00000000-0000-7000-8000-0000000000e1', NULL, NULL, NULL, NULL, 'ready', NULL, 'embedded', 1),
+    -- not processed yet, so its date is that of the upload; the member has the same file
+    ('00000000-0000-7000-8000-000000000107', '00000000-0000-7000-8000-0000000000a1', 'c81ffde88fb17a113b303cb8a666910c07c8a85d9f2304585368a89f4b65f0bc', 'scan.jpg', 'image/jpeg', 'photo', false, 20, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2026-12-20 13:06:00+00', '00000000-0000-7000-8000-000000000001', false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1),
+    ('00000000-0000-7000-8000-000000000109', '00000000-0000-7000-8000-0000000000a2', 'c81ffde88fb17a113b303cb8a666910c07c8a85d9f2304585368a89f4b65f0bc', 'scan.jpg', 'image/jpeg', 'photo', false, 20, NULL, NULL, NULL, '2001-01-01 00:00:00', NULL, NULL, 'filename', 'low', '2026-12-21 13:01:00+00', '00000000-0000-7000-8000-000000000002', false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'ready', NULL, 'image', 1),
+    -- the member's own
+    ('00000000-0000-7000-8000-000000000108', '00000000-0000-7000-8000-0000000000a2', '49aa197f45c8b208e62e5d56f56014fc160116896d4799f9e57a67cbc94656d5', 'garden.jpg', 'image/jpeg', 'photo', false, 22, 3000, 3000, 1, '2025-05-01 12:00:00', 60, '2025-05-01 11:00:00+00', 'exif', 'high', '2026-12-21 13:00:00+00', '00000000-0000-7000-8000-000000000002', true, NULL, NULL, 52.52, 13.405, NULL, 'exif', NULL, NULL, NULL, NULL, NULL, 'ready', NULL, 'image', 2),
+    -- deleted for good; the worker has not removed it yet
+    ('00000000-0000-7000-8000-00000000010a', '00000000-0000-7000-8000-0000000000a1', repeat('0', 64), 'gone.jpg', 'image/jpeg', 'photo', false, 1, NULL, NULL, NULL, '2024-01-01 00:00:00', NULL, NULL, 'file-mtime', 'low', '2026-12-20 13:07:00+00', NULL, false, '2026-12-21 10:00:00+00', '2026-12-23 10:00:00+00', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2);
+
+INSERT INTO assets (id, library_id, sha256, file_name, mime, kind, bytes, width, height, duration_ms, video_codec, has_audio, taken_at_local, tz_offset_min, taken_at_utc, taken_at_source, taken_at_confidence, uploaded_at, uploaded_by, preview_status, preview_source) VALUES
+    ('00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-0000000000a1', '032ebf581014f390d2dde638fe3ea60d598b08ed598ed8b48cf118d9636a0654', 'clip.mp4', 'video/mp4', 'video', 20, 1920, 1080, 12500, 'hevc', true, '2024-06-16 10:00:00', 120, '2024-06-16 08:00:00+00', 'video-meta', 'medium', '2026-12-20 13:02:00+00', '00000000-0000-7000-8000-000000000001', 'ready', 'image');
+
+UPDATE assets SET paired_with = '00000000-0000-7000-8000-000000000106' WHERE id = '00000000-0000-7000-8000-000000000105';
+UPDATE assets SET paired_with = '00000000-0000-7000-8000-000000000105' WHERE id = '00000000-0000-7000-8000-000000000106';
+
+INSERT INTO asset_metadata (asset_id, library_id, raw, parser_version, lens, software, exposure_time_s, f_number, iso, focal_length_mm, focal_length_35mm, gps_direction, width, height) VALUES
+    ('00000000-0000-7000-8000-000000000101', '00000000-0000-7000-8000-0000000000a1', '{"exif": {"Make": "NIKON", "Note": "Müller"}}', '1', '24-70mm f/4', 'Ver.03.40', 0.004, 5.6, 200, 35, 35, 270.5, 6000, 4000),
+    ('00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-0000000000a1', '{}', '1', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 4000, 6000);
+
+INSERT INTO asset_videos (asset_id, library_id, container, video_profile, pix_fmt, audio_codec, fps, fps_variable, bitrate_bps, rotation, hdr, proxy_status, proxy_reason, probed_at) VALUES
+    ('00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-0000000000a1', 'mp4', 'Main 10', 'yuv420p10le', 'aac', 29.97, true, 3000000000, 90, true, 'ready', 'codec', '2026-12-20 13:02:10+00');
+
+-- What the bucket holds of them (bucket.json).
+INSERT INTO stored_objects (id, library_id, asset_id, role, key, bytes, crypto_header, plaintext_bytes, library_key_version, format_version, created_at) VALUES
+    ('00000000-0000-7000-8000-000000000301', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101', 'original', 'o/01/00000000-0000-7000-8000-000000000301', 145, '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003010000000101000000c17b72196099be04ae99824b592a0150a70d617dcd437400cb1e0b9aaa5ed2b4e5e4d4cddc6243c7c68bb1bdb01cbfe6248b312f64612645f7394e07', 21, 1, 1, '2026-12-20 13:00:00+00'),
+    ('00000000-0000-7000-8000-000000000302', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000102', 'original', 'o/02/00000000-0000-7000-8000-000000000302', 146, '\x4f50484501011001000000000000700080000000000000a100000000000070008000000000000302000000010100000030bbdb8bfc94d8624e97d527b5ab37f9b4f50ce79b53bea452ac40103dd6e0316309da608f9aca59fe4d2458eea477916cc8429edc290221f0052110', 22, 1, 1, '2026-12-20 13:01:00+00'),
+    ('00000000-0000-7000-8000-000000000303', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000103', 'original', 'o/03/00000000-0000-7000-8000-000000000303', 144, '\x4f50484501011001000000000000700080000000000000a100000000000070008000000000000303000000010100000078c9eafa1eb50750e0e1868218f555ac834ba52d64d3e273cb08162016f8c02abf2cb525f2a0822be3e8e720b94721d9eb5265698e958515021d1961', 20, 1, 1, '2026-12-20 13:02:00+00'),
+    ('00000000-0000-7000-8000-000000000304', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000104', 'original', 'o/04/00000000-0000-7000-8000-000000000304', 147, '\x4f50484501011001000000000000700080000000000000a100000000000070008000000000000304000000010100000032eb12755edbe8e0024beb6dc6ac220784a2ffbb6a7ed77636f8dae07b185f9223d9323337a3ca03785bc8322da2c4546a3a2b10c3be9406e4d555e2', 23, 1, 1, '2026-12-20 13:03:00+00'),
+    ('00000000-0000-7000-8000-000000000305', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000105', 'original', 'o/05/00000000-0000-7000-8000-000000000305', 145, '\x4f50484501011001000000000000700080000000000000a10000000000007000800000000000030500000001010000003c5fab11cfa17786aa1dddd6a3d555b56094b824d0908e497e8621abf3c2ec397697ee41992cb9c8dd1becd84124225c03cad334f14cd511931c1abd', 21, 1, 1, '2026-12-20 13:04:00+00'),
+    ('00000000-0000-7000-8000-000000000306', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000106', 'original', 'o/06/00000000-0000-7000-8000-000000000306', 145, '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003060000000101000000f66628d6cbae5b95384341df3a8b74d41cb3b9c814b04d477c66dac22ad026840f39d9d9cc2aab0e531d954da0e3396ec2d7a9be1a08cdf8af671c4b', 21, 1, 1, '2026-12-20 13:05:00+00'),
+    ('00000000-0000-7000-8000-000000000307', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000107', 'original', 'o/07/00000000-0000-7000-8000-000000000307', 144, '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003070000000101000000de5e7ec2c3c7713ffcdd55e930d0b33c76ae5459e6e750f8d9c67f10025aa19e1c50178a2b1f6b2c0b050bd22dd8bedf2dc96b31893ac7acf3a9d826', 20, 1, 1, '2026-12-20 13:06:00+00'),
+    ('00000000-0000-7000-8000-000000000308', '00000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000108', 'original', 'o/08/00000000-0000-7000-8000-000000000308', 146, '\x4f50484501011001000000000000700080000000000000a200000000000070008000000000000308000000010100000037cb31b35d3649d7b3df9fa0d09039d2c6ef7253c0bd679034acdc2d3d3fdff7d732f54a0c95b0701b36be5844647e26b48a7bb7e3eb5f317d4a26b4', 22, 1, 1, '2026-12-21 13:00:00+00'),
+    ('00000000-0000-7000-8000-000000000309', '00000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000109', 'original', 'o/09/00000000-0000-7000-8000-000000000309', 144, '\x4f50484501011001000000000000700080000000000000a2000000000000700080000000000003090000000101000000b2f4e73773c90b8f576e939374d17989bd3e836fab0b2c31d6b13ec8f03d05ef698472cf6ce3ebb791761354a486d6314c94fe0fe312c07d1bcc1185', 20, 1, 1, '2026-12-21 13:01:00+00'),
+    ('00000000-0000-7000-8000-000000000311', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101', 'thumb256', 'd/11/00000000-0000-7000-8000-000000000311', 146, '\x4f50484501011002000000000000700080000000000000a1000000000000700080000000000003110000000101000000b57521237361b293010f3bc78d2cdfdb449e89c146c2e19d4c01afefa3b070d3559cfae9bae8218d3181b9444bdaea4d86362c811433fee4fa8e571c', 22, 1, 1, '2026-12-20 13:00:30+00'),
+    ('00000000-0000-7000-8000-000000000312', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000103', 'poster', 'd/12/00000000-0000-7000-8000-000000000312', 142, '\x4f50484501011005000000000000700080000000000000a1000000000000700080000000000003120000000101000000b632e4255a313a5b1becbb12ee053a3b0485781b280c891db05d6c675e7913f8ed48245081a2ffd24fb584c57d290480a61ad8df03a839096bbd9ab7', 18, 1, 1, '2026-12-20 13:02:30+00'),
+    ('00000000-0000-7000-8000-000000000313', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000103', 'video720', 'd/13/00000000-0000-7000-8000-000000000313', 148, '\x4f50484501011004000000000000700080000000000000a10000000000007000800000000000031300000001010000004cc22cdd1d1e56a2cbec36d838e3cc56b21a188f5c19e71e933a52e34c22499a7bba0f1b80fbb3c078c510e9c353117cc949cab56fa35a0405eae620', 24, 1, 1, '2026-12-20 13:02:40+00');
+
+INSERT INTO albums (id, library_id, name, kind, cover_asset_id, created_by, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-0000000000a1', 'Müller''s trip', 'manual', '00000000-0000-7000-8000-000000000101', '00000000-0000-7000-8000-000000000001', '2026-12-20 14:00:00+00', '2026-12-20 14:05:00+00'),
+    ('00000000-0000-7000-8000-000000000202', '00000000-0000-7000-8000-0000000000a2', 'Garden', 'manual', NULL, '00000000-0000-7000-8000-000000000002', '2026-12-21 14:00:00+00', '2026-12-21 14:00:00+00');
+INSERT INTO album_assets (album_id, asset_id, library_id, added_at) VALUES
+    ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000101', '00000000-0000-7000-8000-0000000000a1', '2026-12-20 14:01:00+00'),
+    ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-0000000000a1', '2026-12-20 14:02:00+00'),
+    ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-0000000000a1', '2026-12-20 14:03:00+00'),
+    ('00000000-0000-7000-8000-000000000202', '00000000-0000-7000-8000-000000000108', '00000000-0000-7000-8000-0000000000a2', '2026-12-21 14:01:00+00');
+
+-- One upload that ended, one under way, one that failed.
+INSERT INTO uploads (id, library_id, user_id, file_name, mime, kind, is_raw, bytes, received_bytes, client_modified_at, object_id, object_key, crypto_header, library_key_version, part_size, part_count, multipart_id, declared_sha256, sha256, capture_hints, asset_id, state, outcome, failure, created_at, updated_at, expires_at, completed_at, cleaned_at) VALUES
+    ('00000000-0000-7000-8000-000000000401', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000001', 'beach.jpg', 'image/jpeg', 'photo', false, 21, 21, '2024-06-15 12:03:00+00', '00000000-0000-7000-8000-000000000301', 'o/01/00000000-0000-7000-8000-000000000301', '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003010000000101000000c17b72196099be04ae99824b592a0150a70d617dcd437400cb1e0b9aaa5ed2b4e5e4d4cddc6243c7c68bb1bdb01cbfe6248b312f64612645f7394e07', 1, 131072, 1, 'multipart-1', 'f3afbc0941aa6c19fd51dde8a3d846253fad95a77418d017b2918a85731eed3b', 'f3afbc0941aa6c19fd51dde8a3d846253fad95a77418d017b2918a85731eed3b', '{"tzOffsetMin": 120}', '00000000-0000-7000-8000-000000000101', 'complete', 'created', NULL, '2026-12-20 12:59:00+00', '2026-12-20 13:00:00+00', '2099-01-01 00:00:00+00', '2026-12-20 13:00:00+00', '2026-12-20 13:00:00+00'),
+    ('00000000-0000-7000-8000-000000000402', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000001', 'half.mp4', 'video/mp4', 'video', false, 200000, 131072, NULL, '00000000-0000-7000-8000-000000000321', 'o/21/00000000-0000-7000-8000-000000000321', '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003210000000101000000957aa9465719ac64abd8b01cb2670886cc2608f42509a8e5cd66c3f31dc12711a00dfc3a2ae607d7eee8e010b564f1725cc31a18f7bd4dd500b06f33', 1, 131072, 2, 'multipart-2', NULL, NULL, '{}', NULL, 'uploading', NULL, NULL, '2026-12-23 12:00:00+00', '2026-12-23 12:01:00+00', '2099-01-01 00:00:00+00', NULL, NULL),
+    ('00000000-0000-7000-8000-000000000403', '00000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000002', 'broken.jpg', 'image/jpeg', 'photo', false, 5, 5, NULL, '00000000-0000-7000-8000-000000000322', 'o/22/00000000-0000-7000-8000-000000000322', '\x4f50484501011001000000000000700080000000000000a1000000000000700080000000000003210000000101000000957aa9465719ac64abd8b01cb2670886cc2608f42509a8e5cd66c3f31dc12711a00dfc3a2ae607d7eee8e010b564f1725cc31a18f7bd4dd500b06f33', 1, 131072, 1, NULL, repeat('1', 64), repeat('2', 64), '{}', NULL, 'failed', NULL, 'hash_mismatch', '2026-12-22 12:00:00+00', '2026-12-22 12:00:00+00', '2026-12-29 12:00:00+00', NULL, NULL);
+INSERT INTO upload_parts (upload_id, part_number, library_id, sha256, plaintext_bytes, etag, ciphertext_bytes, hashed_at, stored_at) VALUES
+    ('00000000-0000-7000-8000-000000000402', 1, '00000000-0000-7000-8000-0000000000a1', decode(repeat('ab', 32), 'hex'), 131072, '"etag-1"', 131212, '2026-12-23 12:00:30+00', '2026-12-23 12:01:00+00');
+
+-- The job queue: done, under way, given up, waiting.
+INSERT INTO jobs (id, library_id, asset_id, stage, status, priority, model_version, payload, attempts, max_attempts, error, run_after, locked_by, lease_expires_at, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-000000000501', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000101', 'metadata', 'succeeded', 100, '1', '{"hints": {}}', 1, 4, NULL, '2026-12-20 13:00:00+00', NULL, NULL, '2026-12-20 13:00:00+00', '2026-12-20 13:00:10+00'),
+    ('00000000-0000-7000-8000-000000000502', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000107', 'metadata', 'running', 100, NULL, '{}', 1, 4, NULL, '2026-12-23 13:06:00+00', 'worker-1', '2026-12-23 13:16:00+00', '2026-12-23 13:06:00+00', '2026-12-23 13:06:01+00'),
+    ('00000000-0000-7000-8000-000000000503', '00000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000104', 'thumb', 'dead', 0, NULL, '{}', 4, 4, 'corrupt', '2026-12-20 13:03:00+00', NULL, NULL, '2026-12-20 13:03:00+00', '2026-12-20 13:04:00+00'),
+    ('00000000-0000-7000-8000-000000000504', '00000000-0000-7000-8000-0000000000a1', NULL, 'trash-purge', 'queued', -10, NULL, '{}', 0, 8, NULL, '2026-12-23 10:00:00+00', NULL, NULL, '2026-12-23 10:00:00+00', '2026-12-23 10:00:00+00');
