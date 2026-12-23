@@ -19,11 +19,12 @@ test('the timeline has the whole index at once, rows and thumbnails only near th
   await expect(page.getByRole('heading', { name: 'Photos', level: 1 })).toBeVisible()
   await expect(page.getByText('1,000 photos', { exact: true })).toBeVisible()
   expect(m.requests.filter((r) => r.path === '/api/assets')).toEqual([])
-  // Rows (names, thumbnails' versions, placeholders) only for the tiles near the viewport, in a few requests; no
-  // request per row.
+  // Rows (names, thumbnails' versions, placeholders): the first ones together with the index, then only for the tiles
+  // near the viewport, in a few requests; no request per row.
+  expect(m.requests.filter((r) => r.path === '/api/assets/query')).toHaveLength(1)
   const first = page.locator('.photo-thumb').first()
   await expect(first).toHaveAttribute('style', /background-image: url\("data:image\/png;base64,/)
-  expect(m.requests.filter((r) => /^\/api\/assets\/[^/]+$/.test(r.path) && r.path !== '/api/assets/rows')).toEqual([])
+  expect(m.requests.filter((r) => /^\/api\/assets\/[^/]+$/.test(r.path) && !/\/(rows|query)$/.test(r.path))).toEqual([])
 
   // First paint: about one screen plus a screen of margin, in order from the top.
   await expect.poll(() => m.thumbs.length).toBeGreaterThan(5)

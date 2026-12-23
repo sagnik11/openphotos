@@ -34,7 +34,7 @@ from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib, _album, _parse_id
 from openphotos.api.schemas import ApiModel, RequestModel
-from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, client_address
+from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, client_address, reads_only
 from openphotos.db.models import AlbumShare
 from openphotos.library.albums import AlbumOut
 from openphotos.sharing import shares as service
@@ -295,6 +295,7 @@ async def revoke_share(
 
 
 @router.get("/shared-albums", response_model=list[AlbumOut])
+@reads_only
 async def list_shared_albums(lib: Lib, db: Db) -> list[AlbumOut]:
     """Albums other people shared with the signed-in user, newest share first, with ``role``,
     ``ownerName`` and ``sharedAt``. Pending shares (no account yet) do not appear anywhere."""

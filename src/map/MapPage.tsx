@@ -23,6 +23,7 @@ import { VIEW_PARAM, writeViewMode, type ViewMode } from '../filters/viewMode'
 import { clickDownload } from '../download'
 import { downloadForeign } from '../download/foreign'
 import { useFacets } from '../filters/facets'
+import { picturesShown } from '../grid/firstPictures'
 import { activeFilterCount, clearAll, toServerFilter, writeFilters, type ServerFilter } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useViewerParam } from '../hooks/useViewerParam'
@@ -161,6 +162,7 @@ function MapView({ view, store, query, setToast }: Props) {
   )
   const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))
   // One answer for the filter bar's counts and for how many photos have no location.
+  useEffect(picturesShown, []) // the map has none to wait for
   const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))
   const [params, setParams] = useSearchParams()
   const location = useLocation()

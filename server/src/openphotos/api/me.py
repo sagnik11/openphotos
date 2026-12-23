@@ -18,7 +18,7 @@ async def me(principal: CurrentPrincipal, db: Db, request: Request) -> Me:
     user_id, email, display_name = user.id, user.email, user.display_name
     role, created_at = as_role(user.role), user.created_at
     try:
-        library_id = await ensure_library(
+        library_id = principal.library_id or await ensure_library(
             db, request.app.state.keyring, user_id=user_id, display_name=display_name
         )
     except KeyLifecycleError as exc:

@@ -14,7 +14,7 @@ from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.places import Places
 from openphotos.api.schemas import ApiModel
-from openphotos.auth.deps import Db
+from openphotos.auth.deps import Db, reads_only
 from openphotos.library.facets import FacetCounts, facet_counts
 
 router = APIRouter(
@@ -31,6 +31,7 @@ class FacetsOut(ApiModel):
 
 
 @router.post("/facets", response_model=FacetsOut)
+@reads_only
 async def facets(body: FilterBody, lib: Lib, db: Db, gazetteer: Places) -> FacetsOut:
     """Counts for every facet value, each against the filter minus that facet (AND across
     facets, OR within one). Includes the year and month histogram for the scrubber."""

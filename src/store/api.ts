@@ -5,7 +5,7 @@
 import { apiRequest, getJson, postJson } from '../api/http'
 import { toRequest, type DateEdit } from '../dates/edit'
 import type { LocationEdit } from '../locations/api'
-import { fetchRows } from '../timeline/indexLoader'
+import { fetchRows, filterBody, type TimelineFilter } from '../timeline/indexLoader'
 import type { AlbumRole } from '../types'
 import type { StorageState } from './types'
 
@@ -100,6 +100,8 @@ export interface LibraryApi {
   asset(id: string): Promise<AssetRow>
   /** Rows for ids, in the order asked (`POST /api/assets/rows`, 500 a request): the timeline's tiles near the viewport. */
   rows(ids: string[]): Promise<{ items: AssetRow[]; missing: string[] }>
+  /** The first rows of a timeline, asked for together with its index (`POST /api/assets/query`). */
+  firstRows(filter: TimelineFilter): Promise<{ items: AssetRow[]; syncToken: string }>
   /** Rejects with an `ApiError` (status 412, `detail.asset` the current row) when `rev` is stale. */
   setFavorite(id: string, favorite: boolean, rev?: number): Promise<AssetRow>
   /** `PATCH /api/assets/{id}`: sets the capture date (`set`) or restores the extracted one (`revert`), with If-Match on `rev`. 412 carries the current row. */
@@ -139,6 +141,8 @@ export interface LibraryApi {
 }
 
 export const PAGE_SIZE = 100
+/** What a large screen shows of a timeline at first, and a screen more. */
+export const FIRST_ROWS = 150
 
 const enc = encodeURIComponent
 
@@ -159,6 +163,7 @@ export function createLibraryApi(): LibraryApi {
     changes: (since) => getJson<Changes>(`/api/changes?since=${enc(since)}`),
     asset: (id) => getJson<{ row: AssetRow }>(`/api/assets/${enc(id)}`).then((d) => d.row),
     rows: (ids) => fetchRows(ids),
+    firstRows: (filter) => postJson<AssetPage>('/api/assets/query', { ...filterBody(filter), limit: FIRST_ROWS }),
     setFavorite: (id, favorite, rev) =>
       apiRequest<AssetRow>(`/api/assets/${enc(id)}/favorite`, {
         method: favorite ? 'PUT' : 'DELETE',

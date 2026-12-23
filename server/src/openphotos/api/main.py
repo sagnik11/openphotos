@@ -45,7 +45,7 @@ from openphotos.auth.session import SECURE_COOKIE_NAME
 from openphotos.config import Settings, get_settings
 from openphotos.crypto.errors import MasterKeyError
 from openphotos.crypto.master import check_key_config
-from openphotos.db.session import create_sessionmaker, engine_from_settings, pooler_warning
+from openphotos.db.session import api_engine, create_reader, create_sessionmaker, pooler_warning
 from openphotos.export.progress import Transfers
 from openphotos.jobs.runner import listen_dsn
 from openphotos.jobs.wake import WakeHeaderMiddleware
@@ -113,10 +113,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     if warning := pooler_warning(settings.database_url):
         log.warning(warning)
-    engine = engine_from_settings(settings)
+    engine = api_engine(settings)
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = create_sessionmaker(engine)
+    app.state.reader = create_reader(engine)  # for routes marked ``reads_only``
     # Reads OPENPHOTOS_MASTER_KEY_FILE / OPENPHOTOS_MASTER_KEY from the environment when it
     # checks, never from Settings (so the key is not held in a settings object).
     app.state.keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)

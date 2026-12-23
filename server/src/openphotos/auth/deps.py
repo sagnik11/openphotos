@@ -7,7 +7,7 @@ the session it created; see ``openphotos.auth.session`` for the cookie contract.
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Any, TypeVar
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,14 +19,25 @@ from openphotos.config import Settings
 
 log = logging.getLogger("openphotos.auth")
 
+Endpoint = TypeVar("Endpoint", bound=Callable[..., Any])
+
 
 def get_app_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
+def reads_only(endpoint: Endpoint) -> Endpoint:
+    """Marks a route that writes nothing: its ``Db`` runs every statement on its own
+    (``db.session.create_reader``). Goes below the route decorator."""
+    endpoint.__dict__["reads_only"] = True
+    return endpoint
+
+
 async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
     """One session per request. Handlers commit explicitly; anything uncommitted rolls back."""
-    async with request.app.state.sessionmaker() as session:
+    state = request.app.state
+    reads = getattr(request.scope.get("endpoint"), "reads_only", False)
+    async with (state.reader if reads else state.sessionmaker)() as session:
         yield session
 
 

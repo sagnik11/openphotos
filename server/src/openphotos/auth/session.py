@@ -25,14 +25,16 @@ same one the auth service's tests check against Better Auth's own signing code.
 import base64
 import hashlib
 import hmac
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote, unquote
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from openphotos.db.models import Session, User
+from openphotos.db.models import Library, Session, User
 
 SECURE_COOKIE_NAME = "__Host-openphotos.session_token"
 INSECURE_COOKIE_NAME = "openphotos.session_token"
@@ -79,6 +81,8 @@ def unsign(cookie_value: str, secret: str) -> str | None:
 class Principal:
     user: User
     session: Session
+    #: Their library, read along; ``None`` until it exists (``auth.library.ensure_library``).
+    library_id: uuid.UUID | None = None
 
 
 def utcnow() -> datetime:
@@ -89,6 +93,13 @@ def is_disabled(user: User, now: datetime) -> bool:
     return user.banned and (user.ban_expires is None or user.ban_expires > now)
 
 
+def library_id_of(user_id: uuid.UUID | InstrumentedAttribute[uuid.UUID]) -> Select[uuid.UUID]:
+    """A user's library: the oldest, should there ever be two."""
+    return (
+        select(Library.id).where(Library.owner_id == user_id).order_by(Library.created_at).limit(1)
+    )
+
+
 async def load_principal(
     db: AsyncSession, token: str, *, max_age: timedelta, now: datetime | None = None
 ) -> Principal | None:
@@ -96,14 +107,14 @@ async def load_principal(
     now = now or utcnow()
     row = (
         await db.execute(
-            select(Session, User)
+            select(Session, User, library_id_of(Session.user_id).scalar_subquery())
             .join(User, User.id == Session.user_id)
             .where(Session.token == token)
         )
     ).first()
     if row is None:
         return None
-    session, user = row
+    session, user, library_id = row
     if (
         session.expires_at <= now
         or session.created_at + max_age <= now
@@ -111,4 +122,4 @@ async def load_principal(
         or is_disabled(user, now)
     ):
         return None
-    return Principal(user=user, session=session)
+    return Principal(user=user, session=session, library_id=library_id)

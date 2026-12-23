@@ -30,7 +30,6 @@ from sqlalchemy import (
     not_,
     or_,
     select,
-    text,
     union,
     union_all,
 )
@@ -38,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library, Place
+from openphotos.db.session import SCAN_SETTINGS, SCANS_READY
 from openphotos.library.pairs import displayed
 from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
 from openphotos.sharing.location import granted_assets
@@ -450,15 +450,18 @@ def conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[boo
 
 
 async def no_jit(db: AsyncSession) -> None:
-    """These statements are cheap per row but their estimated cost is high (they scan a
-    library), which makes Postgres JIT-compile them: about 0.6 s at 100 000 assets, more than
-    the query itself. Off for the current transaction. Also room for the facet statement's
-    row set (100 000 narrow rows) so it stays in memory instead of spilling to a temp file."""
-    await db.execute(text("SET LOCAL jit = off"))
-    await db.execute(text("SET LOCAL work_mem = '64MB'"))
-    # The driver prepares a statement after a few calls and Postgres then reuses a generic plan,
-    # which cannot see the dates or ids in it: a year of 14 000 rows planned like a whole library.
-    await db.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+    """``SCAN_SETTINGS`` for the current transaction, unless the connection has them already (the
+    API's do: ``db.session.api_engine``).
+
+    ``jit``: these statements are cheap per row but their estimated cost is high (they scan a
+    library), which makes Postgres JIT-compile them: about 0.6 s at 100 000 assets, more than the
+    query itself. ``work_mem``: room for the facet statement's row set (100 000 narrow rows), so
+    it stays in memory instead of spilling to a temp file. ``plan_cache_mode``: a driver that
+    prepares a statement after a few calls makes Postgres reuse a generic plan, which cannot see
+    the dates or ids in it: a year of 14 000 rows planned like a whole library."""
+    if (await db.connection()).info.get(SCANS_READY):
+        return
+    await db.execute(select(*(func.set_config(k, v, True) for k, v in SCAN_SETTINGS.items())))
 
 
 # --- Sort -------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@
  *    sync token. A few single-asset changes become patches (insert, remove, update) of the index and of the layout;
  *    more than `bulkThreshold`, a `reset` event, a change to the album being shown, or a filter the feed cannot be
  *    matched against, refetch the index instead (a 304 if nothing in it changed).
+ *    The stream begins with the library's current number (`hello`): an index that has it is not checked again.
  *  - `fetchRows(ids)` gets full rows (`POST /api/assets/rows`, 500 at a time) for the items near the viewport.
  *
  * Listeners get `{ type: 'reset', index }` when the whole index was replaced and `{ type: 'patch', ops }` after edits
@@ -43,7 +44,8 @@ export type LoaderEvent = { type: 'reset'; index: TimelineIndexStore } | { type:
 
 /** Opens the live stream. `onAlbum` gets the id of a shared album that changed (the `album` event). */
 export type TimelineEventsConnector = (handlers: {
-  onChange: () => void
+  /** `seq`: the library's number, when the stream only says where it stands. */
+  onChange: (seq?: number) => void
   onAlbum: (albumId: string) => void
   onReset: () => void
 }) => () => void
@@ -73,6 +75,8 @@ export type IndexLoaderOptions = {
   changes?: (since: string) => Promise<Changes>
   /** Null: no live updates (call `sync()` yourself). */
   events?: TimelineEventsConnector | null
+  /** The first index is about to be fetched: the time to ask for the first rows too, instead of after it. */
+  onFirstLoad?: (filter: TimelineFilter) => void
   /** More changed assets than this in one sync: refetch instead of patching. */
   bulkThreshold?: number
   /** Coalesces bursts of events into one sync. */
@@ -174,6 +178,9 @@ export class TimelineIndexLoader {
   private readonly fetchImpl: typeof fetch | undefined
   private readonly changes: (since: string) => Promise<Changes>
   private readonly events: TimelineEventsConnector | null
+  private readonly onFirstLoad: ((filter: TimelineFilter) => void) | undefined
+  /** What the stream said before the first index was here: a number, or -1 for a change. */
+  private heard: number | null = null
   private readonly bulkThreshold: number
   private readonly syncDelayMs: number
   private closeEvents: (() => void) | null = null
@@ -189,6 +196,7 @@ export class TimelineIndexLoader {
     this.fetchImpl = options.fetchImpl
     this.changes = options.changes ?? ((since) => getJson<Changes>(`/api/changes?since=${encodeURIComponent(since)}`))
     this.events = options.events === undefined ? eventSourceTimelineEvents : options.events
+    this.onFirstLoad = options.onFirstLoad
     this.bulkThreshold = options.bulkThreshold ?? 50
     this.syncDelayMs = options.syncDelayMs ?? 150
     this.bounds = {
@@ -219,12 +227,16 @@ export class TimelineIndexLoader {
   }
 
   private async fetchNow(): Promise<TimelineIndexStore> {
+    if (!this.index) this.onFirstLoad?.(this.filter)
     const answer = await fetchIndex(this.filter, this.index ? this.etag : null, { fetchImpl: this.fetchImpl })
     if (answer.status === 304 && this.index) return this.index
     if (answer.status === 304) throw new Error('304 without an index') // cannot happen: no tag was sent
     this.index = TimelineIndexStore.fromPayload(answer.buffer)
     this.etag = answer.etag
     this.keyKind = answer.keyKind
+    const heard = this.heard
+    this.heard = null
+    if (heard !== null && heard !== this.index.syncToken) this.schedule('sync')
     this.emit({ type: 'reset', index: this.index })
     return this.index
   }
@@ -285,7 +297,10 @@ export class TimelineIndexLoader {
     this.disposed = false
     if (!this.events) return
     this.closeEvents = this.events({
-      onChange: () => this.schedule('sync'),
+      onChange: (seq) => {
+        if (!this.index) this.heard = this.heard === null && seq !== undefined ? seq : -1
+        else if (seq !== this.index.syncToken) this.schedule('sync')
+      },
       onAlbum: (albumId) => {
         if (this.ofAlbum(albumId)) this.schedule('refetch')
       },
