@@ -39,7 +39,7 @@ import { JumpToDate } from '../components/JumpToDate'
 import { SelectAllConfirm } from '../components/SelectAllConfirm'
 import { useShortcuts } from '../keys/useShortcuts'
 import { dayOf } from '../timeline/groups'
-import { sharePhoto } from '../share/sharePhoto'
+import { useSharePhoto } from '../share/useSharePhoto'
 import { createSmartAlbum, smartAlbumLink, toSaved } from '../smart/api'
 import { SaveSmartAlbum } from '../smart/SaveSmartAlbum'
 import { SmartAlbumList } from '../smart/SmartAlbumList'
@@ -238,14 +238,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     [store, setToast, t],
   )
 
-  async function share(p: Photo) {
-    try {
-      const outcome = await sharePhoto(p)
-      if (outcome === 'downloaded') setToast(t('toast.saved', { name: p.name }))
-    } catch {
-      setToast(t('toast.shareFailed'))
-    }
-  }
+  const sharing = useSharePhoto(setToast)
 
   const title = place ? place.title : smart ? smart.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
@@ -834,7 +827,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
             viewer.close()
           }}
           onFavorite={owned && !activeForeign ? (id) => store.toggleFavorite(id) : undefined}
-          onShare={share}
+          onShare={sharing.share}
           onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
@@ -845,6 +838,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />
       )}
+      {sharing.dialog}
     </section>
   )
 }

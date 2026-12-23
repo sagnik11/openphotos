@@ -1233,7 +1233,10 @@
     "done": "Done",
     "avatars": "Shared with {count, plural, one {# person} other {# people}}",
     "more": "+{count, number}",
-    "loading": "Loading who can see this album…"
+    "loading": "Loading who can see this album…",
+    "preparing": "Getting {name} ready…",
+    "ready": "{name} is ready.",
+    "send": "Save or share"
   },
   "shared": {
     "eyebrow": "From other people",

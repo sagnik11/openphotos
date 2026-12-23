@@ -9,7 +9,7 @@ main {
 }
 
 .content {
-  padding: var(--space-6) var(--space-4) calc(6rem + env(safe-area-inset-bottom));
+  padding: var(--space-6) max(var(--space-4), env(safe-area-inset-right)) calc(6rem + env(safe-area-inset-bottom)) max(var(--space-4), env(safe-area-inset-left));
 }
 
 .section-heading {

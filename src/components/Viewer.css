@@ -33,6 +33,8 @@
   width: 100%;
   height: 100%;
   background: var(--stage);
+  /* The page reaches under the notch and the home indicator (viewport-fit=cover): the controls must not. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .lightbox-bar {
