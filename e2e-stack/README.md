@@ -16,7 +16,9 @@ One serial story in `tests/journey.spec.ts`:
 6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
 7. export, erase, import: favorites, corrected dates and places and albums are set, everything is exported, the
    photos are deleted for good, and importing the ZIP brings the same library back
-8. no request goes to any origin other than the stack (checked after every step)
+8. camera formats: an MXF and an MPEG clip get a poster and a proxy; a MOV with an unknown codec and an R3D are
+   stored, say that there is no preview and download byte for byte
+9. no request goes to any origin other than the stack (checked after every step)
 
 There is no HEIC: the repository has no HEIC and encoding one needs an HEVC encoder. The media is generated
 in the test (`lib/media.ts`); nothing binary is committed, and the 61 MiB file is made at run time.

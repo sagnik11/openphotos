@@ -132,6 +132,26 @@ def standard(directory: Path) -> dict[str, Path]:
     return files
 
 
+def camcorder(directory: Path) -> dict[str, Path]:
+    """What video cameras write besides MP4 and MOV: MPEG-2 in MXF, in a program stream and in a
+    transport stream."""
+    src = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2"]
+    tone = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"]
+    mpeg2 = [*src, *tone, "-c:v", "mpeg2video", "-b:v", "2M"]
+    return {
+        "mxf": make(directory, "clip.mxf", *mpeg2, "-c:a", "pcm_s16le"),
+        "mpg": make(directory, "clip.mpg", *mpeg2, "-c:a", "mp2"),
+        "mts": make(directory, "clip.mts", *mpeg2, "-c:a", "ac3"),
+    }
+
+
+def without_decoder(clip: Path) -> bytes:
+    """A sound MP4 whose codec has a name (Blackmagic's) that ffmpeg has no decoder for."""
+    data = clip.read_bytes()
+    assert b"avc1" in data
+    return data.replace(b"avc1", b"brxq")
+
+
 def hevc(directory: Path) -> Path | None:
     if "libx265" not in encoders():
         return None

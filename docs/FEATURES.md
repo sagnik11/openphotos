@@ -88,7 +88,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Built for **very large files**: chunked 8 MiB parts, streaming encryption on the server, up to 64 GiB per file by default | Available |
 | Duplicate detection: a file already in your library is never uploaded twice | Available |
 | Upload straight into an album, including a shared album you can add to | Available |
-| Photos (JPEG, PNG, HEIC/HEIF, AVIF, WebP, TIFF), camera RAW files and videos | Available |
+| Photos (JPEG, PNG, HEIC/HEIF, AVIF, WebP, TIFF), camera RAW files and videos (MP4, MOV, MTS, MXF, MPEG, MKV, AVI and more) | Available |
+| Cinema RAW (Blackmagic RAW, RED R3D, Canon CRM, Nikon NEV) is stored, exported and downloaded as it is, without a preview | Available |
 | Moving a library from the old browser-only version to the server, without losing names, dates, favorites or albums | Available |
 
 ## 5. Processing

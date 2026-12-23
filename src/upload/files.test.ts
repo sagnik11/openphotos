@@ -35,10 +35,11 @@ describe('filterUploadable', () => {
       f('DJI_0001.LRF'),
       f('DJI_0001.SRT'),
       f('IMG_1.AAE'),
+      f('A001_C001.RMD'),
       f('clip.xyz'),
     ])
     expect(accepted).toHaveLength(1)
-    expect(skipped.filter((s) => s.reason === 'side-file')).toHaveLength(5)
+    expect(skipped.filter((s) => s.reason === 'side-file')).toHaveLength(6)
     expect(skipped.filter((s) => s.reason !== 'side-file')).toEqual([{ name: 'clip.xyz', reason: 'unsupported', type: 'XYZ' }])
   })
 

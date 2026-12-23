@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { loadState } from '../lib/stack'
-import { makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
+import { makeCameraFiles, makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
 import { readZip } from '../lib/zip'
 
 // One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
@@ -657,7 +657,44 @@ test('export, erase, import: the library comes back as it was', async () => {
   expect(sha256(await original.body()), 'the video, byte for byte').toBe(media.video.sha256)
 })
 
-// --- 8. no external requests ------------------------------------------------------------------------
+// --- 8. camera formats ------------------------------------------------------------------------------
+
+test('camera formats: MXF and MPEG get a poster and play, and what ffmpeg cannot open is stored and says so', async () => {
+  test.setTimeout(6 * 60_000)
+  const { page } = ownerSession
+  const { opened, stored } = makeCameraFiles(media.dir, state)
+  await page.goto('/')
+  await page.locator('input[type=file]').first().setInputFiles([...opened, ...stored].map((f) => f.path))
+  await expect(page.getByText(/^Uploads finished/).first()).toBeVisible({ timeout: 2 * 60_000 })
+  await expect(page.getByText('Uploads finished with errors')).toHaveCount(0)
+
+  const states = async () => {
+    const rows = await listAssets(page)
+    return Object.fromEntries([...opened, ...stored].map((f) => {
+      const row = rows.find((r) => r.fileName === f.name)
+      return [f.name, row && [row.previewStatus, row.previewError, row.videoStatus]]
+    }))
+  }
+  await expect.poll(states, { timeout: 3 * 60_000, intervals: [3_000] }).toEqual({
+    'C0001.MXF': ['ready', null, 'ready'],
+    'MOV001.MPG': ['ready', null, 'ready'],
+    'A001_C001.mov': ['unsupported', 'format', 'ready'],
+    'A002_C002.R3D': ['unsupported', 'format', 'ready'],
+  })
+
+  await page.reload()
+  for (const f of stored) {
+    const name = f.name.replace(/\.[^.]+$/, '')
+    await expect(page.getByRole('button', { name: new RegExp(`^Open ${name}.*No preview for this file type`) }), 'the tile says it').toHaveCount(1)
+    const dialog = await openViewer(page, name)
+    await expect(dialog.getByRole('status').filter({ hasText: 'There is no preview of this file.' })).toBeVisible()
+    await expect(dialog.locator('video')).toHaveCount(0)
+    expect(await downloaded(page, 'Download original', f.name)).toBe(f.sha256)
+    await closeViewer(page)
+  }
+})
+
+// --- 9. no external requests ------------------------------------------------------------------------
 
 test('nothing left the stack: no request to any other origin', () => {
   expect(foreignRequests).toEqual([])

@@ -8,7 +8,8 @@ import { videoKey } from './videoKeys'
 
 /**
  * A server video (OP-039): the native player with its controls, the proxy (or the original when it plays as is) and
- * the poster. Never autoplays. While the proxy is being made, or when it failed, the poster and a message instead.
+ * the poster. Never autoplays. While the proxy is being made, or when it failed, the poster and a message instead. A
+ * format the server has no decoder for (cinema RAW) does not play in a browser either: the message says so at once.
  * Another person's video that plays as the original may be refused (its location cannot be removed, OP-063): the
  * player cannot say so, so the server is asked and the message shown.
  */
@@ -20,6 +21,15 @@ export function VideoView({ photo, media, videoRef }: { photo: Photo; media: Ser
   // The original itself is played: the server could not, or did not have to, make a version for browsers.
   const unconverted = url !== null && url.split('?')[1] === media.originalUrl.split('?')[1]
   const backdrop = media.placeholder ? { backgroundImage: `url("${media.placeholder}")` } : undefined
+  if (media.status === 'unsupported' && media.error === 'format') {
+    return (
+      <div className="lightbox-media lightbox-state">
+        <p className="lightbox-message" role="status">
+          {t('viewer.noPreview')}
+        </p>
+      </div>
+    )
+  }
   if (media.videoStatus === 'ready' && url && refused !== url) {
     return (
       <div className="lightbox-media lightbox-video">

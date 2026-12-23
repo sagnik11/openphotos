@@ -45,6 +45,7 @@ from openphotos.media.extract import extract_metadata
 from openphotos.media.rawscan import AsyncRangeSource
 from openphotos.sharing.location import granted_among
 from openphotos.storage.types import ByteRange
+from openphotos.uploads.media import NO_DECODER
 
 log = logging.getLogger("openphotos.sharing")
 
@@ -93,6 +94,9 @@ async def make_plan(read: Callable[[int, int], Coroutine[Any, Any, bytes]], size
 
 
 async def plan_of(target: Target, estore: EncryptedStore, kek: Kek) -> Plan:
+    if target.mime in NO_DECODER:
+        # Built like MP4 in part, but what these cameras write between the frames is not public.
+        return Plan("unsafe", reason="a cinema raw format")
     size = target.plaintext_bytes
 
     async def read(offset: int, length: int) -> bytes:

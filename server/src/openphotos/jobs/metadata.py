@@ -102,7 +102,7 @@ async def metadata(ctx: JobContext) -> None:
     if asset is None:
         raise PermanentError("asset no longer exists")
     await _store(ctx, asset, extracted, resolved)
-    if not extracted.recognized:
+    if not extracted.recognized and not extracted.known:
         # Keep the fallback date, then fail for good: retrying cannot make the bytes parseable.
         await ctx.session.commit()
         reason = "; ".join(extracted.errors) or "unrecognized file"

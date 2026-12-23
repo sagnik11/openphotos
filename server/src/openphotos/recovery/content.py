@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openphotos.media import rawscan, tiff
+from openphotos.media.containers import container_of
 from openphotos.media.dates import DateSource, resolve_capture_date
 from openphotos.media.extract import extract_metadata
 
@@ -34,6 +35,7 @@ _MAKES = {
     "eastman kodak": "dcr",
     "kodak": "dcr",
     "leaf": "mos",
+    "mamiya": "mef",
 }
 _DNG_VERSION = 0xC612
 _SUB_IFDS = 0x014A
@@ -108,6 +110,8 @@ def _sniff(path: Path) -> str:
         return "mov"  # QuickTime from before there was a file type box
     if head.startswith(b"\x1aE\xdf\xa3"):
         return "webm" if b"webm" in head[:64] else "mkv"
+    if other := {"mpeg": "mpg", "mxf": "mxf", "r3d": "r3d"}.get(container_of(head) or ""):
+        return other
     if head[:1] == b"G" and head[188:189] == b"G":
         return "mts"
     if head[4:5] == b"G" and head[196:197] == b"G":

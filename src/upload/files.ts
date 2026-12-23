@@ -1,12 +1,17 @@
 import type { UploadInput } from './engine'
 
-// The server decides a file's type by its extension (server/README.md, "Uploads"), so the client filters the same way.
-const PHOTO = ['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'gif', 'webp', 'tif', 'tiff', 'heic', 'heif', 'avif']
+// The server decides a file's type by its extension (server/src/openphotos/uploads/media.py), so the client filters the
+// same way. formats.test.ts compares the two lists.
+const PHOTO = ['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'gif', 'webp', 'tif', 'tiff', 'heic', 'heif', 'hif', 'avif']
 const RAW = [
   'dng', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'orf', 'rw2', 'rwl', 'pef', 'srw', 'x3f',
-  '3fr', 'iiq', 'erf', 'kdc', 'dcr', 'mrw', 'mos',
+  '3fr', 'iiq', 'erf', 'kdc', 'dcr', 'mrw', 'mos', 'fff', 'mef', 'gpr', 'ori', 'raw', 'ptx', 'k25',
 ]
-const VIDEO = ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'mts', 'm2ts', '3gp', '3g2']
+const VIDEO = [
+  'mp4', 'm4v', 'mov', 'qt', 'mkv', 'webm', 'avi', 'mts', 'm2ts', 'm2t', 'tod', 'mpg', 'mpeg', 'mxf', '3gp', '3g2',
+  // Stored without a preview: the server has nothing that can open them.
+  'braw', 'r3d', 'crm', 'nev',
+]
 
 export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([...PHOTO, ...RAW, ...VIDEO])
 
@@ -19,7 +24,7 @@ export const ACCEPT = ['image/*', 'video/*', ...[...SUPPORTED_EXTENSIONS].map((e
  */
 const SIDE_FILES = new Set([
   'aae', 'bdm', 'bup', 'cif', 'cpi', 'ctg', 'dat', 'db', 'ds_store', 'ifo', 'ind', 'inf', 'ini', 'lrf', 'lrv', 'moff', 'modd',
-  'mpl', 'ppn', 'sav', 'smi', 'srt', 'thm', 'xml', 'xmp',
+  'mpl', 'ppn', 'rmd', 'sav', 'sidecar', 'smi', 'srt', 'thm', 'xml', 'xmp',
 ])
 
 /**

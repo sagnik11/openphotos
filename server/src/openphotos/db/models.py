@@ -119,8 +119,9 @@ PREVIEW_SOURCES = ("image", "embedded", "demosaic")
 # Outcome of the video proxy (OP-028). ``pending``: probed, proxy not finished. ``ready``: a
 # ``video720`` object exists. ``direct``, ``off``
 # and ``skipped``: there is none and the ``video`` variant serves the original (``proxy_reason``:
-# ``browser_playable``, ``disabled``, ``duration`` or ``size``). ``failed``: no proxy (reason is the
-# error code) and ``video`` answers 404.
+# ``browser_playable``, ``disabled``, ``duration``, ``size`` or ``format``, which means that nothing
+# here has a decoder for it). ``failed``: no proxy (reason is the error code) and
+# ``video`` answers 404.
 PROXY_STATUSES = ("pending", "ready", "direct", "off", "skipped", "failed")
 OBJECT_ROLES = (
     "original",
@@ -623,8 +624,9 @@ class Asset(Base):
     # thumbnail loads. Like phash and dominant_color it is derived from content at low resolution.
     thumbhash: Mapped[Blob | None] = mapped_column(LargeBinary)
     # Outcome of the thumb stage: ready, failed (preview_error says why: corrupt, pixel_limit,
-    # too_large, timeout, memory, crashed, unsupported) or unsupported (a RAW LibRaw cannot read:
-    # preview_error is raw_undecodable).
+    # too_large, timeout, memory, crashed, unsupported) or unsupported (stored as it is:
+    # preview_error is raw_undecodable for a RAW LibRaw cannot read, format for a video there is no
+    # decoder for, too_large for one there is no room for).
     preview_status: Mapped[str | None] = mapped_column(Text)
     preview_error: Mapped[str | None] = mapped_column(Text)
     preview_source: Mapped[str | None] = mapped_column(Text)

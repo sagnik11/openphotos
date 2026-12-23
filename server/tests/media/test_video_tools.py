@@ -127,6 +127,28 @@ async def test_probe_matroska_and_hevc_and_hdr(clips: dict[str, Path], tmp_path:
     assert p.hdr and p.pix_fmt == "yuv420p10le"
 
 
+async def test_this_ffmpeg_says_when_it_has_no_decoder(
+    clips: dict[str, Path], tmp_path: Path
+) -> None:
+    """What the ``undecodable`` code is recognised by, from the ffmpeg at hand."""
+    strange = tmp_path / "strange.mov"
+    strange.write_bytes(vk.without_decoder(clips["plain"]))
+    work = workdir_with(tmp_path, strange)
+    p = await probe(work)
+    assert p.video_codec is None and (p.width, p.height) == (320, 240)
+    assert p.duration_s == pytest.approx(2, abs=0.2)
+    assert vk.FFMPEG
+    result = await ff.run_tool(
+        ff.poster_command(vk.FFMPEG, "mov", p, at=0, threads=1, tonemap=False),
+        cwd=work,
+        timeout=60,
+        memory_bytes=MEMORY,
+        max_file_bytes=2**28,
+    )
+    assert result.returncode != 0
+    assert ff.failure(result, "ffmpeg").code == "undecodable", result.stderr
+
+
 # --- poster ------------------------------------------------------------------------------------
 
 

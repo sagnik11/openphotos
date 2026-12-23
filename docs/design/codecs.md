@@ -211,8 +211,8 @@ Described in `server/README.md` ("Video") and in the docstrings of `media/ffmpeg
 environment, no stdin, a wall-clock deadline that kills the process group, `RLIMIT_AS`,
 `RLIMIT_CPU`, `RLIMIT_FSIZE`, `no_new_privs` and a network namespace where the kernel allows it
 (where a container profile forbids the namespace, `-protocol_whitelist file,pipe` is what keeps
-ffmpeg off the network), and only four demuxers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS) are
-ever selected, by magic bytes and `-f`, which keeps playlists, `concat` scripts and other text
+ffmpeg off the network), and only six demuxers (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS, and
+MPEG-PS and MXF for files with those names) are ever selected, by magic bytes and `-f`, which keeps playlists, `concat` scripts and other text
 formats away from ffmpeg altogether.
 
 ## 7. RAW: LibRaw through rawpy (OP-027)
