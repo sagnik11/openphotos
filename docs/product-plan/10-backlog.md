@@ -923,6 +923,8 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 
 **Labels:** `phase:8` `type:feature` `area:crypto` `security` · **Size:** M · **Depends on:** OP-019, OP-022
 
+In two parts: rotating the master key, and giving a library a new key. The second is **designed, parked; build when needed**: [library-rekey.md](../design/library-rekey.md).
+
 **Acceptance criteria**
 - [ ] Settings › Keys offers "Rotate master key" and "Re-key library", each explaining when it is the right one.
 - [ ] Re-key shows object count, bytes, estimated time and bucket traffic before starting, runs as a resumable background job, and keeps the library usable.
