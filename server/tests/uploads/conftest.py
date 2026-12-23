@@ -19,11 +19,11 @@ from alembic.config import Config
 from fastapi import FastAPI
 from uploadkit import PART, Actor, TestStore
 
+from keysetup import keys_set_up
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.auth.deps import Principal, current_principal
 from openphotos.config import Settings
-from openphotos.crypto import MasterKey
 from openphotos.db.models import Base, Library, User
 from openphotos.db.models import Session as AuthSession
 from openphotos.ids import uuid7
@@ -73,10 +73,9 @@ def store() -> TestStore:
 @pytest.fixture
 async def app(settings: Settings, store: TestStore) -> AsyncIterator[FastAPI]:
     application = create_app(settings)
-    master, _kit = MasterKey.generate()
-    application.state.keyring.adopt(master, uuid7(), confirmed=True)
     application.state.store = store
-    yield application
+    async with keys_set_up(application):
+        yield application
     await application.state.storage.aclose()
     await application.state.engine.dispose()
 

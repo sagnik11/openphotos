@@ -19,6 +19,7 @@ from alembic.config import Config
 from fastapi import FastAPI
 from storagekit import Actor, Backend
 
+from keysetup import keys_set_up
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.auth.deps import Principal, current_principal
@@ -75,9 +76,8 @@ async def app(
 ) -> AsyncIterator[FastAPI]:
     application = create_app(settings)
     application.state.connect = backend
-    # As if first-run key setup had finished (OP-019): the keyring holds the master key.
-    application.state.keyring.adopt(master, instance_id, confirmed=True)
-    yield application
+    async with keys_set_up(application, master, instance_id):
+        yield application
     await application.state.storage.aclose()
     await application.state.engine.dispose()
 

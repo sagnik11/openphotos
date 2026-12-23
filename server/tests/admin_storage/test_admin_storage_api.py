@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from storagekit import Actor, Backend
 
+from keysetup import forget_keys
 from openphotos.crypto import (
     AuthError,
     MasterKey,
@@ -505,6 +506,7 @@ class TestRecheck:
     ) -> None:
         monkeypatch.delenv("OPENPHOTOS_MASTER_KEY_FILE", raising=False)
         monkeypatch.delenv("OPENPHOTOS_MASTER_KEY", raising=False)
+        await forget_keys(app)
         app.state.keyring.invalidate()  # as at a fresh install: no instance, no key
         response = await api.put("/api/admin/storage", json=s3_body())
         assert response.status_code == 409
