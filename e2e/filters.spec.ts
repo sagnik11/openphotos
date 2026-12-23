@@ -359,6 +359,9 @@ test.describe('on a phone', () => {
     await button.click()
     const sheet = page.getByRole('dialog', { name: 'Filters' })
     await expect(sheet).toBeVisible()
+    // Counts are in. They arrive after the sheet opens, and the years they bring above "Type" move its boxes down: a
+    // tap that is under way then lands on nothing.
+    await expect(sheet.locator('.facet-option__count').first()).toBeVisible()
     await sheet.getByRole('checkbox', { name: /^Video\b/ }).check()
     await expect(page).toHaveURL(/type=video/)
     const n = count({ kinds: ['video'] })
