@@ -23,6 +23,8 @@ from openphotos.crypto import (
 )
 from openphotos.db.models import AuditLog, StorageConfig
 from openphotos.ids import uuid7
+from openphotos.keys.repo import S_TRASH_HOLD
+from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import orphans
 from openphotos.storage import S3Store
 
@@ -642,3 +644,31 @@ async def test_originals_the_database_does_not_know_are_in_the_answer(
     assert found["count"] == 0 and found["setBack"] is True and found["setBackTo"] is None
     assert found["backupId"] == str(backup)
     assert datetime.fromisoformat(found["backupAt"]) == backup_time(backup)
+
+
+async def test_the_owner_ends_the_hold_on_the_trash(api: httpx.AsyncClient, app: FastAPI) -> None:
+    async def shown() -> Any:
+        return (await api.get("/api/admin/storage")).json()["trashHold"]
+
+    async def answer(*signs: str) -> httpx.Response:
+        return await api.post("/api/admin/storage/trash-confirm", json={"signs": signs})
+
+    assert await shown() is None
+    since = datetime(2030, 1, 5, tzinfo=UTC).isoformat()
+    async with app.state.sessionmaker() as db:
+        found = {"since": since, "signs": ["backup:b", "backup:a"], "set_back_to": None}
+        await SqlKeyRepository(db).set_setting(S_TRASH_HOLD, found)
+        await db.commit()
+    hold = await shown()
+    assert hold["signs"] == ["backup:a", "backup:b"] and hold["setBackTo"] is None
+    assert (hold["waiting"], hold["retentionDays"]) == (0, 30)
+
+    refused = await answer("backup:a")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "trash_hold_changed"
+    assert await shown() is not None
+    assert (await answer(*hold["signs"])).status_code == 204
+    assert await shown() is None
+    async with app.state.sessionmaker() as db:
+        done = select(AuditLog.action).where(AuditLog.action == "trash.confirmed")
+        assert len((await db.scalars(done)).all()) == 1

@@ -696,7 +696,9 @@ and photos you took out of the trash since would be in the trash again. If it ha
 
 * The originals are still in the bucket. OpenPhotos never deletes an original that the database does not
   know, and **Admin > Storage** says how many there are (it looks once a week).
-* Look through the **Trash** soon, and take out what you want to keep: it is emptied after 30 days.
+* Look through the **Trash** and take out what you want to keep. OpenPhotos normally notices the older copy
+  and deletes nothing from the Trash by itself until you press **The Trash is in order** in **Admin >
+  Storage**. It cannot notice a copy that is newer than the last daily backup in R2, so do look.
 * To get the missing photos back with their albums and dates, restore the newest backup **from before**
   PlanetScale's restore into a new database, as below with `--backup <id>`. **Admin > Storage** names it when
   there is one. Not simply the newest: backups made since do not know the missing photos either.

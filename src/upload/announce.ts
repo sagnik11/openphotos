@@ -1,5 +1,6 @@
 import type { UploadSummary } from './engine'
 import type { SkippedFile } from './files'
+import type { LeftOut, Tally } from './tally'
 
 export type UploadNotice = {
   /** Changes with every batch the user adds, so the live region speaks each one. */
@@ -26,7 +27,13 @@ export function createAnnouncer(t: Translate) {
   let blocked = false
   let preparing = false
 
-  return function next(summary: UploadSummary, notice: UploadNotice | null, processing = 0, settled = 0): string | null {
+  return function next(
+    summary: UploadSummary,
+    notice: UploadNotice | null,
+    processing = 0,
+    settled = 0,
+    counts?: Pick<Tally, 'uploaded' | 'restored' | 'already' | 'copies' | 'failed'> & LeftOut,
+  ): string | null {
     const parts: string[] = []
 
     if (notice && notice.id !== noticeId) {
@@ -64,10 +71,13 @@ export function createAnnouncer(t: Translate) {
     if (busy && !summary.busy) {
       parts.push(
         t('upload.announce.finished', {
-          done: summary.done,
-          restored: summary.restored ?? 0,
-          duplicate: summary.duplicate - (summary.restored ?? 0),
+          done: counts?.uploaded ?? summary.done,
+          restored: counts?.restored ?? 0,
+          copies: counts?.copies ?? 0,
+          duplicate: counts?.already ?? summary.duplicate,
           failed: summary.failed,
+          skipped: counts?.skipped ?? 0,
+          removed: counts?.removed ?? 0,
         }),
       )
     }

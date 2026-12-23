@@ -10,12 +10,17 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from librarykit import Who, add_asset, bucket, run_stage, stock
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
-from openphotos.db.models import Asset, Job
+from openphotos.backups.restores import note_restore
+from openphotos.db.models import Asset, DbBackup, Job, Setting
+from openphotos.ids import uuid7
 from openphotos.jobs import queue
-from openphotos.library import purge, trash
+from openphotos.keys.repo import S_RESTORES, S_TRASH_CONFIRMED, S_TRASH_HOLD
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import purge, trash, trash_hold
 from openphotos.storage.ciphertext_cache import CiphertextCache
+from openphotos.storage.errors import StorageUnavailable
 
 T0 = datetime(2024, 5, 1, 9, 0, 0)
 
@@ -389,6 +394,167 @@ async def test_the_sweep_and_purge_jobs_end_to_end(
     assert left == {fresh}
     assert len(await bucket(app.state.store)) == 1
     assert [i["id"] for i in (await trash_list(api))["items"]] == [str(fresh)]  # type: ignore[union-attr]
+
+
+# --- A database that was put back to an older copy ---------------------------------------------
+
+
+async def put_backup(app: FastAPI, ago: timedelta, *, recorded: bool = False) -> uuid.UUID:
+    """A backup in the bucket. Without its row, a later state of the database made it."""
+    ms = int((datetime.now(UTC) - ago).timestamp() * 1000)
+    ident = uuid.UUID(bytes=ms.to_bytes(6) + uuid7().bytes[6:])
+    await app.state.store.put(f"backups/{ident}", b"dump")
+    if recorded:
+        async with app.state.sessionmaker() as db:
+            header = b"\0" * 108
+            row = DbBackup(id=ident, key=f"backups/{ident}", bytes=4, plaintext_bytes=4)
+            row.crypto_header, row.kind = header, "daily"
+            db.add(row)
+            await db.commit()
+    return ident
+
+
+async def run_sweep(app: FastAPI, lib: uuid.UUID) -> bool:
+    """One auto-purge. Whether it deleted anything."""
+    async with app.state.sessionmaker() as db:
+        before = await db.scalar(select(func.count()).select_from(Asset))
+        await queue.enqueue(db, library_id=lib, stage="trash-sweep")
+        await db.commit()
+    assert await run_stage(app, "trash-sweep") == 1
+    await run_stage(app, "trash-purge")
+    async with app.state.sessionmaker() as db:
+        return await db.scalar(select(func.count()).select_from(Asset)) != before
+
+
+async def hold(app: FastAPI) -> trash_hold.Hold | None:
+    async with app.state.sessionmaker() as db:
+        return await trash_hold.current(db)
+
+
+async def confirm(app: FastAPI, signs: tuple[str, ...]) -> bool:
+    async with app.state.sessionmaker() as db:
+        done = await trash_hold.confirm(db, signs, actor_id=None)
+        await db.commit()
+        return done
+
+
+@pytest.fixture
+async def settled(app: FastAPI) -> AsyncIterator[None]:
+    yield
+    async with app.state.sessionmaker() as db:
+        names = (S_TRASH_HOLD, S_TRASH_CONFIRMED, S_RESTORES)
+        await db.execute(delete(Setting).where(Setting.key.in_(names)))
+        await db.execute(delete(DbBackup))
+        await db.commit()
+
+
+@pytest.mark.anyio
+async def test_nothing_is_purged_after_an_older_copy_until_the_owner_says_so(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, settled: None
+) -> None:
+    lib = who.library()
+    back = await add_asset(app, lib, taken=T0)  # was taken out of the trash after that copy
+    await stock(app, back)
+    await trash_ids(api, back)
+    await set_trashed(app, back, timedelta(days=31))
+    await put_backup(app, timedelta(days=4), recorded=True)
+    first = await put_backup(app, timedelta(days=2))
+
+    assert not await run_sweep(app, lib)
+    held = await hold(app)
+    assert held is not None and held.signs == (f"backup:{first}",)
+    assert held.set_back_to is not None
+    assert (datetime.now(UTC) - held.set_back_to).days == 4
+    assert [i["id"] for i in (await trash_list(api))["items"]] == [str(back)]  # type: ignore[union-attr]
+
+    # Another one turns up: the owner has not seen it, so their answer does not count.
+    second = await put_backup(app, timedelta(days=1))
+    assert not await run_sweep(app, lib)
+    assert not await confirm(app, held.signs)
+    again = await hold(app)
+    assert again is not None and again.since == held.since
+    assert set(again.signs) == {f"backup:{first}", f"backup:{second}"}
+
+    assert await confirm(app, again.signs)
+    assert await hold(app) is None
+    assert await run_sweep(app, lib)
+    assert await hold(app) is None  # confirmed once is enough
+
+
+@pytest.mark.anyio
+async def test_what_a_person_deletes_is_deleted_while_the_trash_is_held(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, settled: None
+) -> None:
+    lib = who.library()
+    chosen, other = [await add_asset(app, lib, taken=T0) for _ in range(2)]
+    await stock(app, chosen, other)
+    await trash_ids(api, chosen, other)
+    for asset in (chosen, other):
+        await set_trashed(app, asset, timedelta(days=31))
+    await put_backup(app, timedelta(days=2))
+    assert not await run_sweep(app, lib)
+    r = await api.post("/api/trash/purge", json={"assetIds": [str(chosen)]})
+    assert r.status_code == 202
+    await run_stage(app, "trash-purge")
+    assert [i["id"] for i in (await trash_list(api))["items"]] == [str(other)]  # type: ignore[union-attr]
+
+
+@pytest.mark.anyio
+async def test_a_restore_of_ours_holds_the_trash_too(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, settled: None
+) -> None:
+    lib = who.library()
+    asset = await add_asset(app, lib, taken=T0)
+    await stock(app, asset)
+    await trash_ids(api, asset)
+    await set_trashed(app, asset, timedelta(days=31))
+    async with app.state.sessionmaker() as db:
+        await note_restore(SqlKeyRepository(db), await put_backup(app, timedelta(days=3)))
+        await db.commit()
+    assert not await run_sweep(app, lib)
+    held = await hold(app)
+    assert held is not None and await confirm(app, held.signs)
+    assert await run_sweep(app, lib)
+
+
+@pytest.mark.anyio
+async def test_a_backup_that_is_being_made_only_puts_the_purge_off(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, settled: None
+) -> None:
+    lib = who.library()
+    asset = await add_asset(app, lib, taken=T0)
+    await stock(app, asset)
+    await trash_ids(api, asset)
+    await set_trashed(app, asset, timedelta(days=31))
+    ident = await put_backup(app, timedelta(minutes=5))
+    assert not await run_sweep(app, lib)
+    assert await hold(app) is None  # nothing to tell the owner
+    await app.state.store.delete([f"backups/{ident}"])
+    assert await run_sweep(app, lib)
+
+
+@pytest.mark.anyio
+async def test_without_a_list_of_the_backups_nothing_is_purged(
+    app: FastAPI, who: Who, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, settled: None
+) -> None:
+    lib = who.library()
+    asset = await add_asset(app, lib, taken=T0)
+    await trash_ids(api, asset)
+    listed = 0
+
+    def no_list(*_: object, **__: object) -> None:
+        nonlocal listed
+        listed += 1
+        raise StorageUnavailable("no answer")
+
+    monkeypatch.setattr(app.state.store, "list", no_list)
+    assert not await run_sweep(app, lib)
+    assert listed == 0  # nothing has expired: the bucket is not asked
+    await set_trashed(app, asset, timedelta(days=31))
+    with pytest.raises(StorageUnavailable):
+        await run_sweep(app, lib)
+    async with app.state.sessionmaker() as db:
+        assert await purge.pending_count(db, lib) == 0
 
 
 # --- Storage meter ----------------------------------------------------------------------------

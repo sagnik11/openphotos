@@ -14,6 +14,7 @@ import { formatDate } from '../account/format'
 import { ReportView } from '../storage/ReportView'
 import { isR2Endpoint } from '../storage/r2'
 import { StorageForm } from '../storage/StorageForm'
+import { TrashHoldPanel } from './TrashHoldPanel'
 
 /**
  * The connected bucket and its last checks, with Recheck; without one, the form that connects it (the setup wizard's).
@@ -153,6 +154,15 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {backup.lastSuccessAt && <p className="field-hint">{t('admin.storage.backup.last', { date: formatDate(backup.lastSuccessAt) })}</p>}
               <p className="field-hint">{t('admin.storage.backup.why')}</p>
             </Panel>
+          )}
+          {config.trashHold && (
+            <TrashHoldPanel
+              hold={config.trashHold}
+              onDone={() => {
+                setStatus(t('admin.storage.trash.done'))
+                void load()
+              }}
+            />
           )}
           {config.heldFiles && (
             <Panel id="storage-held" title={t('admin.storage.held.title')}>

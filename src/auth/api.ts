@@ -146,6 +146,18 @@ export type CheckReport = {
 }
 
 /** Originals in the bucket that the database does not know (from the server's last weekly look). They are never deleted. */
+/** The database looks like an older copy, so the server does not empty the trash by itself. */
+export type TrashHold = {
+  since: string
+  /** About when that copy was made; null when unknown. */
+  setBackTo: string | null
+  /** Files in anyone's trash whose time is over. */
+  waiting: number
+  retentionDays: number
+  /** What it was seen by; sent back with the owner's answer. */
+  signs: string[]
+}
+
 export type HeldFiles = {
   checkedAt: string
   count: number
@@ -174,6 +186,7 @@ export type StorageConfig = {
   lastCheckAt: string | null
   report: CheckReport | null
   heldFiles?: HeldFiles | null
+  trashHold?: TrashHold | null
 }
 
 export const fetchStorage = () => getJson<StorageConfig>('/api/admin/storage')
@@ -181,6 +194,7 @@ export const testStorage = (settings: StorageSettings) => postJson<CheckReport>(
 export const saveStorage = (settings: StorageSettings) =>
   apiRequest<StorageConfig>('/api/admin/storage', { method: 'PUT', json: settings }).then((r) => r.data)
 export const recheckStorage = () => postJson<CheckReport>('/api/admin/storage/recheck')
+export const confirmTrash = (signs: string[]) => postJson<void>('/api/admin/storage/trash-confirm', { signs }).then(() => {})
 
 /** Members cannot read key status; any upload route answers 409 `setup_incomplete` until the owner finishes setup. */
 export const probeKeysReady = () => apiRequest('/api/uploads', { emit: false }).then(() => true)

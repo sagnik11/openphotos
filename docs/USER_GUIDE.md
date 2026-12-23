@@ -69,7 +69,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 **What happens next:**
 
 - A panel shows each file's progress, speed and time left. Three files upload at a time, in chunks.
-- Files already in your library are recognised and skipped, so uploading the same card twice is safe.
+- Files already in your library are recognised and skipped, so uploading the same card twice is safe. **Already in your library** means that a photo with exactly the same content is there, even if it has another name: the list then says **Same as** and that name, and a click opens the photo. Exact copies among the files you choose are kept once too, so your library can show fewer photos than the number of files you chose; the numbers at the end of the upload say how many.
 - Uploading a file that is in your Trash brings it back into your library.
 - Each new photo appears in your library at once with a **Processing…** tile. Within moments it gets its thumbnail, date and camera details. Videos also get a playable version.
 - You can pause, resume, cancel or retry any file, or all of them.
