@@ -144,6 +144,9 @@ export const PAGE_SIZE = 100
 /** What a large screen shows of a timeline at first, and a screen more. */
 export const FIRST_ROWS = 150
 
+export const fetchFirstRows = (filter: TimelineFilter, options: { signal?: AbortSignal; emit?: boolean } = {}) =>
+  postJson<AssetPage>('/api/assets/query', { ...filterBody(filter), limit: FIRST_ROWS }, options)
+
 const enc = encodeURIComponent
 
 export function createLibraryApi(): LibraryApi {
@@ -163,7 +166,7 @@ export function createLibraryApi(): LibraryApi {
     changes: (since) => getJson<Changes>(`/api/changes?since=${enc(since)}`),
     asset: (id) => getJson<{ row: AssetRow }>(`/api/assets/${enc(id)}`).then((d) => d.row),
     rows: (ids) => fetchRows(ids),
-    firstRows: (filter) => postJson<AssetPage>('/api/assets/query', { ...filterBody(filter), limit: FIRST_ROWS }),
+    firstRows: (filter) => fetchFirstRows(filter),
     setFavorite: (id, favorite, rev) =>
       apiRequest<AssetRow>(`/api/assets/${enc(id)}/favorite`, {
         method: favorite ? 'PUT' : 'DELETE',

@@ -3,12 +3,15 @@
 
 import asyncio
 from collections.abc import Collection
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from keykit import Env, Harness, answers_for, wrong_answers
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from openphotos.api import keygate
 from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
 from openphotos.keys.errors import KeyLifecycleError
@@ -254,3 +257,39 @@ async def test_ready_is_told_from_memory_only_while_nothing_can_have_changed(env
     repo.down = False
     await keyring.check(repo)
     assert keyring.vouched(listening=True)
+
+
+@pytest.mark.parametrize("fault", ["refused", "silent"])
+async def test_a_check_without_a_database_connection_asks_for_it_once(
+    env: Env, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    attempts = 0
+
+    class NoConnection:
+        async def __aenter__(self) -> "NoConnection":
+            return self
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+        async def connection(self) -> None:
+            nonlocal attempts
+            attempts += 1
+            if fault == "refused":
+                raise PoolTimeout("the pool is full")
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(keygate, "CONNECT_LIMIT", 0.05)
+    keyring = Keyring(env.mapping)
+    app = SimpleNamespace(state=SimpleNamespace(keyring=keyring, sessionmaker=NoConnection))
+    async with asyncio.timeout(2):
+        await keygate.run_key_checks(app)
+    assert attempts == 1
+    assert keyring.status.code == KEYSTORE_UNAVAILABLE
+    assert not keyring.recheck_due()  # in a few seconds
+
+
+async def test_a_verdict_stands_when_another_check_finds_no_connection(
+    keyring: Keyring, harness: Harness
+) -> None:
+    assert (await keyring.check(harness.repo)).code == SETUP_REQUIRED
+    assert keyring.database_unreachable().code == SETUP_REQUIRED

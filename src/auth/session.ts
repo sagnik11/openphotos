@@ -11,7 +11,8 @@
  *
  * The library opens only after all this, and each request can take a second, so 2 and 3 are asked at the same time, and
  * so are both parts of 4 (the session says which role to expect; `/api/me` has the last word). What the answers mean
- * keeps the order above.
+ * keeps the order above. The list of the page that opens is asked for as soon as there is a session (`store/early.ts`);
+ * its answers are dropped unless 4 ends with that same user signed in and the keys ready.
  *
  * A server that sleeps when idle needs up to a couple of minutes to start, and answers with an empty 502 or 503 (from
  * the proxy in front of it) until then: each request above is repeated until it is up. `onProgress` says which step is
@@ -21,6 +22,7 @@
  */
 import { createContext, useContext } from 'react'
 import { ApiError } from '../api/http'
+import { askEarly, type EarlyLibrary } from '../store/early'
 import { probeServer } from '../upload/api'
 import { rememberServer, serverSeen } from './serverSeen'
 import { ROLES, fetchKeyState, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type KeyState, type Me, type Role } from './api'
@@ -72,6 +74,8 @@ export type AuthValue = {
 
 export const AuthContext = createContext<AuthValue | null>(null)
 
+type PageAddress = { pathname: string; search: string }
+
 export type Bootstrap = {
   probe: typeof probeServer
   setupStatus: typeof fetchSetupStatus
@@ -79,6 +83,8 @@ export type Bootstrap = {
   me: typeof fetchMe
   keyState: typeof fetchKeyState
   keysReady: typeof probeKeysReady
+  /** Asks for what the page that opens will show this user. */
+  library?: (userId: string, at: PageAddress) => EarlyLibrary | null
 }
 
 export const defaultBootstrap: Bootstrap = {
@@ -92,9 +98,12 @@ export const defaultBootstrap: Bootstrap = {
   me: fetchMe,
   keyState: fetchKeyState,
   keysReady: probeKeysReady,
+  library: askEarly,
 }
 
 export type BootstrapOptions = {
+  /** The page that opens. */
+  at?: PageAddress
   onProgress?: (progress: StartProgress) => void
   /** Ends the waiting between tries (the page is gone, or a newer run took over). */
   signal?: AbortSignal
@@ -130,7 +139,7 @@ const SERVER_DOWN = (error: unknown) => error instanceof ApiError && (error.netw
 
 /** Works out the state described at the top of this file. */
 export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: BootstrapOptions = {}): Promise<AuthState> {
-  const { onProgress, signal, sleep = pause } = options
+  const { at, onProgress, signal, sleep = pause } = options
   /** Ends the requests that still run once the state is known, or the page is gone. */
   const over = new AbortController()
   const end = () => over.abort()
@@ -170,6 +179,18 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     answer.catch(() => {})
     return answer
   }
+  /** Ours until the library has it; ends with the rest. */
+  let early: EarlyLibrary | null = null
+  over.signal.addEventListener('abort', () => early?.drop(), { once: true })
+  let sessionUser: string | null = null
+  /** The library opens for `user`, with the early answers if they were asked for as the same user. */
+  const opens = (user: Me): AuthState => {
+    if (user.id === sessionUser && !over.signal.aborted) {
+      early?.keep()
+      early = null
+    }
+    return { status: 'signed-in', user, keys: 'ready' }
+  }
   try {
     const probe = await attempt('connect', async () => {
       const found = await deps.probe()
@@ -186,6 +207,8 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }
     const session = await asked
     if (!session) return { status: 'signed-out' }
+    sessionUser = session.user.id
+    if (at && !over.signal.aborted) early = deps.library?.(sessionUser, at) ?? null
     const askKeys = (role: Role) => (role === 'owner' ? ahead<KeyState | null>('library', deps.keyState) : ahead('library', () => deps.keysReady().then(() => null)))
     const expected = ROLES.find((role) => role === session.user.role)
     const expectedKeys = expected && askKeys(expected)
@@ -206,7 +229,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
         }
         // Any other answer (404, 503, ...) is not about key setup; the screens report it themselves.
       }
-      return { status: 'signed-in', user, keys: 'ready' }
+      return opens(user)
     }
     try {
       const keys = await keysOf
@@ -227,7 +250,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
       }
       if (SERVER_DOWN(error)) throw error
     }
-    return { status: 'signed-in', user, keys: 'ready' }
+    return opens(user)
   } catch (error) {
     const starting = troubleOf(error) === 'starting'
     // The server's own words, when it sent any.

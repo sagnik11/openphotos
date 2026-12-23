@@ -75,8 +75,11 @@ export type IndexLoaderOptions = {
   changes?: (since: string) => Promise<Changes>
   /** Null: no live updates (call `sync()` yourself). */
   events?: TimelineEventsConnector | null
-  /** The first index is about to be fetched: the time to ask for the first rows too, instead of after it. */
-  onFirstLoad?: (filter: TimelineFilter) => void
+  /**
+   * The first index is about to be fetched: the time to ask for the first rows too, instead of after it. May return
+   * the answer for the index if it was asked for earlier; when that fails, the index is fetched as usual.
+   */
+  onFirstLoad?: (filter: TimelineFilter) => Promise<IndexAnswer> | null
   /** More changed assets than this in one sync: refetch instead of patching. */
   bulkThreshold?: number
   /** Coalesces bursts of events into one sync. */
@@ -91,7 +94,7 @@ export type IndexAnswer = { status: 304 } | { status: 200; buffer: ArrayBuffer; 
 export async function fetchIndex(
   filter: TimelineFilter,
   etag: string | null,
-  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal; /** As in `apiRequest`. */ emit?: boolean } = {},
 ): Promise<IndexAnswer> {
   const extra: Record<string, string> = { 'Content-Type': 'application/json', Accept: MEDIA_TYPE }
   if (etag) extra['If-None-Match'] = etag
@@ -119,8 +122,10 @@ export async function fetchIndex(
       body = null
     }
     const error = errorFromResponse(response.status, body, response.headers.get('Retry-After'))
-    if (response.status === 401) emitApiEvent('unauthenticated')
-    else if (response.status === 409 && error.code === 'setup_incomplete') emitApiEvent('setup-incomplete')
+    if (options.emit !== false) {
+      if (response.status === 401) emitApiEvent('unauthenticated')
+      else if (response.status === 409 && error.code === 'setup_incomplete') emitApiEvent('setup-incomplete')
+    }
     throw error
   }
   const keyKind = response.headers.get('X-OpenPhotos-Index-Key') === 'uploaded' ? 'uploaded' : 'taken'
@@ -178,7 +183,7 @@ export class TimelineIndexLoader {
   private readonly fetchImpl: typeof fetch | undefined
   private readonly changes: (since: string) => Promise<Changes>
   private readonly events: TimelineEventsConnector | null
-  private readonly onFirstLoad: ((filter: TimelineFilter) => void) | undefined
+  private readonly onFirstLoad: IndexLoaderOptions['onFirstLoad']
   /** What the stream said before the first index was here: a number, or -1 for a change. */
   private heard: number | null = null
   private readonly bulkThreshold: number
@@ -227,8 +232,9 @@ export class TimelineIndexLoader {
   }
 
   private async fetchNow(): Promise<TimelineIndexStore> {
-    if (!this.index) this.onFirstLoad?.(this.filter)
-    const answer = await fetchIndex(this.filter, this.index ? this.etag : null, { fetchImpl: this.fetchImpl })
+    const early = this.index ? null : this.onFirstLoad?.(this.filter)
+    const ask = () => fetchIndex(this.filter, this.index ? this.etag : null, { fetchImpl: this.fetchImpl })
+    const answer = await (early ? early.catch(ask) : ask())
     if (answer.status === 304 && this.index) return this.index
     if (answer.status === 304) throw new Error('304 without an index') // cannot happen: no tag was sent
     this.index = TimelineIndexStore.fromPayload(answer.buffer)

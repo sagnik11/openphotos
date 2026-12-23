@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/http'
 import type { Me } from './api'
 import type { ServerProbe } from '../upload/api'
@@ -87,6 +87,70 @@ describe('bootstrap', () => {
       fake({ me: async () => me('owner'), keyState: async () => Promise.reject(new ApiError({ status: 403, code: 'reauth_required' })) }),
     )
     expect(state).toEqual({ status: 'signed-out', notice: 'reauth' })
+  })
+
+  describe('the list that is asked for before the user is let in', () => {
+    const at = { pathname: '/', search: '' }
+    const refuse = (status: number, code: string) => async () => Promise.reject(new ApiError({ status, code }))
+    const run = async (overrides: Partial<Bootstrap>, signal?: AbortSignal) => {
+      const early = { keep: vi.fn(), drop: vi.fn() }
+      const library = vi.fn(() => early)
+      const state = await bootstrap(fake({ library, ...overrides }), { at, signal })
+      return { state, library, kept: early.keep.mock.calls.length, dropped: early.drop.mock.calls.length }
+    }
+
+    it.each<[string, Partial<Bootstrap>]>([
+      ['a member', {}],
+      ['the owner', { me: async () => me('owner') }],
+    ])('%s who may open the library gets it', async (_, overrides) => {
+      const { library, kept, dropped } = await run(overrides)
+      expect(library.mock.calls).toEqual([['u', at]])
+      expect([kept, dropped]).toEqual([1, 0])
+    })
+
+    it('is asked for while /api/me and the keys are on their way', async () => {
+      const order: string[] = []
+      const later = <T,>(name: string, value: T) => async () => {
+        await new Promise((resolve) => setTimeout(resolve))
+        order.push(name)
+        return value
+      }
+      await run({ library: () => (order.push('library'), null), me: later('me', me('member')), keysReady: later('keys', true as const) })
+      expect(order[0]).toBe('library')
+      expect(order).toHaveLength(3)
+    })
+
+    it.each<[string, Partial<Bootstrap>]>([
+      ['the session turns out to be invalid', { me: refuse(401, 'unauthenticated') }],
+      ['another account is signed in', { me: async () => ({ ...me('member'), id: 'someone-else' }) }],
+      ['the owner has yet to finish setup', { keysReady: refuse(409, 'setup_incomplete') }],
+      ['the keys are not set up', { me: async () => me('owner'), keyState: async () => ({ status: 'setup_required', keyFile: null }) }],
+      ['the recovery kit is not confirmed', { me: async () => me('owner'), keyState: async () => ({ status: 'kit_unconfirmed', keyFile: null }) }],
+      ['the owner has to sign in again', { me: async () => me('owner'), keyState: refuse(403, 'reauth_required') }],
+      ['the server fails', { me: refuse(500, 'internal') }],
+    ])('is dropped when %s', async (_, overrides) => {
+      const { kept, dropped } = await run(overrides)
+      expect([kept, dropped]).toEqual([0, 1])
+    })
+
+    it('is dropped as soon as a newer run takes over, even if /api/me never answers', async () => {
+      const newer = new AbortController()
+      const { kept, dropped } = await run({ me: async () => (newer.abort(), me('member')) }, newer.signal)
+      expect([kept, dropped]).toEqual([0, 1])
+
+      const early = { keep: vi.fn(), drop: vi.fn() }
+      const other = new AbortController()
+      void bootstrap(fake({ library: () => early, me: () => new Promise(() => {}) }), { at, signal: other.signal })
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(early.drop).not.toHaveBeenCalled()
+      other.abort()
+      expect(early.drop).toHaveBeenCalledTimes(1)
+    })
+
+    it('is not asked for without a session', async () => {
+      const { library } = await run({ session: async () => null })
+      expect(library).not.toHaveBeenCalled()
+    })
   })
 
   describe('how long the start takes', () => {
