@@ -4,6 +4,7 @@ import { uuidFrom } from '../test/timeline'
 import { encodeIndex, MEDIA_TYPE } from '../timeline/format'
 import { entryFromRow } from '../timeline/indexStore'
 import type { AssetRow } from './api'
+import type { EarlyAnswers } from './early'
 import { placeholderFor, rowToPhoto } from './rows'
 import { ServerLibraryStore, type EventsConnector } from './server'
 import type { LibraryQuery, StoreNotice } from './types'
@@ -710,6 +711,50 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
 
   /** Past the timers that gather a burst of events. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
+
+  describe('with answers that were asked for before the library opened', () => {
+    const indexOf = (all: AssetRow[]) =>
+      ({ status: 200, buffer: encodeIndex(all.map((r) => entryFromRow(r)), 1), etag: '"early"', keyKind: 'taken' }) as const
+    /** A store as the page makes it: the first list loads before the live stream opens. */
+    const openWith = (lib: ReturnType<typeof fakeLibrary>, all: AssetRow[], early: EarlyAnswers | null) => {
+      const fetchImpl = vi.fn(async () => new Response(encodeIndex(all.map((r) => entryFromRow(r)), 1), { status: 200, headers: { ETag: '"t"', 'Content-Type': MEDIA_TYPE } }))
+      const take = vi.fn(() => early)
+      const store = new ServerLibraryStore(lib.api, { events: null, syncDelayMs: 0, pollMs: 1000, timelineFetch: fetchImpl as unknown as typeof fetch, early: take })
+      stores.push(store)
+      return { store, take, fetchImpl }
+    }
+
+    it('takes them for its first list, and asks for nothing itself', async () => {
+      const all = uuidRows(3)
+      const lib = fakeLibrary(all)
+      const rows = Promise.resolve({ items: [...all], nextCursor: null, syncToken: '0' })
+      const { store, take, fetchImpl } = openWith(lib, all, { index: Promise.resolve(indexOf(all)), rows })
+      const loader = store.timeline(timeline)!
+      const loaded = loader.load()
+      store.start()
+      expect((await loaded).count).toBe(3)
+      await flush()
+      expect(loader.etag).toBe('"early"')
+      expect(store.photo(all[0].id)).toBeDefined()
+      expect(fetchImpl).not.toHaveBeenCalled()
+      expect(lib.api.firstRows).not.toHaveBeenCalled()
+      // Once: a list that opens after the live stream began asks for itself.
+      await store.timeline(favorites)!.load()
+      expect(take).toHaveBeenCalledTimes(1)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks as usual when they failed', async () => {
+      const all = uuidRows(3)
+      const lib = fakeLibrary(all)
+      const { store, fetchImpl } = openWith(lib, all, { index: Promise.reject(new Error('refused')), rows: Promise.reject(new Error('refused')) })
+      expect((await store.timeline(timeline)!.load()).count).toBe(3)
+      await flush()
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(lib.api.firstRows).toHaveBeenCalledTimes(1)
+      expect(store.photo(all[0].id)).toBeDefined()
+    })
+  })
 
   it('reads again what changed between the first rows and what the store knows already', async () => {
     const all = uuidRows(3)

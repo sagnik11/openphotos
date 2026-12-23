@@ -28,7 +28,8 @@
 import { isApiError } from '../api/http'
 import type { DateEdit } from '../dates/edit'
 import { MAX_IDS, type LocationEdit } from '../locations/api'
-import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
+import { TimelineIndexLoader, type IndexAnswer, type TimelineEventsConnector, type TimelineFilter } from '../timeline/indexLoader'
+import type { EarlyAnswers } from './early'
 import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
 import { FIRST_ROWS, PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
@@ -123,6 +124,8 @@ export type ServerStoreOptions = {
   pollMs?: number
   /** Coalesces bursts of events into one sync. */
   syncDelayMs?: number
+  /** The answers for the first list, if they were asked for before the library opened (`early.ts`). */
+  early?: (filter: TimelineFilter) => EarlyAnswers | null
   /** `fetch` for the timeline index (a test seam); the global one by default. */
   timelineFetch?: typeof fetch
 }
@@ -192,6 +195,8 @@ export class ServerLibraryStore implements LibraryStore {
   private readonly api: LibraryApi
   private readonly events: EventsConnector | null
   private readonly timelineFetch: typeof fetch | undefined
+  /** Null once the live stream opens: a list asked for before that could miss a change it does not hear about. */
+  private early: ServerStoreOptions['early'] | null
   /** Timeline loaders by list key, least recently used first. */
   private timelines = new Map<string, TimelineIndexLoader>()
   private timelineHandlers = new Set<TimelineHandlers>()
@@ -212,11 +217,13 @@ export class ServerLibraryStore implements LibraryStore {
     this.syncDelayMs = options.syncDelayMs ?? 150
     this.events = options.events === undefined ? eventSourceConnector : options.events
     this.timelineFetch = options.timelineFetch
+    this.early = options.early ?? null
   }
 
   /** Loads counts and albums and opens the live stream. Safe to call again after `dispose` (StrictMode). */
   start() {
     this.disposed = false
+    this.early = null
     void this.refreshMeta()
     void this.refreshShared()
     const events = this.events
@@ -329,7 +336,7 @@ export class ServerLibraryStore implements LibraryStore {
       this.timelines.set(key, loader)
       return loader
     }
-    const made = new TimelineIndexLoader({
+    const made: TimelineIndexLoader = new TimelineIndexLoader({
       filter: { ...extra, favorite: filter.favorite, albumId: filter.albumId, q: filter.q || null, sort },
       fetchImpl: this.timelineFetch,
       changes: (since) => this.api.changes(since),
@@ -367,12 +374,14 @@ export class ServerLibraryStore implements LibraryStore {
 
   /**
    * The rows of the first screen, asked for together with the index: one after the other would double the wait for the
-   * first picture. When it fails, the tiles ask for their rows themselves.
+   * first picture. When it fails, the tiles ask for their rows themselves. Returns the answer for the index, if both
+   * were asked for before the library opened.
    */
-  private loadFirstRows(loader: TimelineIndexLoader) {
-    if (loader.filter.sort === 'album') return // rows are not listed in that order
-    const request = this.api
-      .firstRows(loader.filter)
+  private loadFirstRows(loader: TimelineIndexLoader): Promise<IndexAnswer> | null {
+    if (loader.filter.sort === 'album') return null // rows are not listed in that order
+    const early = this.early?.(loader.filter) ?? null
+    const ask = () => this.api.firstRows(loader.filter)
+    const request = (early ? early.rows.catch(ask) : ask())
       .then(
         ({ items, syncToken }) => {
           if (this.disposed) return
@@ -391,6 +400,7 @@ export class ServerLibraryStore implements LibraryStore {
         if (this.firstRows?.request === request) this.firstRows = null
       })
     this.firstRows = { loader, request }
+    return early?.index ?? null
   }
 
   /** The ids whose rows are on their way with the first rows of their list. */

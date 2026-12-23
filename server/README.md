@@ -568,7 +568,7 @@ The API and the worker check the key state at start (`GET /api/admin/keys` shows
 | `master_key_conflict` | Both `OPENPHOTOS_MASTER_KEY_FILE` and `OPENPHOTOS_MASTER_KEY` are set | Key-error mode |
 | `master_key_permissions` | The file is readable by group or others (POSIX) | Key-error mode |
 | `keystore_auth_failed` | The MKID matches but the system key does not unwrap (tampered rows or key) | Key-error mode |
-| `keystore_unavailable` | The database could not be read; re-checked every 5 s | Runs; key operations refuse |
+| `keystore_unavailable` | The database could not be read, or gave no connection within 10 s; re-checked every 5 s | Runs; key operations refuse |
 
 In key-error mode every `/api` route answers 503 `{"detail": {"code", "message"}}` and
 `/api/health` answers 503 `{"status": "key_error", "code", "message", "version"}`, so the cause
@@ -2402,7 +2402,10 @@ as a UTC wall clock. Day `d` is `floor(key / 86 400 000 000)`.
 
 There is no thumbnail version in the index: a thumbnail URL needs the row's `variants`, and the
 client asks for the first 150 rows together with the index (`POST /api/assets/query`), so that the
-first pictures wait for one answer and not for two in turn. Later it
+first pictures wait for one answer and not for two in turn. When the app starts on Photos or Favorites
+it sends both as soon as there is a session, while `/api/me` and the key state are still on their way;
+the answers are dropped unless those say that this same user may open the library
+(`src/store/early.ts`). Later it
 fetches rows for the items near the viewport (`POST /api/assets/rows`) before it asks for
 their thumbnails, one request for up to 500 tiles. The index carries what layout and placeholders
 need: aspect, colour, the badges and the video length.
