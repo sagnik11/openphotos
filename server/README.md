@@ -693,8 +693,17 @@ although there are some; 2 it had to stop (`access_denied`, `connection_lost`, `
 
 The worker makes one every day (job `backup`, `openphotos/jobs/backup.py`), on every deployment and with
 nothing to set up. It looks once an hour, once per server however many workers run, and does nothing
-unless the last good backup is about a day old (`backup.last_success_at`) or is no longer in the
-bucket. So there is no fixed time to miss: a worker that was asleep, restarted or down makes the
+unless one of these is true (`backups.service.backup_due`):
+
+* the last good backup is about a day old (`backup.last_success_at`) or is no longer in the bucket;
+* it is at least 6 hours old, at least 25 different photos and albums are new or changed since it was
+  begun (`library_changes`, and photos put into albums), and the last change was at least 30 minutes ago.
+
+One count covers new photos, albums, favorites, dates and places, whoever made the change, and a photo
+that the worker processes in ten steps counts once. Waiting for a quiet half hour keeps it from saving
+half an import and then waiting 6 hours for the rest; changes that never pause are in the daily one.
+
+So there is no fixed time to miss: a worker that was asleep, restarted or down makes the
 backup when it is next up, and one made by hand counts. The backup takes one job slot and one
 database connection; uploads do not wait for it. A failed one is retried after 30 s, 60 s and 120 s, then
 every hour.
@@ -726,9 +735,14 @@ backup for `OPENPHOTOS_BACKUP_WARN_HOURS`, 48). `problem` is one of:
 | `backup_timed_out` | Not finished after two hours |
 | `envelope_missing`, `envelope_conflict`, ... | The key that protects backups has no good copy in the bucket ([Key copies](#key-copies-in-the-bucket)) |
 
-Retention after each backup (or `backup prune`): the newest backup, the newest
-`OPENPHOTOS_BACKUP_KEEP_DAILY` (14) daily and `OPENPHOTOS_BACKUP_KEEP_WEEKLY` (8) weekly copies are
-kept. A backup is weekly when no weekly one exists from the last 7 days. `backup create`,
+**Since the last backup:** `backup.photosSince` in the same answer is the number of photos and videos
+added after the last good backup was begun, of everyone and without those in the trash.
+
+Retention after each backup (or `backup prune`) keeps the newest `OPENPHOTOS_BACKUP_KEEP_WEEKLY` (8) weekly
+copies, the newest daily copy of each of the last `OPENPHOTOS_BACKUP_KEEP_DAILY` (14) other days that have
+one, and every copy of the last 7 days (of `KEEP_DAILY` days, if fewer). It counts days, so several
+backups on one day do not push out the older days. A backup is weekly when no weekly one exists from the
+last 7 days. `backup create`,
 `list --bucket`, `prune` and `keys publish` use the bucket connection saved in the setup wizard (else the
 `OPENPHOTOS_STORAGE_*` settings), like the API and the worker.
 
@@ -811,7 +825,7 @@ and the MKID or key version. Key material never is.
 | `OPENPHOTOS_MASTER_KEY` | unset | External key mode: the kit string from `openphotos keys init` (not with the file; both is a startup error) |
 | `OPENPHOTOS_KEY_CACHE_TTL_SECONDS` | `600` | Lifetime of unwrapped keys in memory |
 | `OPENPHOTOS_KIT_REMINDER_DAYS` | `182` | Interval of kit check reminders |
-| `OPENPHOTOS_BACKUP_KEEP_DAILY` | `14` | Daily backups kept |
+| `OPENPHOTOS_BACKUP_KEEP_DAILY` | `14` | Days with a daily backup kept |
 | `OPENPHOTOS_BACKUP_KEEP_WEEKLY` | `8` | Weekly backups kept |
 | `OPENPHOTOS_BACKUP_WARN_HOURS` | `48` | Warn when the last backup is older |
 | `OPENPHOTOS_PG_DUMP_PATH`, `OPENPHOTOS_PG_RESTORE_PATH` | `pg_dump`, `pg_restore` | Client tools; `{major}` in the path is the server's major version |

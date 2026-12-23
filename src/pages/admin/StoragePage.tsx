@@ -162,6 +162,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {backup.problem === 'postgres_version_unsupported' && <p>{t('admin.storage.backup.version')}</p>}
               {backup.detail && <p className="field-hint">{t('admin.storage.backup.detail', { date: formatDate(backup.failedAt), detail: backup.detail })}</p>}
               {backup.lastSuccessAt && <p className="field-hint">{t('admin.storage.backup.last', { date: formatDate(backup.lastSuccessAt) })}</p>}
+              {typeof backup.photosSince === 'number' && <p className="field-hint">{t('admin.storage.backup.since', { count: backup.photosSince })}</p>}
               <p className="field-hint">{t('admin.storage.backup.why')}</p>
             </Panel>
           )}

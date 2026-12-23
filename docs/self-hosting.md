@@ -363,16 +363,18 @@ of milliseconds and, on a cloud bucket, a little money; a cache hit costs neithe
 
 | What | How |
 |---|---|
-| The database | Nothing to do: the worker backs it up every day, encrypted, into `backups/` in the bucket. Plaintext never touches the disk |
+| The database | Nothing to do: the worker backs it up every day and after larger changes, encrypted, into `backups/` in the bucket. Plaintext never touches the disk |
 | Photos and derivatives | They are in your bucket, encrypted. Use the provider's replication or a second bucket if you want a copy |
 | The encryption keys of the libraries | The server keeps wrapped copies in the bucket (`keys/`, `meta/`) and checks them every 15 minutes. **Do not delete them**, and include them if you copy the bucket: without the database, the photos can only be opened with them and the recovery kit. **Admin > Storage** shows whether they are complete |
 | The recovery kit | Offline, by you |
 | `.env` | Somewhere safe, separate from the kit |
 
-**The worker makes a backup every day**, the first within about an hour of connecting the bucket.
-Retention is applied after each one (14 daily and 8 weekly by default,
-`OPENPHOTOS_BACKUP_KEEP_*`). **Admin > Storage** shows the last good backup, why the last one failed, and
-a warning when it is older than 48 hours. If you added a cron job for `openphotos backup create`
+**The worker makes a backup every day**, the first within about an hour of connecting the bucket, and
+sooner after a large upload or many edits: when at least 25 photos or albums changed, nothing changed for
+30 minutes, and the last backup is at least 6 hours old. Retention is applied after each one: all of the
+last week, one for each of 14 days and 8 weekly ones by default (`OPENPHOTOS_BACKUP_KEEP_*`).
+**Admin > Storage** shows the last good backup, how many photos were added since, why the last one failed,
+and a warning when it is older than 48 hours. If you added a cron job for `openphotos backup create`
 for an earlier version, you can remove it; with both you only get a few more backups.
 
 `docker compose exec worker openphotos backup list` shows them, and
@@ -443,6 +445,12 @@ Downgrades are not supported; restore the backup instead.
 The base images are pinned by digest in the Dockerfiles and `compose.yml`. Security fixes in them
 reach you when a release updates the pins; `docker compose build --pull` alone does not change a
 pinned base.
+
+### Open tabs and installed apps after an upgrade
+
+The web app can be installed on phones and computers. Its service worker (`public/sw.js`) keeps only a small offline page, never the app or anything from your server, so an upgrade reaches every tab and installed app on its next load. A tab that stayed open may say "This page did not load" once, with a **Reload** button.
+
+If the worker ever causes trouble, switch it off for everyone: set `ENABLED` to `false` in `public/sw.js`, rebuild and deploy. Each browser removes it on its next visit. Do not delete the file: browsers would keep the old worker.
 
 ## 10. Monitoring
 

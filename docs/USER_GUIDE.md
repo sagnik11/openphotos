@@ -47,7 +47,7 @@ After the first start (`docker compose up`, or the first deploy on Cloudflare), 
    - Enter the provider, bucket name, region or endpoint, and access keys.
    - The wizard tests reading, writing, deleting and common misconfigurations before it saves anything.
    - It also stores a copy of your encryption keys in the bucket, locked with the recovery kit. If the server's database is ever lost, the kit and these copies can still open your photos. Never delete the bucket's `keys/` and `meta/` folders. **Admin > Storage** shows whether every key has its copy.
-   - Once a day it also stores an encrypted copy of its database there (albums, tags, accounts), under `backups/`. **Admin > Storage** shows the last good one.
+   - Once a day, and sooner after a large upload or many edits, it also stores an encrypted copy of its database there (albums, tags, accounts), under `backups/`. **Admin > Storage** shows the last good one.
    - With the bucket and the recovery kit you can get every original back on your own computer, even if the server is gone: see [Get your files back without the site](./deploy-cloudflare.md#23-get-your-files-back-without-the-site).
 
 When the wizard finishes you land in your empty library, ready to upload.
@@ -58,6 +58,16 @@ When the wizard finishes you land in your empty library, ready to upload.
 
 - Sign in with your email and password, or with a **passkey** if you added one (see [Your account](#14-your-account)).
 - Sessions stay signed in on your device for a while. Some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago.
+
+### Installing the app
+
+OpenPhotos can sit on your home screen or in your dock and open in a window of its own. **Account > Install the app** shows the way for the device you are on:
+
+- **Android, and Chrome or Edge on a computer:** click **Install OpenPhotos**. If there is no button, look in the browser's menu for **Install app** or **Add to Home screen**.
+- **iPhone and iPad:** in Safari, tap **Share**, then **Add to Home Screen**, then **Add**. The app keeps its own sign-in, so sign in once more when you first open it.
+- **Safari on a Mac:** **File > Add to Dock**.
+
+The installed app is the same app as in the browser and updates with your server; there is nothing to update yourself. It needs a connection: without one it says that you are offline and comes back by itself. No photos are stored on the device for offline use.
 
 ## 4. Uploading photos
 
@@ -369,6 +379,7 @@ On **Account** you can:
 | The browser asks to allow multiple downloads | Allow it, or download several photos as a ZIP using **Download** on a selection. |
 | A file is listed as "not being uploaded" | The upload panel names each such file and says why. Files a camera writes next to its videos (XML, THM, LRF, SRT) are not needed. For a video with 0 bytes, see [Uploading photos](#4-uploading-photos). |
 | "Cannot reach your server" says no server was found | The address answers, but not with OpenPhotos. Try again in a few minutes; if it stays, tell the owner. Your photos on the server are not affected. |
+| "You're offline" | The device has no connection, or your server cannot be reached. The page comes back by itself once it can be. |
 | Uploads stopped on my iPhone | iOS stops uploads when the screen locks. Reopen the page, select the same files again, and only the missing parts are sent. |
 | I lost my recovery kit | As long as the server still runs, everything keeps working. As the owner, open **Account > Keys** and rotate the master key now: that gives you a new kit. If the server's key is lost as well, photos cannot be decrypted. |
 

@@ -809,6 +809,12 @@ Per [06 section 4](./06-faces-and-people.md#4-people-ui).
 
 Per [12 sections 2.2, 3 and 7](./12-graph-view.md#22-events).
 
+**Paused** (2026-12-23), and with it OP-059 to OP-061. Without places and people the graph has nothing to connect: it shows days and the sessions within them, which the timeline shows better. In a small made-up library without either, 17 nodes had 10 links between them and fell apart into 7 pieces. Similar photos do not help: they link photos taken within two minutes, or near-identical copies, so hardly ever two events.
+
+**Worthwhile when** the library has places (the same made-up library with four places: 33 links, one piece) or people (with three people: 45 links, one piece). So take it up after faces (Phase 6), or once most photos have a place. Until then the view switcher does not list it.
+
+**What is there:** a prototype of the aggregation with tests, `server/src/openphotos/library/graph.py` on the branch `feat/graph-endpoint` (not merged). It computes everything for each request, with one endpoint `POST /api/graph` that takes the usual filters: no `Event` or `GraphEdge` table, no `event` stage and no migration, which replaces the first two criteria below. A node that is on 90 % of the photos or more (the only camera, the home town) is listed beside the graph, since it would connect everything.
+
 **Acceptance criteria**
 - [ ] The `event` stage segments assets by the stated rules and recomputes the affected span when dates or locations change; fixtures with known trips produce the expected events.
 - [ ] `GraphEdge` is maintained incrementally; the unfiltered overview reads it; filtered requests compute aggregates under the shared facet predicate.

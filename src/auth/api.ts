@@ -68,13 +68,15 @@ export type KeyStatus = {
 }
 /** The ids of the keys a process was started with (OPENPHOTOS_MASTER_KEY and OPENPHOTOS_MASTER_KEY_NEXT). */
 export type ProcessKeys = { keyId: string | null; nextKeyId: string | null; nextProblem: string | null; seenAt: string | null }
-/** The daily encrypted database backups in the bucket. */
+/** The encrypted database backups in the bucket: daily, and after larger changes. */
 export type BackupHealth = {
   state: 'ok' | 'failing' | 'overdue' | 'none'
   lastSuccessAt: string | null
   problem: string | null
   detail: string | null
   failedAt: string | null
+  /** Photos and videos of everyone added since the last good backup; null when there is none yet. */
+  photosSince?: number | null
 }
 /** Whether the bucket holds a copy of every encryption key (needed to read photos if the database is lost). */
 export type BucketKeys = {

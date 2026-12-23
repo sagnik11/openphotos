@@ -1,0 +1,17 @@
+/* Just under the top bar, over the page and out of the way of the pointer. */
+.offline-notice {
+  position: fixed;
+  inset-block-start: calc(var(--topbar-height) + env(safe-area-inset-top) + var(--space-2));
+  inset-inline: var(--space-4);
+  z-index: var(--z-toast);
+  width: fit-content;
+  margin: 0 auto;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--color-ink);
+  color: var(--color-paper);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  text-align: center;
+  pointer-events: none;
+}

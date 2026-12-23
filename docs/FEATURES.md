@@ -59,7 +59,7 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Master key held by your server, with per-library keys derived from it | Available |
 | Recovery kit shown once at setup and confirmed by typing part of it back | Available |
 | A copy of every library key in the bucket, locked with the master key: checked before each upload and every 15 minutes, and shown on the storage page | Available |
-| A daily encrypted database backup in the bucket, made by the server itself, with its state on the storage page | Available |
+| An encrypted database backup in the bucket every day, and sooner after a large upload or many edits, made by the server itself, with its state on the storage page | Available |
 | Restoring it on any computer from the bucket and the recovery kit (`openphotos backup list / restore`) | Available |
 | No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
 | Replacing the master key from the settings page, with a new recovery kit and without uploading a photo again; both kits work until it is finished | Available |
@@ -128,11 +128,11 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
 | Filter by people and tags | Planned |
 | List view with sortable, resizable columns, and a bento grid of mixed tile sizes. Selection, filters, the viewer and live updates work the same in every view | Available |
-| Deep zoom for very large DSLR images, and an info panel | Planned |
+| Deep zoom for very large DSLR images, and an info panel | Available |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
 | Setting, changing or removing the location of one or many photos: by place name, on the map, by coordinates, or the same as a photo taken around the same time. Photos without a location are listed by day, with a suggestion for each day. The original file is never changed | Available |
-| Graph view connecting photos by date, place and people | Planned |
+| Graph view connecting photos by date, place and people | Planned, once there are places or people to connect |
 
 ## 7. Organising
 
@@ -148,7 +148,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | **Trash** with **Undo**, restore, delete forever and empty trash. Items are deleted for good after 30 days by default | Available |
 | Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
 | Automatic cleanup of leftover files in the bucket | Available |
-| Correct the date and time of one or many photos | Planned |
+| Correct the date and time of one or many photos | Available |
 | **Similar photos**: groups of shots of the same scene and copies of the same picture, with a side-by-side compare and a suggestion which to keep. You choose; the others go to the Trash only after you confirm | Available |
 | **Smart albums**: save the current filter under a name. New photos that match show up on their own. Only you see them | Available |
 
@@ -188,6 +188,7 @@ Everyone needs an account to see anything. There are no public links.
 | Accessible: keyboard navigation throughout, screen reader labels, 44 px touch targets, reduced motion respected. Tested with axe | Available |
 | Works in Chrome, Edge, Firefox and Safari, on desktop and phone | Available |
 | Ready for translation (English first) | Available |
+| Install it on a phone, tablet or computer as an app of its own. Without a connection it opens and says so; no photo is stored for offline use | Available |
 | Every change runs unit, integration and browser tests on Chromium, Firefox and WebKit, plus a full-stack test against the real Docker deployment | Available |
 | Third-party licence notices and a GPL source offer for bundled codecs | Available |
 | External security and cryptography review | Planned, before v1.0 |

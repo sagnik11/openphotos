@@ -685,11 +685,11 @@ Everything with Cloudflare's network, the containers and PlanetScale is in
 |---|---|---|
 | Photos, videos, thumbnails | R2, encrypted. There is one copy: R2 stores it redundantly, but nothing protects it if the bucket is emptied or deleted | Yes |
 | Library keys | R2 (`keys/`, `meta/`), locked with your recovery kit | Yes |
-| The database: accounts, albums, tags, dates, places | PlanetScale, and an encrypted copy in R2 (`backups/`) that the worker makes every day. 14 daily and 8 weekly copies are kept | Yes, as of the last backup |
+| The database: accounts, albums, tags, dates, places | PlanetScale, and an encrypted copy in R2 (`backups/`) that the worker makes every day, and sooner after larger changes. The copies of the last week, one for each of 14 days and 8 weekly ones are kept | Yes, as of the last backup |
 | The recovery kit | Only where you put it (step 6) | - |
 
 PlanetScale makes backups of its own as well, but they are short-lived and gone if the database or the
-account is deleted. The daily copy in R2 does not depend on PlanetScale.
+account is deleted. The copies in R2 do not depend on PlanetScale.
 
 **Do not restore the database in PlanetScale.** Use the steps below instead. PlanetScale would put an
 older copy back without OpenPhotos knowing. Photos uploaded after that copy would not be shown any more,
@@ -699,7 +699,7 @@ and photos you took out of the trash since would be in the trash again. If it ha
   know, and **Admin > Storage** says how many there are (it looks once a week).
 * Look through the **Trash** and take out what you want to keep. OpenPhotos normally notices the older copy
   and deletes nothing from the Trash by itself until you press **The Trash is in order** in **Admin >
-  Storage**. It cannot notice a copy that is newer than the last daily backup in R2, so do look.
+  Storage**. It cannot notice a copy that is newer than the last backup in R2, so do look.
 * To get the missing photos back with their albums and dates, restore the newest backup **from before**
   PlanetScale's restore into a new database, as below with `--backup <id>`. **Admin > Storage** names it when
   there is one. Not simply the newest: backups made since do not know the missing photos either.
@@ -710,11 +710,17 @@ and photos you took out of the trash since would be in the trash again. If it ha
   Files stored in the last two days are left for later: start it again then. It runs in the worker, reads
   every file once, and goes on by itself after a deploy. If the worker was cut off, that can take about an hour.
 
-The worker looks once per wake-up whether a day has passed, so a sleeping worker makes the backup within
-about an hour of the time it is due, and does not go to sleep before it is done. One that a deploy cuts
-off does not count and is made again.
+The worker makes a backup when a day has passed since the last one. It makes one sooner when at least 25
+photos or albums are new or changed since then, nothing has changed for 30 minutes, and the last backup is
+at least 6 hours old. So a large upload with its albums, favorites and dates is backed up the same day.
 
-**Admin > Storage** shows the last good backup, and why the last try failed if it did.
+It looks once per wake-up, so a sleeping worker makes the backup within about an hour of the time it is due,
+and does not go to sleep before it is done. It is not woken more often for this. The sooner backups cost only
+the time they take, seconds to a minute of the worker, at most three times a day more
+([section 16](#16-costs)). One that a deploy cuts off does not count and is made again.
+
+**Admin > Storage** shows the last good backup, how many photos were added since, and why the last try failed
+if it did.
 
 ### Restore from any computer
 
