@@ -584,8 +584,8 @@ a check, a key that works stays in use. The start of the web client asks for `GE
 /api/admin/keys/state`, which tells `ready` from memory. The API checks first when a change was
 announced since the last check, and, as long as its `LISTEN` connection (opened with the first
 `/api/events` stream) is not up, when that check is more than a minute old. Any other status is
-always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 5
-for `/api/me`, 4 for the state and 11 for the full status.
+always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 4
+for `/api/me`, 3 for the state and 10 for the full status.
 
 ### Endpoints (owner only)
 

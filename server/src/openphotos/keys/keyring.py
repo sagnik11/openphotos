@@ -309,7 +309,8 @@ class Keyring:
                         await recover_rotation(repo, self.environ, store)
                         settings = await repo.get_settings(_CHECKED)
                     await probe._inspect(repo, settings)
-                    await repo.rollback()  # end the read transaction
+                    # End the read transaction. The verdict stands, even if the database fails now.
+                    await _safe_rollback(repo)
                 except SQLAlchemyError as exc:
                     await _safe_rollback(repo)
                     log.warning("key checks could not read the database: %s", type(exc).__name__)

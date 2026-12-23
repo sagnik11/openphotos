@@ -134,8 +134,8 @@ async def test_only_a_freshly_signed_in_owner_gets_the_state(site: Site) -> None
 async def test_the_start_takes_few_round_trips(
     site: Site, migrated_url: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each number includes testing the pooled connection, beginning, finding out who asks and
-    ending the transaction: four."""
+    """The start used to wait for the full key status, 6 s with the database 230 ms away.
+    Finding out who asks, with its transaction, takes three of each number."""
     await site.wizard()
     async with DistantDatabase(migrated_url, 0.0) as far:
         app = create_app(site.settings.model_copy(update={"database_url": far.url}))
@@ -161,6 +161,6 @@ async def test_the_start_takes_few_round_trips(
         await app.state.engine.dispose()
     with capsys.disabled():
         print(f"\nround trips: /api/me {me}, the key state {state}, the full key status {full}")
-    assert me <= 5, f"/api/me takes {me}:\n{me_detail}"
-    assert state <= 4, f"the key state takes {state}:\n{state_detail}"
-    assert full <= 11, f"the full key status takes {full}:\n{full_detail}"
+    assert me <= 4, f"/api/me takes {me}:\n{me_detail}"
+    assert state <= 3, f"the key state takes {state}:\n{state_detail}"
+    assert full <= 10, f"the full key status takes {full}:\n{full_detail}"

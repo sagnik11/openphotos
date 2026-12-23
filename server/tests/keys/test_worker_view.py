@@ -184,6 +184,22 @@ async def test_a_real_key_problem_still_takes_the_key(keyring: Keyring, env: Env
     assert refused.value.code == "master_key_missing"
 
 
+async def test_a_verdict_stands_when_the_database_fails_right_after_it(
+    keyring: Keyring, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = MemoryKeyRepository()
+    await _ready(keyring, repo)
+    env.key_file.unlink()
+
+    async def lost() -> None:
+        raise OperationalError("ROLLBACK", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(repo, "rollback", lost)
+    assert (await keyring.check(repo)).code == "master_key_missing"
+    with pytest.raises(KeyLifecycleError):
+        keyring.require_master()
+
+
 async def test_a_check_does_not_undo_a_change_made_while_it_ran(keyring: Keyring, env: Env) -> None:
     """The check has read the old state when this process adopts a new key."""
     repo = MemoryKeyRepository()
