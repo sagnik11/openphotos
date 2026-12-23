@@ -1,19 +1,22 @@
 """Helpers shared by the upload API tests."""
 
 import asyncio
+import dataclasses
 import hashlib
 import random
 import uuid
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import sqlalchemy as sa
 from fastapi import FastAPI
 from sqlalchemy import select
 
 from openphotos.auth.csrf import CSRF_HEADER
-from openphotos.db.models import Upload
+from openphotos.db.models import Base, Upload
 from openphotos.storage import MemoryStore, PartRef, StorageUnavailable
 from openphotos.storage._common import check_equal_parts
 from openphotos.storage.types import ObjectInfo
@@ -247,3 +250,57 @@ async def put_then_disconnect(
 
     await app(scope, receive, send)
     return messages
+
+
+COPY = "older_copy"
+
+
+class OlderCopy:
+    """All tables as they are now, to be put back later without a word to OpenPhotos."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._run(self._take)
+
+    def _run(self, step: Callable[[sa.Connection], None]) -> None:
+        engine = sa.create_engine(self._url)
+        try:
+            with engine.begin() as conn:
+                step(conn)
+        finally:
+            engine.dispose()
+
+    def _take(self, conn: sa.Connection) -> None:
+        conn.execute(sa.text(f"DROP SCHEMA IF EXISTS {COPY} CASCADE"))
+        conn.execute(sa.text(f"CREATE SCHEMA {COPY}"))
+        for table in Base.metadata.sorted_tables:
+            name = table.name
+            conn.execute(sa.text(f'CREATE TABLE {COPY}."{name}" AS TABLE public."{name}"'))
+
+    def put_back(self) -> None:
+        self._run(self._put_back)
+
+    def _put_back(self, conn: sa.Connection) -> None:
+        names = [table.name for table in Base.metadata.sorted_tables]
+        # As pg_restore does it: no triggers, and the tables in any order.
+        conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
+        conn.execute(sa.text("TRUNCATE " + ", ".join(f'"{n}"' for n in names) + " CASCADE"))
+        stored = sa.text(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND table_name = :name AND is_generated = 'NEVER'"
+        )
+        for name in names:
+            columns = ", ".join(f'"{c}"' for c in conn.scalars(stored, {"name": name}))
+            into = f'INSERT INTO "{name}" ({columns}) OVERRIDING SYSTEM VALUE '
+            conn.execute(sa.text(f'{into} SELECT {columns} FROM {COPY}."{name}"'))  # noqa: S608
+        conn.execute(sa.text(f"DROP SCHEMA {COPY} CASCADE"))
+
+
+def age(store: TestStore, key: str, *, days: float) -> None:
+    data, info = store._objects[key]  # pyright: ignore[reportPrivateUsage]
+    old = dataclasses.replace(info, last_modified=datetime.now(UTC) - timedelta(days=days))
+    store._objects[key] = (data, old)  # pyright: ignore[reportPrivateUsage]
+
+
+async def originals(store: TestStore) -> set[str]:
+    return {o.key async for o in store.list("o/")}

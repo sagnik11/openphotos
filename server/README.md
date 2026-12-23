@@ -2755,6 +2755,27 @@ put back to an older copy has forgotten, and then the bucket has the only copy; 
 the database can prove the opposite. The sweep counts these files, and **Admin > Storage** tells the owner how
 many there are, how large, from when, and how to get them back (`heldFiles` in `GET /api/admin/storage`).
 
+**Bringing them back** (`library/bring_back.py`, job `bring-back`). Only when the owner starts it, with
+`POST /api/admin/storage/bring-back` (202; while a run goes on it changes nothing). The job reads each such
+file once, checks every chunk and computes the SHA-256, and gives it to `uploads.service.finalize`, which
+creates the photo for the object that is already there. The bucket is only read.
+
+* The library is the one in the file's header, so a photo goes back to the person who uploaded it, into an
+  album "Recovered on <date>" of theirs. `bringBack` in `GET /api/admin/storage` has only counts.
+* Lost with the rows: names (`recovered-<upload date>-<8 characters of the hash>.<type>`), albums, favorites,
+  captions, corrected dates, and which JPEG belongs to which RAW. The type comes from the content, the date
+  taken from the metadata as for any upload.
+* Left as they are, and counted by reason: a second copy of a photo the library has (one in the trash stays
+  there), a damaged file, and an unknown library, key or type.
+* Files younger than `OPENPHOTOS_ORPHAN_GRACE_HOURS`, and those of an upload session that is not cleaned
+  up, are not taken, as in the sweep. The owner can start it again later.
+* One file at a time, streamed, at the lowest priority. Between two files it waits up to a minute while other
+  jobs are due or someone uploads. After ten minutes it queues itself again.
+* A file and the progress (`settings` row `storage.bring_back`) are one transaction, so after a crash it goes
+  on with the file it was at. When the job has failed too often, `state` is `stopped`; starting it again goes on
+  from there.
+* It does not touch the hold on the auto-purge ("Auto-purge"): that ends when the owner confirms the trash.
+
 A derivative (`d/`) can be made again from its original. It is deleted
 only if it is older than the grace period, **never under 24 hours** (`OPENPHOTOS_ORPHAN_GRACE_HOURS`,
 default 48, minimum 24), has no `stored_objects` row, and is not the `object_key` of an upload

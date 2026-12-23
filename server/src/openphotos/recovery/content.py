@@ -19,6 +19,7 @@ from openphotos.media.extract import extract_metadata
 log = logging.getLogger("openphotos.recovery")
 
 HEAD = 4096
+START_BYTES = rawscan.HEAD_BYTES  # the directories of a RAW can be further in
 UNKNOWN = "bin"
 _EXTRACT_SECONDS = 60.0
 _HEIF = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"heif")
@@ -49,17 +50,15 @@ def _tags(data: bytes) -> set[int]:
     return {struct.unpack_from(order + "H", data, at + 2 + 12 * i)[0] for i in range(count)}
 
 
-def _tiff_extension(path: Path, head: bytes) -> str:
+def _tiff_extension(data: bytes) -> str:
     """TIFF, or one of the many RAW formats that are TIFF inside."""
-    magic = struct.unpack_from("<H" if head[:2] == b"II" else ">H", head, 2)[0]
+    magic = struct.unpack_from("<H" if data[:2] == b"II" else ">H", data, 2)[0]
     if magic in (0x4F52, 0x5352):
         return "orf"
     if magic == 0x55:
         return "rw2"
-    if head[8:10] == b"CR":
+    if data[8:10] == b"CR":
         return "cr2"
-    with path.open("rb") as handle:
-        data = handle.read(rawscan.HEAD_BYTES)
     make = str(tiff.parse_tiff(data).get("IFD0", {}).get("Make", "")).lower()
     try:
         tags = _tags(data)
@@ -91,9 +90,8 @@ def _bmff_extension(brand: bytes) -> str:
     return "mp4"
 
 
-def _sniff(path: Path) -> str:
-    with path.open("rb") as handle:
-        head = handle.read(HEAD)
+def _sniff(data: bytes) -> str:
+    head = data[:HEAD]
     if head.startswith(b"\xff\xd8\xff"):
         return "jpg"
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -103,7 +101,7 @@ def _sniff(path: Path) -> str:
     if head[:4] == b"RIFF":
         return {b"WEBP": "webp", b"AVI ": "avi"}.get(head[8:12], UNKNOWN)
     if raw := rawscan.sniff_raw(head):  # the other formats are named after their extension
-        return _tiff_extension(path, head) if raw == "tiff" else raw
+        return _tiff_extension(data) if raw == "tiff" else raw
     if head[4:8] == b"ftyp":
         return _bmff_extension(head[8:12])
     if head[4:8] in (b"moov", b"mdat", b"wide", b"free", b"skip"):
@@ -121,8 +119,14 @@ def _sniff(path: Path) -> str:
 
 def extension(path: Path) -> str:
     """The usual extension for these bytes, without a dot; ``bin`` when nothing matches."""
+    with path.open("rb") as handle:
+        return extension_of(handle.read(START_BYTES))
+
+
+def extension_of(start: bytes) -> str:
+    """``extension`` for a file that begins with ``start``, its first ``START_BYTES``."""
     try:
-        return _sniff(path)
+        return _sniff(start)
     except (ValueError, struct.error, IndexError, TypeError):
         return "tif"  # only the TIFF branch parses anything
 
