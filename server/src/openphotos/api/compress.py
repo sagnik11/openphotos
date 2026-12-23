@@ -33,18 +33,15 @@ def compressed(endpoint: Endpoint) -> Endpoint:
 
 
 def accepts_gzip(header: str | None) -> bool:
+    wanted: dict[str, bool] = {}
     for part in (header or "").split(","):
         name, _, params = part.strip().partition(";")
-        if name.strip().lower() not in ("gzip", "*"):
-            continue
         q = params.strip().lower()
-        if q.startswith("q="):
-            try:
-                return float(q[2:]) > 0
-            except ValueError:
-                return False
-        return True
-    return False
+        try:
+            wanted[name.strip().lower()] = not q.startswith("q=") or float(q[2:]) > 0
+        except ValueError:
+            wanted[name.strip().lower()] = False
+    return wanted.get("gzip", wanted.get("*", False))  # `*` is for what is not named
 
 
 class CompressMiddleware:

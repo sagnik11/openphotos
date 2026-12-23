@@ -186,7 +186,10 @@ def test_accept_encoding_and_if_none_match_parsing() -> None:
     assert accepts_gzip("gzip, deflate, br")
     assert accepts_gzip("br;q=1.0, gzip;q=0.8")
     assert accepts_gzip("*")
+    assert accepts_gzip("*;q=0, gzip")
     assert not accepts_gzip("gzip;q=0")
+    assert not accepts_gzip("*, gzip;q=0")
+    assert not accepts_gzip("gzip;q=x")
     assert not accepts_gzip("br")
     assert not accepts_gzip(None)
     tag = "tl1-abc"

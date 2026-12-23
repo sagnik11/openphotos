@@ -5,7 +5,8 @@ the keyring) and falls back to the environment settings (``create_store``) when 
 which is what development and the tests use. The instance is cached. After a save, or when the last
 look at the saved connection is older than ``CACHE_TTL_S`` (so other API processes pick up a
 change), it is read again, and replaced only if it changed: a new store has to open new connections
-to the bucket.
+to the bucket. A connection without saved credentials is always replaced: its keys come from the
+machine (a shared credentials file, for example), and may have been changed there.
 
 While nothing is saved and the environment names no usable bucket (a production instance whose
 owner has not finished the setup wizard yet), ``get`` raises ``StorageNotConfigured``: the worker
@@ -98,8 +99,8 @@ class StoreProvider:
                 if row.credentials_enc is not None:
                     master, instance_id = self._keys()
                     source = (source, bytes(row.credentials_enc), master.key_id, instance_id)
-                if self._store is not None and source == self._loaded_from:
-                    return None, source
+                    if self._store is not None and source == self._loaded_from:
+                        return None, source
                 credentials = None
                 if master is not None and instance_id is not None:
                     credentials = open_credentials(master, row, instance_id=instance_id)

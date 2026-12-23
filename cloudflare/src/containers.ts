@@ -132,6 +132,7 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   private watching = false;
   private starting: Promise<void> | null = null;
   private launching: Promise<void> | null = null;
+  private stopping: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -313,9 +314,17 @@ export abstract class ServiceContainer extends DurableObject<Env> {
 
   /**
    * SIGTERM, wait for the exit up to stopGraceMs, then SIGKILL. Without `terminate` the process is
-   * already on its way out and is only waited for.
+   * already on its way out and is only waited for. Concurrent callers share one stop: a second
+   * SIGTERM would take the grace period from the worker's running jobs.
    */
-  protected async stop({ terminate = true } = {}): Promise<void> {
+  protected stop({ terminate = true } = {}): Promise<void> {
+    this.stopping ??= this.end(terminate).finally(() => {
+      this.stopping = null;
+    });
+    return this.stopping;
+  }
+
+  private async end(terminate: boolean): Promise<void> {
     const container = this.container;
     if (!container.running) return;
     const exited = container.monitor().then(

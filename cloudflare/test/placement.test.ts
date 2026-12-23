@@ -129,6 +129,20 @@ describe('moving the worker', () => {
     expect((await home.seen()).alarmIn).toBeNull();
   });
 
+  it('leaves a running job its grace period when a restart for a new image is under way', async () => {
+    await home.tend();
+    await home.busy(true);
+    await home.set({ exitTakes: 200, image: 'registry.example/server@sha256:2' });
+    await home.recheck();
+    const restarting = home.tendOrError();
+    await vi.waitFor(async () => expect((await home.seen()).signals).toBe(1), { interval: 5 });
+    expect(await away.tend()).toBe('running');
+    await restarting;
+    expect((await home.seen()).signals).toBe(1);
+    expect(await running()).toEqual([false, true, false]);
+    expect(await overlaps()).toBe(0);
+  });
+
   it('never runs two, whoever asks and whenever', { timeout: 30_000 }, async () => {
     for (const worker of all) await worker.set({ exitTakes: 3 });
     for (let i = 0; i < 40; i++) {

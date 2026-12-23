@@ -487,8 +487,9 @@ example `enam` for one in Virginia, and deploy. What to expect:
   they go to the server first.
 * **To go back**, remove the variable and deploy. The server stays at least 5 minutes in one place.
 * Before you go back to a version of OpenPhotos that does not know this setting, remove the
-  variable and deploy, open the site, and only then go back. The older version does not stop the
-  containers of the other place.
+  variable and deploy. Wait 10 minutes (the server stays at least 5 in one place, and the worker
+  follows within 2), open the site, and check in **Admin > Storage** that the server has moved
+  back. Only then go back. The older version does not stop the containers of the other place.
 
 ## 16. Costs
 

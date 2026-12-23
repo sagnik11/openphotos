@@ -214,6 +214,11 @@ export class FakeWorkerContainer extends WorkerContainer {
     return settle(this.ctx);
   }
 
+  /** As after a deploy: the running container is compared with what it should be. */
+  recheck(): void {
+    this.verified = false;
+  }
+
   /** A new installation. */
   async forget(): Promise<void> {
     worlds.delete(this.ctx.id.name!);

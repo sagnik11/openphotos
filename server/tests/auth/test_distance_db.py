@@ -207,7 +207,7 @@ class Far:
         answer = await self.api.request(method, path, headers=headers, **kw)
         assert answer.status_code < 300, answer.text
         if self.place.user:
-            await asyncio.sleep(slow_start_waits(len(answer.content)) * self.place.user)
+            await asyncio.sleep(slow_start_waits(answer.num_bytes_downloaded) * self.place.user)
         return answer
 
     async def cost(self, method: str, path: str, **kw: Any) -> tuple[int, int, int, httpx.Response]:
@@ -366,7 +366,7 @@ async def test_where_the_server_runs(
             await note("first 150 rows", lambda: far.ask(*ROWS, json=ROWS_BODY))
             _, size, _, rows = await far.cost(*ROWS, json=ROWS_BODY)
             table.setdefault("  their bytes from the database", []).append(str(size))
-            table.setdefault("  their bytes to the user", []).append(str(len(rows.content)))
+            table.setdefault("  their bytes to the user", []).append(str(rows.num_bytes_downloaded))
             await note("one thumbnail", lambda: far.ask("GET", pictures.thumbs[0]))
             await note("a screen of 26 thumbnails", lambda: _screen(far, pictures.thumbs[:26]))
             await asyncio.sleep(0.6)

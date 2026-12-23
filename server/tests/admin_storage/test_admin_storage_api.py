@@ -606,7 +606,17 @@ class TestRuntimeCache:
         assert await provider.get() is second
         await api.put("/api/admin/storage", json=s3_body(prefix="elsewhere"))  # sealed again
         now[0] += CACHE_TTL_S + 1
-        assert await provider.get() is not second
+        third = await provider.get()
+        assert third is not second
+        without = s3_body()
+        del without["credentials"]
+        await api.put("/api/admin/storage", json=without)
+        now[0] += CACHE_TTL_S + 1
+        ambient = await provider.get()
+        assert ambient is not third
+        assert await provider.get() is ambient
+        now[0] += CACHE_TTL_S + 1
+        assert await provider.get() is not ambient  # the keys of the machine may have changed
         await provider.aclose()
 
 
