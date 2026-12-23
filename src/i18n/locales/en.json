@@ -394,6 +394,7 @@
       "storage_managed_by_environment": "The bucket is set by the server's configuration and cannot be changed here.",
       "storage_locked": "Photos are already stored, so the provider and bucket can no longer change.",
       "storage_not_configured": "No bucket is connected yet.",
+      "trash_hold_changed": "Something new was found since you opened this page. Reload it and look again.",
       "storage_keys_not_saved": "The bucket works, but copies of your encryption keys could not be stored in it, so nothing was saved. Try again.",
       "bucket_instance_mismatch": "Another OpenPhotos server already uses this bucket. Choose an empty bucket or another key prefix.",
       "envelope_conflict": "The bucket holds a different version of one of your encryption keys, so it was left as it is. The server's log names it.",
@@ -989,6 +990,20 @@
         "detail": "{date}: {detail}",
         "last": "Last good backup: {date}",
         "why": "It holds your albums, tags, accounts and photo details, encrypted. The photos themselves are already in the bucket."
+      },
+      "trash": {
+        "title": "The Trash is not emptied for now",
+        "setBackTo": "The database looks like an older copy, from about {date}.",
+        "setBack": "The database looks like an older copy.",
+        "why": "This happens after a restore. Photos that were taken out of the Trash after that copy was made are then in the Trash again. So OpenPhotos does not delete anything from the Trash by itself until you say that it is in order.",
+        "waiting": "{count, plural, one {# file has} other {# files have}} been in the Trash for more than {days} days and would be deleted now.",
+        "look": "Look through your Trash and restore what you want to keep. Everyone with an account here has a Trash of their own, so ask them to do the same. Deleting by hand works as usual.",
+        "open": "Open the Trash",
+        "inOrder": "The Trash is in order",
+        "sure": "Has everyone looked? What has been in the Trash for more than {days} days is then deleted for good, usually within an hour. This cannot be undone.",
+        "confirm": "Yes, empty it by itself again",
+        "confirming": "Saving…",
+        "done": "The Trash is emptied by itself again."
       },
       "held": {
         "title": "Files without a photo",

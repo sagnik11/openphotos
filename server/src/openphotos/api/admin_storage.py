@@ -15,7 +15,7 @@ scope. The checks need the owner's access to the bucket and nothing else.
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import anyio
@@ -38,6 +38,7 @@ from openphotos.keys.lifecycle import try_publish
 from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.repo import S_HELD_FILES, parse_time
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import trash, trash_hold
 from openphotos.storage.checks import CheckReport, run_checks
 from openphotos.storage.connection import (
     ChecksumMode,
@@ -157,6 +158,23 @@ class HeldFilesOut(ApiModel):
     backup_at: datetime | None
 
 
+class TrashHoldOut(ApiModel):
+    """The database looks like an older copy, so the trash is not emptied by itself."""
+
+    since: datetime
+    #: About when that copy was made (null: unknown).
+    set_back_to: datetime | None
+    #: Files in anyone's trash whose time is over.
+    waiting: int
+    retention_days: int
+    #: What it was seen by. Sent back to say that the trash is in order.
+    signs: list[str]
+
+
+class TrashConfirmIn(RequestModel):
+    signs: Annotated[list[Annotated[str, StringConstraints(max_length=100)]], Field(max_length=500)]
+
+
 class StorageConfigOut(ApiModel):
     configured: bool
     source: Literal["database", "environment", "none"]
@@ -176,6 +194,8 @@ class StorageConfigOut(ApiModel):
     updated_at: datetime | None = None
     # From the last orphan sweep. Null when every original has a row.
     held_files: HeldFilesOut | None = None
+    # From the last trash sweep that had something to delete. Null when nothing is held back.
+    trash_hold: TrashHoldOut | None = None
 
 
 def report_out(report: CheckReport) -> CheckReportOut:
@@ -507,7 +527,43 @@ async def get_config(_: Owner, db: Db, settings: AppSettings) -> StorageConfigOu
         out = _config_out(row, locked=await objects_exist(db))
     else:
         out = _environment_out(settings)
-    return out.model_copy(update={"held_files": held})
+    return out.model_copy(
+        update={"held_files": held, "trash_hold": await _trash_hold(db, settings)}
+    )
+
+
+async def _trash_hold(db: AsyncSession, settings: AppSettings) -> TrashHoldOut | None:
+    hold = await trash_hold.current(db)
+    if hold is None:
+        return None
+    days = settings.trash_retention_days
+    waiting = await trash.expired_count(db, retention_days=days, now=datetime.now(UTC))
+    return TrashHoldOut(
+        since=hold.since,
+        set_back_to=hold.set_back_to,
+        waiting=waiting,
+        retention_days=days,
+        signs=list(hold.signs),
+    )
+
+
+@router.post("/trash-confirm", status_code=204, responses=error_responses(409))
+async def confirm_trash(body: TrashConfirmIn, request: Request, principal: Owner, db: Db) -> None:
+    """The owner has looked through the trash after the database went back to an older copy: it is
+    emptied by itself again. 409 ``trash_hold_changed`` if ``signs`` are not the ones in
+    ``GET /api/admin/storage`` any more."""
+    if not await trash_hold.confirm(db, body.signs, actor_id=principal.user.id):
+        raise api_error(
+            409, "trash_hold_changed", "Something new was found. Reload the page and look again."
+        )
+    audit(
+        db,
+        "trash.confirmed",
+        actor_id=principal.user.id,
+        signs=len(body.signs),
+        ip=client_address(request),
+    )
+    await db.commit()
 
 
 @router.post("/test")

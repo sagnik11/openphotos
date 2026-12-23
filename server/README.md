@@ -881,7 +881,8 @@ uv run worker                 # or: uv run openphotos worker (same code)
   needed for setup, kit confirmation or a rotation. The re-check runs on a scratch keyring and
   swaps the result in, so jobs that are running keep their keys meanwhile.
 * Setup failures do not burn attempts (see "Setup failures" above). The `orphan-sweep` succeeds
-  without doing anything while no bucket is connected; `trash-sweep` needs no bucket.
+  without doing anything while no bucket is connected; `trash-sweep` needs the bucket
+  only when something in the trash has expired.
 * Wake-ups: a `LISTEN openphotos_jobs` connection wakes the loop when work is enqueued; polling every
   `OPENPHOTOS_WORKER_POLL_SECONDS` (5) is the fallback if the connection drops. The connection is
   its own (not from the pool), with TCP keepalives and a `SELECT 1` probe after 30 s of quiet; it
@@ -2700,6 +2701,20 @@ purge, and it also queues a purge whenever marked assets are waiting (a lost job
 hour). Each recurring stage keeps one job row per library that is put back in the queue, so no
 row piles up per run. There is no per-user retention setting yet.
 
+**Not after an older copy of the database was put back** (`library/trash_hold.py`): a photo that was
+taken out of the trash after that copy is in the trash again, and its time may be over at once. Before the
+sweep marks anything it looks for a restore by `openphotos backup restore`, or for a backup in the bucket
+that `db_backups` does not list. If there is one the owner has not confirmed, nothing is marked, and
+`trashHold` in `GET /api/admin/storage` says so. `POST /api/admin/storage/trash-confirm` with the same
+`signs` ends it (409 `trash_hold_changed` if there are others by now); the answer is kept, so one restore is
+asked about once. The purge a person starts is not affected, and neither are files marked before. If the
+bucket cannot list its backups, nothing is marked. The listing is one request, and only when something has
+expired.
+
+Not covered: a copy that is newer than the last backup in the bucket, so normally less than a day old.
+Nothing shows that it was put back, and a photo taken out of the trash in that time is deleted
+when its time is over.
+
 ### Orphan sweep
 
 Bucket objects under `o/` and `d/` that no row refers to (a crash between writing an object and its
@@ -2734,7 +2749,7 @@ Everything else that deletes from the bucket, and what it goes by:
 |---|---|---|
 | `uploads/service.py` `clean_bucket` | The file of a session that failed its checks, or a second copy whose first is in the bucket | Safe. An aborted or expired session never loses a finished file: it may have been completed since |
 | `uploads/service.py` `_drop_unused` | An object the same request has just stored | Safe: the client is told that the upload failed |
-| `library/purge.py` | Files of assets that are marked for deletion | Goes by the mark, not by a missing row. But a photo that was taken out of the trash after the copy is in the trash again, and is deleted when its time there is over |
+| `library/purge.py` | Files of assets that are marked for deletion | Goes by the mark, not by a missing row. The auto-purge marks nothing until the owner has confirmed the trash (above) |
 | `backups/service.py` `prune_backups` | Backups that `db_backups` lists, beyond the number to keep | Safe: backups it does not list stay |
 | `keys/publish.py` `_delete_stale` | Key copies the database calls retired, or has a confirmed newer copy of | Safe: keys it does not know stay |
 | `jobs/thumbs.py`, `tiles.py`, `video.py` | Derivatives they replace or have just written | Safe: never an original |

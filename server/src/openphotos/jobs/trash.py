@@ -4,7 +4,8 @@
   first, rows last, in batches, so it is safe to run again after a crash. Work that is still
   locked by a processing job when the run ends fails the attempt, and the backoff retries it.
 * ``trash-sweep``: the auto-purge. Hourly per library (``jobs.periodic``) it marks what has been
-  in the trash longer than ``OPENPHOTOS_TRASH_RETENTION_DAYS`` and queues a purge.
+  in the trash longer than ``OPENPHOTOS_TRASH_RETENTION_DAYS`` and queues a purge. Not while the
+  database looks like an older copy (``library.trash_hold``).
 * ``orphan-sweep``: deletes derivatives no row refers to, older than
   ``OPENPHOTOS_ORPHAN_GRACE_HOURS``, and counts such originals (``library.orphans``). Before the
   owner has connected a bucket it succeeds without doing anything.
@@ -14,12 +15,13 @@ payload: the database says what to do.
 """
 
 import time
+import uuid
 from datetime import timedelta
 
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, register
 from openphotos.jobs.stages import STAGE_ORPHAN_SWEEP, STAGE_TRASH_PURGE, STAGE_TRASH_SWEEP
-from openphotos.library import orphans, purge, trash
+from openphotos.library import orphans, purge, trash, trash_hold
 from openphotos.storage.factory import StorageNotConfigured
 
 PURGE_BUDGET_SECONDS = 600.0  # then queue a follow-up job instead of holding the worker
@@ -61,12 +63,12 @@ async def trash_purge(ctx: JobContext) -> None:
 @register(STAGE_TRASH_SWEEP, version="1", concurrency=1, timeout=600.0)
 async def trash_sweep(ctx: JobContext) -> None:
     library_id = ctx.job.library_id
-    marked = await trash.expire(
-        ctx.session,
-        library_id,
-        retention_days=ctx.settings.trash_retention_days,
-        now=queue.utcnow(),
-    )
+    days, now = ctx.settings.trash_retention_days, queue.utcnow()
+    marked: list[uuid.UUID] = []
+    if await trash.expired_count(ctx.session, retention_days=days, now=now, library_id=library_id):
+        held = await trash_hold.check(ctx.session, await ctx.object_store(), now=now)
+        if not held:
+            marked = await trash.expire(ctx.session, library_id, retention_days=days, now=now)
     pending = await purge.pending_count(ctx.session, library_id)
     if pending:  # also picks up marks whose purge job was lost or went dead
         await purge.enqueue_purge(ctx.session, library_id)

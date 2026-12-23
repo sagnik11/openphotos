@@ -981,7 +981,6 @@ An original in the bucket without a row is never deleted, only counted in **Admi
 - [ ] The owner sees each such file with its date, size, library and, if it can be decrypted, a small picture, and starts everything: nothing happens by itself.
 - [ ] "Add to the library" checks the file with its library's key and hash, creates its rows and derivatives, and does not upload or copy it. A file the library already has is reported as a second copy.
 - [ ] "Delete" needs a confirmation with the number and the size, and is refused while the database looks like an older copy.
-- [ ] After a restore, the owner is asked to look through photos that came back into the trash before they are purged.
 - [ ] An upload whose file was finished but never recorded is checked and added instead of kept.
 
 ---
