@@ -26,7 +26,8 @@ from openphotos.api.errors import api_error, error_responses
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, Db, Principal, require_role
 from openphotos.backups.health import BackupState
-from openphotos.keys import lifecycle
+from openphotos.crypto.master import key_source
+from openphotos.keys import keyfile, lifecycle
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring
 from openphotos.keys.kit import Challenge
@@ -219,6 +220,15 @@ class KeyStatusOut(ApiModel):
     bucket_keys: BucketKeysOut | None = Field(description="Null before key setup")
 
 
+class KeyStateOut(ApiModel):
+    """The part of ``KeyStatusOut`` that the start of the app needs."""
+
+    status: str
+    master_key_id: str | None
+    key_file: str | None
+    key_source: Literal["file", "environment"] | None
+
+
 class ConfirmRequest(RequestModel):
     groups: list[Group] = Field(min_length=2, max_length=2)
 
@@ -289,6 +299,23 @@ async def key_status(
     """Key state for Settings > Keys and the setup wizard. Never contains key material."""
     await keyring.check(repo)
     return await _status(keyring, repo, settings)
+
+
+@router.get("/state", responses=error_responses(401, 403))
+async def key_state(owner: Owner, keyring: KeyringDep, repo: Repo, request: Request) -> KeyStateOut:
+    """Whether the keys are ready, for the start of the app: it waits for this before it shows the
+    library, so ``ready`` is told from memory. Any other status is checked first, because another
+    process may have finished the setup, and so is one that a key change was announced for."""
+    if not keyring.vouched(listening=request.app.state.events.listening.is_set()):
+        await keyring.check(repo)
+    status = keyring.status
+    path = keyfile.configured_key_file(keyring.environ)
+    return KeyStateOut(
+        status=status.code,
+        master_key_id=status.master_key_id,
+        key_file=str(path) if path else None,
+        key_source=key_source(keyring.environ),
+    )
 
 
 @router.post("/setup", status_code=201, responses=error_responses(401, 403, 409))
