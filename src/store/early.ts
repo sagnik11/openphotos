@@ -21,7 +21,7 @@ export type EarlyLibrary = {
 /** The library opens in the same moment as `keep`: answers that nobody has taken by then are not wanted. */
 export const TAKE_WITHIN_MS = 5_000
 
-type Kept = EarlyAnswers & { userId: string; list: string; drop: () => void }
+type Kept = EarlyAnswers & { userId: string; list: string; timer: ReturnType<typeof setTimeout>; abort: AbortController }
 let kept: Kept | null = null
 
 const listOf = (filter: TimelineFilter) => JSON.stringify(filterBody(filter))
@@ -51,12 +51,7 @@ export function askEarly(userId: string, at: { pathname: string; search: string 
   return {
     keep() {
       forgetEarly()
-      const timer = setTimeout(forgetEarly, TAKE_WITHIN_MS)
-      const drop = () => {
-        clearTimeout(timer)
-        abort.abort()
-      }
-      kept = { ...answers, userId, list: listOf(filter), drop }
+      kept = { ...answers, userId, list: listOf(filter), timer: setTimeout(forgetEarly, TAKE_WITHIN_MS), abort }
     },
     drop: () => abort.abort(),
   }
@@ -69,13 +64,16 @@ export function takeEarly(userId: string, filter: TimelineFilter): EarlyAnswers 
     forgetEarly()
     return null
   }
-  const { index, rows } = kept
+  const { index, rows, timer } = kept
+  clearTimeout(timer)
   kept = null
   return { index, rows }
 }
 
 /** Nobody is in the library any more (signed out, or its keys are not ready). */
 export function forgetEarly() {
-  kept?.drop()
+  if (!kept) return
+  clearTimeout(kept.timer)
+  kept.abort.abort()
   kept = null
 }

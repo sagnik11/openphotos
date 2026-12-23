@@ -179,7 +179,9 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     answer.catch(() => {})
     return answer
   }
+  /** Ours until the library has it; ends with the rest. */
   let early: EarlyLibrary | null = null
+  over.signal.addEventListener('abort', () => early?.drop(), { once: true })
   let sessionUser: string | null = null
   /** The library opens for `user`, with the early answers if they were asked for as the same user. */
   const opens = (user: Me): AuthState => {
@@ -255,7 +257,6 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     const message = error instanceof ApiError && error.status >= 500 && error.code !== undefined ? error.message : undefined
     return { status: 'unreachable', step, ...(gone ? { gone } : {}), ...(starting ? { starting } : {}), ...(message ? { message } : {}) }
   } finally {
-    early?.drop()
     end()
     signal?.removeEventListener('abort', end)
   }

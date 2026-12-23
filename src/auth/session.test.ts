@@ -133,10 +133,18 @@ describe('bootstrap', () => {
       expect([kept, dropped]).toEqual([0, 1])
     })
 
-    it('is dropped when a newer run took over', async () => {
+    it('is dropped as soon as a newer run takes over, even if /api/me never answers', async () => {
       const newer = new AbortController()
       const { kept, dropped } = await run({ me: async () => (newer.abort(), me('member')) }, newer.signal)
       expect([kept, dropped]).toEqual([0, 1])
+
+      const early = { keep: vi.fn(), drop: vi.fn() }
+      const other = new AbortController()
+      void bootstrap(fake({ library: () => early, me: () => new Promise(() => {}) }), { at, signal: other.signal })
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(early.drop).not.toHaveBeenCalled()
+      other.abort()
+      expect(early.drop).toHaveBeenCalledTimes(1)
     })
 
     it('is not asked for without a session', async () => {

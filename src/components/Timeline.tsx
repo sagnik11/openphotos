@@ -117,11 +117,11 @@ function scrolledSince(scrollY: number): boolean {
   return moved > 0 || window.scrollY < end - 1
 }
 
-/** Whether some of this item's row is on screen, with the grid's top at `gridTop` in the viewport. */
+/** Whether some of this item is on screen, with the grid's top at `gridTop` in the viewport. */
 function inView(layout: LayoutResult, index: number, gridTop: number): boolean {
-  const row = layout.tileRow[index]
-  const top = gridTop + layout.rowTop[row]
-  return top < window.innerHeight && top + layout.rowHeight[row] > 0
+  const top = gridTop + layout.rowTop[layout.tileRow[index]]
+  // Not the row's height: in bento a taller photo beside it may still be in view.
+  return top < window.innerHeight && top + layout.tileHeight[index] > 0
 }
 
 const instant = 'instant' as ScrollBehavior

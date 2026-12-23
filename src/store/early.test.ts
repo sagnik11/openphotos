@@ -80,6 +80,17 @@ describe('early answers', () => {
     expect(takeEarly('u1', all)).toBeNull()
   })
 
+  it('that were taken do not end later ones', () => {
+    vi.useFakeTimers()
+    askEarly('u1', photos)!.keep()
+    takeEarly('u1', all)
+    vi.advanceTimersByTime(TAKE_WITHIN_MS - 1)
+    askEarly('u1', photos)!.keep()
+    vi.advanceTimersByTime(1)
+    expect(takeEarly('u1', all)).not.toBeNull()
+    expect(ended()).toEqual([false, false, false, false])
+  })
+
   it('say nothing about the session when they are refused', async () => {
     const heard = vi.fn()
     const off = onApiEvent(heard)
