@@ -646,8 +646,8 @@ async def test_the_owner_sees_where_the_server_runs(
     for name in ("LOCATION", "REGION", "COUNTRY_A2"):
         monkeypatch.delenv(f"CLOUDFLARE_{name}", raising=False)
     found = (await api.get("/api/admin/storage/distance")).json()
-    assert found.pop("databaseMs") > 0
-    assert found == {"location": None, "region": None, "country": None, "bucketMs": None}
+    assert found.pop("databaseMs") > 0 and found.pop("bucketMs") >= 0
+    assert found == {"location": None, "region": None, "country": None}
 
     app.state.store = MemoryStore()
     monkeypatch.setenv("CLOUDFLARE_LOCATION", "iad01")

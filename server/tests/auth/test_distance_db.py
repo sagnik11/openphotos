@@ -346,7 +346,11 @@ async def test_where_the_server_runs(
     table: dict[str, list[str]] = {}
 
     async def note(name: str, work: Callable[[], Awaitable[Any]], times: int = 3) -> None:
-        found = sorted([await _timed(work()) for _ in range(times)])
+        found: list[float] = []
+        for _ in range(times):
+            await asyncio.sleep(0.6)  # someone comes back: the connections have been idle
+            found.append(await _timed(work()))
+        found.sort()
         table.setdefault(name, []).append(f"{found[len(found) // 2]:.2f}")
 
     for place in PLACES:
@@ -360,8 +364,12 @@ async def test_where_the_server_runs(
 
             await note("index", lambda: far.ask(*INDEX, json={}))
             await note("first 150 rows", lambda: far.ask(*ROWS, json=ROWS_BODY))
+            _, size, _, rows = await far.cost(*ROWS, json=ROWS_BODY)
+            table.setdefault("  their bytes from the database", []).append(str(size))
+            table.setdefault("  their bytes to the user", []).append(str(len(rows.content)))
             await note("one thumbnail", lambda: far.ask("GET", pictures.thumbs[0]))
             await note("a screen of 26 thumbnails", lambda: _screen(far, pictures.thumbs[:26]))
+            await asyncio.sleep(0.6)
             first = await _screen(far, pictures.thumbs[:26])
             table.setdefault("  the first of them", []).append(f"{first:.2f}")
             await note("index and rows, then the screen", opens)
