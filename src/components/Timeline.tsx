@@ -155,7 +155,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const [band, setBand] = useState<Band | null>(null)
   const seen = useRef<Seen | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
-  const pendingFocus = useRef<string | null>(null)
+  /** A tile that is to take focus once it is drawn, and the layout the page was scrolled to it in. */
+  const pendingFocus = useRef<{ id: string; layout: LayoutResult } | null>(null)
   // The item focus was on last, and where: a Shift+click selects from it, and focus returns there (or next to it)
   // when a new layout takes its element away. `el` is null once it left the page for another reason (scrolling).
   const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean } | null>(null)
@@ -327,13 +328,18 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
 
   // A move to a tile that was not rendered yet lands here once the window has caught up.
   useEffect(() => {
-    const id = pendingFocus.current
-    if (!id) return
-    const el = cellOf(id)
+    const pending = pendingFocus.current
+    if (!pending) return
+    const el = cellOf(pending.id)
     if (el) {
       pendingFocus.current = null
       el.focus({ preventScroll: true })
       el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    } else if (layout && pending.layout !== layout) {
+      // Another layout arrived before the tile was drawn (they come from a worker): it is somewhere else now.
+      const index = snapshot.find(pending.id)
+      if (index >= 0 && index < layout.count) scrollToItem(pending.id, index, layout)
+      else pendingFocus.current = null
     }
   })
 
@@ -380,13 +386,17 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
       el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
       return
     }
-    pendingFocus.current = id
-    // Not in the DOM: scroll its row to the middle of the viewport; the window follows and renders it.
+    scrollToItem(id, index, layout)
+  }
+
+  /** Not in the DOM: scroll its row to the middle of the viewport; the window follows and renders it. */
+  function scrollToItem(id: string, index: number, at: LayoutResult) {
+    pendingFocus.current = { id, layout: at }
     const grid = root.current
     if (!grid) return
-    const row = layout.tileRow[index]
+    const row = at.tileRow[index]
     const gridTop = grid.getBoundingClientRect().top + window.scrollY
-    const top = gridTop + layout.rowTop[row] - window.innerHeight / 2 + layout.rowHeight[row] / 2
+    const top = gridTop + at.rowTop[row] - window.innerHeight / 2 + at.rowHeight[row] / 2
     window.scrollTo({ top: Math.max(0, top), behavior: instant })
   }
 
