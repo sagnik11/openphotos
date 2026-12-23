@@ -3,7 +3,7 @@
 // through edge -> Durable Object stub -> ServiceContainer.fetch -> container port. And one that runs
 // the real WorkerContainer over a fake worker process (test/workerSleep.test.ts).
 
-import { ApiContainer, WorkerContainer } from '../src/containers';
+import { ApiContainer, WorkerContainer, type ServiceContainer } from '../src/containers';
 import type { Env } from '../src/env';
 import type { Lookup } from '../src/lookout';
 import { assertStartable } from './startLimits';
@@ -30,6 +30,16 @@ export interface FakeStats {
 export class FakeApiContainer extends ApiContainer {
   private readonly seen: FakeStats = { produced: 0, cancelled: false, completed: false, starts: 0, idleTimeouts: [] };
   private fakeRunning = false;
+  private exited = () => {};
+
+  protected override get namespace(): DurableObjectNamespace<ServiceContainer> {
+    return (this.env as unknown as { FAKE_API: DurableObjectNamespace<FakeApiContainer> }).FAKE_API;
+  }
+
+  /** As if the move had been a while ago. */
+  settle(): Promise<void> {
+    return settle(this.ctx);
+  }
 
   protected override get container(): Container {
     return {
@@ -41,11 +51,15 @@ export class FakeApiContainer extends ApiContainer {
         this.seen.starts += 1;
       },
       inspect: async () => null,
-      monitor: () => new Promise<void>(() => {}),
+      monitor: () => new Promise<void>((resolve) => (this.exited = resolve)),
+      signal: () => {
+        this.fakeRunning = false;
+        this.exited();
+      },
       setInactivityTimeout: async (ms: number) => {
         this.seen.idleTimeouts.push(ms);
       },
-      getTcpPort: () => ({ fetch: async (url: string) => this.answer(new URL(url)) }),
+      getTcpPort: () => ({ fetch: async (url: string, init?: Request) => this.answer(new URL(url), init) }),
     } as unknown as Container;
   }
 
@@ -53,8 +67,9 @@ export class FakeApiContainer extends ApiContainer {
     return this.seen;
   }
 
-  private answer(url: URL): Response {
+  private async answer(url: URL, init?: Request): Promise<Response> {
     if (url.pathname === '/api/health') return new Response('ok'); // the readiness check
+    if (url.pathname === '/where') return new Response(`${this.ctx.id.name} ${await init?.text()}`);
     const chunks = Number(url.searchParams.get('chunks') ?? 1);
     const failAfter = Number(url.searchParams.get('failAfter') ?? Infinity);
     const seen = this.seen;
@@ -94,6 +109,11 @@ export class FakeApiContainer extends ApiContainer {
   }
 }
 
+async function settle(ctx: DurableObjectState): Promise<void> {
+  const held = await ctx.storage.get<{ place: string }>('holder');
+  if (held) await ctx.storage.put('holder', { ...held, since: 0 });
+}
+
 /** What the tests set on a FakeWorkerContainer. */
 export interface WorkerKnobs {
   /** Another image: a deploy. */
@@ -112,6 +132,10 @@ export interface WorkerKnobs {
   exitTakes: number;
   /** The database does not answer the Worker. */
   blind: boolean;
+  /** It cannot be made sure that the container has stopped. */
+  stuck: boolean;
+  /** Milliseconds between being allowed to start and the start. */
+  startTakes: number;
 }
 
 /** A worker process and the database, as plain data: they outlive the Durable Object. */
@@ -123,6 +147,8 @@ interface World {
   done: string[];
   starts: number;
   signals: number;
+  /** Starts while the worker of another place (`main`, `main-...`) was running. */
+  overlaps: number;
   lookups: Lookup[];
 }
 
@@ -140,8 +166,10 @@ function worldOf(name: string): World {
       loseAnswer: false,
       exitTakes: 5,
       blind: false,
+      stuck: false,
+      startTakes: 0,
     };
-    world = { knobs, process: null, queue: [], busy: false, done: [], starts: 0, signals: 0, lookups: [] };
+    world = { knobs, process: null, queue: [], busy: false, done: [], starts: 0, signals: 0, overlaps: 0, lookups: [] };
     worlds.set(name, world);
   }
   return world;
@@ -153,7 +181,7 @@ function worldOf(name: string): World {
  * server/src/openphotos/jobs/runner.py does: a last look at the queue, then it claims nothing more.
  */
 export class FakeWorkerContainer extends WorkerContainer {
-  private readonly world: World;
+  private world: World;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, {
@@ -164,7 +192,47 @@ export class FakeWorkerContainer extends WorkerContainer {
     this.world = worldOf(ctx.id.name!);
   }
 
+  protected override get namespace(): DurableObjectNamespace<ServiceContainer> {
+    return (this.env as unknown as { FAKE_WORKER: DurableObjectNamespace<FakeWorkerContainer> }).FAKE_WORKER;
+  }
+
+  override async release(): Promise<void> {
+    if (this.world.knobs.stuck) throw new Error('no answer');
+    await super.release();
+  }
+
+  protected override async beforeStart(): Promise<void> {
+    await super.beforeStart();
+    await scheduler.wait(this.world.knobs.startTakes);
+  }
+
   // --- For the tests ---
+
+  /** As if the move had been a while ago. */
+  settle(): Promise<void> {
+    return settle(this.ctx);
+  }
+
+  /** A new installation. */
+  async forget(): Promise<void> {
+    worlds.delete(this.ctx.id.name!);
+    this.world = worldOf(this.ctx.id.name!);
+    await this.ctx.storage.deleteAll();
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  async stored(): Promise<string[]> {
+    return [...(await this.ctx.storage.list()).keys()];
+  }
+
+  async wakeOrError(): Promise<string> {
+    try {
+      await this.wake();
+      return 'awake';
+    } catch (error) {
+      return String(error);
+    }
+  }
 
   set(knobs: Partial<WorkerKnobs>): void {
     Object.assign(this.world.knobs, knobs);
@@ -192,8 +260,8 @@ export class FakeWorkerContainer extends WorkerContainer {
 
   async seen() {
     const alarm = await this.ctx.storage.getAlarm();
-    const { queue, busy, done, starts, signals, lookups } = this.world;
-    return { queued: queue, busy, done, starts, signals, lookups, running: this.running, alarmIn: alarm === null ? null : alarm - Date.now() };
+    const { queue, busy, done, starts, signals, overlaps, lookups } = this.world;
+    return { queued: queue, busy, done, starts, signals, overlaps, lookups, running: this.running, alarmIn: alarm === null ? null : alarm - Date.now() };
   }
 
   /** Moves a time in storage into the past. */
@@ -248,6 +316,8 @@ export class FakeWorkerContainer extends WorkerContainer {
       start: (options?: ContainerStartupOptions) => {
         if (this.running) throw new Error('the container is already running');
         assertStartable(options); // as the platform does
+        const others = [...worlds].filter(([name, other]) => name.startsWith('main') && other !== world).map(([, other]) => other.process);
+        if (others.some((other) => other && Date.now() < other.exitsAt)) world.overlaps += 1;
         world.starts += 1;
         world.process = { labels: options?.labels ?? {}, stopping: false, exitsAt: knobs.dies ? Date.now() + 5 : Infinity };
       },
