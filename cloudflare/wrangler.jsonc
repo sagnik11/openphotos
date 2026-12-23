@@ -110,7 +110,8 @@
   // OPENPHOTOS_MASTER_KEY and BETTER_AUTH_SECRET (needed: until both are set, /api/* answers 503 and
   // the worker is not started), and optionally OPENPHOTOS_SETUP_TOKEN, OPENPHOTOS_SMTP_HOST,
   // OPENPHOTOS_SMTP_PORT, OPENPHOTOS_SMTP_USER, OPENPHOTOS_SMTP_PASSWORD, OPENPHOTOS_SMTP_FROM,
-  // OPENPHOTOS_SMTP_STARTTLS. They are not listed under "required": Wrangler refuses the first deploy
+  // OPENPHOTOS_SMTP_STARTTLS. OPENPHOTOS_MASTER_KEY_NEXT is there only while the master key is being
+  // rotated (docs/deploy-cloudflare.md, "Replace the master key"). They are not listed under "required": Wrangler refuses the first deploy
   // of a Worker whose required secrets are not in the upload, and the master key never goes
   // through GitHub.
   "secrets": {

@@ -233,7 +233,7 @@ def load_next_key(environ: Mapping[str, str] | None = None) -> MasterKey | None:
     key mode; with a key file the variable means nothing. ``MasterKeyError``
     ``next_key_damaged`` when the value is not a whole kit."""
     env = os.environ if environ is None else environ
-    value = env.get(ENV_KEY_NEXT) or None
+    value = (env.get(ENV_KEY_NEXT) or "").strip() or None
     if value is None or not is_external(env):
         return None
     try:

@@ -63,6 +63,7 @@ services:
       SSL_CERT_FILE: /run/openphotos/db-ca.crt
       OPENPHOTOS_MASTER_KEY_FILE: ""
       OPENPHOTOS_MASTER_KEY: ${OPENPHOTOS_MASTER_KEY:?set OPENPHOTOS_MASTER_KEY (openphotos keys init)}
+      OPENPHOTOS_MASTER_KEY_NEXT: ${OPENPHOTOS_MASTER_KEY_NEXT:-}
     volumes: !override
       - /var/cache/openphotos
       - *db-ca
@@ -73,6 +74,7 @@ services:
       SSL_CERT_FILE: /run/openphotos/db-ca.crt
       OPENPHOTOS_MASTER_KEY_FILE: ""
       OPENPHOTOS_MASTER_KEY: ${OPENPHOTOS_MASTER_KEY:?set OPENPHOTOS_MASTER_KEY (openphotos keys init)}
+      OPENPHOTOS_MASTER_KEY_NEXT: ${OPENPHOTOS_MASTER_KEY_NEXT:-}
       OPENPHOTOS_SCRATCH_DIR: /var/lib/openphotos/scratch
       OPENPHOTOS_WORKER_HEALTH_PORT: "8082"
     volumes: !override

@@ -313,6 +313,7 @@ async def test_wrong_groups_change_nothing(site: Site) -> None:
     ("nxt", "code"),
     [
         ("missing", "master_key_external"),
+        ("blank", "master_key_external"),
         ("same", "next_key_same"),
         ("damaged", "next_key_damaged"),
     ],
@@ -320,7 +321,7 @@ async def test_wrong_groups_change_nothing(site: Site) -> None:
 async def test_a_bad_second_secret_is_refused_and_does_no_harm(
     site: Site, nxt: str, code: str
 ) -> None:
-    value = {"missing": None, "same": site.old_kit, "damaged": site.new_kit[:-6]}[nxt]
+    value = {"missing": None, "blank": " ", "same": site.old_kit, "damaged": site.new_kit[:-6]}[nxt]
     await site.start(site.old_kit, value)
     await site.server_reads(site.api)  # a normal start does not care
     with pytest.raises(KeyLifecycleError) as caught:

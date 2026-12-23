@@ -84,6 +84,20 @@ describe('container environments (compose.yml, per service)', () => {
     expect(workerEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
   });
 
+  it('pass the next master key to the api and the worker while it is set, never to auth', async () => {
+    const rotating = { ...settings, OPENPHOTOS_MASTER_KEY_NEXT: 'OPK1-BBBBB' } as Env;
+    for (const [build, spec] of [[apiEnv, API_SPEC], [workerEnv, WORKER_SPEC]] as const) {
+      expect(build(rotating)).toMatchObject({ OPENPHOTOS_MASTER_KEY: 'OPK1-AAAAA', OPENPHOTOS_MASTER_KEY_NEXT: 'OPK1-BBBBB' });
+      expect(build(settings)).not.toHaveProperty('OPENPHOTOS_MASTER_KEY_NEXT');
+      // Adding, replacing or removing it restarts the container; without it nothing changes.
+      const print = async (env: Env) => configFingerprint(await buildStartOptions(spec, 'image', env));
+      expect(await print(rotating)).not.toBe(await print(settings));
+      expect(await print({ ...settings, OPENPHOTOS_MASTER_KEY_NEXT: '' } as Env)).toBe(await print(settings));
+    }
+    expect(authEnv(rotating)).toEqual(authEnv(settings));
+    expect(missingSettings(settings, 'api')).toEqual([]);
+  });
+
   it('names what is missing', () => {
     expect(missingSettings({} as Env, 'worker')).toEqual(['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_MASTER_KEY']);
     expect(missingSettings(settings, 'api')).toEqual([]);
