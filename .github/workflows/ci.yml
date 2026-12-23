@@ -8,6 +8,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 45  # normally 17 to 22; a browser download that hangs would go on for hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
