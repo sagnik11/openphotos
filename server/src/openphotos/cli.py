@@ -39,14 +39,15 @@ truncated, garbled or mistyped value) and prints only its public key id, never t
 ``backup create``, ``list --bucket``, ``prune`` and ``keys publish`` use the bucket connection the
 owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings (as the API and the
 worker do). ``storage sweep-orphans`` reports bucket objects under ``o/`` and ``d/`` that no row
-refers to and, with ``--no-dry-run``, deletes them; it is a dry run unless told otherwise, and never
-touches an object younger than 24 hours. ``maps`` manages optional PMTiles map extracts in the
-bucket under ``maps/`` (server/README.md "Maps"); like ``backup create`` it uses the bucket the
-owner saved in the setup wizard, else the ``OPENPHOTOS_STORAGE_*`` settings. ``backup restore``
-starts from an empty database, which has no saved connection, so it always takes the bucket from
-the ``OPENPHOTOS_STORAGE_*`` settings. With those set, ``list --bucket`` needs no database at all,
-so both work on any computer. The database URL contains a password: it comes from
-``OPENPHOTOS_DATABASE_URL`` or a file, never from the command line.
+refers to and, with ``--no-dry-run``, deletes the derivatives among them, never an original; it is
+a dry run unless told otherwise, and never touches an object younger than 24 hours. ``maps``
+manages optional PMTiles map extracts in the bucket under ``maps/`` (server/README.md "Maps"); like
+``backup create`` it uses the bucket the owner saved in the setup wizard, else the
+``OPENPHOTOS_STORAGE_*`` settings. ``backup restore`` starts from an empty database, which has no
+saved connection, so it always takes the bucket from the ``OPENPHOTOS_STORAGE_*`` settings. With
+those set, ``list --bucket`` needs no database at all, so both work on any computer. The database
+URL contains a password: it comes from ``OPENPHOTOS_DATABASE_URL`` or a file, never from the
+command line.
 
 ``recover`` writes every original file to a folder, decrypted and checked, with only the bucket
 (``OPENPHOTOS_STORAGE_*``) and the recovery kit: no database (``openphotos.recovery``). It asks for
@@ -596,11 +597,19 @@ async def storage_sweep_orphans(
         f"scanned {report.scanned} objects: {report.referenced} in use, {report.young} newer than "
         f"{report.grace}, {report.orphans} orphaned ({report.orphan_bytes} bytes)"
     )
-    if report.kept:
+    if report.held:
         print(
-            f"kept {report.kept} objects without a row: written between a backup and its restore, "
-            "they may be photos this database does not know"
+            f"kept {report.held} originals without a row ({report.held_bytes} bytes): they may be "
+            "photos this database does not know, and are never deleted here"
         )
+    if report.missed:
+        print(
+            "The bucket has database backups that this database has not recorded. It looks like an "
+            f"older copy. The newest backup from before is {report.missed_backups[-1]} "
+            "(docs/deploy-cloudflare.md, section 22)."
+        )
+    if report.kept:
+        print(f"kept {report.kept} derivatives from a time this database may have missed")
     if dry_run:
         print("Dry run: nothing was deleted. Run with --no-dry-run to delete the orphans.")
     else:

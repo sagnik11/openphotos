@@ -50,7 +50,6 @@ from sqlalchemy import exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.backups import restores
 from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, FormatError
 from openphotos.crypto.keks import Kek, KekKind
@@ -1187,7 +1186,7 @@ async def store_file(
     far away; this costs one and about a dozen, half of them while the bytes come in. There is
     nothing to resume. A request that failed is sent again as a whole and encrypted with a new
     key, so no key ever encrypts two versions of the file. An object left by a crash between the
-    bucket and the database has no row, and the orphan sweep removes it.
+    bucket and the database has no row; it stays, and the orphan sweep reports it.
     """
     now = now or utcnow()
     sha256 = request.sha256
@@ -1280,7 +1279,8 @@ async def store_file(
 
 
 async def _drop_unused(db: AsyncSession, store: ObjectStore, key: str) -> None:
-    """Remove an object that did not become an asset. If that fails, the orphan sweep does it."""
+    """Remove an object that this request stored and that did not become an asset. If that fails,
+    it stays: the orphan sweep only reports originals."""
     try:
         if not await _referenced(db, key):
             await store.delete([key])
@@ -1322,19 +1322,44 @@ async def _referenced(db: AsyncSession, key: str) -> bool:
     return bool(await db.scalar(select(exists().where(StoredObject.key == key))))
 
 
-async def clean_bucket(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
-    """Abort the multipart upload and delete the assembled object, unless an asset uses it.
+async def _is_useless(db: AsyncSession, store: ObjectStore, upload: Upload) -> bool:
+    """Whether the server has read the assembled file, and it is damaged, not what the client
+    announced, or a second copy of a file that is in the bucket."""
+    if upload.state == "failed":
+        return upload.failure in ("hash_mismatch", "integrity")
+    if upload.state != "complete" or upload.outcome != "duplicate":
+        return False
+    first = await db.scalar(
+        select(StoredObject.key).where(
+            StoredObject.asset_id == upload.asset_id, StoredObject.role == Role.ORIGINAL.label
+        )
+    )
+    return first is not None and await store.exists(first)
 
-    Both are idempotent, so this can run again after a crash or a failed attempt. After a restore
-    from a backup, a session that is open here may have been completed since: the object stays.
+
+async def clean_bucket(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
+    """Abort the multipart upload, and delete the assembled object if it is of no use.
+
+    Both are idempotent, so this can run again after a crash or a failed attempt. A session that
+    was aborted or has expired normally has no assembled object. If it has one, the server crashed
+    between the bucket and the database, or the database is an older copy and the upload was
+    completed since. Then it is a photo, perhaps the only copy: it stays, whatever the session
+    says, and the orphan sweep reports it.
     """
     if upload.state == "complete" and upload.outcome != "duplicate":
         return
     if upload.multipart_id is not None:
         await store.abort_multipart(upload.object_key, upload.multipart_id)
     key = upload.object_key
-    if not await _referenced(db, key) and not await restores.keeps(db, store, key):
+    if await _referenced(db, key):
+        return
+    if await _is_useless(db, store, upload):
         await store.delete([key])
+    elif await store.exists(key):
+        log.warning(
+            "kept a finished file that no photo uses",
+            extra={"upload_id": str(upload.id), "state": upload.state},
+        )
 
 
 async def clean_up_now(

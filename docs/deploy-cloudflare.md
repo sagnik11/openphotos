@@ -646,6 +646,7 @@ and worker containers (**verify on first deploy**).
 | Save bucket: "Another OpenPhotos server already uses this bucket" | The bucket holds the `meta/instance.json` of another installation, or of an earlier try with another database. Use a new bucket or a **Key prefix**. Empty the old one only if you are sure no photo in it is needed |
 | **Admin > Storage** says keys have no confirmed copy in the bucket | Press **Recheck**. If it stays, the worker's or api's log names the reason. Uploads wait until the key they need is stored |
 | **Admin > Storage** says the last database backup failed | The line under it says why. The server tries again every hour. If your PostgreSQL version is not supported yet, update OpenPhotos; PlanetScale's own backups go on meanwhile ([section 22](#22-backups-and-restore)) |
+| **Admin > Storage** shows "Files without a photo" | The bucket has originals that the database does not know. They are never deleted. If photos are missing, see [section 22](#22-backups-and-restore); a few can also be left over from uploads that were cut off |
 | `public_access` **Failed** | The bucket answered an unauthenticated read of the probe object through the S3 endpoint. Check the bucket's settings (step 4) and test again |
 | Uploads fail with `NotImplemented`, `InvalidRequest` or checksum errors | The checksum mode was set to `when_supported`: save the bucket again from the wizard |
 
@@ -687,6 +688,19 @@ Everything with Cloudflare's network, the containers and PlanetScale is in
 
 PlanetScale makes backups of its own as well, but they are short-lived and gone if the database or the
 account is deleted. The daily copy in R2 does not depend on PlanetScale.
+
+**Do not restore the database in PlanetScale.** Use the steps below instead. PlanetScale would put an
+older copy back without OpenPhotos knowing. Photos uploaded after that copy would not be shown any more,
+and photos you took out of the trash since would be in the trash again. If it has happened:
+
+* The originals are still in the bucket. OpenPhotos never deletes an original that the database does not
+  know, and **Admin > Storage** says how many there are (it looks once a week).
+* Look through the **Trash** soon, and take out what you want to keep: it is emptied after 30 days.
+* To get the missing photos back with their albums and dates, restore the newest backup **from before**
+  PlanetScale's restore into a new database, as below with `--backup <id>`. **Admin > Storage** names it when
+  there is one. Not simply the newest: backups made since do not know the missing photos either.
+* What was uploaded after that backup is not in it. [Section 23](#23-get-your-files-back-without-the-site)
+  downloads those files, and you can upload them again. Files the library has are skipped.
 
 The worker looks once per wake-up whether a day has passed, so a sleeping worker makes the backup within
 about an hour of the time it is due, and does not go to sleep before it is done. One that a deploy cuts
@@ -740,7 +754,8 @@ Cloudflare, so it also works when the site is down.
 8. Delete `restore.env`.
 
 Everything is as it was when the backup was made. Photos uploaded after it are still in the bucket, but the
-site does not show them; it never deletes them. If you still have the original files, upload them again.
+site does not show them; it never deletes them. If you still have the original files, upload them again. If
+not, [section 23](#23-get-your-files-back-without-the-site) downloads them, and you can upload them from there.
 
 To practise, do steps 1 to 6 with a scratch database and stop there: the live site is not touched.
 
