@@ -60,6 +60,9 @@ const EMPTY: UploadSnapshot = {
 }
 const noopSubscribe = () => () => {}
 
+/** Kept with the engine, which outlives this hook while someone signs in again (keep.ts). */
+const leftOf = new WeakMap<UploadEngine, LeftOut>()
+
 export type UploadActions = Pick<
   UploadEngine,
   'pause' | 'resume' | 'cancel' | 'retry' | 'pauseAll' | 'resumeAll' | 'cancelAll' | 'clearFinished'
@@ -98,7 +101,7 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
   useEffect(() => {
     intake.current++ // nobody would see what the engine before this one still queued
     looking.current = 0
-    setLeft(NONE_LEFT_OUT)
+    setLeft((engine && leftOf.get(engine)) ?? NONE_LEFT_OUT)
     if (!engine) return
     takeOver(engine)
     const detach = engine.attach()
@@ -109,11 +112,21 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
     }
   }, [engine, userId])
 
+  const changeLeft = useCallback(
+    (change: (left: LeftOut) => LeftOut) => {
+      if (!engine) return
+      const next = change(leftOf.get(engine) ?? NONE_LEFT_OUT)
+      leftOf.set(engine, next)
+      setLeft(next)
+    },
+    [engine],
+  )
+
   const addFiles = useCallback(
     (inputs: UploadInput[], albumId: string | null = null) => {
       if (!engine || inputs.length === 0) return
-      if (engine.getSnapshot().items.length === 0 && looking.current === 0) setLeft(NONE_LEFT_OUT)
-      const leftOut = (skipped: number) => setLeft((l) => ({ ...l, skipped: l.skipped + skipped }))
+      if (engine.getSnapshot().items.length === 0 && looking.current === 0) changeLeft(() => NONE_LEFT_OUT)
+      const leftOut = (skipped: number) => changeLeft((l) => ({ ...l, skipped: l.skipped + skipped }))
       const batch = engine.nextBatch()
       const empty = new Set(inputs.filter(isEmptyMedia))
       let first: number | null = null
@@ -138,7 +151,7 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
         setNotice((shown) => ({ id, added, resumed, skipped: shown?.id === first ? [...shown.skipped, ...skipped] : skipped }))
       })
     },
-    [engine],
+    [engine, changeLeft],
   )
 
   const actions = useMemo<UploadActions | null>(
@@ -149,7 +162,7 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
         cancel: (id) => {
           // An interrupted upload was not chosen this time, so nobody counts on seeing it.
           const chosen = engine.getSnapshot().items.some((i) => i.id === id && i.batch != null)
-          if (chosen) setLeft((l) => ({ ...l, removed: l.removed + 1 }))
+          if (chosen) changeLeft((l) => ({ ...l, removed: l.removed + 1 }))
           engine.cancel(id)
         },
         retry: (id) => engine.retry(id),
@@ -162,14 +175,14 @@ export function useUploads(enabled: boolean, makeEngine: () => UploadEngine = cr
           looking.current = 0
           engine.cancelAll()
           const removed = before - chosen()
-          setLeft((l) => ({ ...l, removed: l.removed + removed }))
+          changeLeft((l) => ({ ...l, removed: l.removed + removed }))
         },
         clearFinished: () => {
-          setLeft(NONE_LEFT_OUT)
+          changeLeft(() => NONE_LEFT_OUT)
           engine.clearFinished()
         },
       },
-    [engine],
+    [engine, changeLeft],
   )
 
   return { engine, actions, snapshot, notice, left, addFiles, dismissNotice: useCallback(() => setNotice(null), []) }

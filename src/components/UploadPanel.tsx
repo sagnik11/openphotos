@@ -313,9 +313,9 @@ export function UploadPanel({ snapshot, notice, left = NONE_LEFT_OUT, library, a
       ['duplicate', tally.already],
       ['copies', tally.copies],
       ['failed', tally.failed],
-      // With nothing in the list, the title says it already.
-      ['skipped', items.length > 0 ? left.skipped : 0],
-      ['removed', items.length > 0 ? left.removed : 0],
+      // When everything was skipped, the title says it already.
+      ['skipped', items.length > 0 || left.removed > 0 ? left.skipped : 0],
+      ['removed', left.removed],
     ] as const
   ).filter(([, count]) => count > 0)
   const counts = parts.map(([key, count]) => t(`upload.counts.${key}`, { count }))
@@ -323,7 +323,8 @@ export function UploadPanel({ snapshot, notice, left = NONE_LEFT_OUT, library, a
   if (summary.offline) subtitle = t('upload.head.offline')
   else if (summary.busy && summary.speed > 0) {
     subtitle = formatList([formatSpeed(summary.speed), ...(summary.etaSeconds !== null ? [formatEta(summary.etaSeconds)] : []), ...counts])
-  } else if (!summary.busy && parts.length > 1) {
+  } else if (!summary.busy && summary.paused + summary.interrupted === 0 && parts.length > 1) {
+    // A total only when every file is in one of the numbers.
     subtitle = t('upload.counts.total', { count: parts.reduce((sum, [, count]) => sum + count, 0), counts: formatList(counts) })
   } else subtitle = formatList(counts)
 

@@ -75,11 +75,15 @@ function Rest({ rows, onNear }: { rows: number; onNear: () => void }) {
 
 /** Asks for the photos that rows on screen need and the page does not have: up to 500 at a time, in one request. */
 function useMatchRows(library: UploadLibrary, busy: boolean, items: UploadItemView[], tally: Tally, isShown: (index: number) => boolean) {
-  const unknown = (item: UploadItemView) => isMatch(item, tally) && library.photoState(item.assetId!) === 'unknown'
+  // Once each: the store lets go of rows when it has thousands, and asking again would push out others in turn.
+  const [asked] = useState(() => new Set<string>())
+  const unknown = (item: UploadItemView) =>
+    isMatch(item, tally) && !asked.has(item.assetId!) && library.photoState(item.assetId!) === 'unknown'
   const first = items.findIndex((item, i) => isShown(i) && unknown(item))
   const ask = () => {
     const ids = new Set<string>()
     for (let i = first; i < items.length && ids.size < ASK; i++) if (unknown(items[i])) ids.add(items[i].assetId!)
+    for (const id of ids) asked.add(id)
     if (ids.size > 0) void library.loadPhotos([...ids])
   }
   const latest = useRef(ask)
@@ -119,10 +123,14 @@ export function UploadList({ items, tally, busy, library = UNKNOWN, row }: ListP
   const [shown, setShown] = useState<ReadonlySet<number>>(() => new Set([0]))
   useMatchRows(library, busy, items, tally, (index) => shown.has(Math.floor(index / CHUNK)))
 
+  // What was known of a photo stays, also when the store lets go of its row.
+  const [seen] = useState(() => new Map<string, { fileName: string; thumbUrl: string | null }>())
   const matchOf = (item: UploadItemView): MatchProps | null => {
     if (!isMatch(item, tally)) return null
     const id = item.assetId!
-    const media = library.photo(id)?.server
+    const row = library.photo(id)?.server
+    if (row) seen.set(id, { fileName: row.fileName, thumbUrl: row.thumbUrl })
+    const media = row ?? seen.get(id)
     return {
       matchName: media?.fileName ?? tally.names.get(id),
       matchThumb: media?.thumbUrl ?? null,
@@ -133,7 +141,8 @@ export function UploadList({ items, tally, busy, library = UNKNOWN, row }: ListP
   const chunks = Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, n) => n)
   return (
     <ul className="upload-list">
-      {chunks.map((n) => {
+      {/* One flat list, so that a row stays the same element when others before it go. */}
+      {chunks.flatMap((n) => {
         const from = n * CHUNK
         const to = Math.min(items.length, from + CHUNK)
         if (!shown.has(n)) return <Rest key={`rest-${n}`} rows={to - from} onNear={() => setShown((s) => new Set(s).add(n))} />

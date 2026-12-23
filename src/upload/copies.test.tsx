@@ -82,9 +82,9 @@ class Rows {
   }
 }
 
-function setup(library: Library) {
+function setup(library: Library, kept?: UploadEngine) {
   const rows = new Rows(library)
-  const engine = new UploadEngine({
+  const engine = kept ?? new UploadEngine({
     transport: library,
     hasher: byContent,
     store: new MemoryQueueStore(),
@@ -226,6 +226,26 @@ describe('the numbers add up to the files chosen', () => {
     await page.wait(5000)
     expect(page.summary()).toBe('4 files: 1 uploaded, 3 taken off the list')
   })
+
+  it('also when only skipped and removed files are left, and names no total while a file is paused', async () => {
+    const library = new Library()
+    library.holdWhole = true
+    const page = setup(library)
+    act(() => page.uploads().addFiles([image('a.jpg', 'a'), image('notes.txt', 'text')]))
+    const id = page.engine.getSnapshot().items[0].id
+    act(() => page.uploads().actions!.pause(id))
+    expect(page.summary()).toBe('1 skipped')
+    act(() => page.uploads().actions!.cancel(id))
+    expect(page.summary()).toBe('2 files: 1 skipped, 1 taken off the list')
+  })
+
+  it('keeps the skipped files counted when the page is drawn anew around the same uploads', async () => {
+    const first = setup(new Library())
+    await first.add([image('a.jpg', 'a'), image('notes.txt', 'text')])
+    cleanup()
+    const again = setup(new Library(), first.engine)
+    expect(again.summary()).toBe('2 files: 1 uploaded, 1 skipped')
+  })
 })
 
 describe('the photo a file matches', () => {
@@ -290,6 +310,13 @@ describe('a list of 10,000 files', () => {
       await act(() => vi.advanceTimersByTimeAsync(100))
       expect(drawn()).toHaveLength(300)
       expect(drawn()[299]).toHaveTextContent('Same as img_5199.jpg')
+      expect(rows.asked).toHaveLength(2)
+
+      // The store lets go of rows when it has thousands: the list keeps the names, and does not ask again.
+      rows.rows.clear()
+      rows.onChange()
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      expect(drawn()[0]).toHaveTextContent('Same as img_0.jpg')
       expect(rows.asked).toHaveLength(2)
     } finally {
       vi.unstubAllGlobals()
