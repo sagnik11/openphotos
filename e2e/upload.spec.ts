@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
+import { idOf, loaded, makeRow, mockLibrary } from './libraryMock'
 
 // The upload UI against a mocked server (no real server in e2e). The mock follows the contract in
 // server/README.md ("Uploads"): 1-based parts, camelCase bodies, error bodies {detail: {code, message}}.
@@ -308,4 +310,41 @@ test('after a reload, re-selecting the file resumes and sends only the missing p
   await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible({ timeout: 20_000 })
   expect(mock.creates).toEqual(['up-1']) // no second session
   expect(mock.puts.map((p) => p.part).sort()).toEqual([3, 4]) // only the missing parts
+})
+
+test('says which photo a file is the same as, and opens it', async ({ page }) => {
+  // 150 photos, the first of them far below what the page has loaded.
+  const m = await mockLibrary(page, Array.from({ length: 150 }, (_, i) => makeRow(i + 1)))
+  const sea = { name: 'DSC_7001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('the sea') }
+  const known = { [createHash('sha256').update(sea.buffer).digest('hex')]: idOf(1) }
+  await page.route('**/api/uploads/check', (route) => json(route, 200, { known }))
+  await page.goto('/')
+  await expect.poll(() => loaded(page)).toBeGreaterThan(5)
+  const before = m.rowRequests.length
+  await page.locator('input[type=file]').first().setInputFiles([
+    { ...sea, name: 'IMG_0001.jpg' },
+    sea,
+    { ...sea, name: 'sea again.jpg' },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') },
+  ])
+
+  const panel = page.getByRole('region', { name: 'Uploads finished' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText('4 files: 1 already in your library, 2 exact copies of other photos, 1 skipped')).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Already in your library: open IMG_0001.jpg' })).toBeVisible()
+  const same = panel.getByRole('link', { name: 'Same as IMG_0001.jpg' })
+  await expect(same).toHaveCount(2)
+  await expect(same.first().locator('img')).toHaveJSProperty('complete', true)
+  expect(m.rowRequests.slice(before).filter((ids) => ids.includes(idOf(1)))).toHaveLength(1)
+  await expectNoSeriousViolations(page)
+
+  await same.first().focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(new RegExp(`[?]open=${idOf(1)}$`))
+  const viewer = page.getByRole('dialog', { name: /IMG_0001/ })
+  await expect(viewer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(page).not.toHaveURL(/open=/)
+  await expect(panel).toBeVisible()
 })

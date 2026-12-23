@@ -538,10 +538,14 @@
       "processing": "Uploaded. Getting {count, plural, one {# file} other {# files}} ready"
     },
     "counts": {
+      "total": "{count, plural, one {# file} other {# files}}: {counts}",
       "done": "{count, number} uploaded",
+      "copies": "{count, plural, one {# exact copy of another photo} other {# exact copies of other photos}}",
       "duplicate": "{count, number} already in your library",
       "restored": "{count, number} back from the Trash",
-      "failed": "{count, number} failed"
+      "failed": "{count, number} failed",
+      "skipped": "{count, number} skipped",
+      "removed": "{count, number} taken off the list"
     },
     "progress": {
       "overall": "Overall upload progress",
@@ -561,6 +565,7 @@
       "cancel": "Cancel {name}",
       "retry": "Retry {name}",
       "remove": "Remove {name} from the list",
+      "openMatch": "Already in your library: open {name}",
       "progress": "Upload progress of {name}",
       "of": "{done} of {total}",
       "valueText": "{percent, number}%, {done} of {total}"
@@ -573,6 +578,7 @@
       "paused": "Paused",
       "done": "Uploaded",
       "duplicate": "Already in your library",
+      "sameAs": "Same as {name}",
       "restored": "Back from the Trash",
       "failed": "Failed",
       "interrupted": "Select the file again",
@@ -624,6 +630,7 @@
       "discard": "Discard"
     },
     "waitingStorage": "Files in this list are sent as soon as there is one; keep this tab open.",
+    "copiesNote": "A photo is kept once, however many copies of it you choose, so your library can show fewer photos than you chose. The list says which photo each copy is the same as.",
     "keepOpen": "Keep this tab open while files upload. On an iPhone or iPad, uploads pause when the screen locks or you switch apps; reopen this page and select the files again to continue.",
     "drop": {
       "title": "Drop to upload",
@@ -636,7 +643,7 @@
       "online": "Back online. Uploads resumed.",
       "noStorage": "Uploads are waiting: there is no bucket to store files in.",
       "storageBack": "The bucket is ready. Uploads resumed.",
-      "finished": "Uploads finished: {done, number} uploaded, {restored, plural, =0 {} other {# back from the Trash, }}{duplicate, number} already in your library, {failed, number} failed.",
+      "finished": "Uploads finished: {done, number} uploaded, {restored, plural, =0 {} other {# back from the Trash, }}{copies, plural, =0 {} one {# exact copy of another photo, } other {# exact copies of other photos, }}{duplicate, number} already in your library, {failed, number} failed{skipped, plural, =0 {} other {, # skipped}}{removed, plural, =0 {} other {, # taken off the list}}.",
       "ready": "The server is done preparing your uploaded files."
     },
     "processingNote": "Your files are safe on the server, which is now making previews. This can take a minute or two. You can close this tab."
