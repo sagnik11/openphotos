@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { picturesShown } from './firstPictures'
 import { ThumbQueue, type Rank } from './thumbQueue'
 
 /** How far ahead of the viewport a tile starts loading: about one screen above and below. */
@@ -149,9 +150,11 @@ export function useThumb(id: string, url: string | null, ref: RefObject<Element 
       loadedRef.current = true
       setLoaded(true)
       loader?.queue.done(id)
+      if (loader?.queue.isIdle) picturesShown()
     },
     onError: () => {
       loader?.queue.done(id, false)
+      if (loader?.queue.isIdle) picturesShown()
       setSrc(null)
       const pause = THUMB_RETRY_MS[tries.current++]
       if (pause === undefined) setFailed(true)

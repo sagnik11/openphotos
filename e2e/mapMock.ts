@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Page, Route } from '@playwright/test'
+import { FIRST_ROWS } from '../src/store/api'
 import { facetsOf, matchesFilter, type FilterBody, type Mock, type Row } from './libraryMock'
 
 // The map's side of the mocked server (OP-044, OP-045): the filter model's location fields on the listing and the
@@ -93,7 +94,8 @@ export async function mockMap(page: Page, m: Mock): Promise<MapMock> {
   const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {})
   await page.route('**/api/assets/query', (route) => {
     const f = route.request().postDataJSON() as Filter
-    mock.queries.push(f)
+    // The timeline asks for its first rows here too; those are not the map's.
+    if (f.limit !== FIRST_ROWS) mock.queries.push(f)
     const all = rowsFor(m, f).filter((r) => inScope(m, r, f) && matchesFilter(r, f)).sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1))
     const start = f.cursor ? all.findIndex((r) => r.id === f.cursor) + 1 : 0
     const items = all.slice(start, start + (f.limit ?? 100))

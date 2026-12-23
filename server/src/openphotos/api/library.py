@@ -39,7 +39,7 @@ from openphotos.api.filters import FilterBody, FilterParams, prepare_filter
 from openphotos.api.keys import StorageState, require_keys_ready, storage_state
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
-from openphotos.auth.deps import Db
+from openphotos.auth.deps import CurrentPrincipal, Db, reads_only
 from openphotos.auth.library import library_of
 from openphotos.db.models import Album, Asset, AssetVideo, Job
 from openphotos.jobs import queue
@@ -52,9 +52,9 @@ from openphotos.library.listing import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     BadCursor,
-    count_assets,
-    last_seq,
+    count_of,
     list_assets,
+    seq_of,
 )
 from openphotos.library.pairs import album_scope, display_ids, with_partners
 from openphotos.library.rows import AssetRow, load_rows
@@ -78,8 +78,8 @@ class LibraryRef:
     library_id: uuid.UUID
 
 
-async def current_library(user_id: UserId, db: Db) -> LibraryRef:
-    library_id = await library_of(db, user_id)
+async def current_library(user_id: UserId, principal: CurrentPrincipal, db: Db) -> LibraryRef:
+    library_id = principal.library_id or await library_of(db, user_id)
     if library_id is None:  # current_user_id has just made sure it exists
         raise api_error(404, "not_found", "No library.")
     return LibraryRef(user_id, library_id)
@@ -150,16 +150,25 @@ async def _page(
 
 
 @router.get("/library", response_model=LibrarySummary)
+@reads_only
 async def library_summary(lib: Lib, db: Db, request: Request) -> LibrarySummary:
-    token = await last_seq(db, lib.library_id)
-    albums = await db.scalar(
-        select(func.count()).select_from(Album).where(Album.library_id == lib.library_id)
+    counted = await db.execute(
+        select(
+            seq_of(lib.library_id),
+            select(func.count())
+            .select_from(Album)
+            .where(Album.library_id == lib.library_id)
+            .scalar_subquery(),
+            count_of(lib.library_id, Filter()),
+            count_of(lib.library_id, Filter(favorite=True)),
+        )
     )
+    token, albums, assets, favorites = counted.one()
     return LibrarySummary(
-        assets=await count_assets(db, lib.library_id, Filter()),
-        favorites=await count_assets(db, lib.library_id, Filter(favorite=True)),
-        albums=int(albums or 0),
-        sync_token=str(token),
+        assets=assets,
+        favorites=favorites,
+        albums=albums,
+        sync_token=str(token or 0),
         storage=await storage_state(request, db),
     )
 
@@ -173,6 +182,7 @@ class AssetListParams(FilterParams):
 
 
 @router.get("/assets", response_model=AssetPage, responses=error_responses(400))
+@reads_only
 async def list_library(lib: Lib, db: Db, params: Annotated[AssetListParams, Query()]) -> AssetPage:
     """The listing, newest capture first by default: (takenAt desc, id desc), 100 rows a page.
     The filter and `sort` are documented in server/README.md, "Filters and facets"."""
@@ -186,6 +196,7 @@ class AssetQuery(FilterBody):
 
 
 @router.post("/assets/query", response_model=AssetPage, responses=error_responses(400))
+@reads_only
 async def query_library(body: AssetQuery, lib: Lib, db: Db) -> AssetPage:
     return await _page(db, lib, body.to_filter(), body.limit, body.cursor, body.sort)
 
@@ -200,6 +211,7 @@ class ChangesOut(ApiModel):
 
 
 @router.get("/changes", response_model=ChangesOut, responses=error_responses(410))
+@reads_only
 async def library_changes(
     lib: Lib,
     db: Db,
@@ -445,6 +457,7 @@ async def _checked_cover(
 
 
 @router.get("/albums", response_model=list[AlbumOut])
+@reads_only
 async def list_albums(lib: Lib, db: Db) -> list[AlbumOut]:
     return await album_service.list_albums(db, lib.library_id)
 

@@ -230,8 +230,8 @@ to get one: with every connection in such hands, all of them would wait until th
 its session on (`StoreProvider.get(db)`), or gives its connection back first
 (`tests/auth/test_one_connection.py`).
 
-A connection that was idle for 10 s is checked before use, and the worker keeps its extra connections
-open instead of making them anew. Each API and worker process also holds one
+A connection that was idle for 10 s is checked before use, and the API and the worker keep their extra
+connections open instead of making them anew. Each API and worker process also holds one
 LISTEN connection of its own. The auth service has its own pool (`OPENPHOTOS_AUTH_DB_POOL_MAX`,
 default 5, auth/README.md).
 
@@ -590,7 +590,7 @@ a check, a key that works stays in use. The start of the web client asks for `GE
 /api/admin/keys/state`, which tells `ready` from memory. The API checks first when a change was
 announced since the last check, and, as long as its `LISTEN` connection (opened with the first
 `/api/events` stream) is not up, when that check is more than a minute old. Any other status is
-always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 4
+always checked first. `tests/auth/test_start_db.py` counts the database round trips of the start: 3
 for `/api/me`, 3 for the state and 10 for the full status.
 
 ### Endpoints (owner only)
@@ -2401,7 +2401,9 @@ where the photo was taken (see "Capture date"), or for an asset not processed ye
 as a UTC wall clock. Day `d` is `floor(key / 86 400 000 000)`.
 
 There is no thumbnail version in the index: a thumbnail URL needs the row's `variants`, and the
-client fetches rows for the items near the viewport (`POST /api/assets/rows`) before it asks for
+client asks for the first 150 rows together with the index (`POST /api/assets/query`), so that the
+first pictures wait for one answer and not for two in turn. Later it
+fetches rows for the items near the viewport (`POST /api/assets/rows`) before it asks for
 their thumbnails, one request for up to 500 tiles. The index carries what layout and placeholders
 need: aspect, colour, the badges and the video length.
 
@@ -2415,6 +2417,21 @@ album change in the feed when the filter is an album (membership is not in a row
 flags are computed in SQL, so encoding is column-wise (`zip`, `array`, `bytes.join`) with no
 per-row Python, and runs in a thread, as gzip does. The database test with 100 000 rows asserts
 the server time and prints it with the plan in the CI log's warnings summary.
+
+### Few round trips
+
+The database may be 230 ms away, so a request is as slow as the number of its round trips.
+`tests/auth/test_start_db.py` fails when one of those that an opening app waits for takes more: 3
+each for the index, a page and rows by id (2 for an index that has not changed; one more for an empty
+page, `library.listing.rows_and_seq`).
+
+- The session, its user and their library are read in one statement (`auth.session.load_principal`).
+- A route marked `@reads_only` (`auth.deps`) runs each statement as a transaction of its own, without
+  `BEGIN` and `ROLLBACK`. Such a route must not write.
+- The API sets what large scans need (`db.session.SCAN_SETTINGS`) once per connection. On a PgBouncer
+  port (6432) nothing lasts longer than a transaction: there every scan sets them itself, in an
+  ordinary transaction, for a few more round trips. Use the direct port 5432.
+- What a row needs from other tables is one statement for all rows (`library.rows`).
 
 ## Filters and facets
 
