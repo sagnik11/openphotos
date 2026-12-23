@@ -437,7 +437,9 @@ The migration environment takes a Postgres advisory lock inside the migration tr
 (`server/migrations/env.py`): if two runs start at once (a second host, or `docker compose run
 migrate` by hand), the second waits for the first to commit and then finds nothing left to do. A
 failed migration rolls back completely (Postgres runs the DDL in the same transaction), the
-services do not start, and `docker compose logs migrate` says why.
+services do not start, and `docker compose logs migrate` says why. While a table is in use for
+long, by a backup for example, the migration tries again for about five minutes and then fails
+without having changed anything: run `docker compose up -d` again later.
 
 Take a backup before upgrading (`docker compose exec -T worker openphotos backup create`).
 Downgrades are not supported; restore the backup instead.

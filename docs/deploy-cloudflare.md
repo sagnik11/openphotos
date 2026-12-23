@@ -414,6 +414,8 @@ cancelled.
 
 * Read the release notes before upgrading. Migrations are not undone by deploying an older
   version: going back means restoring the database ([section 22](#22-backups-and-restore)) as well.
+* If **Apply database migrations** fails with `lock timeout`, a table was in use for too long, by a
+  backup for example. Nothing was changed: run the deploy again later.
 * Deploy when nobody is uploading or downloading: requests in flight while a container restarts
   can fail. The browser retries uploads; a ZIP download that is cut off has to be started again.
 * `OPENPHOTOS_RESTART` ([section 15](#15-optional-settings)) restarts all containers without an

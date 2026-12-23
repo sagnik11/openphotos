@@ -943,7 +943,7 @@ In two parts: rotating the master key, and giving a library a new key. The secon
 
 **Acceptance criteria**
 - [ ] An external security review covers authentication, sessions, album sharing and invites, media endpoints, the decoder sandbox and the key lifecycle; high and critical findings are fixed.
-- [ ] Upgrade tests pass from every earlier release to v1.0 with data intact.
+- [ ] Upgrade tests pass from every earlier release to v1.0 with data intact. (Until there are releases: from earlier schema versions, `server/tests/upgrade`, in CI on Postgres 16, 17 and 18.)
 - [ ] The web app is installable on every supported platform and shows a clear offline state.
 - [ ] The self-hosting guide, the operator pages, the storage-provider list and the encryption document are current.
 - [ ] A static demo with CC0 sample photos and a mocked API is published.
