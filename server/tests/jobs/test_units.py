@@ -220,7 +220,16 @@ class _NoRows:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
+    def in_transaction(self) -> bool:
+        return False
+
+    async def connection(self) -> None:
+        return None
+
     async def scalar(self, statement: object) -> None:
+        return None
+
+    async def rollback(self) -> None:
         return None
 
 
