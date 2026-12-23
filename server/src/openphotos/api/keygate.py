@@ -13,7 +13,7 @@ a verdict requests pass, but none that needs the keys can succeed: ``Keyring.req
 refuses, and the key routes run the checks themselves first.
 """
 
-import contextlib
+import asyncio
 import json
 import logging
 from typing import Any
@@ -30,16 +30,23 @@ log = logging.getLogger("openphotos.api")
 HEALTH = "/api/health"
 #: Answers only when the database may be an older copy of itself (``api.keys_repair``).
 REPAIR = "/api/admin/keys/repair"
+#: Seconds a check waits for its database connection. The next one is due soon after.
+CONNECT_LIMIT = 10.0
 _EXEMPT = frozenset({HEALTH, "/api/docs", "/api/openapi.json", "/api/docs/oauth2-redirect"})
 
 
 async def run_key_checks(app: Any) -> None:
     keyring: Keyring = app.state.keyring
     async with app.state.sessionmaker() as db:
-        # Its connection first: requests that hold theirs may wait for the check to end. Without a
-        # database the check itself says so.
-        with contextlib.suppress(SQLAlchemyError):
-            await db.connection()
+        # Its connection first: requests that hold theirs may wait for the check to end. One short
+        # attempt, outside the check: within it, everyone else would wait for a second one too.
+        try:
+            async with asyncio.timeout(CONNECT_LIMIT):
+                await db.connection()
+        except (SQLAlchemyError, TimeoutError) as exc:
+            log.warning("key checks could not reach the database: %s", type(exc).__name__)
+            keyring.database_unreachable()
+            return
         await keyring.check(SqlKeyRepository(db))
 
 

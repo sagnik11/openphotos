@@ -152,6 +152,12 @@ class KeyStatus:
         return self.code in (READY, KIT_UNCONFIRMED)
 
 
+_UNREACHABLE = KeyStatus(
+    KEYSTORE_UNAVAILABLE,
+    "The database cannot be reached, so the keys cannot be checked.",
+)
+
+
 def _hex_to_bytes(value: object) -> bytes | None:
     if not isinstance(value, str):
         return None
@@ -352,12 +358,7 @@ class Keyring:
                         return self._status
                     announced = self._announced_seen
                     probe._master = None
-                    probe._set(
-                        KeyStatus(
-                            KEYSTORE_UNAVAILABLE,
-                            "The database cannot be reached, so the keys cannot be checked.",
-                        )
-                    )
+                    probe._set(_UNREACHABLE)
                 if epoch == self._epoch:
                     self._announced_seen = announced
                     status = self._replace(probe)
@@ -365,6 +366,14 @@ class Keyring:
                         await self._report(repo)
                     return status
                 # This process changed the keys meanwhile: what was read may be older than that.
+
+    def database_unreachable(self) -> KeyStatus:
+        """There was no connection to run ``check`` on. Notes that for ``recheck_due``, unless a
+        check has reached a verdict meanwhile."""
+        self._last_check = self._clock()
+        if self._status.code in RECHECK:
+            self._set(_UNREACHABLE)
+        return self._status
 
     async def _report(self, repo: KeyRepository) -> None:
         """Which keys this process was started with, for a rotation. The keys work without it."""

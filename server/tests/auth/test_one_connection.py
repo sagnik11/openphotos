@@ -21,6 +21,7 @@ from sessionkit import cookie
 from sitekit import Site, photo
 from sqlalchemy import select
 
+from openphotos.api import keygate
 from openphotos.api.keygate import run_key_checks
 from openphotos.api.main import create_app
 from openphotos.api.uploads import FILE_INFO_HEADER
@@ -29,7 +30,7 @@ from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, StoredObject
 from openphotos.ids import uuid7
-from openphotos.keys.keyring import Keyring
+from openphotos.keys.keyring import _UNREACHABLE, KEYSTORE_UNAVAILABLE, Keyring
 from openphotos.keys.sql import SqlKeyRepository
 
 pytestmark = pytest.mark.anyio
@@ -188,3 +189,23 @@ async def test_a_key_check_has_its_connection_before_others_wait_for_it(site: Si
                 await app.state.keyring.check(SqlKeyRepository(db))
         await checking
         assert app.state.keyring.status.code == "ready"
+
+
+async def test_a_key_check_without_a_connection_ends_after_one_attempt(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await site.wizard()
+    single = {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 30.0}
+    async with started(site, site.settings.database_url, **single) as (app, _):
+        keyring: Keyring = app.state.keyring
+        keyring._status = _UNREACHABLE
+        monkeypatch.setattr(keygate, "CONNECT_LIMIT", 0.5)
+        async with app.state.sessionmaker() as db:
+            await db.connection()
+            async with asyncio.timeout(3):
+                await run_key_checks(app)
+            assert keyring.status.code == KEYSTORE_UNAVAILABLE
+            assert not keyring.recheck_due()  # not at once again
+        # The attempt that was given up left nothing behind: the only connection works.
+        await run_key_checks(app)
+        assert keyring.status.code == "ready"
