@@ -18,6 +18,7 @@ MasterKeyErrorCode = Literal[
     "master_key_damaged",
     "master_key_conflict",
     "master_key_permissions",
+    "next_key_damaged",
 ]
 
 

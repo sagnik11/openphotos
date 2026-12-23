@@ -61,7 +61,9 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | A daily encrypted database backup in the bucket, made by the server itself, with its state on the storage page | Available |
 | Restoring it on any computer from the bucket and the recovery kit (`openphotos backup list / restore`) | Available |
 | No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
-| Key rotation and re-keying a library from the UI | Planned |
+| Replacing the master key from the settings page, with a new recovery kit and without uploading a photo again; both kits work until it is finished | Available |
+| Repairing the keys from the bucket when the database host restored an older copy of the database | Available |
+| Giving a library new keys and encrypting its files again | Planned |
 
 This is encryption at rest with server-held keys. It protects your files from the storage provider and from anyone who only has the bucket. It does not protect them from whoever runs the server. The design is in [docs/design/encryption.md](./design/encryption.md) and has not yet been independently reviewed.
 

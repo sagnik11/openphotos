@@ -69,7 +69,9 @@ Containers have no persistent disk, and the app cannot write Worker secrets (tha
 
 The setup wizard sees `keySource: "environment"` in `GET /api/admin/keys` ("external key mode"). It does not create, show or download a kit, and writes no file. It shows that the key is managed outside OpenPhotos, with its key id to compare with what `keys init` printed, then `POST /api/admin/keys/setup` registers the configured key (201, `kit: null`, `keyFile: null`, `external: true`). The owner then confirms two groups of the kit they saved, as on a VPS. The key-directory read-only advice and the disk-encryption acknowledgement do not apply (`diskEncryptionAckRequired: false`).
 
-Rotating the master key needs a new secret plus a re-key job, which comes with OP-067. Until then `POST /api/admin/keys/rotation`, its confirm, abandon and cleanup, and `openphotos keys restore-file` answer **409 `master_key_external`** with a message saying so. Library-key rotation works as usual. A different secret later (another `keys init`) is refused as `master_key_mismatch`, never adopted.
+**Rotating it** ([encryption.md, section 5.4](./encryption.md#54-master-key-rotation)): the owner adds the new kit as a second secret, `OPENPHOTOS_MASTER_KEY_NEXT`, which only the api and the worker get. Without it `POST /api/admin/keys/rotation` answers **409 `master_key_external`** (as does `openphotos keys restore-file`: there is no file). It is ignored until the owner starts a rotation, and a damaged one does not stop the server. A process that has both uses the one the database names. A different main secret on its own (another `keys init`) is refused as `master_key_mismatch`, never adopted.
+
+A changed secret reaches a container only when it starts again. The Worker compares a digest of the container's settings and restarts the api at the next request and the worker at the next cron run, within about two minutes. `GET /api/admin/keys` reports in `externalKeys` which key ids the api and the worker were started with, and the last step of a rotation is refused until both have the new key alone.
 
 The auth service never reads the master key.
 

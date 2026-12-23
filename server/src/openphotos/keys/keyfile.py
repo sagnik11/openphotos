@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from openphotos.crypto.errors import FormatError
-from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, MasterKey
+from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, ENV_KEY_NEXT, MasterKey
 from openphotos.keys.errors import KeyLifecycleError
 
 log = logging.getLogger("openphotos.keys")
@@ -33,9 +33,10 @@ _MAX_BYTES = 64 * 1024
 
 EXTERNAL_KEY_MESSAGE = (
     f"The master key is managed outside OpenPhotos ({ENV_KEY}, for example a Cloudflare Worker "
-    f"secret), so OpenPhotos cannot write, replace or rotate it. Rotating an external key needs a "
-    f"new secret: a new key from `openphotos keys init`, saved as {ENV_KEY}, plus a re-key of the "
-    f"stored keys, which comes with OP-067. Until then, keep the current key and its recovery kit."
+    f"secret), so OpenPhotos cannot write or replace it. To rotate it, make a new key with "
+    f"`openphotos keys init`, save its recovery kit, and add it as a second secret named "
+    f"{ENV_KEY_NEXT}. Then start the rotation in Settings > Keys. Do not change {ENV_KEY} itself "
+    f"before OpenPhotos tells you to."
 )
 
 

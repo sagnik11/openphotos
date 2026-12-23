@@ -44,6 +44,7 @@ const AccountPage = lazy(() => import('./pages/account/AccountPage').then((m) =>
 const ExportPage = lazy(() => import('./export/ExportPage').then((m) => ({ default: m.ExportPage })))
 const ImportPage = lazy(() => import('./import/ImportPage').then((m) => ({ default: m.ImportPage })))
 const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
+const KeysPage = lazy(() => import('./pages/admin/KeysPage').then((m) => ({ default: m.KeysPage })))
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
 const DuplicatesPage = lazy(() => import('./duplicates/DuplicatesPage').then((m) => ({ default: m.DuplicatesPage })))
 // The map (OP-045) and MapLibre load only on the map routes.
@@ -279,6 +280,7 @@ function Shell() {
           <Route path="/export" element={<Guarded><ExportPage albumName={(id) => store.albumName(id)} /></Guarded>} />
           <Route path="/import" element={<Guarded><ImportPage engine={uploads.engine} /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
+          <Route path="/admin/keys" element={<Guarded roles={['owner']}><KeysPage /></Guarded>} />
           <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage onChanged={() => void storage.recheck()} /></Guarded>} />
           <Route
             path="*"

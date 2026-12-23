@@ -157,6 +157,28 @@ def test_abandon_rotation_over_http(ctx: Ctx) -> None:
     assert not keyfile.next_path(ctx.env.key_file).exists()
 
 
+def test_a_new_kit_outlasts_other_tabs_and_a_restart(ctx: Ctx) -> None:
+    """The owner has saved the new kit and has not typed its groups yet."""
+    body = ctx.post("/api/admin/keys/setup").json()
+    groups = tuple(body["challenge"]["groups"])
+    ctx.post("/api/admin/keys/confirm", {"groups": answers_for(body["kit"], groups)})
+    prepared = ctx.post("/api/admin/keys/rotation").json()
+
+    def look() -> None:
+        for path in ("/api/admin/keys", "/api/admin/keys/state"):
+            ctx.app.state.keyring.announce()  # so that this read has to check the keys
+            assert ctx.client.get(path).status_code == 200
+        assert ctx.client.get("/api/admin/keys").json()["rotation"] == "prepared"
+
+    look()
+    ctx.app.state.keyring = Keyring(ctx.env.mapping)
+    look()
+    answers = answers_for(prepared["kit"], tuple(prepared["challenge"]["groups"]))
+    done = ctx.post("/api/admin/keys/rotation/confirm", {"groups": answers})
+    assert done.status_code == 200, done.text
+    assert done.json()["masterKeyId"] == prepared["masterKeyId"]
+
+
 def test_key_error_mode_serves_only_health(ctx: Ctx) -> None:
     import anyio
 
@@ -243,12 +265,13 @@ def test_external_key_mode_over_http(ctx: Ctx) -> None:
     assert ok.json()["status"] == "ready"
     assert kit not in ok.text
 
-    # Rotation needs a new secret: a clear 409, and nothing changes.
+    # Rotation needs a second secret: a clear 409, and nothing changes.
     rotation = ctx.post("/api/admin/keys/rotation")
     assert rotation.status_code == 409
     detail = rotation.json()["detail"]
     assert detail["code"] == "master_key_external"
-    assert "new secret" in detail["message"] and "OP-067" in detail["message"]
+    assert "OPENPHOTOS_MASTER_KEY_NEXT" in detail["message"]
+    assert ctx.post("/api/admin/keys/rotation/finish").status_code == 409
     assert ctx.post("/api/admin/keys/rotation/cleanup").status_code == 409
     abandon = ctx.client.delete("/api/admin/keys/rotation", headers={CSRF_HEADER: "1"})
     assert abandon.status_code == 409

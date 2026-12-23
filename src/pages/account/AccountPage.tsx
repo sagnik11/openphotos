@@ -254,9 +254,14 @@ export function AccountPage() {
               <Link to="/admin/users">{t('admin.users.title')}</Link>
             </li>
             {user.role === 'owner' && (
-              <li>
-                <Link to="/admin/storage">{t('admin.storage.title')}</Link>
-              </li>
+              <>
+                <li>
+                  <Link to="/admin/storage">{t('admin.storage.title')}</Link>
+                </li>
+                <li>
+                  <Link to="/admin/keys">{t('admin.keys.title')}</Link>
+                </li>
+              </>
             )}
           </ul>
         </Panel>

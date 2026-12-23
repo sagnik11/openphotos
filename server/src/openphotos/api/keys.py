@@ -9,8 +9,9 @@ sent with ``Cache-Control: no-store``. No route returns it again (design 5.2).
 External key mode (``OPENPHOTOS_MASTER_KEY``, e.g. a Cloudflare Worker secret; design
 cloudflare-native.md section 4): ``POST /setup`` registers the configured key and returns no kit
 (``kit`` is null, ``external`` true), since the owner already holds it from ``openphotos keys
-init``; ``POST /confirm`` then checks two groups of that kit as usual. Rotation answers 409
-``master_key_external``.
+init``; ``POST /confirm`` then checks two groups of that kit as usual. ``POST /rotation`` uses the
+key in ``OPENPHOTOS_MASTER_KEY_NEXT`` (409 ``master_key_external`` without one) and returns no kit
+either, and the owner ends the rotation with ``POST /rotation/finish``.
 """
 
 import logging
@@ -198,6 +199,22 @@ class BackupHealthOut(ApiModel):
     failed_at: datetime | None
 
 
+class ProcessKeysOut(ApiModel):
+    """The key ids a process was started with. A changed secret reaches it only by a restart."""
+
+    key_id: str | None = Field(description="OPENPHOTOS_MASTER_KEY; null if it cannot be read")
+    next_key_id: str | None = Field(description="OPENPHOTOS_MASTER_KEY_NEXT, if it is set")
+    next_problem: str | None = Field(description="Why OPENPHOTOS_MASTER_KEY_NEXT cannot be read")
+    seen_at: datetime | None = Field(description="When it started; null for the answering process")
+
+
+class ExternalKeysOut(ApiModel):
+    api: ProcessKeysOut
+    worker: ProcessKeysOut | None = Field(
+        description="Null until it reports, which it does only when a rotation is offered"
+    )
+
+
 class KeyStatusOut(ApiModel):
     status: str
     message: str
@@ -211,6 +228,9 @@ class KeyStatusOut(ApiModel):
     kit_reminder_due: bool
     challenge: ChallengeOut | None
     rotation: str | None
+    external_keys: ExternalKeysOut | None = Field(
+        description="Null unless keySource is environment"
+    )
     previous_key_file_present: bool
     disk_encryption_ack: bool
     disk_encryption_ack_required: bool
@@ -246,6 +266,11 @@ def _fail(exc: KeyLifecycleError) -> Exception:
     return api_error(exc.status, exc.code, exc.message)
 
 
+def _bucket_failed(exc: StorageError) -> Exception:
+    log.warning("the bucket did not answer during a key rotation: %s", type(exc).__name__)
+    return api_error(503, "storage_unavailable", "The bucket did not answer. Try again.")
+
+
 def _kit_out(issued: lifecycle.KitIssued) -> KitOut:
     from openphotos.keys.keyfile import KIT_WARNING
 
@@ -278,6 +303,9 @@ async def _status(keyring: Keyring, repo: KeyRepository, settings: AppSettings) 
         kit_reminder_due=report.kit_reminder_due,
         challenge=ChallengeOut.of(report.challenge) if report.challenge else None,
         rotation=report.rotation,
+        external_keys=ExternalKeysOut.model_validate(report.external, from_attributes=True)
+        if report.external
+        else None,
         previous_key_file_present=report.previous_key_file_present,
         disk_encryption_ack=report.disk_encryption_ack,
         disk_encryption_ack_required=report.disk_encryption_ack_required,
@@ -377,7 +405,8 @@ async def prepare_rotation(
     actor_id: ActorId, keyring: KeyringDep, repo: Repo, response: Response
 ) -> KitOut:
     """Start a master-key rotation: a new kit is generated and returned once. Nothing changes
-    until ``POST /rotation/confirm`` receives two groups of the new kit."""
+    until ``POST /rotation/confirm`` receives two groups of the new kit. With an external key the
+    new key is the one in ``OPENPHOTOS_MASTER_KEY_NEXT`` and ``kit`` is null."""
     response.headers.update(NO_STORE)
     try:
         await keyring.ensure_checked(repo)
@@ -387,7 +416,7 @@ async def prepare_rotation(
     return _kit_out(issued)
 
 
-@router.post("/rotation/confirm", responses=error_responses(400, 401, 403, 409))
+@router.post("/rotation/confirm", responses=error_responses(400, 401, 403, 409, 503))
 async def commit_rotation(
     body: ConfirmRequest,
     actor_id: ActorId,
@@ -396,8 +425,9 @@ async def commit_rotation(
     store: Store,
     settings: AppSettings,
 ) -> KeyStatusOut:
-    """Confirm the new kit and commit: every key is rewrapped in one transaction, credentials
-    are resealed, the key file is switched. No photo object is rewritten."""
+    """Confirm the new kit and commit: every key is rewrapped, copied to the bucket and read back,
+    then made current in one transaction. If the bucket does not answer, nothing changes (503). No
+    photo object is rewritten."""
     try:
         await keyring.ensure_checked(repo)
         await lifecycle.commit_master_rotation(
@@ -405,6 +435,8 @@ async def commit_rotation(
         )
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
+    except StorageError as exc:
+        raise _bucket_failed(exc) from None
     return await _status(keyring, repo, settings)
 
 
@@ -416,6 +448,22 @@ async def abandon_rotation(actor_id: ActorId, keyring: KeyringDep, repo: Repo) -
         await lifecycle.abandon_master_rotation(keyring, repo, actor_id=actor_id)
     except KeyLifecycleError as exc:
         raise _fail(exc) from None
+
+
+@router.post("/rotation/finish", responses=error_responses(401, 403, 409, 503))
+async def finish_rotation(
+    actor_id: ActorId, keyring: KeyringDep, repo: Repo, store: Store, settings: AppSettings
+) -> KeyStatusOut:
+    """End a rotation: delete everything that only the old kit opens. With an external key it is
+    refused until every process was started with the new key alone."""
+    try:
+        await keyring.ensure_checked(repo)
+        await lifecycle.finish_master_rotation(keyring, repo, actor_id=actor_id, store=store)
+    except KeyLifecycleError as exc:
+        raise _fail(exc) from None
+    except StorageError as exc:
+        raise _bucket_failed(exc) from None
+    return await _status(keyring, repo, settings)
 
 
 @router.post("/rotation/cleanup", responses=error_responses(401, 403, 409))

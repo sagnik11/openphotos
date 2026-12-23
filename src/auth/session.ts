@@ -45,7 +45,7 @@ export type AuthState =
   /** Gave up: at which step, and whether the server kept answering that it is not there yet (`starting`). */
   /** `gone`: something answers here that is not the server this browser has used at this address. */
   | { status: 'unreachable'; message?: string; step?: StartStep; starting?: boolean; gone?: boolean }
-  | { status: 'key_error'; message?: string }
+  | { status: 'key_error'; code?: string; message?: string }
   | { status: 'setup'; tokenRequired: boolean }
   | { status: 'signed-out'; notice?: 'expired' | 'reauth' }
   | {
@@ -180,7 +180,7 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     })
     if (probe.kind === 'none') return { status: 'local' }
     rememberServer()
-    if (probe.kind === 'key_error') return { status: 'key_error', message: probe.message }
+    if (probe.kind === 'key_error') return { status: 'key_error', code: probe.code, message: probe.message }
     const asked = ahead('session', deps.session)
     const setup = await attempt('session', deps.setupStatus)
     if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }

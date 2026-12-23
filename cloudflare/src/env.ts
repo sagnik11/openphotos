@@ -55,6 +55,8 @@ export interface Env {
   // --- secrets ---
   /** The recovery kit from `openphotos keys init`. api and worker only, never auth. */
   OPENPHOTOS_MASTER_KEY?: string;
+  /** The kit of the next master key, set only while the owner rotates it (OP-067). Same services. */
+  OPENPHOTOS_MASTER_KEY_NEXT?: string;
   /** PlanetScale Postgres, direct port 5432 (not the 6432 pooler: LISTEN/NOTIFY), sslmode=verify-full. */
   OPENPHOTOS_DATABASE_URL?: string;
   BETTER_AUTH_SECRET?: string;
@@ -144,6 +146,9 @@ const sleepMode = (env: Env): ContainerEnv => (workerSleeps(env) ? { OPENPHOTOS_
  */
 const TRUST_EDGE_FORWARDED_FOR = { OPENPHOTOS_FORWARDED_ALLOW_IPS: '*' };
 
+/** Never for the auth service. */
+const MASTER_KEYS = ['OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_MASTER_KEY_NEXT'] as const;
+
 const COMMON = { OPENPHOTOS_ENVIRONMENT: 'production', OPENPHOTOS_LOG_FORMAT: 'json' };
 
 /** compose.yml service `auth`. No master key: the auth service never needs it. */
@@ -165,7 +170,7 @@ export function apiEnv(env: Env): ContainerEnv {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
     ...sleepMode(env),
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', 'OPENPHOTOS_MASTER_KEY', ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH]),
+    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', ...MASTER_KEYS, ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH]),
   };
 }
 
@@ -206,6 +211,6 @@ export function workerEnv(env: Env): ContainerEnv {
     OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
     OPENPHOTOS_WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
     ...sleepMode(env),
-    ...pick(env, [...DATABASE, 'OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES, ...SLEEP]),
+    ...pick(env, [...DATABASE, ...MASTER_KEYS, 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES, ...SLEEP]),
   };
 }

@@ -971,6 +971,17 @@ Per [05 section 9](./05-classification-and-search.md#9-ocr-later).
 - [ ] Recognized text is excluded from exports by default and deleted by one switch.
 - [ ] Word-level recall ≥ 0.85 on a 50-screenshot fixture set.
 
+#### OP-071 · Replace the system key
+
+**Labels:** `phase:later` `type:feature` `area:crypto` `security` · **Size:** S · **Depends on:** OP-067
+
+The system key encrypts the database backups. A master-key rotation wraps it again and does not replace it, so someone who had the old kit and the bucket can still read later backups if they kept a copy of that key. Settings › Keys says so.
+
+**Acceptance criteria**
+- [ ] The owner can create a new version of the system key; new backups use it, with a copy in the bucket that is read back first.
+- [ ] Older backups stay readable until they expire. The old version is retired only when no backup uses it.
+- [ ] `openphotos backup restore` and `openphotos recover` work with backups under either version (test).
+
 #### OP-072 · Bring files the database does not know back into a library
 
 **Labels:** `phase:later` `type:feature` `area:storage` `area:web` · **Size:** M · **Depends on:** OP-021, OP-031
@@ -998,7 +1009,7 @@ An original in the bucket without a row is never deleted, only counted in **Admi
 | 6 Faces (experimental) | OP-053 to OP-057 | 5 | 4 weeks |
 | 7 Graph view | OP-058 to OP-061 | 4 | 4 weeks |
 | 8 Sharing, export and polish | OP-062 to OP-068 | 7 | 6 weeks |
-| Later | OP-069, OP-070, OP-072 | 3 | not scheduled |
+| Later | OP-069 to OP-072 | 4 | not scheduled |
 | **Total to v1.0** | OP-001 to OP-068 | **68** | **51 weeks** |
 
 Where the audit items in [01](./01-current-state.md) are fixed:

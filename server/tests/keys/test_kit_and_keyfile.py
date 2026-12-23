@@ -129,7 +129,7 @@ def test_require_key_file(tmp_path: Path) -> None:
         )
     assert caught.value.code == "master_key_external"
     assert caught.value.status == 409
-    assert "OP-067" in caught.value.message
+    assert "OPENPHOTOS_MASTER_KEY_NEXT" in caught.value.message  # what to do instead
     assert KIT not in caught.value.message
 
 

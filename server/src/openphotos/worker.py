@@ -39,6 +39,7 @@ from openphotos.jobs.health import DbPing, Sleep, WorkerHealth, start_health_ser
 from openphotos.jobs.registry import load_handlers
 from openphotos.jobs.runner import Asleep, Worker, default_max_concurrency, listen_dsn
 from openphotos.keys.keyring import Keyring, KeyStatus
+from openphotos.keys.rotation import WORKER
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.logging import configure_logging
 from openphotos.storage.runtime import StoreProvider
@@ -52,7 +53,7 @@ KEY_WAIT_SECONDS = 5.0
 async def check_keys(database_url: str, keyring: Keyring | None = None) -> KeyStatus:
     engine = create_engine(database_url)
     try:
-        return await _check(engine, keyring or Keyring())
+        return await _check(engine, keyring or Keyring(name=WORKER))
     finally:
         await engine.dispose()
 
@@ -169,7 +170,7 @@ async def run_worker(
         health.db_ping = _ping(engine)
         health.phase = "waiting"
     try:
-        keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
+        keyring = Keyring(name=WORKER, cache_ttl=settings.key_cache_ttl_seconds)
         if health is not None:
             health.key_status = lambda: keyring.status.code
         status = await wait_for_keys(engine, keyring, stop)

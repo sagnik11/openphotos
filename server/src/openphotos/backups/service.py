@@ -8,7 +8,8 @@ dump never becomes a valid-looking backup object.
 
 Restore needs only the bucket and the kit, never the ``db_backups`` table:
 
-1. read ``meta/instance.json`` and check the kit's MKID against it;
+1. read ``meta/instance.json``. The kit normally is the one it names; until a master-key
+   rotation is finished the bucket opens with the kit before it as well;
 2. read ``keys/sys/v<n>.<MKID>.json`` for the version the backup's header names, unwrap the
    system key, and pick the newest object under ``backups/`` (or the one asked for);
 3. stream-decrypt it into ``pg_restore --single-transaction`` on an **empty** database; any
@@ -61,6 +62,7 @@ from openphotos.keys.repo import (
     S_BACKUP_LAST_SUCCESS,
     S_INSTANCE_ID,
     S_KIT_CHALLENGE,
+    S_KIT_CONFIRMED_KEY,
     S_MASTER_KEY_ID,
     S_ROTATION,
     BackupRow,
@@ -418,12 +420,6 @@ async def restore_backup(
             "bucket_marker_missing",
             f"{env.META_KEY} is not in the bucket; is this the right bucket and prefix?",
         )
-    if marker.master_key_id != master.key_id_hex:
-        raise BackupError(
-            "master_key_mismatch",
-            f"This kit is for key {master.key_id_hex}, but the bucket's instance uses key "
-            f"{marker.master_key_id}. Use the newest recovery kit.",
-        )
     instance_id = marker.instance_id
 
     if backup_id is None:
@@ -443,6 +439,12 @@ async def restore_backup(
     envelope = await env.read_envelope(
         store, KekKind.SYSTEM, instance_id, header.kek_version, master.key_id_hex
     )
+    if envelope is None and marker.master_key_id != master.key_id_hex:
+        raise BackupError(
+            "master_key_mismatch",
+            f"This kit is for key {master.key_id_hex}, but the bucket's instance uses key "
+            f"{marker.master_key_id}. Use the newest recovery kit.",
+        )
     if envelope is None:
         raise BackupError(
             "envelope_missing",
@@ -537,13 +539,8 @@ async def restore_backup(
 async def reconcile_keys(
     repo: KeyRepository, master: MasterKey, instance_id: uuid.UUID, store: ObjectStore
 ) -> bool:
-    """Design 5.5 step 4. Returns ``True`` if the dump's key rows had to be replaced.
-
-    For each key row of an older MKID, the envelope of the same kind, owner and version under
-    the current MKID is fetched and unwrapped (which verifies it) and inserted with the dump's
-    state. Retired rows carry over without a wrapped key. Sealed storage credentials made under
-    the old key cannot be opened and are cleared: re-enter them after the restore.
-    """
+    """Design 5.5 step 4 (``reconcile_rows``). Commits. Returns ``True`` if the dump's key rows
+    had to be replaced."""
     await repo.lock()
     try:
         dump_instance = await repo.get_setting(S_INSTANCE_ID)
@@ -552,80 +549,95 @@ async def reconcile_keys(
                 "restore_instance_mismatch",
                 f"The restored database belongs to instance {dump_instance}, not {instance_id}.",
             )
-        dump_mkid = await repo.get_setting(S_MASTER_KEY_ID)
-        if dump_mkid == master.key_id_hex:
+        if await repo.get_setting(S_MASTER_KEY_ID) == master.key_id_hex:
             await repo.rollback()
             return False
-        current = master.key_id
-        for kind in (KekKind.SYSTEM, KekKind.LIBRARY):
-            have = {
-                (r.owner_id, r.version) for r in await repo.key_rows(kind, master_key_id=current)
-            }
-            for row in await repo.key_rows(kind):
-                if row.master_key_id == current or (row.owner_id, row.version) in have:
-                    continue
-                owner = row.owner(instance_id)
-                wrapped: bytes | None = None
-                if row.state != KEY_RETIRED:
-                    envelope = await env.read_envelope(
-                        store, kind, owner, row.version, master.key_id_hex
-                    )
-                    if envelope is None:
-                        raise BackupError(
-                            "envelope_missing",
-                            f"The bucket has no envelope for {kind.name.lower()} key {owner} "
-                            f"v{row.version} under key {master.key_id_hex}; cannot reconcile.",
-                        )
-                    try:
-                        unwrap_kek(
-                            master,
-                            envelope.wrapped,
-                            instance_id=instance_id,
-                            kind=kind,
-                            owner_id=owner,
-                            version=row.version,
-                        )
-                    except (AuthError, FormatError):
-                        raise BackupError(
-                            "keystore_auth_failed",
-                            f"The bucket envelope for {owner} v{row.version} fails authentication.",
-                        ) from None
-                    wrapped = envelope.wrapped
-                await repo.insert_key_row(
-                    KeyRow(
-                        kind,
-                        row.owner_id,
-                        row.version,
-                        current,
-                        wrapped,
-                        row.state,
-                        row.created_at,
-                        row.retired_at,
-                    )
-                )
-                have.add((row.owner_id, row.version))
-        await repo.delete_key_rows_except(current)
-        cleared = 0
-        for config_id, blob in await repo.sealed_credentials():
-            if blob is not None and blob[1:9] != current:
-                await repo.set_sealed_credentials(config_id, None)
-                cleared += 1
-        await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex)
-        await repo.delete_setting(S_ROTATION)
-        await repo.delete_setting(S_KIT_CHALLENGE)
-        await repo.audit(
-            "backup.restore.keys_reconciled",
-            previous_master_key_id=dump_mkid,
-            master_key_id=master.key_id_hex,
-            credentials_cleared=cleared,
-        )
+        await reconcile_rows(repo, master, instance_id, store)
         await repo.commit()
     except BaseException:
         await repo.rollback()
         raise
+    return True
+
+
+async def reconcile_rows(
+    repo: KeyRepository, master: MasterKey, instance_id: uuid.UUID, store: ObjectStore
+) -> None:
+    """Make ``master`` the key of a database copy that names another one, from the bucket's copies
+    of the keys. In the caller's transaction, under the key lock.
+
+    For each key row of an older MKID, the envelope of the same kind, owner and version under
+    the current MKID is fetched and unwrapped (which verifies it) and inserted with the dump's
+    state. Retired rows carry over without a wrapped key. Sealed storage credentials made under
+    the old key cannot be opened and are cleared: re-enter them after the restore.
+    """
+    dump_mkid = await repo.get_setting(S_MASTER_KEY_ID)
+    current = master.key_id
+    for kind in (KekKind.SYSTEM, KekKind.LIBRARY):
+        have = {(r.owner_id, r.version) for r in await repo.key_rows(kind, master_key_id=current)}
+        for row in await repo.key_rows(kind):
+            if row.master_key_id == current or (row.owner_id, row.version) in have:
+                continue
+            owner = row.owner(instance_id)
+            wrapped: bytes | None = None
+            if row.state != KEY_RETIRED:
+                envelope = await env.read_envelope(
+                    store, kind, owner, row.version, master.key_id_hex
+                )
+                if envelope is None:
+                    raise BackupError(
+                        "envelope_missing",
+                        f"The bucket has no envelope for {kind.name.lower()} key {owner} "
+                        f"v{row.version} under key {master.key_id_hex}; cannot reconcile.",
+                    )
+                try:
+                    unwrap_kek(
+                        master,
+                        envelope.wrapped,
+                        instance_id=instance_id,
+                        kind=kind,
+                        owner_id=owner,
+                        version=row.version,
+                    )
+                except (AuthError, FormatError):
+                    raise BackupError(
+                        "keystore_auth_failed",
+                        f"The bucket envelope for {owner} v{row.version} fails authentication.",
+                    ) from None
+                wrapped = envelope.wrapped
+            await repo.insert_key_row(
+                KeyRow(
+                    kind,
+                    row.owner_id,
+                    row.version,
+                    current,
+                    wrapped,
+                    row.state,
+                    row.created_at,
+                    row.retired_at,
+                )
+            )
+            have.add((row.owner_id, row.version))
+    await repo.delete_key_rows_except(current)
+    cleared = 0
+    for config_id, blob in await repo.sealed_credentials():
+        if blob is not None and blob[1:9] != current:
+            await repo.set_sealed_credentials(config_id, None)
+            cleared += 1
+    if await repo.get_setting(S_KIT_CONFIRMED_KEY) is None:
+        # From before the id was noted: the kit confirmed then was the one of the dump's key.
+        await repo.set_setting(S_KIT_CONFIRMED_KEY, dump_mkid)
+    await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex)
+    await repo.delete_setting(S_ROTATION)
+    await repo.delete_setting(S_KIT_CHALLENGE)
+    await repo.audit(
+        "backup.restore.keys_reconciled",
+        previous_master_key_id=dump_mkid,
+        master_key_id=master.key_id_hex,
+        credentials_cleared=cleared,
+    )
     if cleared:
         log.warning(
             "stored bucket credentials were sealed under an older master key and were cleared; "
             "enter them again"
         )
-    return True

@@ -13,7 +13,7 @@ Instance in the DB, no key / file missing    ``master_key_missing``          ref
 Both key variables set                       ``master_key_conflict``         refuse
 Key file damaged or checksum fails           ``master_key_damaged``          refuse
 Key file writable by group or others         ``master_key_permissions``      refuse
-MKID differs from ``crypto.master_key_id``   ``master_key_mismatch``         refuse
+MKID differs from ``crypto.master_key_id``   ``master_key_mismatch``         refuse (repair)
 MKID matches but the system key fails        ``keystore_auth_failed``        refuse
 All good, kit never confirmed                ``kit_unconfirmed``             setup mode
 All good                                     ``ready``                       normal
@@ -26,10 +26,13 @@ operator restores the key file. Unwrapping the system key is the canary (design 
 External key mode (``OPENPHOTOS_MASTER_KEY`` set, no key file; Cloudflare, design
 cloudflare-native.md section 4): the key was created before deploy with ``openphotos keys init``
 and cannot be written by OpenPhotos. On an empty database that is first-run setup, and setup
-registers the configured key instead of generating one.
+registers the configured key instead of generating one. During a rotation the new key is in
+``OPENPHOTOS_MASTER_KEY_NEXT``, and the process uses whichever of the two the database names
+(``openphotos.keys.rotation``).
 
-Before the checks, an interrupted master-key rotation is finished or voided (design 5.4, "crash
-recovery at startup").
+Before the checks, a master-key rotation with a key file that was interrupted after its commit is
+finished (design 5.4, "crash recovery at startup"). One that waits for the owner to confirm the new
+kit goes on waiting, also over a restart. One with an external key always waits for the owner.
 
 Unwrapped KEKs are cached in memory for ``cache_ttl`` seconds (and at most ``cache_size`` of
 them), so a key that is rotated, retired or wrapped differently is picked up from the database
@@ -63,7 +66,6 @@ from openphotos.crypto.master import (
 from openphotos.keys import keyfile
 from openphotos.keys.copies import KeyCopies
 from openphotos.keys.errors import KeyLifecycleError
-from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.repo import (
     KEY_ACTIVE,
     KEY_RETIRED,
@@ -73,6 +75,13 @@ from openphotos.keys.repo import (
     S_MASTER_KEY_ID,
     S_ROTATION,
     KeyRepository,
+)
+from openphotos.keys.rotation import (
+    API,
+    WORKER,
+    drop_old_keys,
+    next_key_if,
+    report_process,
 )
 from openphotos.storage.errors import StorageError
 from openphotos.storage.protocol import ObjectStore
@@ -169,11 +178,16 @@ class Keyring:
         self,
         environ: Mapping[str, str] | None = None,
         *,
+        name: str = API,
         cache_ttl: float = 600.0,
         cache_size: int = 256,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._environ = environ
+        self._name = name
+        #: Only the API's first check may void a prepared rotation, and only if its key file is
+        #: gone: another process may not see that file.
+        self._void_prepared = name == API
         self._cache_ttl = cache_ttl
         self._cache_size = cache_size
         self._clock = clock
@@ -252,6 +266,23 @@ class Keyring:
             raise _state_error(self._status)
         return self._master, self._instance_id
 
+    async def hold_master(
+        self, repo: KeyRepository, *, allow_unconfirmed: bool = False
+    ) -> tuple[MasterKey, uuid.UUID]:
+        """The master key for **wrapping** something in the open transaction. Takes the key lock and
+        checks that the database still names this key: a process that missed a rotation must not
+        store anything that only the old key opens."""
+        await repo.lock()
+        master, instance_id = self.require_master(allow_unconfirmed=allow_unconfirmed)
+        if await repo.get_setting(S_MASTER_KEY_ID) != master.key_id_hex:
+            self.invalidate()
+            raise KeyLifecycleError(
+                "master_key_changed",
+                "The master key changed in another process; try again.",
+                status=503,
+            )
+        return master, instance_id
+
     def announce(self) -> None:
         """The keys may have changed in some process (``NOTIFY openphotos_keys``): the state here
         no longer vouches for itself. The key stays in use until a check says otherwise."""
@@ -298,6 +329,7 @@ class Keyring:
                 epoch, announced = self._epoch, self._announced
                 probe = Keyring(
                     self._environ,
+                    name=self._name,
                     cache_ttl=self._cache_ttl,
                     cache_size=self._cache_size,
                     clock=self._clock,
@@ -306,8 +338,10 @@ class Keyring:
                 try:
                     settings = await repo.get_settings(_CHECKED)
                     if isinstance(settings.get(S_ROTATION), dict):
-                        await recover_rotation(repo, self.environ, store)
+                        void = self._void_prepared
+                        await recover_rotation(repo, self.environ, store, void_prepared=void)
                         settings = await repo.get_settings(_CHECKED)
+                    self._void_prepared = False
                     await probe._inspect(repo, settings)
                     # End the read transaction. The verdict stands, even if the database fails now.
                     await _safe_rollback(repo)
@@ -326,8 +360,19 @@ class Keyring:
                     )
                 if epoch == self._epoch:
                     self._announced_seen = announced
-                    return self._replace(probe)
+                    status = self._replace(probe)
+                    if self._name == WORKER and status.instance_id is not None:
+                        await self._report(repo)
+                    return status
                 # This process changed the keys meanwhile: what was read may be older than that.
+
+    async def _report(self, repo: KeyRepository) -> None:
+        """Which keys this process was started with, for a rotation. The keys work without it."""
+        try:
+            await report_process(repo, self.environ, self._name)
+        except SQLAlchemyError as exc:
+            await _safe_rollback(repo)
+            log.warning("could not report the keys of this process: %s", type(exc).__name__)
 
     def _replace(self, probe: "Keyring") -> KeyStatus:
         """Take over the outcome of a check, with no ``await`` in between. Unwrapped keys stay
@@ -364,29 +409,43 @@ class Keyring:
                     "(instance.id, crypto.master_key_id). Restore the database from a backup.",
                 )
             )
+        external = is_external(self.environ)
         try:
             master = load_master_key(self.environ)
         except MasterKeyError as exc:
-            return self._set(
-                KeyStatus(
-                    exc.code,
-                    f"{exc} This instance uses key {expected.hex()}. Restore the key file from "
-                    f"your recovery kit (`openphotos keys restore-file`). Without it your photos "
-                    f"cannot be read.",
-                    expected.hex(),
-                    instance_id,
+            master = next_key_if(self.environ, expected)
+            if master is None:
+                fix = (
+                    f"Set {ENV_KEY} to the recovery kit of that key."
+                    if external
+                    else "Restore the key file from your recovery kit (`openphotos keys "
+                    "restore-file`)."
                 )
-            )
+                return self._set(
+                    KeyStatus(
+                        exc.code,
+                        f"{exc} This instance uses key {expected.hex()}. {fix} Without it your "
+                        f"photos cannot be read.",
+                        expected.hex(),
+                        instance_id,
+                    )
+                )
         if master.key_id != expected:
-            return self._set(
-                KeyStatus(
-                    MASTER_KEY_MISMATCH,
-                    f"This key ({master.key_id_hex}) is not the key this instance uses "
-                    f"({expected.hex()}). Did you restore the wrong kit?",
-                    expected.hex(),
-                    instance_id,
+            found = master
+            master = next_key_if(self.environ, expected)
+            if master is None:
+                return self._set(
+                    KeyStatus(
+                        MASTER_KEY_MISMATCH,
+                        f"This key ({found.key_id_hex}) is not the key this instance uses "
+                        f"({expected.hex()}). Did you restore the wrong kit? Use the recovery kit "
+                        f"with key id {expected.hex()}. If you replaced that key since, this may "
+                        f"be an older copy of the database: the owner can then repair it from the "
+                        f"key copies in the bucket (on the web page, or `openphotos keys repair`).",
+                        expected.hex(),
+                        instance_id,
+                    )
                 )
-            )
         # The canary: every live system key of this MKID must unwrap, and exactly one is active.
         rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=master.key_id)
         live = [row for row in rows if row.state != KEY_RETIRED]
@@ -603,11 +662,17 @@ async def _safe_rollback(repo: KeyRepository) -> None:
 
 
 async def recover_rotation(
-    repo: KeyRepository, environ: Mapping[str, str], store: ObjectStore | None
+    repo: KeyRepository,
+    environ: Mapping[str, str],
+    store: ObjectStore | None,
+    *,
+    void_prepared: bool = True,
 ) -> None:
-    """Finish or void a master-key rotation that a crash interrupted. No-op without one."""
+    """Finish a master-key rotation that a crash interrupted. No-op without one, and with an
+    external key: there the owner changes the secrets and finishes it. A prepared one is kept, so
+    that a kit the owner has just saved does not silently stop working."""
     rotation = await repo.get_setting(S_ROTATION)
-    if not isinstance(rotation, dict):
+    if not isinstance(rotation, dict) or is_external(environ):
         await repo.rollback()
         return
     path = keyfile.configured_key_file(environ)
@@ -625,10 +690,13 @@ async def recover_rotation(
         next_mkid = rotation.get("next_mkid")
         db_mkid = await repo.get_setting(S_MASTER_KEY_ID)
         nxt = keyfile.next_path(path)
+        waiting = keyfile.key_id_of(nxt) == next_mkid and next_mkid != db_mkid
+        if state == "prepared" and (waiting or not void_prepared):
+            await repo.rollback()
+            return
         if state == "prepared":
-            # Never committed: the database still has the old key. The new kit is void.
-            if keyfile.key_id_of(nxt) == next_mkid and next_mkid != db_mkid:
-                keyfile.remove_key_file(nxt)
+            # The new key is gone (as after a restore from a backup that was made meanwhile), so
+            # nobody can confirm its kit. The database still has the old key.
             await repo.delete_setting(S_ROTATION)
             challenge = await repo.get_setting(S_KIT_CHALLENGE)
             if isinstance(challenge, dict) and challenge.get("purpose") == "rotation":
@@ -636,8 +704,8 @@ async def recover_rotation(
             await repo.audit("keys.rotation.voided", next_master_key_id=next_mkid)
             await repo.commit()
             log.warning(
-                "a master-key rotation was interrupted before it committed; the new recovery "
-                "kit it showed is void and the current key stays in use",
+                "the new key of a prepared master-key rotation is gone; the recovery kit it showed "
+                "is void and the current key stays in use",
                 extra={"next_master_key_id": next_mkid},
             )
             return
@@ -645,7 +713,7 @@ async def recover_rotation(
             await repo.rollback()
             log.error("the master-key rotation state in the database is not understood")
             return
-        # Committed: make sure the file at ``path`` holds the new key (step 3) ...
+        # Committed: make sure the file at ``path`` holds the new key (step 4) ...
         if keyfile.key_id_of(path) != db_mkid:
             if keyfile.key_id_of(nxt) == db_mkid:
                 keyfile.switch_to_next(path)
@@ -653,7 +721,7 @@ async def recover_rotation(
             else:
                 await repo.rollback()
                 return  # the mismatch check reports it
-        # ... then publish (step 4).
+        # ... then delete what only the old key opens (step 5).
         master = keyfile.read_master_key(path)
         instance_id = _uuid(await repo.get_setting(S_INSTANCE_ID))
         if instance_id is None:
@@ -667,29 +735,14 @@ async def recover_rotation(
 
 async def finish_rotation(
     master: MasterKey, instance_id: uuid.UUID, repo: KeyRepository, store: ObjectStore | None
-) -> None:
-    """Rotation step 4: publish the new envelopes, then drop the old wraps. Commits.
-
-    Without a store the envelopes are written by the next ``publish_envelopes`` (key setup,
-    library-key changes, every backup). With a store that fails, the rotation stays
-    ``committed`` and is finished at the next start.
-    """
-    await repo.lock()
-    if store is not None:
-        try:
-            (await publish_envelopes(master, instance_id, repo, store)).require()
-        except (StorageError, KeyLifecycleError):
-            await repo.rollback()
-            log.warning("could not publish the new key envelopes; will retry", exc_info=True)
-            raise
-    deleted = await repo.delete_key_rows_except(master.key_id)
-    rotation = await repo.get_setting(S_ROTATION)
-    await repo.delete_setting(S_ROTATION)
-    await repo.audit(
-        "keys.rotation.finished",
-        master_key_id=master.key_id_hex,
-        previous_master_key_id=rotation.get("prev_mkid") if isinstance(rotation, dict) else None,
-        old_rows_deleted=deleted,
-    )
-    await repo.notify_changed("rotation_finished")  # the key files are switched by now
-    await repo.commit()
+) -> bool:
+    """Step 5 after a rotation with a key file (``drop_old_keys``), if it can be done now. When the
+    bucket does not answer the rotation stays ``committed``, which works with both kits, and the
+    next check of the key copies finishes it (``lifecycle.publish_keys``, every 15 minutes)."""
+    try:
+        await drop_old_keys(repo, store, master, instance_id)
+        return True
+    except (StorageError, KeyLifecycleError) as exc:
+        await _safe_rollback(repo)
+        log.warning("the master-key rotation is not finished yet and will be retried: %s", exc)
+        return False

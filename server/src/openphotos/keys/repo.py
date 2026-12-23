@@ -14,9 +14,13 @@ Settings (``settings`` table, encryption design section 8):
 * ``crypto.created_at``: when key setup ran
 * ``crypto.kit_confirmed_at``: when the owner last proved they hold the current kit; null until
   the first confirmation, and the instance is in setup until then
+* ``crypto.kit_confirmed_key_id``: the MKID of that kit. Nothing that only an older key opens
+  is deleted unless this is the current key (``openphotos.keys.rotation``)
 * ``crypto.kit_reminded_at``: start of the reminder period (6 months by default)
 * ``crypto.kit_challenge``: the two group numbers the owner must type (never kit text)
 * ``crypto.rotation``: master-key rotation state, ``{"state": "prepared" | "committed", ...}``
+* ``crypto.process.<name>``: which key ids a process (``api``, ``worker``) was started with,
+  written only while a rotation of an external key is offered or under way
 * ``crypto.disk_encryption_ack``: the owner ticked "this host uses disk encryption"
 * ``crypto.bucket_keys``: which keys have a confirmed copy in the bucket, when that was last
   checked and what went wrong (``openphotos.keys.publish``); names and versions only
@@ -47,9 +51,11 @@ S_INSTANCE_ID = "instance.id"
 S_MASTER_KEY_ID = "crypto.master_key_id"
 S_CREATED_AT = "crypto.created_at"
 S_KIT_CONFIRMED_AT = "crypto.kit_confirmed_at"
+S_KIT_CONFIRMED_KEY = "crypto.kit_confirmed_key_id"
 S_KIT_REMINDED_AT = "crypto.kit_reminded_at"
 S_KIT_CHALLENGE = "crypto.kit_challenge"
 S_ROTATION = "crypto.rotation"
+S_PROCESS = "crypto.process."  # + the name of the process
 S_DISK_ENCRYPTION_ACK = "crypto.disk_encryption_ack"
 S_BUCKET_KEYS = "crypto.bucket_keys"
 S_BACKUP_LAST_SUCCESS = "backup.last_success_at"

@@ -282,6 +282,33 @@
   }
 }
 
+/* Changing a master key that is a secret (KeysPage) */
+.rotation-steps {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: var(--line-height-body);
+}
+
+.rotation-steps li {
+  padding-inline-start: var(--space-4);
+  border-inline-start: 3px solid var(--color-rule);
+}
+
+.rotation-steps li[aria-current='step'] {
+  border-inline-start-color: var(--color-ink);
+}
+
+.rotation-steps li.is-done h3::after {
+  content: ' ✓';
+}
+
+.rotation-steps code {
+  overflow-wrap: anywhere;
+}
+
 /* Bucket checks */
 .check-report {
   margin-block: var(--space-4);
@@ -488,6 +515,10 @@
   display: grid;
   gap: var(--space-2);
   margin: 0;
+}
+
+.facts + .field-hint {
+  margin-block-start: var(--space-3);
 }
 
 .facts > div {

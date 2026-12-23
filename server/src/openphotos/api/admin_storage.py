@@ -642,7 +642,13 @@ async def save_config(
     )
     options: dict[str, Any] = {"checksum_mode": settings.checksum_mode}
     if source == "provided" and credentials is not None:
-        master, instance_id = _keys(request)
+        keyring: Keyring = request.app.state.keyring
+        try:  # under the key lock: not with a key that a rotation has just replaced
+            master, instance_id = await keyring.hold_master(
+                SqlKeyRepository(db), allow_unconfirmed=True
+            )
+        except KeyLifecycleError as exc:
+            raise api_error(exc.status, exc.code, exc.message) from None
         row.credentials_enc = seal_credentials(
             master, credentials, row_id=row.id, instance_id=instance_id
         )

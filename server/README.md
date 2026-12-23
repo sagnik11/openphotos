@@ -490,9 +490,9 @@ In this mode setup registers the configured key instead of making one: `POST /ap
 answers 201 with `kit: null`, `keyFile: null`, `external: true`; nothing is written. The owner then
 confirms two groups of the kit `keys init` printed, as usual. `GET /api/admin/keys` reports
 `keySource: "environment"` and `diskEncryptionAckRequired: false` (there is no key file, and the
-key directory checks do not apply). Master-key rotation, abandoning or cleaning one up, and
-`keys restore-file` answer 409 `master_key_external`: rotating needs a new secret plus a re-key,
-which comes with OP-067. Library-key rotation works. Setting both variables is a startup error:
+key directory checks do not apply). `keys restore-file` answers 409 `master_key_external`, and so does
+starting a rotation until the new key is in `OPENPHOTOS_MASTER_KEY_NEXT` (see "Master-key rotation").
+Setting `OPENPHOTOS_MASTER_KEY` and `OPENPHOTOS_MASTER_KEY_FILE` together is a startup error:
 the API and the worker exit with code 3 before serving (`master_key_conflict`).
 
 First run (after the owner account exists):
@@ -536,7 +536,8 @@ original if the database is lost; without them they are not. So (`openphotos.key
 * **A copy is never replaced or deleted on a guess.** A copy that opens to a *different* key than the
   database's stays (`envelope_conflict`): photos may need it. Rotate that library's key to go on.
   Copies of keys the database does not know stay too: after restoring an older backup they may be
-  the last ones.
+  the last ones. A master-key rotation copies them under the new key as well; the copy under the old
+  key goes at the end of the rotation, and only if the new one opens.
 * **Status:** `bucketKeys` in `GET /api/admin/keys`, on the storage page and in
   `openphotos keys status`: `ok`, `missing` (with a count), `error`, `overdue` (no check for two
   hours) or `unchecked`. It is kept in the setting `crypto.bucket_keys`.
@@ -594,14 +595,16 @@ need the CSRF header on writes.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning, `bucketKeys` (the key copies in the bucket) |
+| `GET /api/admin/keys` | Status, MKID, kit confirmation and reminder dates, the open challenge, rotation state, `previousKeyFilePresent`, `diskEncryptionAck`, last backup and its warning, `bucketKeys` (the key copies in the bucket), `externalKeys` (key ids each process was started with) |
 | `GET /api/admin/keys/state` | For the start of the app: `status`, `masterKeyId`, `keyFile` and `keySource` only, from memory when `ready` |
 | `POST /api/admin/keys/setup` | First-run key setup; returns the kit once (201). External key mode: registers the configured key, `kit` is null |
 | `POST /api/admin/keys/challenge` | The current kit challenge (two group numbers) |
 | `POST /api/admin/keys/confirm` | `{"groups": ["ABCDE", "FGHIJ"]}`: confirm the kit |
-| `POST /api/admin/keys/rotation` | Prepare a master-key rotation; returns the new kit once (201) |
+| `POST /api/admin/keys/rotation` | Prepare a master-key rotation; returns the new kit once (201). External key mode: takes the key in `OPENPHOTOS_MASTER_KEY_NEXT`, `kit` is null |
 | `POST /api/admin/keys/rotation/confirm` | Confirm two groups of the new kit and commit the rotation |
 | `DELETE /api/admin/keys/rotation` | Abandon a prepared rotation |
+| `POST /api/admin/keys/rotation/finish` | Delete what only the old kit opens. External key mode: refused until every process was started with the new key alone |
+| `GET`, `POST /api/admin/keys/repair` | Only while the status is `master_key_mismatch`: replace the keys of a database restored outside OpenPhotos with the bucket's copies |
 | `POST /api/admin/keys/rotation/cleanup` | Delete the previous key file after a rotation |
 | `POST /api/admin/keys/libraries/{id}/rotate` | New library-key version |
 | `PUT /api/admin/keys/acknowledgements` | `{"diskEncryption": true}`: the owner confirms the host uses disk encryption |
@@ -614,7 +617,8 @@ Kits are read without echo; the kit is printed only by `setup` and `rotate`.
 ```
 openphotos keys init               # new key for OPENPHOTOS_MASTER_KEY; no database or network
 openphotos keys check [--stdin]    # validate a key value; prints only the key id
-openphotos keys status | setup | confirm | rotate [--abandon] | cleanup
+openphotos keys status | setup | confirm | rotate [--abandon] | finish | cleanup
+openphotos keys repair             # after the database host restored an older copy of the database
 openphotos keys rotate-library <library-id>
 openphotos keys restore-file       # rewrite a lost key file from the typed kit (MKID is checked)
 openphotos keys publish            # confirm and repair the key copies in the bucket
@@ -626,22 +630,30 @@ openphotos recover --out DIR [--key-file PATH] [--jobs N]   # the files alone; n
 
 ### Master-key rotation
 
-No object is rewritten: only the wrapped library and system keys change.
+No object is rewritten: only the wrapped library and system keys change. Settings > Keys leads the
+owner through it (`src/pages/admin/KeysPage.tsx`); the CLI does the same. The states and the reasons
+for their order are in `openphotos/keys/rotation.py` and design 5.4.
 
-1. Prepare: a new master key is written to `<key file>.next` and its kit is shown once. The
-   instance keeps running on the old key.
-2. Confirm two groups of the new kit. Then, in one transaction under an advisory lock, every
-   library and system key row is rewrapped under the new key, stored bucket credentials are
-   resealed, and the new MKID is recorded (kit confirmation is recorded too: this is the
-   confirmation the rotation required).
-3. The key file is switched (`<key file>` becomes `<key file>.prev`, `.next` becomes the key file),
-   the new envelopes are published, and the old ones and the old rows are deleted.
-4. `.prev` stays until `keys cleanup` (or `POST .../rotation/cleanup`) deletes it; another rotation
+1. Prepare. With a key file the new key is written to `<key file>.next` and its kit is shown once.
+   With an external key the new key is the one in `OPENPHOTOS_MASTER_KEY_NEXT`, on the api **and** the
+   worker (`worker_key_old` until the worker has it). The instance keeps running on the old key.
+2. Confirm two groups of the new kit. Every library and system key is wrapped under the new key,
+   copied to the bucket and read back. Then one transaction under the advisory lock adds the new
+   rows, reseals the bucket credentials and records the new MKID and its confirmed kit. If the
+   bucket does not answer, nothing changes (503; `rotation_needs_bucket` if it cannot be opened).
+3. Key file: `<key file>` becomes `<key file>.prev` and `.next` becomes the key file. External key:
+   processes go on with the second secret; the owner makes it the main one and deletes the second.
+   Until step 4 **both kits** open the bucket.
+4. Finish: the copies under the new key are read back once more, then the old copies and rows are
+   deleted. With a key file this follows by itself. With an external key the owner starts it.
+5. `.prev` stays until `keys cleanup` (or `POST .../rotation/cleanup`) deletes it; another rotation
    is refused until then. Delete it once the new kit is stored safely.
 
-A crash at any point is repaired at the next start: before step 2 commits, the prepared key is
-discarded and the old key stays; after it, the file switch and publishing are finished. The old
-kit stops working (`master_key_mismatch`) as soon as the rotation commits.
+A crash at any point is repaired at the next start (`tests/keys/test_external_rotation.py` stops the
+process at every write and every bucket call). Backups are not rewritten: a backup from before opens
+with the new kit, because the system key has a copy under it.
+
+The system key itself is not replaced by a rotation, and neither are the library keys (OP-071, OP-067).
 
 ### Library-key rotation
 
@@ -730,8 +742,9 @@ Restore into an empty database works on any computer with the image, the bucket 
    text editor rather than the shell history) and set `OPENPHOTOS_MASTER_KEY_FILE` or pass `--key-file`.
 3. Set the bucket (`OPENPHOTOS_STORAGE_*`). `openphotos backup list --bucket` now shows the backups; it
    needs neither the database nor the kit.
-4. `openphotos backup restore [--backup ID]`. It reads `meta/instance.json` and checks the kit's
-   MKID, unwraps the system key from its bucket envelope, refuses a database that is not empty
+4. `openphotos backup restore [--backup ID]`. It reads `meta/instance.json`, unwraps the backup's
+   system key from the bucket envelope for the kit's MKID (during a rotation both kits have one),
+   refuses a database that is not empty
    (what belongs to the hosting provider does not count),
    and streams the decrypted dump into
    `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`. An

@@ -56,10 +56,18 @@ export type KeyStatus = {
   keyFile: string | null
   keySource?: KeySource | null
   kitConfirmedAt: string | null
+  kitReminderDue?: boolean
   challenge: KeyChallenge | null
+  /** A change of the master key: `prepared` waits for the new kit, `committed` for its end. */
+  rotation?: 'prepared' | 'committed' | null
+  /** Only in external key mode. */
+  externalKeys?: { api: ProcessKeys; worker: ProcessKeys | null } | null
+  previousKeyFilePresent?: boolean
   bucketKeys?: BucketKeys | null
   backup?: BackupHealth | null
 }
+/** The ids of the keys a process was started with (OPENPHOTOS_MASTER_KEY and OPENPHOTOS_MASTER_KEY_NEXT). */
+export type ProcessKeys = { keyId: string | null; nextKeyId: string | null; nextProblem: string | null; seenAt: string | null }
 /** The daily encrypted database backups in the bucket. */
 export type BackupHealth = {
   state: 'ok' | 'failing' | 'overdue' | 'none'
@@ -96,9 +104,24 @@ export const setupKeys = () => postJson<Kit>('/api/admin/keys/setup')
 export const fetchKitChallenge = () => postJson<KeyChallenge>('/api/admin/keys/challenge')
 export const confirmKit = (groups: [string, string]) => postJson<KeyStatus>('/api/admin/keys/confirm', { groups })
 
+/** Starts a change of the master key. With a key file the answer has the new kit, once. */
+export const prepareRotation = () => postJson<Kit>('/api/admin/keys/rotation')
+export const confirmRotation = (groups: [string, string]) => postJson<KeyStatus>('/api/admin/keys/rotation/confirm', { groups })
+export const abandonRotation = () => apiRequest('/api/admin/keys/rotation', { method: 'DELETE' }).then(() => {})
+/** Deletes everything only the old kit opens. */
+export const finishRotation = () => postJson<KeyStatus>('/api/admin/keys/rotation/finish')
+export const deletePreviousKey = () => postJson<KeyStatus>('/api/admin/keys/rotation/cleanup')
+
+/** After an older copy of the database was restored: what a repair of its keys would read. */
+export type KeyRepairInfo = { databaseKeyId: string | null; provider: Provider; bucket: string; endpoint: string | null; needsCredentials: boolean }
+export const fetchKeyRepair = () => getJson<KeyRepairInfo>('/api/admin/keys/repair', { emit: false })
+export const repairKeys = (credentials?: StorageCredentials) =>
+  postJson<{ status: string }>('/api/admin/keys/repair', credentials ? { credentials } : {}, { emit: false })
+
 // --- FastAPI: storage (owner only) ---------------------------------------------------------------------------
 
 export type Provider = 's3' | 'gcs'
+export type StorageCredentials = { accessKeyId?: string; secretAccessKey?: string; serviceAccountJson?: string }
 export type StorageSettings = {
   provider: Provider
   bucket: string
@@ -106,7 +129,7 @@ export type StorageSettings = {
   region?: string | null
   endpoint?: string | null
   pathStyle: boolean
-  credentials?: { accessKeyId?: string; secretAccessKey?: string; serviceAccountJson?: string }
+  credentials?: StorageCredentials
   keepCredentials?: boolean
 }
 
