@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { FacetsAnswer, FacetsState, ValueCount } from '../filters/facets'
+import { useHeldWhilePressed } from '../filters/useHeldWhilePressed'
 import {
   activeFilterCount,
   chipsOf,
@@ -23,6 +24,7 @@ import { Button, IconButton } from '../ui/Button'
 import { Chip } from '../ui/Chip'
 import { cx } from '../ui/cx'
 import { Dialog } from '../ui/Dialog'
+import { LoadFailed } from '../ui/Loading'
 import { Menu } from '../ui/Menu'
 import { Popover } from '../ui/Popover'
 import { useDelayed } from '../ui/useDelayed'
@@ -59,6 +61,9 @@ type Props = {
 
 type Data = FacetsAnswer['facets'] | null
 
+/** The counts as a facet's content gets them: the values, or that asking for them failed. */
+type Counts = { values: Data; failed: boolean; retry: () => void }
+
 /**
  * The filter bar (OP-037, 04-browse-sort-filter.md section 5): a `toolbar` of facet buttons, each opening a popover of
  * values with live counts (from `POST /api/facets`, computed against every other facet), the sort menu, a chip for
@@ -79,7 +84,9 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   const [open, setOpen] = useState<FacetId | null>(null)
   const [active, setActive] = useState(0)
   const [sheet, setSheet] = useState(false)
-  const data = facets.data?.facets ?? null
+  // The counts decide where values are: they wait while something is being pressed.
+  const counts = useHeldWhilePressed(facets, open !== null || sheet)
+  const data: Counts = { values: counts.data?.facets ?? null, failed: counts.error, retry: facets.retry }
   const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
@@ -160,7 +167,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
       {chips.length > 0 && (
         <div className="filter-chips" role="group" aria-label={t('filters.active')}>
           {chips.map((chip) => (
-            <Chip key={chip.key} label={chipLabel(chip, t, data)} onRemove={() => onChange(chip.remove(state))} />
+            <Chip key={chip.key} label={chipLabel(chip, t, data.values)} onRemove={() => onChange(chip.remove(state))} />
           ))}
           <Button variant="ghost" className="filter-chips__clear" onClick={() => onChange(clearAll(state))}>
             {t('filters.clearAll')}
@@ -263,15 +270,27 @@ function FacetButton({ facet, selected, open, onOpenChange, tabIndex, onFocus, c
   )
 }
 
-type ContentProps = { facet: FacetId; state: FilterState; onChange: (next: FilterState) => void; data: Data }
+type ContentProps = { facet: FacetId; state: FilterState; onChange: (next: FilterState) => void; data: Data; failed: boolean }
+
+/** A facet's content, with the word on its counts after it (the sheet has one for all its facets). */
+function FacetContent({ data, inSheet = false, ...props }: Omit<ContentProps, 'data' | 'failed'> & { data: Counts; inSheet?: boolean }) {
+  return (
+    <>
+      <FacetValues {...props} data={data.values} failed={data.failed} />
+      {!inSheet && <CountsNote counts={data} />}
+    </>
+  )
+}
 
 /** The values of one facet: the same in a popover and in the mobile sheet. */
-function FacetContent({ facet, state, onChange, data }: ContentProps) {
+function FacetValues({ facet, state, onChange, data, failed }: ContentProps) {
   const { t } = useTranslation()
   const name = useId()
+  // Where there are no values: they are on their way, or (the counts are in) there is nothing to choose.
+  const empty = data ? <p className="facet-group__empty">{t('filters.noValues')}</p> : failed ? null : <Waiting />
   switch (facet) {
     case 'date':
-      return <DateFacet state={state} onChange={onChange} data={data} />
+      return <DateFacet state={state} onChange={onChange} data={data} empty={empty} />
     case 'kind':
       return (
         <OptionList quiet legend={t('filters.facet.kind')}>
@@ -290,6 +309,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
       return (
         <>
           <ValueList
+            empty={empty}
             legend={t('filters.camera.make')}
             values={withSelected(data?.cameraMake, state.makes, !!data)}
             label={(v) => v}
@@ -297,6 +317,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
             onToggle={(v) => onChange({ ...state, makes: toggleValue(state.makes, v) })}
           />
           <ValueList
+            empty={empty}
             legend={t('filters.camera.model')}
             values={withSelected(data?.cameraModel, state.models, !!data)}
             label={(v) => v}
@@ -309,6 +330,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
       return (
         <ValueList
           quiet
+          empty={empty}
           legend={t('filters.facet.lens')}
           values={withSelected(data?.lens, state.lenses, !!data)}
           label={(v) => (v === '' ? t('filters.lens.none') : v)}
@@ -317,7 +339,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
         />
       )
     case 'place':
-      return <PlaceFacet selected={state.places} onChange={(places) => onChange({ ...state, places })} data={data?.place} loaded={!!data} />
+      return <PlaceFacet selected={state.places} onChange={(places) => onChange({ ...state, places })} data={data?.place} loaded={!!data} waiting={empty} />
     case 'location':
       return (
         <OptionList quiet legend={t('filters.facet.location')}>
@@ -358,6 +380,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
       return (
         <ValueList
           quiet
+          empty={empty}
           legend={t('filters.facet.fileType')}
           values={withSelected(data?.fileType, state.fileTypes, !!data)}
           label={fileTypeLabel}
@@ -371,6 +394,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
       return (
         <ValueList
           quiet
+          empty={empty}
           legend={t('filters.facet.album')}
           values={withSelected(albums.map((a) => ({ value: a.id, count: a.count })), state.albums, !!data)}
           label={(v) => names.get(v) ?? t('filters.album.unknown')}
@@ -385,6 +409,7 @@ function FacetContent({ facet, state, onChange, data }: ContentProps) {
       return (
         <ValueList
           quiet
+          empty={empty}
           legend={t('filters.facet.uploadedBy')}
           values={withSelected(people, state.uploadedBy, !!data)}
           label={(v) => names.get(v) ?? t('filters.unknownPerson')}
@@ -424,13 +449,29 @@ type ValueListProps = {
   selected: readonly string[]
   onToggle: (value: string) => void
   quiet?: boolean
+  empty: ReactNode
 }
 
-function ValueList({ legend, values, label, selected, onToggle, quiet }: ValueListProps) {
+/** A value on its way: the height of one, without words. `CountsNote` says it for screen readers. */
+function Waiting() {
+  return (
+    <div className="facet-waiting" aria-hidden="true">
+      <span className="skeleton skeleton--line" />
+    </div>
+  )
+}
+
+/** After the values, where it moves no row: that the counts are loading (unseen), or that they did not. */
+function CountsNote({ counts }: { counts: Counts }) {
   const { t } = useTranslation()
+  if (counts.failed) return <LoadFailed inline message={t('filters.countsFailed')} onRetry={counts.retry} />
+  return <VisuallyHidden role="status">{counts.values ? '' : t('filters.loadingValues')}</VisuallyHidden>
+}
+
+function ValueList({ legend, values, label, selected, onToggle, quiet, empty }: ValueListProps) {
   return (
     <OptionList legend={legend} quiet={quiet}>
-      {values.length === 0 && <p className="facet-group__empty">{t('filters.noValues')}</p>}
+      {values.length === 0 && empty}
       {values.map((v) => (
         <Option key={v.value} label={label(v.value)} count={v.count} checked={selected.includes(v.value)} onToggle={() => onToggle(v.value)} />
       ))}
@@ -448,7 +489,7 @@ const monthName = (month: number, style: 'short' | 'long' = 'short') =>
  * The Date facet: years with counts, each opening its twelve months (with counts; years and months OR together), a
  * custom range (inclusive dates) and On this day.
  */
-function DateFacet({ state, onChange, data }: { state: FilterState; onChange: (next: FilterState) => void; data: Data }) {
+function DateFacet({ state, onChange, data, empty }: { state: FilterState; onChange: (next: FilterState) => void; data: Data; empty: ReactNode }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState<number | null>(() => (state.months.length ? Number([...state.months].sort().at(-1)!.slice(0, 4)) : null))
   const listed = data?.date.years ?? []
@@ -461,9 +502,46 @@ function DateFacet({ state, onChange, data }: { state: FilterState; onChange: (n
   const otd = state.onThisDay ?? todayDayOfYear()
   return (
     <div className="date-facet">
+      <div className="facet-group">
+        <Option
+          label={t('filters.date.onThisDay', { date: dayOfYearLabel(otd) })}
+          checked={state.onThisDay !== null}
+          onToggle={() => onChange({ ...state, onThisDay: state.onThisDay ? null : otd })}
+        />
+      </div>
+      <fieldset className="facet-group date-facet__range">
+        <legend className="facet-group__legend">{t('filters.date.range')}</legend>
+        <label className="date-facet__field">
+          <span>{t('filters.date.from')}</span>
+          <input
+            type="date"
+            className="input"
+            value={state.from ?? ''}
+            max={state.to ?? undefined}
+            onChange={(e) => {
+              const from = e.target.value || null
+              onChange({ ...state, from, to: from && state.to && state.to < from ? null : state.to })
+            }}
+          />
+        </label>
+        <label className="date-facet__field">
+          <span>{t('filters.date.to')}</span>
+          <input
+            type="date"
+            className="input"
+            value={state.to ?? ''}
+            min={state.from ?? undefined}
+            onChange={(e) => {
+              const to = e.target.value || null
+              onChange({ ...state, to, from: to && state.from && state.from > to ? null : state.from })
+            }}
+          />
+        </label>
+      </fieldset>
+      {/* The years arrive with the counts, so they come last: nothing above them moves. */}
       <fieldset className="facet-group">
         <legend className="facet-group__legend">{t('filters.date.years')}</legend>
-        {rows.length === 0 && <p className="facet-group__empty">{t('filters.noValues')}</p>}
+        {rows.length === 0 && empty}
         {rows.map((y) => {
           const open = expanded === y.year
           const monthCounts = new Map(y.months.map((m) => [m.month, m.count]))
@@ -506,42 +584,6 @@ function DateFacet({ state, onChange, data }: { state: FilterState; onChange: (n
           )
         })}
       </fieldset>
-      <fieldset className="facet-group date-facet__range">
-        <legend className="facet-group__legend">{t('filters.date.range')}</legend>
-        <label className="date-facet__field">
-          <span>{t('filters.date.from')}</span>
-          <input
-            type="date"
-            className="input"
-            value={state.from ?? ''}
-            max={state.to ?? undefined}
-            onChange={(e) => {
-              const from = e.target.value || null
-              onChange({ ...state, from, to: from && state.to && state.to < from ? null : state.to })
-            }}
-          />
-        </label>
-        <label className="date-facet__field">
-          <span>{t('filters.date.to')}</span>
-          <input
-            type="date"
-            className="input"
-            value={state.to ?? ''}
-            min={state.from ?? undefined}
-            onChange={(e) => {
-              const to = e.target.value || null
-              onChange({ ...state, to, from: to && state.from && state.from > to ? null : state.from })
-            }}
-          />
-        </label>
-      </fieldset>
-      <div className="facet-group">
-        <Option
-          label={t('filters.date.onThisDay', { date: dayOfYearLabel(otd) })}
-          checked={state.onThisDay !== null}
-          onToggle={() => onChange({ ...state, onThisDay: state.onThisDay ? null : otd })}
-        />
-      </div>
     </div>
   )
 }
@@ -551,12 +593,15 @@ type SheetProps = {
   onClose: () => void
   state: FilterState
   onChange: (next: FilterState) => void
-  data: Data
+  data: Counts
   facets: readonly FacetId[]
   count: number | null
   /** The sorts offered (none on the map). */
   sorts: readonly SortKey[]
 }
+
+/** The facets whose values are known without the counts. The sheet has them first: the others grow as counts arrive. */
+const LISTED: ReadonlySet<FacetId> = new Set<FacetId>(['kind', 'location', 'orientation'])
 
 /** Small screens: every facet and the sort in one bottom sheet (a modal dialog), with 44 px targets. */
 function FilterSheet({ open, onClose, state, onChange, data, facets, count, sorts }: SheetProps) {
@@ -588,13 +633,14 @@ function FilterSheet({ open, onClose, state, onChange, data, facets, count, sort
             </OptionList>
           </section>
         )}
-        {facets.map((facet) => (
+        {[...facets].sort((a, b) => Number(!LISTED.has(a)) - Number(!LISTED.has(b))).map((facet) => (
           <section key={facet} className="filter-sheet__section" aria-labelledby={`${id}${facet}`}>
             <h3 id={`${id}${facet}`}>{t(`filters.facet.${facet}`)}</h3>
-            <FacetContent facet={facet} state={state} onChange={onChange} data={data} />
+            <FacetContent facet={facet} state={state} onChange={onChange} data={data} inSheet />
           </section>
         ))}
       </div>
+      {open && <CountsNote counts={data} />}
       <div className="filter-sheet__foot">
         <Button variant="ghost" onClick={() => onChange(clearAll(state))} disabled={activeFilterCount(state) === 0}>
           {t('filters.clearAll')}

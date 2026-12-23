@@ -4,7 +4,7 @@
  * items choosing it would give. Requests are debounced and the previous counts stay on screen while the next ones
  * are on their way, so nothing flashes.
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { postJson } from '../api/http'
 import { afterFirstPictures } from '../grid/firstPictures'
 
@@ -50,6 +50,8 @@ export type FacetsState = {
   /** A request for the current filter is on its way (the counts shown may be the previous filter's). */
   busy: boolean
   error: boolean
+  /** Asks again after a failure. */
+  retry: () => void
 }
 
 /**
@@ -59,6 +61,12 @@ export type FacetsState = {
 export function useFacets(body: Record<string, unknown> | null, fetchFacets = defaultFetch): FacetsState {
   const key = body ? JSON.stringify(body) : null
   const [state, setState] = useState<{ key: string | null; data: FacetsAnswer | null; error: boolean }>({ key: null, data: null, error: false })
+
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => {
+    setState((s) => ({ key: null, data: s.data, error: false }))
+    setAttempt((n) => n + 1)
+  }, [])
 
   useEffect(() => {
     if (key === null) return
@@ -80,9 +88,9 @@ export function useFacets(body: Record<string, unknown> | null, fetchFacets = de
       clearTimeout(timer)
       controller.abort()
     }
-  }, [key, fetchFacets])
+  }, [key, fetchFacets, attempt])
 
-  return { data: state.data, busy: key !== null && state.key !== key, error: state.key === key && state.error }
+  return { data: state.data, busy: key !== null && state.key !== key, error: state.key === key && state.error, retry }
 }
 
 function defaultFetch(body: Record<string, unknown>, signal: AbortSignal): Promise<FacetsAnswer> {

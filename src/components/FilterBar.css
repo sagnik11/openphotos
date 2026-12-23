@@ -182,6 +182,18 @@
   font-weight: var(--font-weight-bold);
 }
 
+.facet-waiting {
+  display: flex;
+  align-items: center;
+  min-height: var(--target-min);
+  padding-inline: var(--space-2);
+}
+
+/* Above the sheet's buttons, clear of its edges. */
+.filter-sheet > .inline-alert {
+  margin: 0 var(--space-4) var(--space-2);
+}
+
 .facet-group__empty {
   margin: 0;
   padding: var(--space-2);
