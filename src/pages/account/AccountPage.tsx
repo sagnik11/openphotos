@@ -10,6 +10,8 @@ import { Button } from '../../ui/Button'
 import { ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
 import { Loading, LoadFailed } from '../../ui/Loading'
 import { AboutSection } from './AboutSection'
+import { InstallSection } from './InstallSection'
+import { KeyboardSection } from './KeyboardSection'
 import { LocalLibrarySection } from './LocalLibrarySection'
 import { StorageSection } from './StorageSection'
 import { PasskeysSection } from './PasskeysSection'
@@ -232,11 +234,19 @@ export function AccountPage() {
       <PasskeysSection />
       <SessionsSection />
       <StorageSection />
+      <InstallSection />
+      <KeyboardSection />
       <LocalLibrarySection />
       <Panel id="account-export" title={t('export.title')}>
         <p className="panel-lead">{t('export.accountBody')}</p>
         <Link className="btn btn--secondary" to="/export">
           {t('export.accountAction')}
+        </Link>
+      </Panel>
+      <Panel id="account-import" title={t('import.title')}>
+        <p className="panel-lead">{t('import.accountBody')}</p>
+        <Link className="btn btn--secondary" to="/import">
+          {t('import.accountAction')}
         </Link>
       </Panel>
       {admin && (
@@ -246,9 +256,14 @@ export function AccountPage() {
               <Link to="/admin/users">{t('admin.users.title')}</Link>
             </li>
             {user.role === 'owner' && (
-              <li>
-                <Link to="/admin/storage">{t('admin.storage.title')}</Link>
-              </li>
+              <>
+                <li>
+                  <Link to="/admin/storage">{t('admin.storage.title')}</Link>
+                </li>
+                <li>
+                  <Link to="/admin/keys">{t('admin.keys.title')}</Link>
+                </li>
+              </>
             )}
           </ul>
         </Panel>

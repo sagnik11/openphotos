@@ -47,7 +47,7 @@ After the first start (`docker compose up`, or the first deploy on Cloudflare), 
    - Enter the provider, bucket name, region or endpoint, and access keys.
    - The wizard tests reading, writing, deleting and common misconfigurations before it saves anything.
    - It also stores a copy of your encryption keys in the bucket, locked with the recovery kit. If the server's database is ever lost, the kit and these copies can still open your photos. Never delete the bucket's `keys/` and `meta/` folders. **Admin > Storage** shows whether every key has its copy.
-   - Once a day it also stores an encrypted copy of its database there (albums, tags, accounts), under `backups/`. **Admin > Storage** shows the last good one.
+   - Once a day, and sooner after a large upload or many edits, it also stores an encrypted copy of its database there (albums, tags, accounts), under `backups/`. **Admin > Storage** shows the last good one.
    - With the bucket and the recovery kit you can get every original back on your own computer, even if the server is gone: see [Get your files back without the site](./deploy-cloudflare.md#23-get-your-files-back-without-the-site).
 
 When the wizard finishes you land in your empty library, ready to upload.
@@ -59,6 +59,16 @@ When the wizard finishes you land in your empty library, ready to upload.
 - Sign in with your email and password, or with a **passkey** if you added one (see [Your account](#14-your-account)).
 - Sessions stay signed in on your device for a while. Some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago.
 
+### Installing the app
+
+OpenPhotos can sit on your home screen or in your dock and open in a window of its own. **Account > Install the app** shows the way for the device you are on:
+
+- **Android, and Chrome or Edge on a computer:** click **Install OpenPhotos**. If there is no button, look in the browser's menu for **Install app** or **Add to Home screen**.
+- **iPhone and iPad:** in Safari, tap **Share**, then **Add to Home Screen**, then **Add**. The app keeps its own sign-in, so sign in once more when you first open it.
+- **Safari on a Mac:** **File > Add to Dock**.
+
+The installed app is the same app as in the browser and updates with your server; there is nothing to update yourself. It needs a connection: without one it says that you are offline and comes back by itself. No photos are stored on the device for offline use.
+
 ## 4. Uploading photos
 
 **To upload:**
@@ -69,7 +79,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 **What happens next:**
 
 - A panel shows each file's progress, speed and time left. Three files upload at a time, in chunks.
-- Files already in your library are recognised and skipped, so uploading the same card twice is safe.
+- Files already in your library are recognised and skipped, so uploading the same card twice is safe. **Already in your library** means that a photo with exactly the same content is there, even if it has another name: the list then says **Same as** and that name, and a click opens the photo. Exact copies among the files you choose are kept once too, so your library can show fewer photos than the number of files you chose; the numbers at the end of the upload say how many.
 - Uploading a file that is in your Trash brings it back into your library.
 - Each new photo appears in your library at once with a **Processing…** tile. Within moments it gets its thumbnail, date and camera details. Videos also get a playable version.
 - You can pause, resume, cancel or retry any file, or all of them.
@@ -87,7 +97,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 - If the panel says the browser sees an empty file, or cannot read it, the video is probably on a phone, a camera or a memory card, only in the cloud (OneDrive, iCloud), or still being copied. Copy it to a folder on your computer first and upload it from there.
 - Every video is stored in full and can be downloaded, whatever its size. One that is too large for the server to open has no picture or converted version; it plays only if your browser can play the original.
 
-On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks.
+On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks. Uploads go on when you come back; if Safari reloaded the page meanwhile, choose the same files again. The photo picker hands over only the still picture of a Live Photo.
 
 **To upload straight into an album,** open the album and click **Upload to this album**, or drop files onto the album page. See [Albums](#7-albums).
 
@@ -106,10 +116,10 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 - **Views:** next to **Sort**, choose **Timeline**, **List**, **Bento** or **Map** (on a phone, the **View** button). The filters, the order and what you selected stay, and the photo at the top stays in view. Each kind of page (Photos, Favorites, albums, shared albums) remembers your last choice in this browser, and the view is in the address too.
   - **List** is a table: name, date taken, type, size, dimensions, length, camera and, in shared albums, who added each photo. Click **Name**, **Date taken**, **Size** or **Uploaded** to sort, and again to reverse. **Columns** shows or hides columns and switches to compact rows; drag a column's edge to resize it. Click a camera to show only its photos. On a phone each photo takes two lines.
   - **Bento** is a mosaic of small and large tiles, month by month. Favorites and some videos and others are shown large; tiles crop photos to fit (panoramas wider than 3:1 are shown whole). The same photos are always arranged the same way at the same window width.
-  - With the keyboard, the arrow keys move between photos (in the list, between cells), Enter opens, Space selects and Shift extends. On a list column header, Enter sorts and Alt with the left or right arrow resizes.
+  - Everything works from the [keyboard](#keyboard) too. On a list column header, Enter sorts and Alt with the left or right arrow resizes.
 - **Favorites:** click the heart on a photo to add it. The **Favorites** page lists them.
 - **Open a photo** by clicking it, or by pressing Enter on a focused photo.
-  - Use the arrow keys to move between photos, and Escape to close.
+  - Use the arrow keys to move between photos, and Escape to close. `s` favorites, `a` adds to an album, Shift+S shares, `d` downloads and `i` shows the info.
   - Videos play in the viewer.
   - A photo still processing says so. One that failed shows the reason and a **Retry** button.
 - **Map** shows the photos that carry a location. Click a numbered circle to zoom in and a picture to open it; the photos in the area you are looking at are listed beside the map. With the map focused, the arrow keys move it and `+` and `-` zoom. The search and the filters work here too. A link above the map opens the photos without a location (the **Location** filter). An album's **Map** button shows that album only. The map comes from your own server. In a shared album it shows the photos you added, and other people's if they include the location.
@@ -129,10 +139,12 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 | To | Do this |
 |---|---|
 | Select one photo | Click its checkbox, or long-press it on a touch screen |
-| Select a range | Select one, then Shift-click another |
-| Select everything loaded | Ctrl+A (⌘A on a Mac) |
+| Select a range | Select one (or move to it with the keyboard), then Shift-click another |
+| Select everything that matches | Ctrl+A (⌘A on a Mac). Above 1,000 photos it first asks, with the number |
 | Clear the selection | Escape |
-| Use the keyboard | Arrow keys move, Space selects, Shift+arrow extends, Enter opens |
+| Use the keyboard | Arrow keys move, Space or X selects, Shift+arrow extends, Enter opens |
+
+In **Year** grouping on a touch screen the squares have no checkbox to tap: long-press to select, then tap others.
 
 While photos are selected, a bar at the top shows how many and offers:
 
@@ -143,6 +155,25 @@ While photos are selected, a bar at the top shows how many and offers:
 - **Export**: your own photos with their dates, places and favorites in files next to them. See [Exporting your library](#exporting-your-library).
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
 - Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.
+
+### Keyboard
+
+Press `?` (or Tab once from the top of a page and choose **Show keyboard shortcuts**) for the full list for your computer. The most used:
+
+| Keys | What they do |
+|---|---|
+| Arrows, Home, End, Page Up, Page Down | Move in the grid; Ctrl+Home and Ctrl+End go to the first and last photo; Alt with up or down jumps a day or month |
+| F6, Shift+F6 | Move between the top bar, the filters, the selection bar and the photos |
+| `/` or Ctrl+K, `f` | Search; open the filters |
+| `g` then `p`, `a`, `m`, `l` | Go to Photos, Albums, Map, Places |
+| `g` then `d` | Jump to a date |
+| `v` then `t`, `l`, `b` | Timeline, List, Bento |
+| `1`, `2`, `3` | Group by day, month, year |
+| `s`, `a`, `l`, `i` | Favorite; add to album; set location; open with the info panel |
+| Delete or Backspace | Move to Trash (it asks first); Ctrl+Z undoes |
+| `u` | Upload |
+
+These act on the selection, or on the focused photo when nothing is selected. Keys pressed on their own (letters, numbers, punctuation) do nothing while you type in a field, and you can turn them off in the shortcut list or on **Account**. The setting is kept on each device.
 
 ## 7. Albums
 
@@ -160,6 +191,21 @@ While photos are selected, a bar at the top shows how many and offers:
   - Clear the filters and the search before moving photos.
 - **Rename** or **Delete** from the album page. Deleting an album never deletes photos; they stay in your library, and in the libraries of anyone who added to it.
 - A photo can be in as many albums as you like.
+
+### Smart albums
+
+A smart album is a filter with a name, such as "Videos from 2024" or "RAW files from the big camera". Photos that match show up in it on their own, new uploads too.
+
+1. In **Photos** or **Favorites**, choose filters, search text and a sort order.
+2. Click **Save as smart album**, next to the active filters, and give it a name.
+
+It is listed on the **Albums** page, under your albums. On its page you can change the filters: that changes only what you see, until you click **Save changes**. **Undo changes** goes back to the saved filters.
+
+- Only you can see it, and it cannot be shared, because every new photo that matches would be shared too. To share the photos, select them and choose **Add to album**.
+- You cannot add or remove single photos. A photo leaves when it no longer matches.
+- Deleting a smart album never deletes photos.
+- If it uses an album that was deleted or is no longer shared with you, its page says so and can show the photos without that album.
+- Smart albums are not part of an export.
 
 ## 8. Sharing an album
 
@@ -221,6 +267,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 ## 10. Downloading
 
 - **One photo:** open it and click **Download original**. You get the exact file you uploaded, byte for byte. For a RAW+JPEG pair, choose **Download JPEG** or **Download RAW**.
+- **Into the Photos app (iPhone and iPad):** open it, tap **Share**, then **Save Image** or **Save Video**. **Download original** saves to the Files app instead. For a large file the app asks you to tap **Save or share** once it has the file.
 - **Several photos:** select them and click **Download**. They arrive as one ZIP.
 - **A whole album:** open it and click **Download album**. This works for albums shared with you too.
 - **Other people's photos** come without the location, unless they included it. If a file is refused or missing from the ZIP, its location can't be removed; the person who added it can allow it.
@@ -242,6 +289,19 @@ If one photo's file is damaged in your storage, its part says which one. You can
 
 **The export is not encrypted** and says where and when your photos were taken. Keep it somewhere safe.
 
+### Importing an export or a folder
+
+This brings an OpenPhotos export back, here or on another server. It also takes a folder of photos with XMP files from another program.
+
+1. Go to **Account → Import an export or a folder**.
+2. Click **Choose ZIP files** and select the parts of your export, all at once or a few at a time. If you unpacked them, or have a plain folder, click **Choose a folder**.
+3. Check what was found. OpenPhotos says if a part is missing, or if a ZIP file is damaged.
+4. Click **Start the import** and keep the tab open.
+
+Your photos come back with your favorites, corrected dates and places, and your albums with their order and cover. Photos that are already in your library are not uploaded again, and photos that are in your Trash come out of it. Dates, places, album names and orders you have changed since the export stay as they are now.
+
+If the import is interrupted, choose the same files again: it goes on where it stopped. Who your albums were shared with is not in an export, so share them again if you need to.
+
 ## 11. Trash
 
 - **Move to Trash** from the selection bar or the viewer. **Undo** brings photos back straight away.
@@ -249,6 +309,19 @@ If one photo's file is damaged in your storage, its part says which one. You can
 - **Restore** puts photos back exactly where they were, albums included.
 - **Delete forever** or **Empty trash** removes photos permanently from the server and your bucket. This cannot be undone, and the app asks you to confirm.
 - Trashed photos disappear from albums and from everyone you shared them with.
+
+### Similar photos
+
+**Similar photos** in the sidebar (on a phone: **Account → Review similar photos**) shows groups of your own photos that look alike: several shots of the same scene, or copies of the same picture in other sizes.
+
+1. In each group, one photo is marked **Suggested**: a favorite, or else the one with the most detail. It is only a suggestion. OpenPhotos does not look at faces or closed eyes.
+2. Click a photo to compare it side by side with the one you keep. **Zoom in**, or a click on a picture, enlarges the same spot of both.
+3. Tick **Keep** on every photo you want to keep.
+4. Click **Keep 1, move 4 to Trash** and confirm. **Undo** brings them back, and so does the Trash.
+
+**Keep all** leaves every photo where it is and hides the group until another similar photo is added. A RAW+JPEG pair counts as one photo, and both files go to the Trash together. Videos are not compared.
+
+Nothing is ever removed without your confirmation.
 
 ## 12. Storage used
 
@@ -288,7 +361,11 @@ On **Account** you can:
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
 - **Export everything**: see [Exporting your library](#exporting-your-library).
+- **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
+- Turn single-key [keyboard shortcuts](#keyboard) off, and see the list.
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
+
+**For the owner: Keys.** **Account > Administration > Keys** shows which master key the server uses. Every six months it asks you to type two groups of your recovery kit, to be sure you still have it. There you can also **rotate the master key**: you get a new kit, and the old one stops working once you finish. Do that if a copy of the kit is missing or someone may have seen it. No photo is uploaded again. On Cloudflare you change the secret yourself, and the page says when: see [Replace the master key](./deploy-cloudflare.md#24-replace-the-master-key).
 
 ## 15. Troubleshooting
 
@@ -302,8 +379,9 @@ On **Account** you can:
 | The browser asks to allow multiple downloads | Allow it, or download several photos as a ZIP using **Download** on a selection. |
 | A file is listed as "not being uploaded" | The upload panel names each such file and says why. Files a camera writes next to its videos (XML, THM, LRF, SRT) are not needed. For a video with 0 bytes, see [Uploading photos](#4-uploading-photos). |
 | "Cannot reach your server" says no server was found | The address answers, but not with OpenPhotos. Try again in a few minutes; if it stays, tell the owner. Your photos on the server are not affected. |
+| "You're offline" | The device has no connection, or your server cannot be reached. The page comes back by itself once it can be. |
 | Uploads stopped on my iPhone | iOS stops uploads when the screen locks. Reopen the page, select the same files again, and only the missing parts are sent. |
-| I lost my recovery kit | If the server still has its key file, everything keeps working. Ask the owner to make a fresh backup of the key. Without both the key file and the kit, photos cannot be decrypted. |
+| I lost my recovery kit | As long as the server still runs, everything keeps working. As the owner, open **Account > Keys** and rotate the master key now: that gives you a new kit. If the server's key is lost as well, photos cannot be decrypted. |
 
 ## 16. Privacy: what to know
 

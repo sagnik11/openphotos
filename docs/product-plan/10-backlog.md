@@ -520,12 +520,14 @@ Per [04 sections 4 to 6](./04-browse-sort-filter.md#4-sort-options).
 Per [04 sections 3.1, 3.3 and 3.4](./04-browse-sort-filter.md#31-view-switcher).
 
 **Acceptance criteria**
-- [ ] A five-option switcher (Timeline, List, Bento, Map, Graph); the last two are disabled with a tooltip until their phases ship.
+- [x] A five-option switcher (Timeline, List, Bento, Map, Graph); the last two are disabled with a tooltip until their phases ship.
 - [ ] Switching keeps filters, sort, selection and the anchored item; the choice is in the URL and remembered per destination type on the server.
 - [ ] List view: virtualized `grid` with the specified columns, sortable headers with `aria-sort`, column chooser, resizable columns, compact mode, and the two-line layout on small screens.
-- [ ] Bento: four tile sizes assigned by the deterministic rule, dense packing computed in the layout worker, month grouping, chronological DOM order.
-- [ ] The bento layout of 500 fixtures is identical across runs and engines at the same width.
-- [ ] Both views meet the scroll budget at 100k and pass axe.
+- [x] Bento: four tile sizes assigned by the deterministic rule, dense packing computed in the layout worker, month grouping, chronological DOM order.
+- [x] The bento layout of 500 fixtures is identical across runs and engines at the same width.
+- [x] Both views meet the scroll budget at 100k and pass axe.
+
+Open: the per-destination choice is remembered in the browser, not on the server; the list has no Place column.
 
 #### OP-039 · Modal viewer: zoom, video, RAW, info panel
 
@@ -549,11 +551,13 @@ Per [04 section 3.5](./04-browse-sort-filter.md#35-modal-viewer).
 Per [04 section 9](./04-browse-sort-filter.md#9-keyboard-model). Also fixes B19 and B20 in [01](./01-current-state.md).
 
 **Acceptance criteria**
-- [ ] Roving tabindex `grid` with arrow, Home/End, PageUp/PageDown and group navigation; `F6` cycles regions.
-- [ ] Space, Shift+arrows, Shift+click and Ctrl/⌘+A select; the selection bar is a `toolbar` with a separate status text.
-- [ ] Single-key actions work, are disabled in text inputs, and can be turned off in Settings; `?` lists them.
-- [ ] Touch targets are at least 44 px.
-- [ ] Every action in the keyboard tables works without a pointer (end-to-end test).
+- [x] Roving tabindex `grid` with arrow, Home/End, PageUp/PageDown and group navigation; `F6` cycles regions.
+- [x] Space, Shift+arrows, Shift+click and Ctrl/⌘+A select; the selection bar is a `toolbar` with a separate status text.
+- [x] Single-key actions work, are disabled in text inputs, and can be turned off in Settings; `?` lists them.
+- [x] Touch targets are at least 44 px.
+- [x] Every action in the keyboard tables works without a pointer (end-to-end test).
+
+Keys for features that do not exist yet are not bound: `G` then `E`/`R` (People, Graph), `T` (tags) and `F2` (captions). The single-key setting is kept per device.
 
 ### Epic: Organizing
 
@@ -562,10 +566,12 @@ Per [04 section 9](./04-browse-sort-filter.md#9-keyboard-model). Also fixes B19 
 **Labels:** `phase:3` `type:feature` `area:albums` · **Size:** M · **Depends on:** OP-037
 
 **Acceptance criteria**
-- [ ] Create, rename, delete; deleting never deletes photos and the confirmation says so.
-- [ ] Add to album from the selection bar, the viewer, or by dragging onto the sidebar entry (with a non-drag alternative).
+- [x] Create, rename, delete; deleting never deletes photos and the confirmation says so.
+- [x] Add to album from the selection bar, the viewer, or by dragging onto the sidebar entry (with a non-drag alternative).
 - [ ] Album pages are the standard views filtered by `album=<id>` with a header; the Album entry appears in the More facet.
-- [ ] Cover defaults to the newest photo; manual order is supported inside an album.
+- [x] Cover defaults to the newest photo; manual order is supported inside an album.
+
+Open: albums are filtered by an Album facet of their own (there is no More facet), and an album page has its own route.
 
 #### OP-042 · Correct date and time (single and bulk)
 
@@ -587,6 +593,19 @@ Full support is promised for Safari 17+ on macOS and iOS ([11 Q5](./11-decisions
 - [ ] Every difference from desktop Chrome is fixed or filed as a bug with a milestone; none is documented as "not supported".
 - [ ] VoiceOver passes on the timeline, list view and viewer.
 - [ ] The platform limits listed in [02 section 6.6](./02-product-requirements.md#66-browser-support) are verified and their wording corrected.
+
+Done in Playwright's WebKit at iPhone size (`e2e/ios.spec.ts`): Share with a second tap for large files, no zoom on focusing a field, controls clear of the notch and home indicator, a video picked again after a reload resumes. Open: everything below needs a real device, and so do macOS Safari, iPadOS and VoiceOver.
+
+Five minutes on an iPhone:
+
+1. Sign in with the password, then add a passkey and sign in with it.
+2. Open an album invite from the email app. It opens a form, and after it the album.
+3. Tap **Upload**, **Upload files**, **Photo Library**; pick an HEIC photo, a Live Photo and a video of a few minutes. All three arrive; note what the Live Photo became and the dates shown.
+4. While a long video uploads, lock the phone for a minute, unlock. It goes on. Then switch to another app until Safari reloads the page (or close the tab), pick the same video: it resumes, not from zero.
+5. Scroll the timeline fast, drag the date scrubber, long-press a photo to select.
+6. Open a photo (swipe, pinch) and a video (plays in the page, with sound). Turn the phone sideways: no button under the notch.
+7. **Share**, **Save Image** on a photo and **Save Video** on a large video: both appear in Photos.
+8. Tap the search field: the page does not zoom.
 
 ---
 
@@ -790,6 +809,12 @@ Per [06 section 4](./06-faces-and-people.md#4-people-ui).
 
 Per [12 sections 2.2, 3 and 7](./12-graph-view.md#22-events).
 
+**Paused** (2026-12-23), and with it OP-059 to OP-061. Without places and people the graph has nothing to connect: it shows days and the sessions within them, which the timeline shows better. In a small made-up library without either, 17 nodes had 10 links between them and fell apart into 7 pieces. Similar photos do not help: they link photos taken within two minutes, or near-identical copies, so hardly ever two events.
+
+**Worthwhile when** the library has places (the same made-up library with four places: 33 links, one piece) or people (with three people: 45 links, one piece). So take it up after faces (Phase 6), or once most photos have a place. Until then the view switcher does not list it.
+
+**What is there:** a prototype of the aggregation with tests, `server/src/openphotos/library/graph.py` on the branch `feat/graph-endpoint` (not merged). It computes everything for each request, with one endpoint `POST /api/graph` that takes the usual filters: no `Event` or `GraphEdge` table, no `event` stage and no migration, which replaces the first two criteria below. A node that is on 90 % of the photos or more (the only camera, the home town) is listed beside the graph, since it would connect everything.
+
 **Acceptance criteria**
 - [ ] The `event` stage segments assets by the stated rules and recomputes the affected span when dates or locations change; fixtures with known trips produce the expected events.
 - [ ] `GraphEdge` is maintained incrementally; the unfiltered overview reads it; filtered requests compute aggregates under the shared facet predicate.
@@ -874,8 +899,8 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 - [x] The server streams a ZIP64 archive of decrypted, unmodified originals with a JSON sidecar and an XMP sidecar per asset and album manifests; memory stays flat for a 20 GB export (server/README.md, "Export").
 - [x] Exports can be of everything, a selection or an album, and are resumable or split into parts.
 - [ ] People names and face regions are included only when ticked; embeddings never.
-- [ ] "Import an OpenPhotos export" and "Import a folder" read sidecars through the normal upload path.
-- [ ] Export → erase → import reproduces counts, albums, favorites, dates, locations and user tags (automated).
+- [x] "Import an OpenPhotos export" and "Import a folder" read sidecars through the normal upload path (server/README.md, "Import").
+- [ ] Export → erase → import reproduces counts, albums, favorites, dates, locations and user tags (automated). Done for everything that exists; user tags do not yet (`server/tests/uploads/test_import_roundtrip.py`, `e2e-stack/tests/journey.spec.ts`).
 - [x] The streaming ZIP library's license and ZIP64 support are verified. No library: the server's own writer (`sharing/zipstream.py`), tested against Python's `zipfile` and Info-ZIP, past 4 GiB.
 
 #### OP-065 · Bucket recovery tool
@@ -896,13 +921,15 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 **Labels:** `phase:8` `type:feature` `area:albums` `area:search` · **Size:** M · **Depends on:** OP-041, OP-026
 
 **Acceptance criteria**
-- [ ] "Save as smart album" stores the current filter; the album updates as matching photos arrive.
-- [ ] `/duplicates` groups near-duplicates by pHash distance (and embedding similarity when smart search is on) with a side-by-side compare.
-- [ ] Nothing is removed automatically; "Keep best, trash others" is an explicit action that goes to Trash.
+- [x] "Save as smart album" stores the current filter; the album updates as matching photos arrive.
+- [ ] `/duplicates` groups near-duplicates by pHash distance (and embedding similarity when smart search is on) with a side-by-side compare. Done for pHash (server/README.md, "Similar photos"); embeddings follow with smart search.
+- [x] Nothing is removed automatically; "Keep best, trash others" is an explicit action that goes to Trash.
 
 #### OP-067 · Re-key library and key rotation UI
 
 **Labels:** `phase:8` `type:feature` `area:crypto` `security` · **Size:** M · **Depends on:** OP-019, OP-022
+
+In two parts: rotating the master key, and giving a library a new key. The second is **designed, parked; build when needed**: [library-rekey.md](../design/library-rekey.md).
 
 **Acceptance criteria**
 - [ ] Settings › Keys offers "Rotate master key" and "Re-key library", each explaining when it is the right one.
@@ -916,7 +943,7 @@ Per [07 section 8](./07-map-and-places.md#8-privacy).
 
 **Acceptance criteria**
 - [ ] An external security review covers authentication, sessions, album sharing and invites, media endpoints, the decoder sandbox and the key lifecycle; high and critical findings are fixed.
-- [ ] Upgrade tests pass from every earlier release to v1.0 with data intact.
+- [ ] Upgrade tests pass from every earlier release to v1.0 with data intact. (Until there are releases: from earlier schema versions, `server/tests/upgrade`, in CI on Postgres 16, 17 and 18.)
 - [ ] The web app is installable on every supported platform and shows a clear offline state.
 - [ ] The self-hosting guide, the operator pages, the storage-provider list and the encryption document are current.
 - [ ] A static demo with CC0 sample photos and a mocked API is published.
@@ -950,6 +977,29 @@ Per [05 section 9](./05-classification-and-search.md#9-ocr-later).
 - [ ] Recognized text is excluded from exports by default and deleted by one switch.
 - [ ] Word-level recall ≥ 0.85 on a 50-screenshot fixture set.
 
+#### OP-071 · Replace the system key
+
+**Labels:** `phase:later` `type:feature` `area:crypto` `security` · **Size:** S · **Depends on:** OP-067
+
+The system key encrypts the database backups. A master-key rotation wraps it again and does not replace it, so someone who had the old kit and the bucket can still read later backups if they kept a copy of that key. Settings › Keys says so.
+
+**Acceptance criteria**
+- [ ] The owner can create a new version of the system key; new backups use it, with a copy in the bucket that is read back first.
+- [ ] Older backups stay readable until they expire. The old version is retired only when no backup uses it.
+- [ ] `openphotos backup restore` and `openphotos recover` work with backups under either version (test).
+
+#### OP-072 · Bring files the database does not know back into a library
+
+**Labels:** `phase:later` `type:feature` `area:storage` `area:web` · **Size:** M · **Depends on:** OP-021, OP-031
+
+An original in the bucket without a row is never deleted, only counted in **Admin > Storage**. It is a photo that a restored database has forgotten, or left over from an upload that was cut off. "Bring them back" makes them photos again. Deleting them is still to be done.
+
+**Acceptance criteria**
+- [x] The owner sees how many there are, and starts everything: nothing happens by itself. No pictures, names or libraries: they can be other people's photos.
+- [x] "Bring them back" checks the file with its library's key and hash, creates its rows and derivatives, and does not upload or copy it. A file the library already has is reported as a second copy.
+- [ ] "Delete" needs a confirmation with the number and the size, and is refused while the database looks like an older copy.
+- [x] An upload whose file was finished but never recorded is checked and added in the same way.
+
 ---
 
 ## Index
@@ -965,7 +1015,7 @@ Per [05 section 9](./05-classification-and-search.md#9-ocr-later).
 | 6 Faces (experimental) | OP-053 to OP-057 | 5 | 4 weeks |
 | 7 Graph view | OP-058 to OP-061 | 4 | 4 weeks |
 | 8 Sharing, export and polish | OP-062 to OP-068 | 7 | 6 weeks |
-| Later | OP-069, OP-070 | 2 | not scheduled |
+| Later | OP-069 to OP-072 | 4 | not scheduled |
 | **Total to v1.0** | OP-001 to OP-068 | **68** | **51 weeks** |
 
 Where the audit items in [01](./01-current-state.md) are fixed:

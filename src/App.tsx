@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
+import { OfflineNotice } from './components/OfflineNotice'
 import { Sidebar } from './components/Sidebar'
 import { TabBar } from './components/TabBar'
 import { Toast } from './components/Toast'
@@ -10,7 +11,7 @@ import { TopBar } from './components/TopBar'
 import { UploadDropZone } from './components/UploadDropZone'
 import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
 import { Loading } from './ui/Loading'
-import { useSearchShortcut } from './hooks/useSearchShortcut'
+import { PageShortcuts } from './keys/PageShortcuts'
 import { useToast } from './hooks/useToast'
 import { AlbumAddPage } from './pages/AlbumAddPage'
 import { TrashPage } from './pages/TrashPage'
@@ -29,7 +30,7 @@ import type { Photo, View } from './types'
 import { useImport } from './upload/useImport'
 import { useStorageGate } from './upload/useStorageGate'
 import { useProcessing } from './upload/useProcessing'
-import { exportActivity } from './export/activity'
+import { transferActivity } from './export/activity'
 import { useKeepTabOpen, useUploads } from './upload/useUploads'
 import { useAlbumAdds } from './upload/useAlbumAdds'
 import type { AlbumUploads } from './components/AlbumUpload'
@@ -42,13 +43,17 @@ const InvitePage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ de
 const ResetPage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.ResetPage })))
 const AccountPage = lazy(() => import('./pages/account/AccountPage').then((m) => ({ default: m.AccountPage })))
 const ExportPage = lazy(() => import('./export/ExportPage').then((m) => ({ default: m.ExportPage })))
+const ImportPage = lazy(() => import('./import/ImportPage').then((m) => ({ default: m.ImportPage })))
 const UsersPage = lazy(() => import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })))
+const KeysPage = lazy(() => import('./pages/admin/KeysPage').then((m) => ({ default: m.KeysPage })))
 const StoragePage = lazy(() => import('./pages/admin/StoragePage').then((m) => ({ default: m.StoragePage })))
+const DuplicatesPage = lazy(() => import('./duplicates/DuplicatesPage').then((m) => ({ default: m.DuplicatesPage })))
 // The map (OP-045) and MapLibre load only on the map routes.
 const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.MapPage })))
 // Places (OP-046); their small maps load MapLibre on their own, when there is something to draw.
 const PlacesPage = lazy(() => import('./places/PlacesPage').then((m) => ({ default: m.PlacesPage })))
 const PlacePage = lazy(() => import('./places/PlacePage').then((m) => ({ default: m.PlacePage })))
+const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
 function AuthRoutes() {
@@ -98,6 +103,7 @@ export default function App({ bootstrap }: { bootstrap?: Bootstrap }) {
   return (
     <AuthProvider deps={bootstrap}>
       <AuthedApp />
+      <OfflineNotice />
     </AuthProvider>
   )
 }
@@ -115,7 +121,6 @@ function Shell() {
   const [toast, setToast, dismissToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  useSearchShortcut(searchRef)
   // With an OpenPhotos server behind this page and someone signed in, the library and the upload queue are the
   // server's; otherwise everything stays in the browser-only library as in 0.1.0 (see README, "Uploading").
   const { state: auth } = useAuth()
@@ -131,8 +136,8 @@ function Shell() {
   )
   // Adds still waiting to go into an album keep the tab-close warning up too.
   const addsWaiting = useSyncExternalStore(albumAdds ? albumAdds.subscribe : noSubscribe, () => albumAdds?.pendingTotal() ?? 0)
-  const exporting = useSyncExternalStore(exportActivity.subscribe, exportActivity.get)
-  useKeepTabOpen(uploads.snapshot.summary.busy || addsWaiting > 0 || exporting)
+  const transferring = useSyncExternalStore(transferActivity.subscribe, transferActivity.get)
+  useKeepTabOpen(uploads.snapshot.summary.busy || addsWaiting > 0 || transferring)
   // An album page that takes uploads sets itself as the target of files dropped on the window.
   const [dropTarget, setDropTarget] = useState<{ id: string; name: string } | null>(null)
   const { addFiles } = uploads
@@ -205,6 +210,7 @@ function Shell() {
   return (
     <UsageProvider store={store}>
     <div className="app-shell">
+      <PageShortcuts server={store.mode === 'server'} toast={toast} dismissToast={dismissToast} />
       <Sidebar
         counts={store.metaState() === 'ready' ? store.counts() : null}
         mode={store.mode}
@@ -248,6 +254,7 @@ function Shell() {
           <Route path="/places" element={lazyPage(<PlacesPage {...ctx} />)} />
           <Route path="/places/:placeId" element={lazyPage(<PlacePage {...ctx} />)} />
           <Route path="/albums" element={page('albums')} />
+          <Route path="/albums/smart/:smartId" element={lazyPage(<SmartAlbumPage {...ctx} />)} />
           <Route path="/albums/:albumId" element={page('albums')} />
           <Route path="/albums/:albumId/map" element={mapPage('albums')} />
           <Route
@@ -266,13 +273,16 @@ function Shell() {
               </RouteBoundary>
             }
           />
+          <Route path="/duplicates" element={lazyPage(<DuplicatesPage {...ctx} />)} />
           <Route path="/shared" element={<RouteBoundary><SharedPage {...ctx} /></RouteBoundary>} />
           <Route path="/shared/:albumId" element={page('shared')} />
           <Route path="/shared/:albumId/map" element={mapPage('shared')} />
           <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
           <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
           <Route path="/export" element={<Guarded><ExportPage albumName={(id) => store.albumName(id)} /></Guarded>} />
+          <Route path="/import" element={<Guarded><ImportPage engine={uploads.engine} /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
+          <Route path="/admin/keys" element={<Guarded roles={['owner']}><KeysPage /></Guarded>} />
           <Route path="/admin/storage" element={<Guarded roles={['owner']}><StoragePage onChanged={() => void storage.recheck()} /></Guarded>} />
           <Route
             path="*"
@@ -289,10 +299,12 @@ function Shell() {
       {uploads.engine && uploads.actions && (
         <>
           <UploadDropZone onInputs={dropInto} albumName={dropTarget?.name ?? null} />
-          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} processing={processing} />
+          <UploadAnnouncer snapshot={uploads.snapshot} notice={uploads.notice} left={uploads.left} processing={processing} />
           <UploadPanel
             snapshot={uploads.snapshot}
             notice={uploads.notice}
+            left={uploads.left}
+            library={store}
             actions={uploads.actions}
             onDismissNotice={uploads.dismissNotice}
             onSelectFiles={() => inputRef.current?.click()}

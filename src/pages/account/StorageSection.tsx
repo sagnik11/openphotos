@@ -18,6 +18,9 @@ export function StorageSection() {
       <p>
         <Link className="btn btn--secondary" to="/trash">
           {t('storage.openTrash')}
+        </Link>{' '}
+        <Link className="btn btn--secondary" to="/duplicates">
+          {t('storage.reviewSimilar')}
         </Link>
       </p>
     </Panel>

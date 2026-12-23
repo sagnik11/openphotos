@@ -9,6 +9,12 @@ file (OP-022 runs them in subprocesses).
 
 RAW files are photos with ``is_raw`` set (8.1). The list follows the decoders in 9.4: libvips
 formats, libheif for HEIC/HEIF and AVIF, LibRaw for RAW, ffmpeg for video.
+
+Some cinema cameras record in formats that nothing here can open (``NO_DECODER``). They are kept
+like any other file, downloaded and exported, and have no preview.
+
+The client offers the same list (``src/upload/files.ts``); ``src/upload/formats.test.ts`` compares
+the two.
 """
 
 import unicodedata
@@ -40,6 +46,7 @@ EXTENSIONS: dict[str, MediaType] = {
     "jpg": _photo("image/jpeg"),
     "jpeg": _photo("image/jpeg"),
     "jpe": _photo("image/jpeg"),
+    "jfif": _photo("image/jpeg"),
     "png": _photo("image/png"),
     "gif": _photo("image/gif"),
     "webp": _photo("image/webp"),
@@ -61,18 +68,25 @@ EXTENSIONS: dict[str, MediaType] = {
     "sr2": _raw("image/x-sony-sr2"),
     "raf": _raw("image/x-fuji-raf"),
     "orf": _raw("image/x-olympus-orf"),
+    "ori": _raw("image/x-olympus-ori"),
     "rw2": _raw("image/x-panasonic-rw2"),
+    "raw": _raw("image/x-panasonic-raw"),
     "rwl": _raw("image/x-leica-rwl"),
     "pef": _raw("image/x-pentax-pef"),
+    "ptx": _raw("image/x-pentax-ptx"),
     "srw": _raw("image/x-samsung-srw"),
     "x3f": _raw("image/x-sigma-x3f"),
     "3fr": _raw("image/x-hasselblad-3fr"),
+    "fff": _raw("image/x-hasselblad-fff"),
     "iiq": _raw("image/x-phaseone-iiq"),
     "erf": _raw("image/x-epson-erf"),
     "kdc": _raw("image/x-kodak-kdc"),
     "dcr": _raw("image/x-kodak-dcr"),
+    "k25": _raw("image/x-kodak-k25"),
     "mrw": _raw("image/x-minolta-mrw"),
     "mos": _raw("image/x-leaf-mos"),
+    "mef": _raw("image/x-mamiya-mef"),
+    "gpr": _raw("image/x-gopro-gpr"),
     # Video (ffmpeg)
     "mp4": _video("video/mp4"),
     "m4v": _video("video/x-m4v"),
@@ -83,9 +97,23 @@ EXTENSIONS: dict[str, MediaType] = {
     "avi": _video("video/x-msvideo"),
     "mts": _video("video/mp2t"),
     "m2ts": _video("video/mp2t"),
+    "m2t": _video("video/mp2t"),
+    "tod": _video("video/mp2t"),
+    "mpg": _video("video/mpeg"),
+    "mpeg": _video("video/mpeg"),
+    "mxf": _video("video/mxf"),
     "3gp": _video("video/3gpp"),
     "3g2": _video("video/3gpp2"),
+    # Cinema RAW (stored without a preview)
+    "braw": _video("video/x-braw"),
+    "r3d": _video("video/x-r3d"),
+    "crm": _video("video/x-canon-crm"),
+    "nev": _video("video/x-nikon-nev"),
 }
+
+# Formats the image has no decoder for: ffmpeg cannot open them, or opens them and finds a codec
+# it does not have.
+NO_DECODER = frozenset({"video/x-braw", "video/x-r3d", "video/x-canon-crm", "video/x-nikon-nev"})
 
 GENERIC_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 
@@ -93,6 +121,8 @@ GENERIC_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"
 # inconsistently (``image/x-panasonic-raw``, ``video/vnd.dlna.mpeg-tts``), so only the family
 # is compared: an image extension sent as ``video/*`` or ``text/html`` is refused.
 FAMILIES = {"photo": "image/", "video": "video/"}
+# Registered names outside the family.
+ALIASES = {"video/mxf": "application/mxf"}
 
 MAX_FILE_NAME = 255
 
@@ -131,6 +161,10 @@ def classify(file_name: str, client_mime: str | None) -> MediaType:
     if media is None:
         raise UnsupportedMedia("this file type is not supported")
     mime = (client_mime or "").split(";", 1)[0].strip().lower()
-    if mime in GENERIC_TYPES or mime.startswith(FAMILIES[media.kind]):
+    if (
+        mime in GENERIC_TYPES
+        or mime.startswith(FAMILIES[media.kind])
+        or mime == ALIASES.get(media.mime)
+    ):
         return media
     raise UnsupportedMedia(f"the file name says {media.mime}, but the file was sent as {mime}")

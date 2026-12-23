@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router'
 import { onApiEvent } from '../api/http'
+import { forgetPictures } from '../grid/firstPictures'
+import { forgetEarly } from '../store/early'
 import { serverForcedOff } from '../upload/api'
+import { letGo } from '../upload/keep'
 import { AuthContext, bootstrap, defaultBootstrap, type AuthState, type Bootstrap } from './session'
 
 type ProviderProps = { children: ReactNode; deps?: Bootstrap }
@@ -9,6 +13,11 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
   const [state, setState] = useState<AuthState>(() => ({ status: serverForcedOff() ? 'local' : 'probing' }))
   const live = useRef(true)
   const depsRef = useRef(deps)
+  const location = useLocation()
+  const at = useRef(location)
+  useLayoutEffect(() => {
+    at.current = location
+  }, [location])
   /** The bootstrap that is running; a newer one takes over. */
   const running = useRef<AbortController | null>(null)
 
@@ -18,6 +27,7 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
     running.current = run
     if (restart) setState({ status: 'probing' })
     const next = await bootstrap(depsRef.current, {
+      at: at.current,
       signal: run.signal,
       // Only the start screen shows progress; a refresh behind another screen does not replace it.
       onProgress: (progress) => {
@@ -60,6 +70,16 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
     [],
   )
 
+  const signedOut = state.status === 'signed-out'
+  useEffect(() => {
+    if (signedOut) forgetPictures()
+  }, [signedOut])
+
+  const open = state.status === 'signed-in' && state.keys === 'ready'
+  useEffect(() => {
+    if (!open) forgetEarly()
+  }, [open])
+
   const signOut = useCallback(async () => {
     try {
       const { authClient, callAuth } = await import('./client')
@@ -67,6 +87,7 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
     } catch {
       // The cookie may already be gone; the local view ends either way.
     }
+    letGo()
     if (live.current) setState({ status: 'signed-out' })
   }, [])
 

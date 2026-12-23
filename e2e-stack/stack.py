@@ -2,11 +2,12 @@
 """Brings the production stack (compose.yml, with SeaweedFS as the bucket) up and down for the
 real-stack browser test (e2e-stack/). It reuses the helpers of scripts/deploy_smoke.py (secrets,
 SeaweedFS identity, key directory, health wait, bucket creation) and writes what the browser test
-needs to .stack/stack.json: the setup token, the bucket credentials and a short H.264 clip made
-by the worker image's own ffmpeg.
+needs to .stack/stack.json: the setup token, the bucket credentials and short clips made by
+the worker image's own ffmpeg.
 
     python3 e2e-stack/stack.py up [--no-build]
     python3 e2e-stack/stack.py logs        # compose logs to .stack/compose.log
+    python3 e2e-stack/stack.py memory api  # what a service uses and used at most, as JSON
     python3 e2e-stack/stack.py down
 
 Linux with Docker and the compose plugin, and sudo (or root) for the key directory.
@@ -40,23 +41,29 @@ def load() -> tuple[dict, ds.Stack]:
     return state, ds.Stack(Path(state["envFile"]))
 
 
-def make_clip(stack: ds.Stack, target: Path) -> None:
-    """A 3 s H.264 clip with its index at the end (so the worker has to transcode a proxy)."""
-    clip = ds.run(
-        stack.compose(
-            "exec",
-            "-T",
-            "worker",
-            "sh",
-            "-c",
-            "ffmpeg -nostdin -v error -f lavfi -i testsrc2=duration=3:size=320x240:rate=15"
-            " -c:v libx264 -pix_fmt yuv420p -y /tmp/e2e.mp4 >&2"
-            " && cat /tmp/e2e.mp4; rm -f /tmp/e2e.mp4",
-        ),
-        timeout=120,
-    ).stdout
-    ds.check(clip[4:8] == b"ftyp", f"ffmpeg did not write an MP4 ({len(clip)} bytes)")
-    target.write_bytes(clip)
+def make_clips(stack: ds.Stack) -> None:
+    """A 3 s H.264 clip with its index at the end (so the worker has to transcode a proxy), and
+    MPEG-2 clips in the containers of video cameras."""
+    for name, rate, codec, start in (
+        ("clip.mp4", 15, "libx264", b"ftyp"),
+        ("clip.mxf", 25, "mpeg2video", b"\x06\x0e\x2b\x34"),
+        ("clip.mpg", 25, "mpeg2video", b"\x00\x00\x01\xba"),
+    ):
+        clip = ds.run(
+            stack.compose(
+                "exec",
+                "-T",
+                "worker",
+                "sh",
+                "-c",
+                f"ffmpeg -nostdin -v error -f lavfi -i testsrc2=duration=3:size=320x240:rate={rate}"
+                f" -c:v {codec} -pix_fmt yuv420p -y /tmp/e2e-{name} >&2"
+                f" && cat /tmp/e2e-{name}; rm -f /tmp/e2e-{name}",
+            ),
+            timeout=120,
+        ).stdout
+        ds.check(start in clip[:8], f"ffmpeg did not write {name} ({len(clip)} bytes)")
+        (STATE_DIR / name).write_bytes(clip)
 
 
 def up(args: argparse.Namespace) -> int:
@@ -73,6 +80,8 @@ def up(args: argparse.Namespace) -> int:
         "s3Key": values["S3_KEY"],
         "s3Secret": values["S3_SECRET"],
         "clip": str(STATE_DIR / "clip.mp4"),
+        "mxf": str(STATE_DIR / "clip.mxf"),
+        "mpg": str(STATE_DIR / "clip.mpg"),
     }
     STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
     STATE_FILE.chmod(0o600)
@@ -84,7 +93,7 @@ def up(args: argparse.Namespace) -> int:
     ds.start(stack)
     ds.wait_healthy(stack)
     ds.create_bucket(stack)
-    make_clip(stack, STATE_DIR / "clip.mp4")
+    make_clips(stack)
     log(f"stack is up at {ds.BASE}")
     return 0
 
@@ -93,6 +102,43 @@ def logs(_: argparse.Namespace) -> int:
     _, stack = load()
     proc = ds.run(stack.compose("logs", "--no-color", "--timestamps"), check_rc=False)
     (STATE_DIR / "compose.log").write_bytes(proc.stdout + proc.stderr)
+    return 0
+
+
+# Runs in the container. The peaks of its processes are added up, so the sum is at least the real
+# peak. The cgroup's own peak counts cached file pages too, which the kernel gives back.
+MEMORY_PROBE = """
+import json, os, re
+from pathlib import Path
+
+rss = peak = 0
+for status in Path("/proc").glob("[0-9]*/status"):
+    if status.parent.name == str(os.getpid()):
+        continue
+    try:
+        text = status.read_text()
+    except OSError:
+        continue
+    now, most = (re.search(name + r":\\s+(\\d+) kB", text) for name in ("VmRSS", "VmHWM"))
+    rss += int(now[1]) * 1024 if now else 0
+    peak += int(most[1]) * 1024 if most else 0
+
+def cgroup(name, pattern):
+    try:
+        found = re.search(pattern, Path("/sys/fs/cgroup", name).read_text(), re.M)
+    except OSError:
+        return None
+    return int(found[1]) if found else None
+
+print(json.dumps({"rss": rss, "peakRss": peak, "cgroupPeak": cgroup("memory.peak", r"^(\\d+)"),
+                  "oomKills": cgroup("memory.events", r"^oom_kill (\\d+)")}))
+"""
+
+
+def memory(args: argparse.Namespace) -> int:
+    _, stack = load()
+    done = ds.run(stack.compose("exec", "-T", args.service, "python", "-c", MEMORY_PROBE))
+    print(done.stdout.decode().strip())
     return 0
 
 
@@ -114,6 +160,9 @@ def main() -> int:
     up_parser.add_argument("--no-build", action="store_true")
     up_parser.set_defaults(run=up)
     sub.add_parser("logs").set_defaults(run=logs)
+    memory_parser = sub.add_parser("memory")
+    memory_parser.add_argument("service", choices=["api", "worker"])
+    memory_parser.set_defaults(run=memory)
     sub.add_parser("down").set_defaults(run=down)
     args = parser.parse_args()
     try:

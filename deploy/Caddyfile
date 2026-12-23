@@ -63,7 +63,7 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		# Identical to contentSecurityPolicy in vite.config.ts. index.html carries the same policy
 		# minus frame-ancestors as a <meta> tag (ignored there by browsers); both apply, and they
 		# agree. scripts/check-csp.mjs fails CI if the three drift apart.
-		?Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		?Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		?X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		# Not no-referrer: with it, browsers send `Origin: null` on same-origin POST requests made
@@ -105,12 +105,12 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		}
 	}
 
-	# Upload parts are the only large request bodies: 8 MiB by default
+	# Upload parts, and small files sent as a whole, are the only large request bodies: 8 MiB by default
 	# (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES), with headroom. The server rejects anything larger
 	# than the part size itself; this limit only stops oversized bodies before they reach it.
 	@uploadPart {
 		method PUT
-		path_regexp ^/api/uploads/[^/]+/parts/[0-9]+$
+		path_regexp ^/api/uploads/(?:file|[^/]+/parts/[0-9]+)$
 	}
 	handle @uploadPart {
 		request_body {
@@ -168,6 +168,9 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		header @assets Cache-Control "public, max-age=31536000, immutable"
 		@notAssets not path /assets/*
 		header @notAssets Cache-Control "no-cache"
+		# The service worker (sw.js) and the manifest are among these: a changed or switched-off worker
+		# must arrive on the next visit. The image has no MIME table that knows .webmanifest.
+		header /manifest.webmanifest Content-Type "application/manifest+json"
 		# Client-side routes (/settings, /invite, ...) get index.html. A missing /assets/ file
 		# stays a 404 rather than an HTML page.
 		@spa {

@@ -4,6 +4,7 @@ Made from two settings that ``openphotos.backups.service`` writes: when the last
 and why the last try did not.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -16,6 +17,8 @@ from openphotos.keys.repo import (
     utcnow,
 )
 
+BACKUP_SETTINGS = (S_BACKUP_LAST_SUCCESS, S_BACKUP_FAILURE)
+
 BackupState = Literal["ok", "failing", "overdue", "none"]
 
 
@@ -27,11 +30,18 @@ class BackupHealth:
     problem: str | None = None
     detail: str | None = None
     failed_at: datetime | None = None
+    #: Photos and videos added since the last backup. ``None``: there is none yet.
+    photos_since: int | None = None
 
 
 async def backup_health(repo: KeyRepository, *, warn_hours: int) -> BackupHealth:
-    last = parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
-    raw = await repo.get_setting(S_BACKUP_FAILURE)
+    return health_from(await repo.get_settings(BACKUP_SETTINGS), warn_hours=warn_hours)
+
+
+def health_from(settings: Mapping[str, Any], *, warn_hours: int) -> BackupHealth:
+    """The same from ``BACKUP_SETTINGS`` that were read already."""
+    last = parse_time(settings.get(S_BACKUP_LAST_SUCCESS))
+    raw = settings.get(S_BACKUP_FAILURE)
     if isinstance(raw, dict):
         failure: dict[str, Any] = raw
         return BackupHealth(

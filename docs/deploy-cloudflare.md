@@ -56,6 +56,7 @@ it the first time you go through the step, and tell us if it differs. They are c
 21. [What CI tests without a Cloudflare account](#21-what-ci-tests-without-a-cloudflare-account)
 22. [Backups and restore](#22-backups-and-restore)
 23. [Get your files back without the site](#23-get-your-files-back-without-the-site)
+24. [Replace the master key](#24-replace-the-master-key)
 
 ## 1. How it fits together
 
@@ -132,7 +133,8 @@ Write the following down as you go; the steps say when to note each:
 5. Change it in two places before you save it:
    * **The port must be 5432**, the direct Postgres port. **Not 6432**, PlanetScale's PgBouncer
      pooler: OpenPhotos uses `LISTEN/NOTIFY` for live updates and job wake-ups, and those need a
-     direct session. (On 6432 it still works, but warns in its log and falls back to polling.)
+     direct session. (On 6432 it still works, but warns in its log, falls back to polling and opens
+     the library more slowly.)
    * **Start it with `postgresql+psycopg://`** instead of `postgresql://` (the same form as in
      `compose.yml`; the auth service accepts it too).
    * The end must be `?sslmode=verify-full` (encrypted, and the server's certificate and name
@@ -364,7 +366,7 @@ Open `https://photos.example.com` (your domain).
 3. **Recovery kit**: because the master key is already set on Cloudflare, the wizard does not
    create one. It shows the key as **managed outside OpenPhotos**, with its key id, and asks you
    to type two groups of the kit you saved in step 6, to check you have it (the "external key"
-   mode). Rotating the master key from the app is not available in this mode.
+   mode). To replace the key later, see [section 24](#24-replace-the-master-key).
 4. **Storage**: **Connect your bucket**.
    1. **Provider**: **Cloudflare R2** (or S3 or Google Cloud Storage, if you made such a bucket).
    2. **Cloudflare account ID**: from step 5. The form checks it is 32 hexadecimal characters.
@@ -412,6 +414,8 @@ cancelled.
 
 * Read the release notes before upgrading. Migrations are not undone by deploying an older
   version: going back means restoring the database ([section 22](#22-backups-and-restore)) as well.
+* If **Apply database migrations** fails with `lock timeout`, a table was in use for too long, by a
+  backup for example. Nothing was changed: run the deploy again later.
 * Deploy when nobody is uploading or downloading: requests in flight while a container restarts
   can fail. The browser retries uploads; a ZIP download that is cut off has to be started again.
 * `OPENPHOTOS_RESTART` ([section 15](#15-optional-settings)) restarts all containers without an
@@ -630,7 +634,7 @@ and worker containers (**verify on first deploy**).
 | `/api/health/worker` says `"lookout":"failing"`, or the Worker's log says `could not read the job queue` | The Worker cannot connect to the database (the containers may still be able to). Uploads still start the worker, and it runs once an hour, but a retry may wait that long. The log line has the reason. A certificate from a private authority is not supported here. Until it works, set `OPENPHOTOS_WORKER_SLEEP=off` and deploy |
 | The smoke test says that a container `still runs version ...` | The deploy went through, but the old container is still in place. Run the workflow again; if it stays, open an issue with the message |
 | New photos show "Processing" for a minute or two | The worker was asleep and its container is starting. If that bothers you, raise `OPENPHOTOS_WORKER_IDLE_MINUTES` or set `OPENPHOTOS_WORKER_SLEEP=off` ([section 16](#16-costs)) |
-| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5) |
+| `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5). If PlanetScale restored an older copy of the database after you replaced the master key, use **Repair from the bucket** on that page ([section 24](#24-replace-the-master-key)) |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Open the app at `https://<OPENPHOTOS_DOMAIN>` exactly. If you changed the domain, run the workflow again so the Worker gets the new address |
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
 | The page loads without styles or scripts and the console shows CSP errors | A zone feature injects scripts: turn off Rocket Loader, Email Address Obfuscation and automatic Web Analytics for the host (step 11) |
@@ -646,6 +650,7 @@ and worker containers (**verify on first deploy**).
 | Save bucket: "Another OpenPhotos server already uses this bucket" | The bucket holds the `meta/instance.json` of another installation, or of an earlier try with another database. Use a new bucket or a **Key prefix**. Empty the old one only if you are sure no photo in it is needed |
 | **Admin > Storage** says keys have no confirmed copy in the bucket | Press **Recheck**. If it stays, the worker's or api's log names the reason. Uploads wait until the key they need is stored |
 | **Admin > Storage** says the last database backup failed | The line under it says why. The server tries again every hour. If your PostgreSQL version is not supported yet, update OpenPhotos; PlanetScale's own backups go on meanwhile ([section 22](#22-backups-and-restore)) |
+| **Admin > Storage** shows "Files without a photo" | The bucket has originals that the database does not know. They are never deleted. **Bring them back** there makes them photos again; [section 22](#22-backups-and-restore) has a better way if there is a backup. A few can also be left over from uploads that were cut off |
 | `public_access` **Failed** | The bucket answered an unauthenticated read of the probe object through the S3 endpoint. Check the bucket's settings (step 4) and test again |
 | Uploads fail with `NotImplemented`, `InvalidRequest` or checksum errors | The checksum mode was set to `when_supported`: save the bucket again from the wizard |
 
@@ -682,17 +687,42 @@ Everything with Cloudflare's network, the containers and PlanetScale is in
 |---|---|---|
 | Photos, videos, thumbnails | R2, encrypted. There is one copy: R2 stores it redundantly, but nothing protects it if the bucket is emptied or deleted | Yes |
 | Library keys | R2 (`keys/`, `meta/`), locked with your recovery kit | Yes |
-| The database: accounts, albums, tags, dates, places | PlanetScale, and an encrypted copy in R2 (`backups/`) that the worker makes every day. 14 daily and 8 weekly copies are kept | Yes, as of the last backup |
+| The database: accounts, albums, tags, dates, places | PlanetScale, and an encrypted copy in R2 (`backups/`) that the worker makes every day, and sooner after larger changes. The copies of the last week, one for each of 14 days and 8 weekly ones are kept | Yes, as of the last backup |
 | The recovery kit | Only where you put it (step 6) | - |
 
 PlanetScale makes backups of its own as well, but they are short-lived and gone if the database or the
-account is deleted. The daily copy in R2 does not depend on PlanetScale.
+account is deleted. The copies in R2 do not depend on PlanetScale.
 
-The worker looks once per wake-up whether a day has passed, so a sleeping worker makes the backup within
-about an hour of the time it is due, and does not go to sleep before it is done. One that a deploy cuts
-off does not count and is made again.
+**Do not restore the database in PlanetScale.** Use the steps below instead. PlanetScale would put an
+older copy back without OpenPhotos knowing. Photos uploaded after that copy would not be shown any more,
+and photos you took out of the trash since would be in the trash again. If it has happened:
 
-**Admin > Storage** shows the last good backup, and why the last try failed if it did.
+* The originals are still in the bucket. OpenPhotos never deletes an original that the database does not
+  know, and **Admin > Storage** says how many there are (it looks once a week).
+* Look through the **Trash** and take out what you want to keep. OpenPhotos normally notices the older copy
+  and deletes nothing from the Trash by itself until you press **The Trash is in order** in **Admin >
+  Storage**. It cannot notice a copy that is newer than the last backup in R2, so do look.
+* To get the missing photos back with their albums and dates, restore the newest backup **from before**
+  PlanetScale's restore into a new database, as below with `--backup <id>`. **Admin > Storage** names it when
+  there is one. Not simply the newest: backups made since do not know the missing photos either.
+* What was uploaded after that backup is not in it. Those photos can come back the simple way, next.
+* **The simple way:** press **Bring them back** in **Admin > Storage**. OpenPhotos puts each photo back into the
+  library of the person who uploaded it, in an album "Recovered on <date>". Their names, albums, favorites,
+  captions and corrected dates are lost, and some photos may come back that somebody had moved to the Trash.
+  Files stored in the last two days are left for later: start it again then. It runs in the worker, reads
+  every file once, and goes on by itself after a deploy. If the worker was cut off, that can take about an hour.
+
+The worker makes a backup when a day has passed since the last one. It makes one sooner when at least 25
+photos or albums are new or changed since then, nothing has changed for 30 minutes, and the last backup is
+at least 6 hours old. So a large upload with its albums, favorites and dates is backed up the same day.
+
+It looks once per wake-up, so a sleeping worker makes the backup within about an hour of the time it is due,
+and does not go to sleep before it is done. It is not woken more often for this. The sooner backups cost only
+the time they take, seconds to a minute of the worker, at most three times a day more
+([section 16](#16-costs)). One that a deploy cuts off does not count and is made again.
+
+**Admin > Storage** shows the last good backup, how many photos were added since, and why the last try failed
+if it did.
 
 ### Restore from any computer
 
@@ -740,7 +770,8 @@ Cloudflare, so it also works when the site is down.
 8. Delete `restore.env`.
 
 Everything is as it was when the backup was made. Photos uploaded after it are still in the bucket, but the
-site does not show them; it never deletes them. If you still have the original files, upload them again.
+site does not show them; it never deletes them. If you still have the original files, upload them again: then
+they keep their names. If not, press **Bring them back** in **Admin > Storage**, which lists them within a week.
 
 To practise, do steps 1 to 6 with a scratch database and stop there: the live site is not touched.
 
@@ -832,3 +863,56 @@ and what was in the trash, or deleted shortly before, is among the other photos.
 
 When it is done, the command exits with 0 if nothing is missing. It exits with 1 if something is, or if there are
 backups but none of them can be read, and with 2 if it had to stop before the end. Many files at once on a fast connection: add `--jobs 8` (the default is 4).
+
+## 24. Replace the master key
+
+Do this if a copy of your recovery kit is missing, or if someone may have seen it. No photo is
+uploaded again, and people can go on using the site. It takes about ten minutes, most of it waiting
+for containers to restart. Have the old kit at hand until you are done: **both kits work until step 6.**
+
+**Settings > Keys** (the link is on **Account**) shows the same steps, says which one is next, and
+shows which key the server and the worker were started with. If anything is not ready it refuses, and nothing
+is deleted.
+
+1. **Make the new key** on your own computer, as in [step 6](#6-create-the-master-key):
+
+   ```sh
+   docker run --rm --network none openphotos-server openphotos keys init
+   ```
+
+   Save the kit it prints the same way as the first one, and write "new" on it. Do **not** change the
+   secret `OPENPHOTOS_MASTER_KEY` yet.
+2. **Add it as a second secret.** In the dashboard: **Workers & Pages**, your Worker, **Settings**,
+   **Variables and Secrets**, **Add**, type **Secret**, name `OPENPHOTOS_MASTER_KEY_NEXT`, value the new
+   kit (the part after `=`). Press **Deploy**. Or, in `cloudflare/`:
+
+   ```sh
+   npx wrangler secret put OPENPHOTOS_MASTER_KEY_NEXT
+   ```
+
+   A secret reaches the containers when they restart, and the Worker does that by itself: the server
+   at the next request, the worker within a few minutes. An upload that is cut off goes on by itself.
+3. In **Settings > Keys**, press **Check again** until it shows the ID of the new key and does not
+   say that the worker is missing. Compare the ID with the new kit. Then press **It is the same ID**.
+4. **Type two groups of the new kit** and press **Use the new key**. The server puts copies of your
+   keys under the new master key into the bucket, reads them back, and then uses the new key.
+5. **Make it the main secret**: set `OPENPHOTOS_MASTER_KEY` to the new kit, and delete
+   `OPENPHOTOS_MASTER_KEY_NEXT`. The order does not matter. If you mistype one, the site says that its
+   key does not fit, and shows the ID of the key it needs. Nothing is lost: set the secret again.
+6. When **Settings > Keys** says that the server and the worker both run with the new key alone, press
+   **Finish**. From then on only the new kit works, also for the database backups made before. Destroy the old
+   kit.
+
+To stop before step 4, press **Cancel the rotation** and delete `OPENPHOTOS_MASTER_KEY_NEXT`. After step 4,
+finish it, then start another one if you want a different key.
+
+**If someone may have copied the kit**, this alone is not enough. The kit is of use only together with
+your bucket, so also replace the R2 API token (step 5) if they may have it. Someone who had both may have
+copied photos, or the keys of a library. Those keys, and the key of the database backups (the system key),
+stay the same.
+
+**If PlanetScale restores an older copy of the database** from before you replaced the key, the site
+says that the key does not fit. Give the server the new kit (the bucket uses it), open the site, press
+**Repair from the bucket**, sign in as the owner, and enter the bucket's access keys again. The keys are read from the
+bucket, and nothing in it changes. Photos uploaded after that copy was made are not in that database:
+they stay in the bucket, and [section 23](#23-get-your-files-back-without-the-site) gets them out.

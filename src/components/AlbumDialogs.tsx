@@ -188,7 +188,7 @@ export function RenameAlbum({
   onRename,
   onClose,
 }: {
-  album: AlbumSummary
+  album: Pick<AlbumSummary, 'name'>
   onRename: (name: string) => Promise<void>
   onClose: () => void
 }) {
@@ -244,10 +244,13 @@ export function RenameAlbum({
 
 export function DeleteAlbum({
   album,
+  body,
   onDelete,
   onClose,
 }: {
-  album: AlbumSummary
+  album: Pick<AlbumSummary, 'name'>
+  /** What deleting does, when it is not a usual album. */
+  body?: string
   onDelete: () => Promise<void>
   onClose: () => void
 }) {
@@ -256,7 +259,7 @@ export function DeleteAlbum({
   return (
     <Dialog open onClose={onClose} labelledBy="album-delete-title" className="album-dialog">
       <h2 id="album-delete-title">{t('albums.deleteTitle', { name: album.name })}</h2>
-      <p>{t('albums.deleteBody')}</p>
+      <p>{body ?? t('albums.deleteBody')}</p>
       <div className="dialog-actions">
         <Button variant="ghost" onClick={onClose}>
           {t('action.cancel')}

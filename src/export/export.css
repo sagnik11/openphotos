@@ -1,4 +1,4 @@
-/* The export page (OP-064). Tokens only. */
+/* The export and import pages (OP-064). Tokens only. */
 .export-list {
   margin: 0 0 var(--space-4);
   padding-inline-start: var(--space-5);
@@ -46,4 +46,23 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.import-names {
+  margin-block: var(--space-3);
+}
+
+.import-names summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+
+.import-names ul {
+  max-height: 16rem;
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--color-ink-2);
 }

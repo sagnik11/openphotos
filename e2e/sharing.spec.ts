@@ -266,7 +266,7 @@ test.describe('Shared with me', () => {
       { name: 'TEAM_2.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2000, 2) },
     ])
     // Leaving the album at once does not stop the adds.
-    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos' }).click()
+    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos', exact: true }).click()
     await expect.poll(() => sharing.contributed.flatMap((c) => c.assetIds).length).toBe(2)
     // Both in one request.
     expect(sharing.contributed).toHaveLength(1)
@@ -292,7 +292,7 @@ test.describe('Shared with me', () => {
     expect(sharing.contributed).toHaveLength(2)
 
     // Elsewhere, a drop goes to the library only.
-    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos' }).click()
+    await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Photos', exact: true }).click()
     await page.dispatchEvent('body', 'dragenter', { dataTransfer: dropped })
     await expect(page.getByRole('status').filter({ hasText: 'Drop to upload' })).not.toContainText('Wedding')
     await page.dispatchEvent('body', 'drop', { dataTransfer: dropped })

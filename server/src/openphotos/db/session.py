@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from sqlalchemy import event, exc
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -40,6 +40,11 @@ DEFAULT_POOL_TIMEOUT = 30.0
 DEFAULT_POOL_RECYCLE = 1800
 #: A connection that sat in the pool for longer than this is tried out before it is used.
 PING_AFTER_SECONDS = 10.0
+
+#: What the statements that scan a whole library run with (``library.filters.no_jit`` says why).
+SCAN_SETTINGS = {"jit": "off", "work_mem": "64MB", "plan_cache_mode": "force_custom_plan"}
+#: Set in ``Connection.info`` of connections that have ``SCAN_SETTINGS`` for good.
+SCANS_READY = "openphotos_scans_ready"
 
 #: libpq ``sslmode`` values that check the server certificate against trusted roots.
 VERIFYING_MODES = frozenset({"verify-ca", "verify-full"})
@@ -84,15 +89,22 @@ def with_system_roots(database_url: str) -> str:
     return url.update_query_dict({"sslrootcert": bundle}).render_as_string(hide_password=False)
 
 
-def pooler_warning(database_url: str) -> str | None:
-    """A warning when the URL points at a transaction-pooling PgBouncer port, else ``None``."""
+def is_pooled(database_url: str | URL) -> bool:
+    """Whether the URL points at a transaction-pooling PgBouncer: each transaction may then run on
+    another connection of the server, so nothing that is set for a session lasts."""
     try:
         url = make_url(database_url)
     except ArgumentError:
-        return None
-    if url.port in POOLER_PORTS or str(url.query.get("pgbouncer", "")).lower() == "true":
+        return False
+    return url.port in POOLER_PORTS or str(url.query.get("pgbouncer", "")).lower() == "true"
+
+
+def pooler_warning(database_url: str) -> str | None:
+    """A warning when the URL points at a transaction-pooling PgBouncer port, else ``None``."""
+    if is_pooled(database_url):
+        port = make_url(database_url).port
         return (
-            f"OPENPHOTOS_DATABASE_URL uses port {url.port}, a PgBouncer (transaction pooling) "
+            f"OPENPHOTOS_DATABASE_URL uses port {port}, a PgBouncer (transaction pooling) "
             "port. LISTEN/NOTIFY does not work through it: live updates and job wake-ups fall back "
             "to polling. Use the direct Postgres port (5432)."
         )
@@ -193,6 +205,51 @@ def worker_engine(settings: Settings, *, slots: int) -> AsyncEngine:
     prepared, which would cost each of them another round trip on each connection."""
     size = pool_size_for(settings, min_pool_size=slots + 2) + settings.db_max_overflow
     return _engine(settings, size, 0, connect_args={"prepare_threshold": None})
+
+
+def api_engine(settings: Settings) -> AsyncEngine:
+    """The engine of the API. The app opens with half a dozen requests at once, and each waits for
+    every round trip to a database that may be 230 ms away. So all connections are kept and no
+    statement is prepared, as in ``worker_engine``, and ``SCAN_SETTINGS`` are set once for each
+    connection instead of in every transaction. Through a transaction pooler they would be lost, or
+    land on someone else's connection: there ``library.filters.no_jit`` sets them for each scan."""
+    engine = _engine(
+        settings,
+        pool_size_for(settings) + settings.db_max_overflow,
+        0,
+        connect_args={"prepare_threshold": None},
+    )
+
+    if is_pooled(settings.database_url):
+        return engine
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def opened(connection: Any, record: Any) -> None:
+        connection.autocommit = True
+        with contextlib.closing(connection.cursor()) as cursor:
+            cursor.execute(
+                "SELECT "
+                + ", ".join(
+                    f"set_config('{name}', '{value}', false)"
+                    for name, value in SCAN_SETTINGS.items()
+                )
+            )
+        connection.autocommit = False
+        record.info[SCANS_READY] = True
+
+    return engine
+
+
+def create_reader(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    """Sessions for requests that only read: every statement is a transaction of its own, which
+    saves the round trips of ``BEGIN`` and ``ROLLBACK``. Each statement sees what was committed
+    when it began, as it does in the default isolation level (read committed) anyway.
+
+    Behind a transaction pooler they are ordinary sessions: ``SCAN_SETTINGS`` then last for one
+    transaction, which has to hold the statement they are for."""
+    if is_pooled(engine.url):
+        return create_sessionmaker(engine)
+    return create_sessionmaker(engine.execution_options(isolation_level="AUTOCOMMIT"))
 
 
 def _engine(

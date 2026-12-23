@@ -4,21 +4,29 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 from storagekit import Actor, Backend
 
+from keysetup import forget_keys
+from openphotos.backups.restores import LONG_AGO, Restore, backup_time
 from openphotos.crypto import (
     AuthError,
     MasterKey,
     open_secret,
     storage_credentials_name,
 )
-from openphotos.db.models import AuditLog, StorageConfig
+from openphotos.db.models import AuditLog, Job, Library, StorageConfig
+from openphotos.ids import uuid7
+from openphotos.keys.repo import S_BRING_BACK, S_TRASH_HOLD
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import bring_back, orphans
 from openphotos.storage import S3Store
 
 pytestmark = pytest.mark.anyio
@@ -63,7 +71,13 @@ def error_code(response: httpx.Response) -> str:
 class TestOwnerOnly:
     @pytest.mark.parametrize(
         ("method", "path"),
-        [("GET", ""), ("POST", "/test"), ("PUT", ""), ("POST", "/recheck")],
+        [
+            ("GET", ""),
+            ("POST", "/test"),
+            ("PUT", ""),
+            ("POST", "/recheck"),
+            ("POST", "/bring-back"),
+        ],
     )
     @pytest.mark.parametrize("role", ["admin", "member"])
     async def test_only_owners_may_use_it(
@@ -83,7 +97,13 @@ class TestOwnerOnly:
 
     @pytest.mark.parametrize(
         ("method", "path"),
-        [("GET", ""), ("POST", "/test"), ("PUT", ""), ("POST", "/recheck")],
+        [
+            ("GET", ""),
+            ("POST", "/test"),
+            ("PUT", ""),
+            ("POST", "/recheck"),
+            ("POST", "/bring-back"),
+        ],
     )
     async def test_sign_in_is_required(self, app: FastAPI, method: str, path: str) -> None:
         async with httpx.AsyncClient(
@@ -505,6 +525,7 @@ class TestRecheck:
     ) -> None:
         monkeypatch.delenv("OPENPHOTOS_MASTER_KEY_FILE", raising=False)
         monkeypatch.delenv("OPENPHOTOS_MASTER_KEY", raising=False)
+        await forget_keys(app)
         app.state.keyring.invalidate()  # as at a fresh install: no instance, no key
         response = await api.put("/api/admin/storage", json=s3_body())
         assert response.status_code == 409
@@ -609,3 +630,97 @@ class TestCloudflareR2:
     async def test_other_endpoints_keep_the_sdk_default(self, api: httpx.AsyncClient) -> None:
         response = await api.put("/api/admin/storage", json=s3_body())
         assert response.json()["checksumMode"] == "when_supported"
+
+
+async def test_originals_the_database_does_not_know_are_in_the_answer(
+    api: httpx.AsyncClient, app: FastAPI
+) -> None:
+    async def held() -> Any:
+        return (await api.get("/api/admin/storage")).json()["heldFiles"]
+
+    async def last_sweep(**found: Any) -> None:
+        async with app.state.sessionmaker() as db:
+            await orphans.record(db, orphans.OrphanReport(False, orphans.MIN_GRACE, **found))
+
+    assert await held() is None  # not looked yet
+    await last_sweep()
+    assert await held() is None  # nothing to tell
+    stored = datetime(2030, 1, 5, tzinfo=UTC)
+    await last_sweep(held=2, held_bytes=70, held_from=stored, held_to=stored)
+    found = await held()
+    assert (found["count"], found["bytes"], found["setBack"]) == (2, 70, False)
+    assert datetime.fromisoformat(found["firstAt"]) == stored and found["backupId"] is None
+
+    backup = uuid7()
+    await last_sweep(missed_backups=[backup], missed=[Restore(LONG_AGO, stored)])
+    found = await held()
+    assert found["count"] == 0 and found["setBack"] is True and found["setBackTo"] is None
+    assert found["backupId"] == str(backup)
+    assert datetime.fromisoformat(found["backupAt"]) == backup_time(backup)
+
+
+async def test_the_owner_ends_the_hold_on_the_trash(api: httpx.AsyncClient, app: FastAPI) -> None:
+    async def shown() -> Any:
+        return (await api.get("/api/admin/storage")).json()["trashHold"]
+
+    async def answer(*signs: str) -> httpx.Response:
+        return await api.post("/api/admin/storage/trash-confirm", json={"signs": signs})
+
+    assert await shown() is None
+    since = datetime(2030, 1, 5, tzinfo=UTC).isoformat()
+    async with app.state.sessionmaker() as db:
+        found = {"since": since, "signs": ["backup:b", "backup:a"], "set_back_to": None}
+        await SqlKeyRepository(db).set_setting(S_TRASH_HOLD, found)
+        await db.commit()
+    hold = await shown()
+    assert hold["signs"] == ["backup:a", "backup:b"] and hold["setBackTo"] is None
+    assert (hold["waiting"], hold["retentionDays"]) == (0, 30)
+
+    refused = await answer("backup:a")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "trash_hold_changed"
+    assert await shown() is not None
+    assert (await answer(*hold["signs"])).status_code == 204
+    assert await shown() is None
+    async with app.state.sessionmaker() as db:
+        done = select(AuditLog.action).where(AuditLog.action == "trash.confirmed")
+        assert len((await db.scalars(done)).all()) == 1
+
+
+async def test_the_owner_starts_bringing_files_back(
+    api: httpx.AsyncClient, app: FastAPI, users: dict[str, uuid.UUID]
+) -> None:
+    async def shown() -> Any:
+        return (await api.get("/api/admin/storage")).json()["bringBack"]
+
+    async def jobs_become(status: str) -> int:
+        async with app.state.sessionmaker() as db:
+            query = update(Job).where(Job.stage == "bring-back", Job.status == "queued")
+            done = await db.execute(query.values(status=status).returning(Job.id))
+            await db.commit()
+            return len(done.all())
+
+    async with app.state.sessionmaker() as db:
+        db.add(Library(id=uuid7(), owner_id=users["owner"], name="x"))
+        await db.commit()
+    assert await shown() is None
+    first = await api.post("/api/admin/storage/bring-back")
+    assert first.status_code == 202
+    assert (first.json()["state"], first.json()["found"]) == ("running", 0)
+    again = await api.post("/api/admin/storage/bring-back")
+    assert again.json() == first.json() == await shown()
+    assert await jobs_become("dead") == 1  # there was only one job
+    assert (await shown())["state"] == "stopped"
+
+    assert (await api.post("/api/admin/storage/bring-back")).json()["state"] == "running"
+    async with app.state.sessionmaker() as db:
+        run = await bring_back.current(db)
+        assert run is not None
+        run.finished_at, run.unknown_key = run.started_at, 2
+        await SqlKeyRepository(db).set_setting(S_BRING_BACK, asdict(run))
+        await db.commit()
+        done = select(AuditLog.action).where(AuditLog.action == "storage.bring_back")
+        assert len((await db.scalars(done)).all()) == 2
+    result = await shown()
+    assert (result["state"], result["unknownKey"], result["added"]) == ("done", 2, 0)
+    assert "albums" not in result and "after" not in result  # nothing about whose photos they are

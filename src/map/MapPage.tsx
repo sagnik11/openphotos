@@ -23,11 +23,12 @@ import { VIEW_PARAM, writeViewMode, type ViewMode } from '../filters/viewMode'
 import { clickDownload } from '../download'
 import { downloadForeign } from '../download/foreign'
 import { useFacets } from '../filters/facets'
+import { picturesShown } from '../grid/firstPictures'
 import { activeFilterCount, clearAll, toServerFilter, writeFilters, type ServerFilter } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useViewerParam } from '../hooks/useViewerParam'
 import type { LibraryContext } from '../pages/LibraryPage'
-import { sharePhoto } from '../share/sharePhoto'
+import { useSharePhoto } from '../share/useSharePhoto'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
 import { Loading, LoadFailed } from '../ui/Loading'
@@ -95,6 +96,7 @@ function Heading({ view, albumId, title, aside }: { view: Props['view']; albumId
 function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; extra: (id: string) => Photo | undefined } & Pick<Props, 'store' | 'setToast'>) {
   const { t } = useTranslation()
   const viewer = useViewerParam()
+  const sharing = useSharePhoto(setToast)
   const openId = viewer.openId
   const active = openId ? (store.photo(openId) ?? extra(openId)) : undefined
   const index = openId ? list.findIndex((p) => p.id === openId) : -1
@@ -112,33 +114,30 @@ function ListViewer({ list, extra, store, setToast }: { list: readonly Photo[]; 
   const mine = active.server?.ownerName === null
   const step = (id: string | undefined) => id && viewer.step(id)
   return (
-    <Viewer
-      photo={active}
-      hasPrev={!!prevId}
-      hasNext={!!nextId}
-      position={index >= 0 ? { index, total: list.length } : undefined}
-      onPrev={() => step(prevId)}
-      onNext={() => step(nextId)}
-      onFirst={() => step(list[0]?.id)}
-      onLast={() => step(list.at(-1)?.id)}
-      onClose={viewer.close}
-      onFavorite={
-        mine
-          ? (id) => {
-              if (store.photo(id)) store.toggleFavorite(id)
-              else void store.loadPhotos([id]).then(() => store.toggleFavorite(id))
-            }
-          : undefined
-      }
-      onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
-      onShare={async (p) => {
-        try {
-          if ((await sharePhoto(p)) === 'downloaded') setToast(t('toast.saved', { name: p.name }))
-        } catch {
-          setToast(t('toast.shareFailed'))
+    <>
+      <Viewer
+        photo={active}
+        hasPrev={!!prevId}
+        hasNext={!!nextId}
+        position={index >= 0 ? { index, total: list.length } : undefined}
+        onPrev={() => step(prevId)}
+        onNext={() => step(nextId)}
+        onFirst={() => step(list[0]?.id)}
+        onLast={() => step(list.at(-1)?.id)}
+        onClose={viewer.close}
+        onFavorite={
+          mine
+            ? (id) => {
+                if (store.photo(id)) store.toggleFavorite(id)
+                else void store.loadPhotos([id]).then(() => store.toggleFavorite(id))
+              }
+            : undefined
         }
-      }}
-    />
+        onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
+        onShare={sharing.share}
+      />
+      {sharing.dialog}
+    </>
   )
 }
 
@@ -163,6 +162,7 @@ function MapView({ view, store, query, setToast }: Props) {
   )
   const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))
   // One answer for the filter bar's counts and for how many photos have no location.
+  useEffect(picturesShown, []) // the map has none to wait for
   const facets = useFacets(useMemo(() => scopeBody(scope), [scope]))
   const [params, setParams] = useSearchParams()
   const location = useLocation()

@@ -1,0 +1,57 @@
+/* Smart albums (OP-066): the list under the albums, and the note on a page. Tokens only. */
+.smart-albums h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.smart-albums ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-8);
+  padding: 0;
+  list-style: none;
+}
+
+.smart-albums a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--space-3);
+  height: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-paper-2);
+  text-decoration: none;
+}
+
+.smart-albums .icon {
+  grid-row: span 2;
+  width: 1.5rem;
+  color: var(--color-muted);
+}
+
+.smart-albums b {
+  overflow: hidden;
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smart-albums span {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .smart-albums a:hover {
+    box-shadow: var(--shadow-soft);
+  }
+}
+
+.smart-note {
+  margin: 0 0 var(--space-4);
+  color: var(--color-muted);
+}

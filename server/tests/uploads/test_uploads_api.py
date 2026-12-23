@@ -253,6 +253,33 @@ async def test_parallel_parts(app: FastAPI, api: httpx.AsyncClient, store: TestS
     assert whole == data
 
 
+async def test_completing_again_restarts_a_check_that_ran_out_of_tries(
+    app: FastAPI, api: httpx.AsyncClient, store: TestStore
+) -> None:
+    app.state.settings.upload_inline_verify_max_bytes = 0
+    data = payload(2 * PART + 9, seed=44)
+    upload = await start(api, data)
+    await send_all(api, upload["id"], data)
+    app.state.uploads = UploadRuntime(app.state.settings)
+    assert (await complete(api, upload["id"])).status_code == 202
+
+    async def jobs() -> list[str]:
+        async with app.state.sessionmaker() as db:
+            query = select(Job.status).where(Job.stage == service.STAGE_VERIFY).order_by(Job.id)
+            return list(await db.scalars(query))
+
+    assert (await complete(api, upload["id"])).status_code == 202
+    assert await jobs() == ["queued"]  # one is enough
+    async with app.state.sessionmaker() as db:
+        await db.execute(update(Job).where(Job.stage == service.STAGE_VERIFY).values(status="dead"))
+        await db.commit()
+    assert (await complete(api, upload["id"])).status_code == 202
+    assert await jobs() == ["dead", "queued"]
+    assert await run_stage(app, store, service.STAGE_VERIFY) == 1
+    status = (await api.get(f"/api/uploads/{upload['id']}")).json()
+    assert status["state"] == "complete" and status["assetId"]
+
+
 async def test_large_file_is_verified_by_a_job(
     app: FastAPI, api: httpx.AsyncClient, store: TestStore
 ) -> None:
@@ -413,7 +440,7 @@ class NoStore:
     def __init__(self, exc: Exception) -> None:
         self.exc = exc
 
-    async def get(self) -> TestStore:
+    async def get(self, _db: object) -> TestStore:
         raise self.exc
 
     async def aclose(self) -> None:
@@ -488,7 +515,12 @@ async def test_dedupe_before_upload(app: FastAPI, api: httpx.AsyncClient) -> Non
 
     again = await create(api, data, name="copy.jpg")
     assert again.status_code == 200, again.text
-    assert again.json() == {"duplicate": True, "assetId": asset_id, "upload": None}
+    assert again.json() == {
+        "duplicate": True,
+        "restored": False,
+        "assetId": asset_id,
+        "upload": None,
+    }
     assert await count(app, Upload) == uploads_before
 
     check = await api.post("/api/uploads/check", json={"sha256": [sha(data).upper(), "0" * 64]})
@@ -511,6 +543,7 @@ async def test_dedupe_after_upload_removes_the_new_object(
         "state": "complete",
         "assetId": first.json()["assetId"],
         "duplicate": True,
+        "restored": False,
     }
     row = await upload_row(app, upload["id"])
     assert row.outcome == "duplicate" and row.cleaned_at is not None

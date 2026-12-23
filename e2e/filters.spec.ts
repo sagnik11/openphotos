@@ -366,7 +366,8 @@ test.describe('on a phone', () => {
     // Every value in the sheet is a 44 px target.
     for (const target of await sheet.locator('.facet-option').all()) {
       if (!(await target.isVisible())) continue
-      expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      // Rounded: Firefox reports 43.99998 for a row that starts between two pixels.
+      expect(Math.round((await target.boundingBox())!.height)).toBeGreaterThanOrEqual(44)
     }
     await sheet.getByRole('radio', { name: 'Size, largest first' }).check()
     await expect(page).toHaveURL(/sort=size-desc/)

@@ -476,6 +476,80 @@ async def test_a_playlist_posing_as_a_video_is_refused_without_ffmpeg_or_network
     assert world.leftovers() == []
 
 
+async def test_mxf_and_mpeg_videos_get_a_poster_and_a_proxy(world: World, tmp_path: Path) -> None:
+    clips = vk.camcorder(tmp_path)
+    types = {"mxf": "video/mxf", "mpg": "video/mpeg", "mts": "video/mp2t"}
+    for name, mime in types.items():
+        asset_id = await world.add(clips[name].read_bytes(), name=f"C0001.{name}", mime=mime)
+        await world.run(asset_id)
+        asset, facts = await world.asset(asset_id), await world.facts(asset_id)
+        assert (asset.preview_status, asset.preview_error) == ("ready", None), name
+        assert (asset.width, asset.height, asset.video_codec) == (320, 240, "mpeg2video"), name
+        assert asset.has_audio and asset.duration_ms and 1500 < asset.duration_ms < 2500, name
+        assert facts.proxy_status == "ready", name
+        assert {"thumb256", "poster", "video720"} <= set(await world.derivatives(asset_id)), name
+
+
+async def test_another_name_does_not_open_these_containers(world: World, tmp_path: Path) -> None:
+    clips = vk.camcorder(tmp_path)
+    for name in ("mxf", "mpg"):
+        asset_id = await world.add(clips[name].read_bytes(), name="clip.mp4", mime="video/mp4")
+        with pytest.raises(PermanentError, match="unsupported"):
+            await world.run(asset_id)
+        assert (await world.asset(asset_id)).preview_status == "failed"
+
+
+async def _assert_no_preview_for_the_format(world: World, asset_id: uuid.UUID) -> None:
+    asset, facts = await world.asset(asset_id), await world.facts(asset_id)
+    assert (asset.preview_status, asset.preview_error) == ("unsupported", "format")
+    assert (facts.proxy_status, facts.proxy_reason) == ("skipped", "format")
+    assert await world.derivatives(asset_id) == {}
+    assert world.leftovers() == []
+
+
+async def test_a_codec_without_a_decoder_is_stored_flagged_and_succeeds(
+    world: World, clips: dict[str, Path]
+) -> None:
+    asset_id = await world.add(
+        vk.without_decoder(clips["plain"]), name="A001.mov", mime="video/quicktime"
+    )
+    await world.run(asset_id)  # no exception: the job is done, not dead
+    await _assert_no_preview_for_the_format(world, asset_id)
+    asset = await world.asset(asset_id)  # what the container says is kept
+    assert (asset.width, asset.height, asset.video_codec) == (320, 240, None)
+    assert asset.duration_ms and 1500 < asset.duration_ms < 2500
+
+
+@pytest.mark.parametrize(
+    ("name", "mime", "head"),
+    [
+        ("A001_C001.R3D", "video/x-r3d", b"\x00\x00\x01\x00RED2"),
+        ("A001.braw", "video/x-braw", b"\x00\x00\x00\x08wide\x00\x00\x10\x00mdat"),
+        ("A001.crm", "video/x-canon-crm", b"\x00\x00\x00\x18ftypcrx \x00\x00\x00\x01"),
+        ("DSC_0001.NEV", "video/x-nikon-nev", b"\x00\x00\x00\x18ftypniko\x00\x00\x00\x00"),
+    ],
+)
+async def test_cinema_raw_is_kept_without_being_downloaded(
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str, mime: str, head: bytes
+) -> None:
+    async def never(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("only its first bytes are needed")
+
+    monkeypatch.setattr("openphotos.jobs.video.write_stream", never)
+    monkeypatch.setattr(EncryptedStore, "get", never)
+    asset_id = await world.add(head + bytes(300_000), name=name, mime=mime)
+    await world.run(asset_id)
+    await _assert_no_preview_for_the_format(world, asset_id)
+
+
+async def test_cinema_raw_is_checked_by_its_content_too(world: World) -> None:
+    asset_id = await world.add(b"<html>not a film</html>", name="a.r3d", mime="video/x-r3d")
+    with pytest.raises(PermanentError, match="unsupported"):
+        await world.run(asset_id)
+    asset = await world.asset(asset_id)
+    assert (asset.preview_status, asset.preview_error) == ("failed", "unsupported")
+
+
 async def test_a_proxy_that_cannot_be_made_keeps_the_poster_and_says_why(
     world: World, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

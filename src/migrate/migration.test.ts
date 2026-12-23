@@ -22,12 +22,13 @@ function fakeEngine() {
   let n = 0
   const engine: MigrationDeps['engine'] = {
     add(inputs) {
-      for (const input of inputs) {
+      const ids = inputs.map(() => `u${++n}`)
+      for (const [i, input] of inputs.entries()) {
         const file = input instanceof File ? input : input.file
-        items = [...items, { id: `u${++n}`, name: file.name, file, state: 'queued', assetId: null } as UploadItemView]
+        items = [...items, { id: ids[i], name: file.name, file, state: 'queued', assetId: null } as UploadItemView]
       }
       emit()
-      return { added: inputs.length, resumed: 0 }
+      return { added: inputs.length, resumed: 0, ids }
     },
     subscribe(listener) {
       listeners.add(listener)

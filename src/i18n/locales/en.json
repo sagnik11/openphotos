@@ -12,6 +12,7 @@
     "users": "Users",
     "storage": "Storage",
     "trash": "Trash",
+    "duplicates": "Similar photos",
     "shared": "Shared with me",
     "sharedShort": "Shared"
   },
@@ -93,7 +94,12 @@
     "removeFromAlbum": "Remove from album",
     "toolbar": "Selection actions",
     "unfavorite": "Unfavorite",
-    "editDate": "Edit date"
+    "editDate": "Edit date",
+    "allTitle": "Select all {count, number} photos?",
+    "allBody": "What you do next applies to all {count, number} of them, including the ones not on screen.",
+    "allConfirm": "Select {count, number}",
+    "removeTitle": "Remove {count, plural, one {# photo} other {# photos}}?",
+    "removeBody": "This library is kept only in this browser. Removed photos can’t be brought back."
   },
   "photo": {
     "open": "Open {name}",
@@ -121,7 +127,12 @@
     "selectDay": "Select day",
     "selectMonth": "Select month",
     "scrubber": "Jump to date",
-    "uploadedOn": "Uploaded {date}"
+    "uploadedOn": "Uploaded {date}",
+    "jump": {
+      "title": "Jump to date",
+      "label": "Date",
+      "go": "Jump"
+    }
   },
   "views": {
     "label": "View",
@@ -130,8 +141,6 @@
     "list": "List",
     "bento": "Bento",
     "map": "Map",
-    "graph": "Graph",
-    "later": "Not available yet",
     "noMap": "Favorites have no map"
   },
   "list": {
@@ -341,6 +350,23 @@
       "missing": "This photo is no longer here."
     }
   },
+  "install": {
+    "title": "Install the app",
+    "body": "Put OpenPhotos on this device. It opens from its own icon, in its own window.",
+    "action": "Install OpenPhotos",
+    "done": "OpenPhotos is installed: you are using it as an app.",
+    "ios": {
+      "share": "In Safari, tap the Share button.",
+      "add": "Choose Add to Home Screen. You may have to scroll down to find it.",
+      "confirm": "Tap Add.",
+      "signIn": "The app on the Home Screen keeps its own sign-in, so sign in once more there."
+    },
+    "mac": "In Safari, open the File menu and choose Add to Dock.",
+    "menu": "Open your browser's menu and look for Install app or Add to Home screen. Some browsers cannot install apps."
+  },
+  "offline": {
+    "notice": "You're offline. OpenPhotos carries on when the connection is back."
+  },
   "error": {
     "title": "Something went wrong",
     "body": "This page hit an unexpected problem. Your photos are not affected.",
@@ -377,7 +403,7 @@
       "invalid_setup_token": "The setup token is not correct.",
       "setup_complete": "This server is already set up. Sign in instead.",
       "acknowledgement_required": "Confirm that you understand the server operator can access your photos.",
-      "master_key_external": "The master key is managed outside OpenPhotos (OPENPHOTOS_MASTER_KEY), so it cannot be written or rotated here. Rotating it needs a new secret and a re-key, which is not available yet.",
+      "master_key_external": "The master key is a secret outside OpenPhotos, so it cannot be changed here. Add the new one as OPENPHOTOS_MASTER_KEY_NEXT first.",
       "kit_mismatch": "Those groups do not match the recovery kit. Check the kit and the group numbers, then try again.",
       "kit_invalid": "That is not a valid recovery kit group.",
       "keys_already_set_up": "The recovery kit was already created. Use the kit you saved.",
@@ -386,6 +412,7 @@
       "storage_managed_by_environment": "The bucket is set by the server's configuration and cannot be changed here.",
       "storage_locked": "Photos are already stored, so the provider and bucket can no longer change.",
       "storage_not_configured": "No bucket is connected yet.",
+      "trash_hold_changed": "Something new was found since you opened this page. Reload it and look again.",
       "storage_keys_not_saved": "The bucket works, but copies of your encryption keys could not be stored in it, so nothing was saved. Try again.",
       "bucket_instance_mismatch": "Another OpenPhotos server already uses this bucket. Choose an empty bucket or another key prefix.",
       "envelope_conflict": "The bucket holds a different version of one of your encryption keys, so it was left as it is. The server's log names it.",
@@ -398,7 +425,31 @@
       "invite_required": "No account uses this email yet. Ask an admin of this server to invite them, then share again.",
       "too_many_files": "That is more files than this server allows in one download. Select fewer photos.",
       "location_not_removable": "The location can’t be removed from this file type, so the file isn’t shared. The person who added it can allow the download.",
-      "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes."
+      "location_check_pending": "These photos are still being prepared for sharing. Try again in a few minutes.",
+      "next_key_same": "OPENPHOTOS_MASTER_KEY_NEXT holds the key that is already in use. Make a new one with openphotos keys init.",
+      "next_key_damaged": "OPENPHOTOS_MASTER_KEY_NEXT is not a whole recovery kit. Set it again, exactly as openphotos keys init printed it.",
+      "worker_key_old": "The worker has not started with the new secret yet. It restarts by itself within a few minutes. Then check again.",
+      "main_key_old": "OPENPHOTOS_MASTER_KEY is still the old key. Set it to the new recovery kit, wait a few minutes, then check again.",
+      "next_key_present": "OPENPHOTOS_MASTER_KEY_NEXT is still set. Delete it, wait a few minutes, then check again.",
+      "rotation_in_progress": "A change of the master key is already in progress. Finish or cancel it first.",
+      "rotation_needs_bucket": "The bucket did not answer. The new copies of your keys must be in it first, so nothing was changed. Try again.",
+      "kit_not_confirmed": "Confirm the recovery kit of the current key first. Nothing was deleted.",
+      "key_not_rewrapped": "One of your keys opens only with the old kit, so nothing was deleted. The server's log names it.",
+      "master_key_changed": "The master key was just changed. Try again in a moment.",
+      "no_kit_challenge": "This check is no longer valid. Reload the page and start again.",
+      "no_rotation": "There is nothing to finish. Reload the page.",
+      "rotation_not_prepared": "No new recovery kit is waiting to be confirmed any more. Reload the page and compare the key ID there with the ones on your kits. Only the kit with that ID works.",
+      "rotation_cleanup_refused": "That file holds the key in use, so it was not deleted.",
+      "storage_unavailable": "The bucket did not answer. Try again.",
+      "bucket_marker_missing": "The bucket has no OpenPhotos keys in it. Is it the right bucket?",
+      "envelope_missing": "The bucket has no copy of one of the keys this database needs, so nothing was changed. The server's log names it.",
+      "keystore_auth_failed": "One of the copies in the bucket is damaged, so nothing was changed. The server's log names it.",
+      "credentials_required": "Enter the bucket's credentials.",
+      "repair_not_needed": "The keys fit again. Reload the page.",
+      "master_key_mismatch": "The server's master key is not the one your bucket uses, so nothing was changed. Give the server the recovery kit of the key the bucket uses.",
+      "rotation_cleanup_pending": "The key file from the last rotation is still on the server. Delete it first, once the new kit is stored safely.",
+      "master_key_file_unwritable": "The server cannot write to its key folder. Set OPENPHOTOS_KEY_DIR_READ_ONLY=false, restart it, and try again.",
+      "rotation_file_damaged": "The new key is damaged, or it is not the one this rotation was started with. Cancel the rotation and start again. The old key is still in use."
     },
     "pageTitle": "This page did not load",
     "pageBody": "Part of the app could not be fetched. Check your connection, then reload."
@@ -487,7 +538,8 @@
     "note": "Sizes are what the encrypted files take in your bucket. The Trash is part of the total until its photos are deleted for good.",
     "loading": "Loading storage use…",
     "loadFailed": "Storage use could not be loaded.",
-    "openTrash": "Open the Trash"
+    "openTrash": "Open the Trash",
+    "reviewSimilar": "Review similar photos"
   },
   "skip": {
     "reason": {
@@ -529,9 +581,14 @@
       "processing": "Uploaded. Getting {count, plural, one {# file} other {# files}} ready"
     },
     "counts": {
+      "total": "{count, plural, one {# file} other {# files}}: {counts}",
       "done": "{count, number} uploaded",
+      "copies": "{count, plural, one {# exact copy of another photo} other {# exact copies of other photos}}",
       "duplicate": "{count, number} already in your library",
-      "failed": "{count, number} failed"
+      "restored": "{count, number} back from the Trash",
+      "failed": "{count, number} failed",
+      "skipped": "{count, number} skipped",
+      "removed": "{count, number} taken off the list"
     },
     "progress": {
       "overall": "Overall upload progress",
@@ -551,6 +608,7 @@
       "cancel": "Cancel {name}",
       "retry": "Retry {name}",
       "remove": "Remove {name} from the list",
+      "openMatch": "Already in your library: open {name}",
       "progress": "Upload progress of {name}",
       "of": "{done} of {total}",
       "valueText": "{percent, number}%, {done} of {total}"
@@ -563,6 +621,8 @@
       "paused": "Paused",
       "done": "Uploaded",
       "duplicate": "Already in your library",
+      "sameAs": "Same as {name}",
+      "restored": "Back from the Trash",
       "failed": "Failed",
       "interrupted": "Select the file again",
       "waitingNetwork": "Waiting for network",
@@ -613,6 +673,7 @@
       "discard": "Discard"
     },
     "waitingStorage": "Files in this list are sent as soon as there is one; keep this tab open.",
+    "copiesNote": "A photo is kept once, however many copies of it you choose, so your library can show fewer photos than you chose. The list says which photo each copy is the same as.",
     "keepOpen": "Keep this tab open while files upload. On an iPhone or iPad, uploads pause when the screen locks or you switch apps; reopen this page and select the files again to continue.",
     "drop": {
       "title": "Drop to upload",
@@ -625,7 +686,7 @@
       "online": "Back online. Uploads resumed.",
       "noStorage": "Uploads are waiting: there is no bucket to store files in.",
       "storageBack": "The bucket is ready. Uploads resumed.",
-      "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed.",
+      "finished": "Uploads finished: {done, number} uploaded, {restored, plural, =0 {} other {# back from the Trash, }}{copies, plural, =0 {} one {# exact copy of another photo, } other {# exact copies of other photos, }}{duplicate, number} already in your library, {failed, number} failed{skipped, plural, =0 {} other {, # skipped}}{removed, plural, =0 {} other {, # taken off the list}}.",
       "ready": "The server is done preparing your uploaded files."
     },
     "processingNote": "Your files are safe on the server, which is now making previews. This can take a minute or two. You can close this tab."
@@ -671,6 +732,18 @@
     "ownerFinishing": {
       "title": "The owner is finishing setup",
       "body": "Your account is ready. The owner still has to finish setting up this server before photos can be added. Check back soon."
+    },
+    "repair": {
+      "title": "Was the database restored from an older copy?",
+      "when": "If your database provider put back an older copy, and you replaced the master key after that copy was made, the server and the database now have different keys. Your photos are not lost.",
+      "what": "The bucket has a copy of every key that the server can open. The owner can put those into the database. The bucket is only read.",
+      "open": "Repair from the bucket",
+      "signIn": "Sign in as the owner to continue.",
+      "bucket": "The keys are read from the bucket “{bucket}”.",
+      "credentials": "The database’s own copy of the bucket credentials is locked with the old key, so enter them again.",
+      "submit": "Repair the keys",
+      "working": "Checking every key…",
+      "otherServer": "This bucket belongs to another OpenPhotos server. Nothing was changed."
     }
   },
   "start": {
@@ -712,6 +785,7 @@
     "emailRequired": "Enter your email address.",
     "passwordRequired": "Enter your password.",
     "noticeExpired": "Your session ended. Sign in again to continue.",
+    "noticeUploads": "Keep this tab open: your uploads go on after that.",
     "noticeReauth": "For your security, sign in again to continue.",
     "passkeyWaiting": "Waiting for your passkey…"
   },
@@ -958,21 +1032,153 @@
         "unchecked": "The copies of the encryption keys have not been checked yet. Press Recheck to check now.",
         "otherServer": "Another OpenPhotos server uses this bucket.",
         "why": "If the database is ever lost, your photos can still be opened with your recovery kit and these copies.",
-        "checked": "Last checked {date}"
+        "checked": "Last checked {date}",
+        "manage": "Recovery kit and master key"
       },
       "backup": {
         "title": "Database backup",
-        "ok": "The database is backed up to the bucket every day.",
+        "ok": "The database is backed up to the bucket every day, and sooner after larger changes.",
         "none": "There is no database backup yet. The server makes the first one within about an hour, then one every day.",
         "failing": "The last database backup failed. The server tries again every hour.",
         "overdue": "The last database backup is more than two days old. Make sure the worker is running.",
         "version": "This version of OpenPhotos cannot back up the PostgreSQL version your database runs. Update OpenPhotos, or use your database provider's backups until then.",
         "detail": "{date}: {detail}",
         "last": "Last good backup: {date}",
+        "since": "{count, plural, =0 {No photos} one {# photo or video} other {# photos and videos}} added since the last backup",
         "why": "It holds your albums, tags, accounts and photo details, encrypted. The photos themselves are already in the bucket."
+      },
+      "trash": {
+        "title": "The Trash is not emptied for now",
+        "setBackTo": "The database looks like an older copy, from about {date}.",
+        "setBack": "The database looks like an older copy.",
+        "why": "This happens after a restore. Photos that were taken out of the Trash after that copy was made are then in the Trash again. So OpenPhotos does not delete anything from the Trash by itself until you say that it is in order.",
+        "waiting": "{count, plural, one {# file has} other {# files have}} been in the Trash for more than {days} days and would be deleted now.",
+        "look": "Look through your Trash and restore what you want to keep. Everyone with an account here has a Trash of their own, so ask them to do the same. Deleting by hand works as usual.",
+        "open": "Open the Trash",
+        "inOrder": "The Trash is in order",
+        "sure": "Has everyone looked? What has been in the Trash for more than {days} days is then deleted for good, usually within an hour. This cannot be undone.",
+        "confirm": "Yes, empty it by itself again",
+        "confirming": "Saving…",
+        "done": "The Trash is emptied by itself again."
+      },
+      "held": {
+        "title": "Files without a photo",
+        "setBackTo": "The database looks like an older copy, from about {date}. This happens when the database provider puts back a backup of its own. Photos uploaded after that copy are not shown.",
+        "setBack": "The database looks like an older copy. This happens when the database provider puts back a backup of its own. Photos uploaded after that copy are not shown.",
+        "count": "{count, plural, one {The bucket has # original} other {The bucket has # originals}} ({size}) that the database does not know, stored between {from} and {to}.",
+        "why": "They may be photos the database has lost, or left over from uploads that were cut off. OpenPhotos never deletes them, because they may be the only copy.",
+        "checked": "Last checked {date}. The server looks once a week."
+      },
+      "bring": {
+        "allTitle": "The better way: with names, albums and favorites",
+        "all": "There is a backup from {date}. Putting it back returns the photos uploaded until then as they were: with their names, albums, favorites, captions and the dates you corrected. What was added or changed later is not in it. Photos uploaded later can then still come back the simple way.",
+        "allHow": "There is no button for this: it is done with commands on a computer, or by whoever set up this server. The steps are in docs/deploy-cloudflare.md, section 22. The backup is {id}.",
+        "simpleTitle": "The simple way: only the photos",
+        "onlyTitle": "Get them back",
+        "simple": "OpenPhotos puts each photo back into the library of the person who uploaded it, in an album named “Recovered on …”. Only that person sees it there. The date is read from the photo itself.",
+        "lost": "Their names, albums, favorites, captions and corrected dates do not come back. Some photos may come back that somebody had moved to the Trash.",
+        "start": "Bring them back",
+        "sure": "The server reads the files once to check them ({size}). That can take hours, and you can close this page meanwhile. Nothing in the bucket is changed or deleted.",
+        "confirm": "Yes, bring them back",
+        "starting": "Starting…",
+        "started": "OpenPhotos is bringing the photos back.",
+        "looking": "Looking for the files…",
+        "running": "Bringing the photos back",
+        "progress": "Bringing the photos back: {handled, number} of {found, number} files, {done} of {total}.",
+        "leave": "You can close this page. Uploads and new photos go first, so this may pause for a while.",
+        "stopped": "Bringing the photos back stopped after {handled, number} of {found, number} files, because the bucket or the database did not answer. Nothing is lost.",
+        "goOn": "Go on where it stopped",
+        "added": "{count, plural, =0 {No photos came back.} one {# photo came back.} other {# photos came back.}} Finished {date}.",
+        "album": "Each person finds theirs in the album “Recovered on {date}”.",
+        "left": "These files were left as they are:",
+        "reason": {
+          "duplicate": "{count, plural, one {# is a second copy of a photo that is in the library or its Trash.} other {# are second copies of photos that are in the library or its Trash.}}",
+          "damaged": "{count, plural, one {# is damaged, or not a file of OpenPhotos.} other {# are damaged, or not files of OpenPhotos.}}",
+          "unknownLibrary": "{count, plural, one {# belongs to a library this server does not have.} other {# belong to a library this server does not have.}}",
+          "unknownKey": "{count, plural, one {# needs a key this server does not have.} other {# need a key this server does not have.}} Look at Settings > Keys, then try again.",
+          "unknownType": "{count, plural, one {# is a type of file OpenPhotos does not know.} other {# are types of files OpenPhotos does not know.}}"
+        }
       },
       "loading": "Loading the bucket’s settings…",
       "loadFailed": "The bucket’s settings could not be loaded. {reason}"
+    },
+    "keys": {
+      "title": "Keys",
+      "loading": "Loading the keys…",
+      "loadFailed": "The keys could not be loaded. {reason}",
+      "summary": "Master key",
+      "current": "Key ID",
+      "keptIn": "Kept in",
+      "inSecret": "The secret OPENPHOTOS_MASTER_KEY",
+      "confirmed": "Recovery kit last confirmed",
+      "never": "Never",
+      "apiHas": "The server started with",
+      "workerHas": "The worker started with",
+      "notReported": "Not reported yet",
+      "unreadable": "A key that cannot be read",
+      "withNext": "next key {id}",
+      "nextDamaged": "a next key that cannot be read",
+      "idHint": "A key ID only names a key. It is not secret, and it is printed on the recovery kit.",
+      "check": {
+        "title": "Do you still have your recovery kit?",
+        "body": "Without the kit nobody can open your photos if the server is lost. Look it up now and then, and type two of its groups.",
+        "due": "It is time to check your recovery kit: type two of its groups, to be sure you can still find it.",
+        "start": "Check my kit",
+        "submit": "Check kit",
+        "done": "Your recovery kit is the right one."
+      },
+      "rotate": {
+        "title": "Rotate the master key",
+        "what": "This replaces the master key and gives you a new recovery kit.",
+        "when": "Do it if a copy of your recovery kit is missing, or if someone may have seen it.",
+        "photos": "No photo is uploaded again. Only the small keys are locked again with the new master key, and everyone can go on using the library.",
+        "oldKit": "The old kit works until the rotation is finished, and opens nothing after that. Keep it until then.",
+        "open": "Rotate the master key…",
+        "sure": "OpenPhotos makes a new key and shows its recovery kit once. Nothing changes until you have typed two groups of it. Have a safe place ready to save it.",
+        "create": "Create the new kit",
+        "lostPage": "The new kit was created but not confirmed, and it cannot be shown again. If you saved it, type two of its groups. If not, cancel and start again. The old kit is still the right one.",
+        "abandon": "Cancel the rotation",
+        "abandoned": "The rotation was cancelled. The new kit is void: destroy it. The old one is still the right one.",
+        "confirm": "Use the new key",
+        "confirming": "Copying the keys to the bucket and reading them back…",
+        "committed": "The new key is in use. The rotation is not finished yet, so keep both kits.",
+        "bucketWait": "The new key is in use, but the bucket did not answer when the old copies were to be deleted. The server tries again every 15 minutes, or you can finish now.",
+        "finishSure": "I have the new recovery kit. After this the old one opens nothing.",
+        "finish": "Finish",
+        "finishing": "Checking every copy, then deleting the old ones…",
+        "finished": "The rotation is finished. Only the new recovery kit works now. Database backups made before also open with it.",
+        "previous": "The old key file is still on the server: {path}. Delete it once the new kit is stored safely.",
+        "deletePrevious": "Delete the old key file",
+        "previousDeleted": "The old key file was deleted."
+      },
+      "external": {
+        "lead": "Your master key is a secret of the platform the server runs on, for example Cloudflare. OpenPhotos cannot change it, so you do that yourself, in this order. Do not change OPENPHOTOS_MASTER_KEY before step 4.",
+        "make": "1. Make the new key",
+        "makeBody": "On your own computer, run the command below and save the recovery kit it prints. It is the new key. OpenPhotos never shows it.",
+        "add": "2. Add it as a second secret",
+        "addBody": "Add a secret named {name} next to the one you have. Its value is the new kit, the part after the = sign. On Cloudflare: Workers & Pages, your Worker, Settings, Variables and Secrets, then Deploy.",
+        "restart": "The server gets it when it restarts. On Cloudflare that happens by itself: the server at the next request, the worker within a few minutes. Uploads that are interrupted go on by themselves.",
+        "confirm": "3. Confirm the new kit",
+        "confirmBody": "Compare the key ID with the one on the new kit, then type two of its groups. The server then puts copies of your keys under the new master key in the bucket, reads them back, and only then uses it.",
+        "newId": "Key ID of the new key",
+        "sameId": "It is the same ID",
+        "move": "4. Make it the main secret",
+        "moveBody": "Set {main} to the new kit, and delete {next}.",
+        "bothWork": "The order does not matter, and both kits work until step 5. If the server says that its key does not fit, one of the two secrets was mistyped: set it again.",
+        "end": "5. Finish",
+        "endBody": "When the server and the worker have started with the new key alone, the old copies can be deleted here.",
+        "endReady": "The server and the worker both run with the new key alone. Finishing deletes the copies that only the old kit opens.",
+        "abandoned": "The rotation was cancelled. Delete OPENPHOTOS_MASTER_KEY_NEXT, and destroy the new kit."
+      },
+      "copied": {
+        "title": "Someone may have copied my key",
+        "both": "A recovery kit is only of use together with the files in your bucket. If someone may have your kit, do this:",
+        "bucket": "If they may also have the bucket’s access keys, replace those at your storage provider.",
+        "rotate": "Rotate the master key, above. After that the old kit opens nothing in the bucket.",
+        "versions": "If your bucket keeps old versions of deleted files, delete the old versions under keys/ too.",
+        "already": "A rotation does not undo what has happened. Someone who had both the kit and your bucket may have copied your photos, or the key of a library. A library’s own key stays the same in a rotation, and OpenPhotos cannot replace it here yet.",
+        "system": "The key that locks the database backups (the system key) is not replaced either."
+      }
     }
   },
   "albums": {
@@ -1032,6 +1238,32 @@
     },
     "adding": "Adding…"
   },
+  "smart": {
+    "title": "Smart albums",
+    "eyebrow": "Smart album",
+    "save": "Save as smart album",
+    "saveBody": "It shows whatever matches these filters, new photos too. Only you can see it. To share photos, add them to an album.",
+    "saveFailed": "That could not be saved. Try again.",
+    "saveChanges": "Save changes",
+    "changesSaved": "Saved the changes to “{name}”",
+    "undoChanges": "Undo changes",
+    "ofFavorites": "Only your favorites are in it.",
+    "deleteBody": "Only the smart album is deleted. The photos stay in your library.",
+    "loading": "Loading the smart album…",
+    "loadingAll": "Loading your smart albums…",
+    "loadFailed": "Your smart albums could not be loaded.",
+    "gone": "This smart album does not exist",
+    "back": "All albums",
+    "empty": {
+      "title": "Nothing matches yet",
+      "body": "Photos that match show up here on their own."
+    },
+    "missing": {
+      "title": "An album in this filter is gone",
+      "body": "It was deleted, or is no longer shared with you.",
+      "without": "Show without it"
+    }
+  },
   "migration": {
     "title": "Photos saved in this browser",
     "offer": "This browser holds {count, plural, one {# photo} other {# photos}} from before you used a server. Upload {count, plural, one {it} other {them}} to your library, with favorites and albums?",
@@ -1050,6 +1282,38 @@
   "favorites": {
     "added": "Added {count, plural, one {# photo} other {# photos}} to favorites",
     "removed": "Removed {count, plural, one {# photo} other {# photos}} from favorites"
+  },
+  "duplicates": {
+    "lead": "Photos of yours that look alike: shots of the same scene, and copies of the same picture. Choose which to keep in each group. Nothing is removed until you confirm it, and then it goes to the Trash.",
+    "count": "{count, plural, one {# group} other {# groups}} with {photos, plural, one {# photo} other {# photos}}.",
+    "waiting": "{count, plural, one {# photo is} other {# photos are}} still being processed and not compared yet.",
+    "loading": "Comparing your photos…",
+    "loadingPhotos": "Loading the photos of these groups…",
+    "loadFailed": "Your photos could not be compared.",
+    "emptyTitle": "No similar photos to review",
+    "emptyBody": "{count, plural, =0 {There are no photos to compare yet.} one {# photo was compared.} other {# photos were compared. Groups you have kept come back only when another similar photo is added.}}",
+    "group": "{count, plural, one {# similar photo} other {# similar photos}}",
+    "suggested": "Suggested",
+    "keep": "Keep",
+    "keepNone": "Choose at least one photo to keep.",
+    "keepAll": "Keep all",
+    "trashOthers": "Keep {keep, number}, move {count, number} to Trash",
+    "working": "Saving…",
+    "confirmBody": "You keep {keep, plural, one {# photo} other {# photos}} of this group. {count, plural, one {The other one leaves} other {The others leave}} your library and albums, and can be restored from the Trash until they are deleted there.",
+    "confirmRaw": "A RAW file goes to the Trash with its JPEG.",
+    "kept": "Kept {count, plural, one {# photo} other {all # photos}}",
+    "changed": "A photo you wanted to keep is no longer in your library. Nothing was moved.",
+    "resolveFailed": "That did not work. Nothing was moved.",
+    "more": "Show more groups",
+    "dimensions": "{width} × {height}",
+    "raw": "RAW",
+    "compare": "Compare {name}",
+    "compareTitle": "Compare",
+    "zoom": "Zoom in",
+    "previous": "Previous",
+    "next": "Next",
+    "position": "Comparing with {at, number} of {count, plural, one {# other photo} other {# other photos}}",
+    "done": "Done"
   },
   "trash": {
     "move": "Move to Trash",
@@ -1163,7 +1427,10 @@
     "done": "Done",
     "avatars": "Shared with {count, plural, one {# person} other {# people}}",
     "more": "+{count, number}",
-    "loading": "Loading who can see this album…"
+    "loading": "Loading who can see this album…",
+    "preparing": "Getting {name} ready…",
+    "ready": "{name} is ready.",
+    "send": "Save or share"
   },
   "shared": {
     "eyebrow": "From other people",
@@ -1464,6 +1731,7 @@
       "others": "Photos that belong to other people, in your albums or in albums shared with you. They can export their own.",
       "rest": "The Trash, the names you gave to places, and who your albums are shared with."
     },
+    "importHint": "To bring an export back:",
     "privacy": "The export is not encrypted. It holds everything known about your photos, including where and when they were taken. Keep it somewhere safe.",
     "sizeTitle": "Size and parts",
     "counting": "Counting your photos…",
@@ -1524,6 +1792,169 @@
       "again": "Download again",
       "againNamed": "Download again: {name}",
       "downloadNamed": "Download: {name}"
+    }
+  },
+  "import": {
+    "title": "Import photos",
+    "back": "Account",
+    "accountBody": "Bring back an OpenPhotos export, or a folder of photos with the small files other programs keep next to them.",
+    "accountAction": "Import an export or a folder",
+    "notReady": "The server is not ready for uploads yet. Try again in a moment.",
+    "whatTitle": "What you can import",
+    "what": {
+      "export": "The ZIP files of an OpenPhotos export, all of its parts at once or one after another.",
+      "folder": "A folder: an export you unpacked, or photos with XMP files from another program."
+    },
+    "happensTitle": "What happens",
+    "happens": {
+      "duplicates": "Photos that are already in your library are recognized and not uploaded again.",
+      "back": "Favorites, dates and places you corrected, and albums with their order and cover come back.",
+      "trash": "Photos from the import that are in your Trash are taken out of it.",
+      "keeps": "Nothing you have done here since is undone: dates and places you set, album names and the order of albums stay."
+    },
+    "chooseTitle": "Choose files",
+    "chooseBody": "Nothing is uploaded until you have seen what was found.",
+    "chooseZip": "Choose ZIP files",
+    "chooseFolder": "Choose a folder",
+    "chooseOther": "Choose something else",
+    "reading": "Reading the files…",
+    "readingCount": "{done, number} of {total, number} details read",
+    "readFailed": "These files cannot be read. Choose them again.",
+    "readyTitle": "Ready to import",
+    "nothing": "No photos or videos were found.",
+    "total": "{count, plural, one {# photo or video} other {# photos and videos}}, {bytes}, {albums, plural, =0 {no albums} one {# album} other {# albums}}",
+    "more": "{count, plural, one {and # more} other {and # more}}",
+    "archive": {
+      "incomplete": "{name} is damaged or was not downloaded to the end. Download it again. Nothing in it is imported.",
+      "notZip": "{name} is not a ZIP file.",
+      "unsupported": "{name} cannot be read here. Unpack it and choose the folder."
+    },
+    "missingParts": "This export has {parts, number} parts, and {count, plural, one {part {missing} is not here} other {parts {missing} are not here}}. You can import the rest later: albums are completed then.",
+    "compressed": "{count, plural, one {# photo is compressed inside its ZIP file and is left out. Unpack the ZIP file and choose the folder.} other {# photos are compressed inside their ZIP file and are left out. Unpack the ZIP file and choose the folder.}}",
+    "newer": "{count, plural, one {# file was written by a newer version of OpenPhotos and is not used.} other {# files were written by a newer version of OpenPhotos and are not used.}}",
+    "sidecars": "{count, plural, one {The details of # file cannot be read.} other {The details of # files cannot be read.}} Photos are imported without them.",
+    "empty": "{count, plural, one {# photo is an empty file and is left out.} other {# photos are empty files and are left out.}}",
+    "ignored": "{count, plural, one {# other file is not a photo or video.} other {# other files are not photos or videos.}}",
+    "start": "Start the import",
+    "run": {
+      "title": "Import",
+      "checking": "Checking what is already in your library…",
+      "uploading": "Uploading: {done, number} of {count, plural, one {# photo} other {# photos}} done",
+      "albums": "Putting albums back: {done, number} of {count, number}",
+      "done": "The import is complete.",
+      "partly": "The import is finished, but not everything worked: {done, number} of {count, plural, one {# photo is} other {# photos are}} in your library.",
+      "stopped": "The import was stopped: {done, number} of {count, plural, one {# photo is} other {# photos are}} in your library.",
+      "overall": "Whole import",
+      "keepOpen": "You can go on using OpenPhotos. Keep this tab open until the import is done. If it is interrupted, choose the same files again and it goes on where it stopped.",
+      "uploaded": "{count, plural, one {# photo uploaded} other {# photos uploaded}}",
+      "already": "{count, plural, one {# photo was already in your library} other {# photos were already in your library}}",
+      "albumsDone": "{done, number} of {count, plural, one {# album} other {# albums}} put back",
+      "failed": "{count, plural, one {# photo could not be imported} other {# photos could not be imported}}",
+      "unreadable": "The file cannot be read from your disk.",
+      "cancelled": "Its upload was canceled.",
+      "withoutFacts": "{count, plural, one {The favorite, date or place of # photo could not be put back.} other {The favorites, dates or places of # photos could not be put back.}}",
+      "albumsFailed": "{count, plural, one {# album could not be put back} other {# albums could not be put back}}",
+      "different": "{count, plural, one {# photo is not what the export says it should be. It was imported, but this copy may be damaged.} other {# photos are not what the export says they should be. They were imported, but these copies may be damaged.}}",
+      "againHint": "What is already in your library is not uploaded again.",
+      "stop": "Stop",
+      "resume": "Continue the import",
+      "retry": "Try the rest again",
+      "new": "Import something else",
+      "library": "Go to your library"
+    }
+  },
+  "keys": {
+    "title": "Keyboard shortcuts",
+    "single": "Single-key shortcuts",
+    "singleHint": "Letters, numbers and punctuation pressed on their own. Arrows, Enter, Space, Delete and keys with Ctrl or ⌘ always work. Saved on this device.",
+    "list": "Shortcut list",
+    "show": "Show keyboard shortcuts",
+    "panel": "Keyboard",
+    "done": "Done",
+    "then": "then",
+    "scope": {
+      "global": "Anywhere",
+      "grid": "Timeline and bento",
+      "list": "List view (selection keys are the same as in the timeline)",
+      "viewer": "Viewer",
+      "filters": "Filter bar and popovers"
+    },
+    "name": {
+      "mod": "Ctrl",
+      "modMac": "⌘",
+      "shift": "Shift",
+      "alt": "Alt",
+      "altMac": "Option",
+      "space": "Space",
+      "escape": "Esc",
+      "pageUp": "Page Up",
+      "pageDown": "Page Down",
+      "click": "click"
+    },
+    "cmd": {
+      "search": "Search",
+      "openFilters": "Go to the filter bar",
+      "goPhotos": "Go to Photos",
+      "goAlbums": "Go to Albums",
+      "goMap": "Go to the map",
+      "goPlaces": "Go to Places",
+      "jumpDate": "Jump to a date",
+      "viewTimeline": "View as timeline",
+      "viewList": "View as list",
+      "viewBento": "View as bento",
+      "groupDay": "Group by day",
+      "groupMonth": "Group by month",
+      "groupYear": "Group by year",
+      "upload": "Add photos",
+      "help": "Show this list",
+      "undo": "Undo moving to the Trash, while the message shows",
+      "regions": "Next or previous part of the page",
+      "gridMove": "Move between photos",
+      "gridRowEnds": "First or last photo of the row",
+      "gridEnds": "First or last photo",
+      "gridPage": "Move one screen",
+      "gridGroup": "Previous or next date heading",
+      "open": "Open the photo",
+      "toggle": "Select or deselect",
+      "extend": "Extend the selection",
+      "rangeClick": "Select a range",
+      "selectAll": "Select everything shown",
+      "clearSelection": "Clear the selection",
+      "favorite": "Favorite the focused or selected photos",
+      "addToAlbum": "Add to an album",
+      "trash": "Move to Trash or remove (asks first)",
+      "info": "Open with the info panel",
+      "setLocation": "Set location",
+      "reorder": "Move photos, in album order",
+      "listRow": "Previous or next row",
+      "listCell": "Move along the row",
+      "listOpen": "Open the photo",
+      "listSort": "On a column header: sort by it, again to reverse",
+      "listResize": "On a column header: narrow or widen it",
+      "viewerStep": "Previous or next photo",
+      "viewerEnds": "First or last photo",
+      "viewerClose": "Close",
+      "viewerFavorite": "Favorite",
+      "viewerAddToAlbum": "Add to an album",
+      "viewerTrash": "Move to Trash or remove (asks first)",
+      "viewerInfo": "Show or hide the info panel",
+      "viewerSetLocation": "Set location",
+      "viewerShare": "Share",
+      "viewerDownload": "Download",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "zoomFit": "Fit to screen",
+      "zoomActual": "Actual size",
+      "pan": "Pan when zoomed in",
+      "fullscreen": "Full screen",
+      "playPause": "Play or pause a video",
+      "mute": "Mute a video",
+      "seek": "Skip in a video that has focus",
+      "filterMove": "Move between filters",
+      "filterOpen": "Open a filter",
+      "filterToggle": "Tick or untick a value",
+      "filterClose": "Close a filter",
+      "removeChip": "In an empty search box: remove the last filter"
     }
   }
 }

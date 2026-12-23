@@ -8,6 +8,7 @@ import { EmptyTrashConfirm, PurgeConfirm } from '../components/TrashDialogs'
 import { Viewer } from '../components/Viewer'
 import { ViewerWait } from '../components/ViewerWait'
 import { useViewerParam } from '../hooks/useViewerParam'
+import { SelectAllConfirm } from '../components/SelectAllConfirm'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import { useUsage } from '../storage/useUsage'
 import type { LibraryQuery } from '../store/types'
@@ -156,6 +157,7 @@ function TrashView({ store, setToast }: LibraryContext) {
         )}
       </div>
       <SelectionBar count={selected.length} actions={barActions} onClear={selection.clear} />
+      <SelectAllConfirm selection={selection} />
       {body}
       {confirm?.kind === 'purge' && (
         <PurgeConfirm count={confirm.ids.length} onClose={() => setConfirm(null)} onConfirm={() => purge(confirm.ids, confirm.done)} />

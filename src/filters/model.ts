@@ -133,6 +133,14 @@ export function nextDay(date: string): string {
   return `${yy}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`
 }
 
+/** The day before a `YYYY-MM-DD`: the inverse of `nextDay`. */
+export function previousDay(date: string): string {
+  const [y, m, d] = date.split('-').map(Number)
+  const at = new Date(0)
+  at.setUTCFullYear(y, m - 1, d - 1)
+  return `${String(at.getUTCFullYear()).padStart(4, '0')}-${String(at.getUTCMonth() + 1).padStart(2, '0')}-${String(at.getUTCDate()).padStart(2, '0')}`
+}
+
 const unique = <T,>(values: T[]): T[] => [...new Set(values)]
 
 export type ParseResult = {

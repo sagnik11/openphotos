@@ -27,6 +27,8 @@ from openphotos.db import session as db_session
 from openphotos.db.session import (
     DEFAULT_MAX_OVERFLOW,
     DEFAULT_POOL_SIZE,
+    api_engine,
+    create_reader,
     engine_from_settings,
     pool_size_for,
     pooler_warning,
@@ -83,6 +85,31 @@ async def test_the_worker_keeps_the_connections_it_may_open(
         pool = engine.sync_engine.pool
         assert pool.size() == 10  # pyright: ignore[reportAttributeAccessIssue]
         assert pool._max_overflow == 0  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_the_api_keeps_the_connections_it_may_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("OPENPHOTOS_DB_POOL_SIZE", "OPENPHOTOS_DB_MAX_OVERFLOW"):
+        monkeypatch.delenv(name, raising=False)
+    engine = api_engine(Settings(database_url=URL))
+    try:
+        pool = engine.sync_engine.pool
+        assert pool.size() == 10  # pyright: ignore[reportAttributeAccessIssue]
+        assert pool._max_overflow == 0  # pyright: ignore[reportAttributeAccessIssue]
+        reader = create_reader(engine)()
+        assert reader.get_bind().pool is pool  # pyright: ignore[reportAttributeAccessIssue]
+        assert reader.get_bind().get_execution_options()["isolation_level"] == "AUTOCOMMIT"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_a_reader_behind_a_transaction_pooler_uses_transactions() -> None:
+    engine = api_engine(Settings(database_url=URL.replace(":5432", ":6432")))
+    try:
+        assert "isolation_level" not in create_reader(engine)().get_bind().get_execution_options()
     finally:
         await engine.dispose()
 

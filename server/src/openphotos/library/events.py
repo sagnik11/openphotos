@@ -1,6 +1,6 @@
 """Live updates: Postgres ``LISTEN`` fanned out to Server-Sent Event streams.
 
-Two channels, one LISTEN connection per API process (``ChangeHub``, started with the first
+Three channels, one LISTEN connection per API process (``ChangeHub``, started with the first
 stream):
 
 * ``openphotos_library`` (migration 0013): ``{library, seq, entity, id, op}`` for the user's own
@@ -21,6 +21,9 @@ stream):
   Album events have no sequence number: they are hints to reload the album
   (``GET /api/albums/{id}`` and ``GET /api/assets?album=``), and ``shared-reset`` tells
   the client to reload every shared album after events may have been missed.
+
+* ``openphotos_keys``: the key state changed in some process. Not sent to any stream: ``on_keys``
+  is called, also when the connection comes up, since a change may have been missed until then.
 
 The stream format (server/README.md, "Live updates")::
 
@@ -53,7 +56,7 @@ import json
 import logging
 import random
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,6 +64,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from openphotos.db.models import AlbumShare
+from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
 from openphotos.library.changes import ChangeRecord, records_after
 from openphotos.library.listing import last_seq
 
@@ -179,11 +183,13 @@ class ChangeHub:
         reconnect_delay: float = 1.0,
         max_reconnect_delay: float = 30.0,
         probe_interval: float = 30.0,
+        on_keys: Callable[[], None] = lambda: None,
     ) -> None:
         self._listen_url = listen_url
         self._reconnect_delay = reconnect_delay  # first wait; doubles up to the maximum
         self._max_reconnect_delay = max_reconnect_delay
         self._probe_interval = probe_interval  # quiet time after which the connection is tested
+        self._on_keys = on_keys
         self._closing = False
         self._subs: dict[uuid.UUID, set[Subscription]] = {}
         self._user_subs: dict[uuid.UUID, set[Subscription]] = {}
@@ -287,7 +293,9 @@ class ChangeHub:
         telling us (a firewall drops it, the server host goes away), so after a quiet period the
         connection is tested: ``SELECT 1`` fails on a dead one, and the caller reconnects."""
         async for notify in conn.notifies(timeout=self._probe_interval):
-            if notify.channel == ALBUM_CHANNEL:
+            if notify.channel == KEYS_NOTIFY_CHANNEL:
+                self._on_keys()
+            elif notify.channel == ALBUM_CHANNEL:
                 self.dispatch_album(notify.payload)
             else:
                 self.dispatch(notify.payload)
@@ -311,9 +319,11 @@ class ChangeHub:
                 ) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
                     await conn.execute(f"LISTEN {ALBUM_CHANNEL}")
+                    await conn.execute(f"LISTEN {KEYS_NOTIFY_CHANNEL}")
                     if failures:
                         log.info("change listener reconnected after %d failed attempts", failures)
                     failures = 0
+                    self._on_keys()
                     self.listening.set()
                     # Anything committed while there was no listener is read from the table:
                     # every open stream replays what it missed, or gets a ``reset``.

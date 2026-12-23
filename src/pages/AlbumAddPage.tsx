@@ -6,6 +6,7 @@ import { NotFound } from '../components/NotFound'
 import { PhotoGrid } from '../components/PhotoGrid'
 import { SelectionBar } from '../components/SelectionBar'
 import { useQuerySearch } from '../hooks/useQuerySearch'
+import { SelectAllConfirm } from '../components/SelectAllConfirm'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
 import type { LibraryQuery } from '../store/types'
 import { Loading, LoadFailed } from '../ui/Loading'
@@ -67,6 +68,7 @@ export function AlbumAddPage({ store, query, setToast, onClearSearch, onAddPhoto
         onClear={selection.clear}
         actions={[{ id: 'add', label: busy ? t('albums.adding') : t('albums.addSelected', { count: selection.count }), busy, icon: 'plus', primary: true, onSelect: () => void add() }]}
       />
+      <SelectAllConfirm selection={selection} />
       {list.photos.length > 0 ? (
         <PhotoGrid
           photos={list.photos}

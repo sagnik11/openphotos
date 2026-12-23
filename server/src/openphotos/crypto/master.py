@@ -35,6 +35,8 @@ _KIT_GROUP = 5
 
 ENV_KEY_FILE = "OPENPHOTOS_MASTER_KEY_FILE"
 ENV_KEY = "OPENPHOTOS_MASTER_KEY"
+#: External key mode only: the key a master-key rotation changes to, until it is ``ENV_KEY``.
+ENV_KEY_NEXT = "OPENPHOTOS_MASTER_KEY_NEXT"
 _MAX_KEY_FILE_BYTES = 64 * 1024
 
 
@@ -221,8 +223,27 @@ def key_source(environ: Mapping[str, str] | None = None) -> KeySource | None:
 def is_external(environ: Mapping[str, str] | None = None) -> bool:
     """External key mode: the key comes from ``OPENPHOTOS_MASTER_KEY`` (for example a Cloudflare
     Worker secret passed to the container) and OpenPhotos can neither write nor replace it. Key
-    setup registers that key instead of generating one; rotation is refused (OP-067)."""
+    setup registers that key instead of generating one; a rotation changes to the key in
+    ``OPENPHOTOS_MASTER_KEY_NEXT`` (``load_next_key``)."""
     return key_source(environ) == KEY_SOURCE_ENVIRONMENT
+
+
+def load_next_key(environ: Mapping[str, str] | None = None) -> MasterKey | None:
+    """The key in ``OPENPHOTOS_MASTER_KEY_NEXT``, or ``None`` if there is none. Only in external
+    key mode; with a key file the variable means nothing. ``MasterKeyError``
+    ``next_key_damaged`` when the value is not a whole kit."""
+    env = os.environ if environ is None else environ
+    value = (env.get(ENV_KEY_NEXT) or "").strip() or None
+    if value is None or not is_external(env):
+        return None
+    try:
+        return parse_key_value(value)
+    except FormatError as exc:
+        raise MasterKeyError(
+            "next_key_damaged",
+            f"{ENV_KEY_NEXT} is not a whole recovery kit ({exc}). Set it again exactly as "
+            f"`openphotos keys init` printed it.",
+        ) from None
 
 
 def check_key_config(environ: Mapping[str, str] | None = None) -> None:

@@ -8,7 +8,7 @@
  * same policy minus frame-ancestors as a <meta> tag. scripts/check-csp.mjs fails CI if they drift.
  */
 export const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 /**
  * Written on every response, replacing whatever the upstream sent (plain fields in the Caddyfile's
@@ -74,7 +74,7 @@ export const BODY_LIMITS = {
   /** /api/auth/*, /api/events and the rest of /api/*. */
   default: 1 * MiB,
   /**
-   * PUT /api/uploads/{id}/parts/{n}: 8 MiB parts by default (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES),
+   * PUT /api/uploads/{id}/parts/{n} and /api/uploads/file: 8 MiB parts by default (OPENPHOTOS_UPLOAD_PART_SIZE_BYTES),
    * with headroom. The server rejects anything larger than the part size itself.
    */
   uploadPart: 16 * MiB,

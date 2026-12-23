@@ -33,6 +33,15 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* iPhones zoom the page in on a field whose text is under 16px, and do not zoom out again. */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: max(1rem, 16px) !important;
+  }
+}
+
 button {
   cursor: pointer;
 }

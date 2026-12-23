@@ -33,6 +33,9 @@ const noEvents = (page: Page) => page.route('**/api/events', () => new Promise<v
 const tile = (page: Page, n: number) => page.locator(`[role=gridcell][data-id="${idOf(n)}"]`)
 const heading = (page: Page) => page.locator('.section-heading')
 
+/** The rows of the tiles: the first ones, asked for with the index, and those asked for by id. */
+const ROWS = /\/api\/assets\/(rows|query)$/
+
 test.describe('the library', () => {
   test('a skeleton until the photos are in, and no count or empty library before that', async ({ page }) => {
     await mockLibrary(page, Array.from({ length: 12 }, (_, i) => makeRow(i + 1)))
@@ -51,14 +54,37 @@ test.describe('the library', () => {
     await expect(heading(page).getByText('12 photos')).toBeVisible()
   })
 
+  test('the first pictures wait for one round of answers, and what can wait comes after them', async ({ page }) => {
+    const m = await mockLibrary(page, Array.from({ length: 12 }, (_, i) => makeRow(i + 1)))
+    const asked = (path: string) => m.requests.filter((r) => r.path === path).length
+    const openIndex = await hold(page, '**/api/timeline/index')
+    const openThumbs = await hold(page, /\/api\/assets\/[^/]+\/thumb/)
+    await page.goto('/')
+    await expect.poll(() => asked('/api/assets/query')).toBe(1) // the rows do not wait for the index
+    openIndex()
+    await expect(tile(page, 12)).toHaveAttribute('aria-description', 'Loading')
+    expect(asked('/api/assets/rows')).toBe(0)
+    expect(asked('/api/facets')).toBe(0)
+    expect(asked('/api/storage/usage')).toBe(0)
+    openThumbs()
+    await expect(page.locator('.timeline-tile img.is-loaded')).toHaveCount(12)
+    await expect.poll(() => asked('/api/facets')).toBe(1)
+    await expect.poll(() => asked('/api/storage/usage')).toBe(1)
+  })
+
   test('an empty library says so only once the answer is in', async ({ page }) => {
-    await mockLibrary(page, [])
+    const m = await mockLibrary(page, [])
+    const asked = (path: string) => m.requests.filter((r) => r.path === path).length
     const open = await hold(page, '**/api/timeline/index')
     await page.goto('/')
     await expect(page.getByText('Loading photos…')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Your library is quiet' })).toHaveCount(0)
+    expect(asked('/api/storage/usage')).toBe(0)
     open()
     await expect(page.getByRole('heading', { name: 'Your library is quiet' })).toBeVisible()
+    // No pictures to wait for: what comes after them starts now, not after the 4 seconds.
+    await expect.poll(() => asked('/api/storage/usage'), { timeout: 1500 }).toBe(1)
+    await expect.poll(() => asked('/api/facets'), { timeout: 1500 }).toBe(1)
     await expect(page.getByText('Loading photos…')).toHaveCount(0)
   })
 
@@ -131,7 +157,7 @@ test.describe('the library', () => {
 
   test('tiles whose details did not arrive offer to try again', async ({ page }) => {
     await mockLibrary(page, [makeRow(1), makeRow(2)])
-    const rows = await breakable(page, '**/api/assets/rows')
+    const rows = await breakable(page, ROWS)
     await page.goto('/')
     await expect(tile(page, 1).getByText('Couldn’t load')).toBeVisible()
     rows.down = false
@@ -208,8 +234,8 @@ test.describe('the viewer', () => {
 
   test('a link to a photo: loading, then failed with Try again; a photo that is gone says so', async ({ page }) => {
     await mockLibrary(page, [makeRow(1)])
-    const rows = await breakable(page, '**/api/assets/rows')
-    const open = await hold(page, '**/api/assets/rows')
+    const rows = await breakable(page, ROWS)
+    const open = await hold(page, ROWS)
     await page.goto(`/?open=${idOf(1)}`)
     const viewer = page.getByRole('dialog')
     await expect(viewer.getByText('Loading the photo…')).toBeVisible()

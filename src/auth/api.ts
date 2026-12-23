@@ -56,17 +56,27 @@ export type KeyStatus = {
   keyFile: string | null
   keySource?: KeySource | null
   kitConfirmedAt: string | null
+  kitReminderDue?: boolean
   challenge: KeyChallenge | null
+  /** A change of the master key: `prepared` waits for the new kit, `committed` for its end. */
+  rotation?: 'prepared' | 'committed' | null
+  /** Only in external key mode. */
+  externalKeys?: { api: ProcessKeys; worker: ProcessKeys | null } | null
+  previousKeyFilePresent?: boolean
   bucketKeys?: BucketKeys | null
   backup?: BackupHealth | null
 }
-/** The daily encrypted database backups in the bucket. */
+/** The ids of the keys a process was started with (OPENPHOTOS_MASTER_KEY and OPENPHOTOS_MASTER_KEY_NEXT). */
+export type ProcessKeys = { keyId: string | null; nextKeyId: string | null; nextProblem: string | null; seenAt: string | null }
+/** The encrypted database backups in the bucket: daily, and after larger changes. */
 export type BackupHealth = {
   state: 'ok' | 'failing' | 'overdue' | 'none'
   lastSuccessAt: string | null
   problem: string | null
   detail: string | null
   failedAt: string | null
+  /** Photos and videos of everyone added since the last good backup; null when there is none yet. */
+  photosSince?: number | null
 }
 /** Whether the bucket holds a copy of every encryption key (needed to read photos if the database is lost). */
 export type BucketKeys = {
@@ -88,14 +98,32 @@ export type Kit = {
 /** A kit the server just made and showed once (not an external key). */
 export type ShownKit = Kit & { kit: string }
 
+/** What the start needs of it: answered from the server's memory, where the full status takes many database reads. */
+export type KeyState = Pick<KeyStatus, 'status' | 'keyFile' | 'keySource' | 'masterKeyId'>
+export const fetchKeyState = () => getJson<KeyState>('/api/admin/keys/state', { emit: false })
 export const fetchKeyStatus = () => getJson<KeyStatus>('/api/admin/keys')
 export const setupKeys = () => postJson<Kit>('/api/admin/keys/setup')
 export const fetchKitChallenge = () => postJson<KeyChallenge>('/api/admin/keys/challenge')
 export const confirmKit = (groups: [string, string]) => postJson<KeyStatus>('/api/admin/keys/confirm', { groups })
 
+/** Starts a change of the master key. With a key file the answer has the new kit, once. */
+export const prepareRotation = () => postJson<Kit>('/api/admin/keys/rotation')
+export const confirmRotation = (groups: [string, string]) => postJson<KeyStatus>('/api/admin/keys/rotation/confirm', { groups })
+export const abandonRotation = () => apiRequest('/api/admin/keys/rotation', { method: 'DELETE' }).then(() => {})
+/** Deletes everything only the old kit opens. */
+export const finishRotation = () => postJson<KeyStatus>('/api/admin/keys/rotation/finish')
+export const deletePreviousKey = () => postJson<KeyStatus>('/api/admin/keys/rotation/cleanup')
+
+/** After an older copy of the database was restored: what a repair of its keys would read. */
+export type KeyRepairInfo = { databaseKeyId: string | null; provider: Provider; bucket: string; endpoint: string | null; needsCredentials: boolean }
+export const fetchKeyRepair = () => getJson<KeyRepairInfo>('/api/admin/keys/repair', { emit: false })
+export const repairKeys = (credentials?: StorageCredentials) =>
+  postJson<{ status: string }>('/api/admin/keys/repair', credentials ? { credentials } : {}, { emit: false })
+
 // --- FastAPI: storage (owner only) ---------------------------------------------------------------------------
 
 export type Provider = 's3' | 'gcs'
+export type StorageCredentials = { accessKeyId?: string; secretAccessKey?: string; serviceAccountJson?: string }
 export type StorageSettings = {
   provider: Provider
   bucket: string
@@ -103,7 +131,7 @@ export type StorageSettings = {
   region?: string | null
   endpoint?: string | null
   pathStyle: boolean
-  credentials?: { accessKeyId?: string; secretAccessKey?: string; serviceAccountJson?: string }
+  credentials?: StorageCredentials
   keepCredentials?: boolean
 }
 
@@ -119,6 +147,52 @@ export type CheckReport = {
   results: CheckStep[]
 }
 
+/** Originals in the bucket that the database does not know (from the server's last weekly look). They are never deleted. */
+/** The run that makes originals the database does not know photos again: the one going on, or the last one. */
+export type BringBack = {
+  /** `stopped`: it failed too often; started again, it goes on where it was. */
+  state: 'running' | 'stopped' | 'done'
+  startedAt: string
+  finishedAt: string | null
+  found: number
+  foundBytes: number
+  handled: number
+  handledBytes: number
+  added: number
+  /** These stay in the bucket as they are. */
+  duplicate: number
+  damaged: number
+  unknownLibrary: number
+  unknownKey: number
+  unknownType: number
+}
+
+/** The database looks like an older copy, so the server does not empty the trash by itself. */
+export type TrashHold = {
+  since: string
+  /** About when that copy was made; null when unknown. */
+  setBackTo: string | null
+  /** Files in anyone's trash whose time is over. */
+  waiting: number
+  retentionDays: number
+  /** What it was seen by; sent back with the owner's answer. */
+  signs: string[]
+}
+
+export type HeldFiles = {
+  checkedAt: string
+  count: number
+  bytes: number
+  firstAt: string | null
+  lastAt: string | null
+  /** The bucket has backups the database has not recorded: it looks like an older copy, from about `setBackTo`. */
+  setBack: boolean
+  setBackTo: string | null
+  /** The newest backup from before that: later ones do not know the missing photos either. */
+  backupId: string | null
+  backupAt: string | null
+}
+
 export type StorageConfig = {
   configured: boolean
   source: 'database' | 'environment' | 'none'
@@ -132,6 +206,9 @@ export type StorageConfig = {
   locked: boolean
   lastCheckAt: string | null
   report: CheckReport | null
+  heldFiles?: HeldFiles | null
+  bringBack?: BringBack | null
+  trashHold?: TrashHold | null
 }
 
 export const fetchStorage = () => getJson<StorageConfig>('/api/admin/storage')
@@ -139,6 +216,8 @@ export const testStorage = (settings: StorageSettings) => postJson<CheckReport>(
 export const saveStorage = (settings: StorageSettings) =>
   apiRequest<StorageConfig>('/api/admin/storage', { method: 'PUT', json: settings }).then((r) => r.data)
 export const recheckStorage = () => postJson<CheckReport>('/api/admin/storage/recheck')
+export const startBringBack = () => postJson<BringBack>('/api/admin/storage/bring-back').then(() => {})
+export const confirmTrash = (signs: string[]) => postJson<void>('/api/admin/storage/trash-confirm', { signs }).then(() => {})
 
 /** Members cannot read key status; any upload route answers 409 `setup_incomplete` until the owner finishes setup. */
 export const probeKeysReady = () => apiRequest('/api/uploads', { emit: false }).then(() => true)

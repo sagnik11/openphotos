@@ -2,6 +2,7 @@ import { vi } from 'vitest'
 import { ApiError } from '../api/http'
 import { previewEdit, type DateEdit } from '../dates/edit'
 import type { LocationEdit } from '../locations/api'
+import type { TimelineFilter } from '../timeline/indexLoader'
 import type { AlbumRow, AssetRow, Changes, LibraryApi, PageQuery, TrashRow } from '../store/api'
 
 /** A valid ThumbHash (a flat orange 4x3 image), base64. */
@@ -113,6 +114,10 @@ export function fakeLibrary(initial: AssetRow[] = []) {
         more: false,
       }
     }),
+    firstRows: vi.fn(async (f: TimelineFilter) => ({
+      items: filtered({ favorite: f.favorite, albumId: f.albumId, q: f.q ?? '' }).slice(0, 150),
+      syncToken: String(seq),
+    })),
     rows: vi.fn(async (ids: string[]) => ({
       items: ids.filter((id) => rows.has(id)).map((id) => rows.get(id)!),
       missing: ids.filter((id) => !rows.has(id)),

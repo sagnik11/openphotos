@@ -6,17 +6,29 @@ The session's transaction is the repository's transaction: ``commit`` and ``roll
 """
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, text, union, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.auth.audit import audit as write_audit
 from openphotos.crypto.keks import KekKind
-from openphotos.db.models import DbBackup, Library, LibraryKey, Setting, StorageConfig, SystemKey
+from openphotos.db.models import (
+    AlbumAsset,
+    Asset,
+    DbBackup,
+    Library,
+    LibraryChange,
+    LibraryKey,
+    Setting,
+    StorageConfig,
+    SystemKey,
+)
 from openphotos.keys.repo import KEY_RETIRED, KEYS_NOTIFY_CHANNEL, BackupRow, KeyRow
+from openphotos.library.pairs import displayed
 
 #: Advisory lock id for key operations ("OPKEYS" in ASCII, distinct from the setup lock).
 KEYS_LOCK_ID = 0x4F504B455953
@@ -66,6 +78,12 @@ class SqlKeyRepository:
 
     async def get_setting(self, key: str) -> Any:
         return await self.session.scalar(select(Setting.value).where(Setting.key == key))
+
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        rows = await self.session.execute(
+            select(Setting.key, Setting.value).where(Setting.key.in_(keys))
+        )
+        return {row.key: row.value for row in rows}
 
     async def set_setting(self, key: str, value: Any, *, actor_id: uuid.UUID | None = None) -> None:
         stmt = insert(Setting).values(key=key, value=value, updated_by=actor_id)
@@ -236,3 +254,37 @@ class SqlKeyRepository:
 
     async def delete_backup(self, backup_id: uuid.UUID) -> None:
         await self.session.execute(delete(DbBackup).where(DbBackup.id == backup_id))
+
+    async def changed_since(self, since: datetime) -> tuple[int, datetime | None]:
+        # The change feed has one row per photo or album. Photos put into an album change only the
+        # album there, so they are added; a new photo in an album still counts once.
+        changed = union(
+            select(LibraryChange.entity_id).where(LibraryChange.changed_at > since),
+            select(AlbumAsset.asset_id).where(AlbumAsset.added_at > since),
+        ).subquery()
+        found = await self.session.execute(
+            select(
+                select(func.count()).select_from(changed).scalar_subquery(),
+                select(func.max(LibraryChange.changed_at))
+                .where(LibraryChange.changed_at > since)
+                .scalar_subquery(),
+            )
+        )
+        count, newest = found.one()
+        return count, newest
+
+    async def photos_since_backup(self) -> int:
+        # Both ids are UUIDv7, so they compare by time. ``uploaded_at`` would miss the photos that
+        # were brought back from the bucket: it is when the file was first stored.
+        newest = (
+            select(DbBackup.id)
+            .order_by(DbBackup.created_at.desc(), DbBackup.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        count = await self.session.scalar(
+            select(func.count(Asset.id)).where(
+                Asset.id > newest, Asset.trashed_at.is_(None), displayed()
+            )
+        )
+        return count or 0

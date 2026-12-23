@@ -111,7 +111,7 @@ describe('retries', () => {
   })
 
   it('fails the file after the retry budget and keeps the session for Retry', async () => {
-    const { engine, transport, state, store } = setup({ retry: { attempts: 2 } })
+    const { engine, transport, state, store } = setup({ retry: { lastingMs: 2000 } })
     transport.partBehavior = () => new TransportError('http', { status: 503, code: 'storage_unavailable' })
     engine.add([makeFile('a.jpg', 10)])
     await settle()
@@ -330,13 +330,29 @@ describe('resume after a reload', () => {
     expect(engine.getSnapshot().items[0]).toMatchObject({ name: 'a.jpg', state: 'interrupted', file: null })
 
     // Re-select: same name, size and modified time.
-    expect(engine.add([makeFile('a.jpg', 40)])).toEqual({ added: 0, resumed: 1 })
+    expect(engine.add([makeFile('a.jpg', 40)])).toMatchObject({ added: 0, resumed: 1 })
     await settle()
     expect(transport.created).toHaveLength(0)
     expect(transport.statusCalls).toEqual(['s1'])
     expect(transport.putLog.map((p) => p.part)).toEqual([3, 4])
     expect(engine.getSnapshot().items[0].state).toBe('done')
     expect(first.store.records.size).toBe(0)
+  })
+
+  it('resumes a file picked again with another date, as iPhones hand it out, once its content agrees', async () => {
+    const first = await interrupted()
+    const transport = new FakeTransport()
+    transport.seed('s1', 40, [1, 2])
+    transport.open = [transport.info('s1')]
+    const engine = new UploadEngine({ transport, hasher: new FakeHasher(), store: first.store, options: { checkBatchMs: 0 }, online: true })
+    await engine.restore()
+
+    const again = new File([makeFile('a.jpg', 40)], 'a.jpg', { type: 'image/jpeg', lastModified: 1_900_000_000_000 })
+    expect(engine.add([again])).toMatchObject({ added: 0, resumed: 1 })
+    await settle()
+    expect(transport.created).toHaveLength(0)
+    expect(transport.putLog.map((p) => p.part)).toEqual([3, 4])
+    expect(engine.getSnapshot().items[0].state).toBe('done')
   })
 
   it('does not resume a different file with the same name, size and date', async () => {
@@ -534,7 +550,8 @@ describe('classify', () => {
     expect(http(409, 'part_mismatch').action).toBe('restart')
     expect(http(410).action).toBe('restart')
     expect(http(415).action).toBe('fatal')
-    expect(http(401).action).toBe('fatal')
+    expect(http(401).action).toBe('wait-signin')
+    expect(http(403).action).toBe('fatal')
     expect(http(409, 'parts_missing', { missingParts: [3] })).toEqual({ action: 'missing', parts: [3] })
   })
 })

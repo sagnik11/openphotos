@@ -268,6 +268,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
         if (!world.fresh) return apiError(route, 403, 'reauth_required', 'Sign in again to continue.')
       }
       const keyStatus = () => ({ status: world.keys, message: '', keyFile: '/keys/openphotos.key', kitConfirmedAt: null, challenge: world.keys === 'ready' ? null : { purpose: 'setup', groups: world.challenge }, bucketKeys: { state: 'ok', missing: 0, checkedAt: '2026-12-21T10:00:00Z', problem: null }, backup: { state: 'ok', lastSuccessAt: '2026-12-21T03:00:00Z', problem: null, detail: null, failedAt: null } })
+      if (path === '/api/admin/keys/state') return json(route, 200, { status: world.keys, masterKeyId: 'a1b2c3d4', keyFile: '/keys/openphotos.key', keySource: 'file' })
       if (path === '/api/admin/keys') return json(route, 200, keyStatus())
       if (path === '/api/admin/keys/setup') {
         if (world.keys !== 'setup_required') return apiError(route, 409, 'keys_already_set_up', 'Already set up.')

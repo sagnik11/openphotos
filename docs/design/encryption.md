@@ -434,15 +434,19 @@ Both `api` and `worker` run these checks before touching the bucket or any key-d
 
 Rotation rewraps the KEKs and reseals the instance secrets. It rewrites no photo objects. Use it when an administrator leaves, when the host is rebuilt, or when the kit has been lost (but not stolen).
 
-State machine (`crypto.rotation` in `settings`):
+State machine (`crypto.rotation` in `settings`, code: `openphotos.keys.rotation`). The rule behind the order: at every moment, whatever crashes, each live KEK has a copy **in the bucket** that a **confirmed** kit opens.
 
-1. **prepare.** Generate MK′, write `<keyfile>.next` (0600, `fsync`). Show the new kit and require confirmation. Nothing else has changed; abandoning here deletes `.next`.
-2. **commit.** In **one database transaction**: insert every non-retired KEK rewrapped under MK′ (rows keyed by `master_key_id`), reseal `credentials_enc`, set `crypto.master_key_id = MKID′`, and set `crypto.rotation = committed`.
-3. **switch.** Rename `<keyfile>` to `<keyfile>.prev` and `<keyfile>.next` to `<keyfile>` (atomic renames on one filesystem). Processes reload the key.
-4. **publish.** Write the new `keys/` envelopes, then delete the envelopes with the old MKID from the bucket. Delete the old wrapped rows from Postgres. Set `crypto.rotation = null`.
-5. **cleanup.** Delete `<keyfile>.prev` once the owner confirms the new kit is stored. The UI keeps nagging until then.
+1. **prepared.** The new key MK′ exists, and the owner types two groups of its kit. With a key file the server makes MK′, writes `<keyfile>.next` (0600, `fsync`) and shows the kit once. With an external key the owner makes it with `openphotos keys init` and adds it as a second secret, `OPENPHOTOS_MASTER_KEY_NEXT`. Nothing else has changed; abandoning is safe.
+2. **copy.** Every non-retired KEK is wrapped under MK′, written to `keys/` beside the old copy, and read back. So is every KEK that only the bucket has and MK opens: after an older copy of the database was put back, those are the keys of people who joined since, and neither their photos nor a backup that knows them would open without a copy under MK′. The old copies and the marker stay. If the bucket does not answer, or holds another version of a key (`envelope_conflict`), the rotation stops here and the old key goes on.
+3. **committed.** In **one database transaction**: insert the KEKs wrapped under MK′ (rows keyed by `master_key_id`), reseal `credentials_enc`, set `crypto.master_key_id = MKID′` and the confirmed kit's key id. The old wraps stay.
+4. **switch.** Key file: rename `<keyfile>` to `<keyfile>.prev` and `<keyfile>.next` to `<keyfile>`. External key: a process that has both secrets uses the one the database names, and the owner then makes MK′ the main secret and deletes the second one. `meta/instance.json` names MKID′. From commit until step 5 **both kits** open everything in the bucket.
+5. **finished.** Check once more that the confirmed kit is MK′'s and that every live KEK's copy under MK′ reads back and opens. Then delete the old copies and the old wraps (of a KEK the database does not know, only if a copy under MK′ opens). From now on every backup, however old, is restored with MK′'s kit and only with it. This is the only step that cannot be undone. With a key file it follows at once (or at the next check of the copies, every 15 minutes, if the bucket did not answer). With an external key the owner starts it, and it is refused until the api and the worker were both started with MK′ alone.
 
-Crash recovery at startup: if the DB says `committed` and `<keyfile>.next` matches `MKID′`, finish step 3. If the DB still has the old MKID and `.next` exists, the rotation never committed: delete `.next` and tell the owner the new kit is void. If the DB has the new MKID but neither file matches, the key-mismatch rule applies.
+With a key file, `<keyfile>.prev` is deleted when the owner says that the new kit is stored.
+
+Crash recovery needs no special step: with `prepared` the old key still applies, and the rotation goes on waiting for the owner, also over a restart: a kit the owner has just saved must not silently stop working (only if `<keyfile>.next` is gone, as after a restore, does the next start of the api void it); with `committed` the next start uses MK′ and goes on with step 4. A process that missed the commit cannot wrap anything new with the old key: every transaction that wraps or seals takes the key lock and compares its key with `crypto.master_key_id` first (`master_key_changed`).
+
+**A database restored outside OpenPhotos.** If the database host puts back a copy from before a rotation, that copy names the old key and holds the old wraps, while the server has only MK′: `master_key_mismatch`. The bucket has every KEK under MK′. The error page, or `openphotos keys repair`, offers the owner to put those into the database, in one transaction, if the bucket's marker names this instance and this server's key and every copy opens. The bucket is only read. The time since that copy is kept as after a restore, so photos uploaded since then are not taken for orphans.
 
 **What rotation does not do.** An attacker who already had the old MK *and* an old wrapped KEK (from the bucket, a database copy or an old backup) can still unwrap that KEK, and therefore every object written under it. Rotation helps when the old key is *lost*. When it may have been *copied*, the response is re-keying ([section 5.7](#57-compromise-response)). The old kit stays sensitive until every backup made before the rotation has expired (about 8 weeks with the default retention), because those dumps contain KEKs wrapped under the old MK.
 
@@ -452,8 +456,8 @@ Crash recovery at startup: if the DB says `committed` and `<keyfile>.next` match
 
 **Restore** (`openphotos restore`, OP-019), needing only the bucket credentials and the kit:
 
-1. Read `meta/instance.json`. Check the kit's MKID against it.
-2. Read `keys/sys/*.<MKID>.json`, unwrap SK, list `backups/`, and pick the newest backup (or `--backup <id>`).
+1. Read `meta/instance.json`.
+2. List `backups/`, pick the newest backup (or `--backup <id>`), and unwrap its SK from `keys/sys/v<n>.<MKID>.json`. Any kit with such a copy works, so both do until a rotation is finished. A kit without one is refused (`master_key_mismatch`).
 3. Decrypt the dump as a stream into `pg_restore` on an empty database. Any authentication failure aborts the restore.
 4. **Reconcile keys.** If the dump's `crypto.master_key_id` differs from the kit's (the dump predates a rotation), replace the dump's wrapped KEK rows with the `keys/` envelopes for the current MKID. The bucket envelopes are authoritative for the current master key.
 5. Start normally. The startup checks in 5.3 must pass.

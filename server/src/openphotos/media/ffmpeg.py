@@ -8,7 +8,8 @@ The server never parses a video itself and never links ffmpeg: it starts the ``f
   ``openphotos.media._tool_child`` on Linux and macOS, ``RLIMIT_AS``, ``RLIMIT_CPU`` and
   ``RLIMIT_FSIZE``, ``no_new_privs`` and a new network namespace where the kernel allows it;
 * input hardening, in two layers. ``detect_demuxer`` looks at the first bytes and names the one
-  demuxer allowed (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS); the command line forces it with
+  demuxer allowed (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS, and for a file that is named as one
+  MPEG-PS or MXF); the command line forces it with
   ``-f``, so a playlist, a ``concat`` script, a ``.sdp`` or any other text ffmpeg would happily
   interpret (HLS, DASH, concat and ``subfile`` can make ffmpeg open other URLs and files) is
   refused before ffmpeg starts. Independently, ``-protocol_whitelist file,pipe`` lets ffmpeg open
@@ -24,6 +25,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Sequence
@@ -33,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from openphotos.config import Settings
+from openphotos.media.containers import container_of
 from openphotos.media.sandbox import _kill, _read_capped
 
 MAX_PROBE_BYTES = 4 * 1024 * 1024  # ffprobe JSON
@@ -46,6 +49,8 @@ _KEEP_ENV = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "LANG", "LC_ALL", "LD_LIBRARY_
 
 # Demuxer names as ffmpeg knows them (``ffmpeg -formats``); each matches one name of the demuxer.
 DEMUXERS = ("mov", "matroska", "avi", "mpegts")
+# Those only a file with this type may use, so a file with any other name is not opened with them.
+DEMUXERS_BY_TYPE = {"video/mpeg": "mpeg", "video/mxf": "mxf"}
 # ftyp major brands of ISO MP4 files that browsers play ("qt  " is QuickTime and is not here).
 MP4_BRANDS = frozenset(
     {"isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V ", "MSNV"}
@@ -62,7 +67,8 @@ TONEMAP = (
 
 class ToolError(Exception):
     """A tool failed. ``code``: ``timeout``, ``memory``, ``crashed``, ``corrupt``,
-    ``unsupported``, ``failed`` or ``unavailable`` (the executable is missing)."""
+    ``unsupported``, ``undecodable`` (this ffmpeg has no decoder for the codec), ``failed`` or
+    ``unavailable`` (the executable is missing)."""
 
     def __init__(self, code: str, message: str, *, stderr: str = "") -> None:
         super().__init__(message)
@@ -193,20 +199,11 @@ async def run_tool(
 # --- Input sniffing ---------------------------------------------------------------------------
 
 
-def detect_demuxer(head: bytes) -> str | None:
-    """The one demuxer to force for a file that starts with ``head``, or ``None`` when it is not
-    a container this server accepts (then ffmpeg never sees it)."""
-    if len(head) >= 12 and head[4:8] in (b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip"):
-        return "mov"
-    if head[:4] == b"\x1a\x45\xdf\xa3":
-        return "matroska"
-    if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
-        return "avi"
-    for offset, packet in ((0, 188), (4, 192)):  # TS, and M2TS/MTS with a 4-byte timestamp
-        marks = [offset + i * packet for i in range(3)]
-        if len(head) > marks[-1] and all(head[m] == 0x47 for m in marks):
-            return "mpegts"
-    return None
+def detect_demuxer(head: bytes, mime: str | None = None) -> str | None:
+    """The one demuxer to force for a file of type ``mime`` that starts with ``head``, or ``None``
+    when it is not a container this server accepts (then ffmpeg never sees it)."""
+    found = container_of(head)
+    return found if found in DEMUXERS or found == DEMUXERS_BY_TYPE.get(mime or "") else None
 
 
 def major_brand(head: bytes) -> str | None:
@@ -261,6 +258,12 @@ def _num(d: Any, key: str) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if number == number and abs(number) != float("inf") else None
+
+
+def _codec(stream: dict[str, Any]) -> str | None:
+    """``None``: ffmpeg does not know the codec, so it cannot decode it either."""
+    name = _str(stream, "codec_name")
+    return None if name in ("unknown", "none") else name
 
 
 def _int(d: Any, key: str) -> int | None:
@@ -378,7 +381,7 @@ def parse_probe(stdout: bytes) -> Probe:
         bit_rate=bit_rate if bit_rate and bit_rate > 0 else None,
         size=_int(fmt, "size"),
         video_index=_int(video, "index") or 0,
-        video_codec=_str(video, "codec_name"),
+        video_codec=_codec(video),
         video_profile=_str(video, "profile"),
         pix_fmt=_str(video, "pix_fmt"),
         coded_width=coded_w,
@@ -629,6 +632,11 @@ def transcode_timeout(probe: Probe, settings: Settings) -> float:
     return 120.0 + seconds * settings.video_transcode_timeout_factor
 
 
+NO_DECODER_FOUND = re.compile(
+    r"no decoder found|decoder \([^)]*\) not found|not yet implemented in ffmpeg"
+)
+
+
 def failure(result: ToolResult, what: str) -> ToolError:
     """The ``ToolError`` for a tool that exited non-zero."""
     text = result.stderr.lower()
@@ -638,6 +646,8 @@ def failure(result: ToolResult, what: str) -> ToolError:
         )
         code = "memory" if "memory" in text or "cannot allocate" in text else "crashed"
         return ToolError(code, f"{what} was killed ({name})", stderr=result.stderr)
+    if NO_DECODER_FOUND.search(text):  # before the others: it comes with "invalid argument"
+        return ToolError("undecodable", f"{what} has no decoder for it", stderr=result.stderr)
     if any(
         marker in text
         for marker in ("invalid data", "moov atom not found", "end of file", "invalid argument")

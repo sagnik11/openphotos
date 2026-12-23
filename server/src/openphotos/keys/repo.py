@@ -14,14 +14,23 @@ Settings (``settings`` table, encryption design section 8):
 * ``crypto.created_at``: when key setup ran
 * ``crypto.kit_confirmed_at``: when the owner last proved they hold the current kit; null until
   the first confirmation, and the instance is in setup until then
+* ``crypto.kit_confirmed_key_id``: the MKID of that kit. Nothing that only an older key opens
+  is deleted unless this is the current key (``openphotos.keys.rotation``)
 * ``crypto.kit_reminded_at``: start of the reminder period (6 months by default)
 * ``crypto.kit_challenge``: the two group numbers the owner must type (never kit text)
 * ``crypto.rotation``: master-key rotation state, ``{"state": "prepared" | "committed", ...}``
+* ``crypto.process.<name>``: which key ids a process (``api``, ``worker``) was started with,
+  written only while a rotation of an external key is offered or under way
 * ``crypto.disk_encryption_ack``: the owner ticked "this host uses disk encryption"
 * ``crypto.bucket_keys``: which keys have a confirmed copy in the bucket, when that was last
   checked and what went wrong (``openphotos.keys.publish``); names and versions only
 * ``backup.last_success_at``: when the last database backup finished
 * ``backup.restores``: the backups this database was restored from (``openphotos.backups.restores``)
+* ``storage.held_files``: originals that no row names, as of the last ``openphotos.library.orphans``
+* ``storage.bring_back``: the last run that made such files photos again
+  (``openphotos.library.bring_back``)
+* ``trash.hold``, ``trash.confirmed``: signs that the database is an older copy, open and settled
+  by the owner (``openphotos.library.trash_hold``)
 * ``backup.failure``: why the last try did not, ``{"code", "detail", "at"}``; gone after a success
 
 ``notify_changed`` tells other processes that the key state changed (setup, kit confirmation, a
@@ -33,7 +42,7 @@ keys again instead of waiting for its periodic re-check.
 import asyncio
 import copy
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -44,14 +53,20 @@ S_INSTANCE_ID = "instance.id"
 S_MASTER_KEY_ID = "crypto.master_key_id"
 S_CREATED_AT = "crypto.created_at"
 S_KIT_CONFIRMED_AT = "crypto.kit_confirmed_at"
+S_KIT_CONFIRMED_KEY = "crypto.kit_confirmed_key_id"
 S_KIT_REMINDED_AT = "crypto.kit_reminded_at"
 S_KIT_CHALLENGE = "crypto.kit_challenge"
 S_ROTATION = "crypto.rotation"
+S_PROCESS = "crypto.process."  # + the name of the process
 S_DISK_ENCRYPTION_ACK = "crypto.disk_encryption_ack"
 S_BUCKET_KEYS = "crypto.bucket_keys"
 S_BACKUP_LAST_SUCCESS = "backup.last_success_at"
 S_BACKUP_FAILURE = "backup.failure"
 S_RESTORES = "backup.restores"
+S_HELD_FILES = "storage.held_files"
+S_BRING_BACK = "storage.bring_back"
+S_TRASH_HOLD = "trash.hold"
+S_TRASH_CONFIRMED = "trash.confirmed"
 
 # ``BackupRow`` has a field named ``bytes``, which shadows the builtin inside the class body.
 Blob = bytes
@@ -127,6 +142,10 @@ class KeyRepository(Protocol):
 
     async def get_setting(self, key: str) -> Any: ...
 
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        """Several settings in one query; those that are not set are left out."""
+        ...
+
     async def set_setting(
         self, key: str, value: Any, *, actor_id: uuid.UUID | None = None
     ) -> None: ...
@@ -197,6 +216,15 @@ class KeyRepository(Protocol):
 
     async def delete_backup(self, backup_id: uuid.UUID) -> None: ...
 
+    async def changed_since(self, since: datetime) -> tuple[int, datetime | None]:
+        """How many different photos and albums, of everyone, changed after ``since`` (new ones,
+        and photos put into an album, too), and when the last change was."""
+        ...
+
+    async def photos_since_backup(self) -> int:
+        """Photos and videos added after the newest backup was begun, as the library shows them."""
+        ...
+
 
 @dataclass
 class _MemoryState:
@@ -224,6 +252,8 @@ class MemoryKeyRepository:
         self._lock = asyncio.Lock()
         self._locked = False
         self.fault: Callable[[str], None] | None = None
+        #: For tests: when each photo or album last changed.
+        self.changes: list[datetime] = []
 
     # --- transaction ---------------------------------------------------------------------
 
@@ -281,6 +311,10 @@ class MemoryKeyRepository:
 
     async def get_setting(self, key: str) -> Any:
         return copy.deepcopy(self._state.settings.get(key))
+
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        found = {key: await self.get_setting(key) for key in keys}
+        return {key: value for key, value in found.items() if value is not None}
 
     async def set_setting(self, key: str, value: Any, *, actor_id: uuid.UUID | None = None) -> None:
         self._write("set_setting").settings[key] = copy.deepcopy(value)
@@ -385,3 +419,10 @@ class MemoryKeyRepository:
 
     async def delete_backup(self, backup_id: uuid.UUID) -> None:
         self._write("delete_backup").backups.pop(backup_id, None)
+
+    async def changed_since(self, since: datetime) -> tuple[int, datetime | None]:
+        changes = [at for at in self.changes if at > since]
+        return len(changes), max(changes, default=None)
+
+    async def photos_since_backup(self) -> int:
+        return 0

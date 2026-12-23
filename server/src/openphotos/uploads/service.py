@@ -22,6 +22,8 @@ process saw every part in order, otherwise by reading the object back and decryp
 compares it with the hash the client declared, de-duplicates within the library, and creates the
 asset, its ``stored_objects`` row and the first pipeline jobs in one transaction.
 
+A file no larger than one part needs none of this: ``store_file`` takes it in one request.
+
 No upload starts or completes under a library key that has no confirmed copy in the bucket
 (``confirm_key_copy``): with the recovery kit and the bucket every accepted file can be read, even
 without the database.
@@ -33,6 +35,7 @@ The functions take an ``AsyncSession`` and commit themselves where the protocol 
 step (the write-ahead record above all). They raise ``UploadError`` with the HTTP status and code.
 """
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -47,12 +50,11 @@ from sqlalchemy import exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.backups import restores
 from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, FormatError
 from openphotos.crypto.keks import Kek, KekKind
 from openphotos.crypto.ophe import Expect, OpenedObject, Role
-from openphotos.crypto.store import CONTENT_TYPE
+from openphotos.crypto.store import CONTENT_TYPE, EncryptedStore
 from openphotos.crypto.upload import (
     PartMismatch,
     PartPlan,
@@ -62,7 +64,7 @@ from openphotos.crypto.upload import (
     choose_part_size,
     new_upload_header,
 )
-from openphotos.db.models import Asset, Library, StoredObject, Upload, UploadPart
+from openphotos.db.models import Asset, Job, Library, StoredObject, Upload, UploadPart
 from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
@@ -94,6 +96,7 @@ OPEN_STATES = ("created", "uploading", "completing", "verifying")
 EXPIRABLE_STATES = ("created", "uploading", "completing")
 CLEANABLE_STATES = ("aborted", "expired", "failed")
 CLEANUP_RETRY = timedelta(minutes=5)
+PURGE_RETRY = timedelta(seconds=30)
 # ``uploads.bucket_layout``
 LAYOUT_AS_SENT, LAYOUT_EQUAL = 1, 2
 CARRY_POLL_S = 1.0  # how often a waiting part looks for what another process stored
@@ -176,6 +179,14 @@ async def library_kek(keyring: Keyring, db: AsyncSession, upload: Upload) -> Kek
         raise _key_error(exc) from None
 
 
+async def _active_kek(keyring: Keyring, db: AsyncSession, library_id: uuid.UUID) -> Kek:
+    """The key that new files of the library are encrypted with."""
+    try:
+        return await keyring.library_kek(SqlKeyRepository(db), library_id)
+    except KeyLifecycleError as exc:
+        raise _key_error(exc) from None
+
+
 async def confirm_key_copy(
     keyring: Keyring, db: AsyncSession, store: ObjectStore, library_id: uuid.UUID, version: int
 ) -> None:
@@ -233,16 +244,33 @@ async def find_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> uu
     )
 
 
-async def existing_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> uuid.UUID | None:
+@dataclass(frozen=True)
+class Existing:
+    asset_id: uuid.UUID
+    restored: bool  # it was in the trash until now
+
+
+async def existing_asset(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> Existing | None:
     """``find_asset`` for a file the user is adding: one in the trash comes back out of it, with
     the other file of its pair. Adding a file again means they want it in the library. Does not
     commit."""
     found = await find_asset(db, library_id, sha256)
     if found is None:
         return None
-    await trash.restore(db, library_id, [found])  # does nothing when it is not in the trash
+    # Does nothing when it is not in the trash.
+    restored = await trash.restore(db, library_id, [found])
     # Look again: the restore may have waited for a purge request that took the file.
-    return await find_asset(db, library_id, sha256)
+    found = await find_asset(db, library_id, sha256)
+    return None if found is None else Existing(found, found in restored)
+
+
+def _being_deleted_error() -> UploadError:
+    return UploadError(
+        503,
+        "asset_being_deleted",
+        "This file is still being deleted; try again in a moment.",
+        headers={"Retry-After": "15"},
+    )
 
 
 async def being_deleted(db: AsyncSession, library_id: uuid.UUID, sha256: str) -> bool:
@@ -350,6 +378,7 @@ class CreateRequest:
 class CreateResult:
     upload: Upload | None = None
     duplicate_of: uuid.UUID | None = None
+    restored: bool = False  # the duplicate was in the trash until now
 
 
 async def create_upload(
@@ -375,19 +404,11 @@ async def create_upload(
         existing = await existing_asset(db, library_id, request.sha256)
         if existing is not None:
             await db.commit()  # it may have come out of the trash
-            return CreateResult(duplicate_of=existing)
+            return CreateResult(duplicate_of=existing.asset_id, restored=existing.restored)
         if await being_deleted(db, library_id, request.sha256):
             # Completing fails while the old row holds the hash: wait before sending it all.
-            raise UploadError(
-                503,
-                "asset_being_deleted",
-                "This file is still being deleted; try again in a moment.",
-                headers={"Retry-After": "15"},
-            )
-    try:
-        kek = await keyring.library_kek(SqlKeyRepository(db), library_id)
-    except KeyLifecycleError as exc:
-        raise _key_error(exc) from None
+            raise _being_deleted_error()
+    kek = await _active_kek(keyring, db, library_id)
     await confirm_key_copy(keyring, db, store, library_id, kek.version)
 
     # One user's creates run one at a time, so the open-session count is exact.
@@ -825,6 +846,7 @@ class Outcome:
     state: str  # complete, verifying, failed
     asset_id: uuid.UUID | None = None
     duplicate: bool = False
+    restored: bool = False  # the duplicate was in the trash until now
     failure: str | None = None
     clean_up: bool = False
 
@@ -920,42 +942,46 @@ async def _assemble(
 async def finalize(db: AsyncSession, upload: Upload, sha256: str, *, now: datetime) -> Outcome:
     """Compare, de-duplicate and create the asset, in the caller's transaction (not committed).
 
-    ``upload`` must be locked by the caller and be ``uploading`` or ``verifying``.
+    ``upload`` must be locked by the caller and be ``uploading`` or ``verifying``. Raises 503
+    ``asset_being_deleted``, to be tried again, while a purge of the same file is not done.
     """
     upload.sha256 = sha256
     upload.updated_at = now
     if upload.declared_sha256 is not None and upload.declared_sha256 != sha256:
         upload.state, upload.failure = "failed", "hash_mismatch"
         return Outcome("failed", failure="hash_mismatch", clean_up=True)
-    existing = await existing_asset(db, upload.library_id, sha256)
-    asset_id: uuid.UUID | None = None
-    if existing is None:
-        asset_id = await db.scalar(
-            pg_insert(Asset)
-            .values(
-                id=uuid7(),
-                library_id=upload.library_id,
-                sha256=sha256,
-                file_name=upload.file_name,
-                mime=upload.mime,
-                kind=upload.kind,
-                is_raw=upload.is_raw,
-                bytes=upload.bytes,
-                uploaded_at=now,
-                uploaded_by=upload.user_id,
-            )
-            .on_conflict_do_nothing(index_elements=["library_id", "sha256"])
-            .returning(Asset.id)
+    asset_id = await db.scalar(
+        pg_insert(Asset)
+        .values(
+            id=uuid7(),
+            library_id=upload.library_id,
+            sha256=sha256,
+            file_name=upload.file_name,
+            mime=upload.mime,
+            kind=upload.kind,
+            is_raw=upload.is_raw,
+            bytes=upload.bytes,
+            uploaded_at=now,
+            uploaded_by=upload.user_id,
         )
-        if asset_id is None:  # another upload of the same file won the race
-            existing = await existing_asset(db, upload.library_id, sha256)
-            if existing is None:  # ... or the asset of the same file is being purged (OP-031)
-                upload.state, upload.failure = "failed", "asset_being_deleted"
-                return Outcome("failed", failure="asset_being_deleted", clean_up=True)
-    if existing is not None or asset_id is None:
+        .on_conflict_do_nothing(index_elements=["library_id", "sha256"])
+        .returning(Asset.id)
+    )
+    if asset_id is None:  # the library has the file
+        existing = await existing_asset(db, upload.library_id, sha256)
+        if existing is None:  # ... and is deleting it for good (OP-031)
+            # Everything was sent, and for a long video that took hours: the session stays as it
+            # is, and completing it again after the purge works.
+            raise _being_deleted_error()
         upload.state, upload.outcome = "complete", "duplicate"
-        upload.asset_id, upload.completed_at = existing, now
-        return Outcome("complete", asset_id=existing, duplicate=True, clean_up=True)
+        upload.asset_id, upload.completed_at = existing.asset_id, now
+        return Outcome(
+            "complete",
+            asset_id=existing.asset_id,
+            duplicate=True,
+            restored=existing.restored,
+            clean_up=True,
+        )
 
     plan = plan_of(upload)
     db.add(
@@ -1007,6 +1033,40 @@ async def enqueue_pipeline(
         )
 
 
+async def _queue_verify(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    upload_id: uuid.UUID,
+    *,
+    now: datetime,
+    run_after: datetime | None = None,
+) -> None:
+    await queue.enqueue(
+        db,
+        library_id=library_id,
+        stage=STAGE_VERIFY,
+        payload={"uploadId": str(upload_id)},
+        priority=queue.PRIORITY_FRESH,
+        run_after=run_after,
+        now=now,
+    )
+
+
+async def _verify_queued(db: AsyncSession, upload: Upload) -> bool:
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    Job.library_id == upload.library_id,
+                    Job.stage == STAGE_VERIFY,
+                    Job.status.in_(("queued", "running")),
+                    Job.payload["uploadId"].astext == str(upload.id),
+                )
+            )
+        )
+    )
+
+
 async def complete_upload(
     db: AsyncSession,
     *,
@@ -1024,6 +1084,11 @@ async def complete_upload(
         await confirm_key_copy(keyring, db, store, upload.library_id, upload.library_key_version)
     try:
         upload = await get_upload(db, user_id, upload_id, lock=True)
+        if upload.state == "verifying" and not await _verify_queued(db, upload):
+            # The job ran out of tries. The file is in the bucket: check it again.
+            await _queue_verify(db, upload.library_id, upload_id, now=now)
+            await db.commit()
+            return Outcome("verifying")
         if upload.state in ("complete", "verifying"):
             outcome = outcome_of(upload)
             await db.rollback()
@@ -1048,14 +1113,7 @@ async def complete_upload(
                 raise _storage_error(exc) from None
         if digest is None:
             upload.state, upload.updated_at = "verifying", now
-            await queue.enqueue(
-                db,
-                library_id=upload.library_id,
-                stage=STAGE_VERIFY,
-                payload={"uploadId": str(upload_id)},
-                priority=queue.PRIORITY_FRESH,
-                now=now,
-            )
+            await _queue_verify(db, upload.library_id, upload_id, now=now)
             await db.commit()
             return Outcome("verifying")
         outcome = await finalize(db, upload, digest, now=now)
@@ -1067,6 +1125,168 @@ async def complete_upload(
     if outcome.clean_up:
         await clean_up_now(db, store, upload_id, now=now)
     return outcome
+
+
+# --- A whole file in one request ---------------------------------------------------------------
+
+
+@dataclass
+class _Ready:
+    """What ``store_file`` has to know before it stores anything."""
+
+    library_id: uuid.UUID
+    kek: Kek
+    existing: Existing | None = None
+
+
+async def _ready(
+    db: AsyncSession, keyring: Keyring, store: ObjectStore, user_id: uuid.UUID, sha256: str
+) -> _Ready:
+    library_id = await library_for(db, user_id)
+    kek = await _active_kek(keyring, db, library_id)
+    known = (
+        await db.execute(
+            select(Asset.purge_requested_at).where(
+                Asset.library_id == library_id, Asset.sha256 == sha256
+            )
+        )
+    ).one_or_none()
+    if known is not None:
+        if known.purge_requested_at is not None:
+            raise _being_deleted_error()
+        existing = await existing_asset(db, library_id, sha256)
+        await db.commit()  # it may have come out of the trash
+        return _Ready(library_id, kek, existing)
+    await db.commit()  # hold no connection while the file comes in
+    await confirm_key_copy(keyring, db, store, library_id, kek.version)
+    return _Ready(library_id, kek)
+
+
+def _hex_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def store_file(
+    db: AsyncSession,
+    *,
+    runtime: UploadRuntime,
+    keyring: Keyring,
+    store: ObjectStore,
+    settings: Settings,
+    user_id: uuid.UUID,
+    request: CreateRequest,
+    content_length: int | None,
+    body: AsyncIterator[bytes],
+    now: datetime | None = None,
+) -> Outcome:
+    """A file that is no larger than one part, without a session: it is checked, encrypted under
+    a key of its own, stored and turned into an asset by one request.
+
+    A session costs a small file four requests and some fifty trips to the database, which may be
+    far away; this costs one and about a dozen, half of them while the bytes come in. There is
+    nothing to resume. A request that failed is sent again as a whole and encrypted with a new
+    key, so no key ever encrypts two versions of the file. An object left by a crash between the
+    bucket and the database has no row; it stays, and the orphan sweep reports it.
+    """
+    now = now or utcnow()
+    sha256 = request.sha256
+    if sha256 is None:
+        raise UploadError(400, "hash_required", "A file sent in one request needs its SHA-256.")
+    limit = min(settings.upload_part_size_bytes, settings.upload_max_file_bytes)
+    if request.size > limit:
+        raise UploadError(
+            413,
+            "too_large_for_one_request",
+            f"Files over {limit} bytes need an upload session.",
+            extra={"maxBytes": limit},
+        )
+    if content_length is None:
+        raise UploadError(411, "length_required", "Send the file with a Content-Length header.")
+    if content_length != request.size:
+        raise UploadError(
+            400,
+            "part_size_invalid",
+            f"The body must be exactly {request.size} bytes.",
+            extra={"expectedBytes": request.size},
+        )
+
+    async with PartSlot(runtime.parts):
+        reading = asyncio.create_task(read_body(body, request.size))
+        try:
+            ready = await _ready(db, keyring, store, user_id, sha256)
+            data = await reading
+        finally:
+            reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)
+        if ready.existing is not None:
+            return Outcome(
+                "complete",
+                asset_id=ready.existing.asset_id,
+                duplicate=True,
+                restored=ready.existing.restored,
+            )
+        digest = await anyio.to_thread.run_sync(_hex_sha256, data)
+        if digest != sha256:
+            return Outcome("failed", failure="hash_mismatch")
+        object_id = uuid7()
+        key = object_key(object_id)
+        try:
+            stored = await EncryptedStore(store).put(
+                key,
+                data,
+                kek=ready.kek,
+                role=Role.ORIGINAL,
+                object_id=object_id,
+                size=request.size,
+            )
+        except StorageError as exc:
+            raise _storage_error(exc) from None
+        del data
+
+    # ``finalize`` works on an upload; this one is never saved.
+    upload = Upload(
+        library_id=ready.library_id,
+        user_id=user_id,
+        file_name=request.file_name,
+        bytes=request.size,
+        client_modified_at=request.client_modified_at,
+        state="uploading",
+        mime=request.media.mime,
+        kind=request.media.kind,
+        is_raw=request.media.is_raw,
+        object_id=object_id,
+        object_key=key,
+        crypto_header=stored.header,
+        library_key_version=ready.kek.version,
+        part_size=settings.upload_part_size_bytes,  # the file is its first and only part
+        part_count=1,
+        bucket_layout=LAYOUT_AS_SENT,
+        declared_sha256=sha256,
+        capture_hints=request.hints,
+    )
+    try:
+        outcome = await finalize(db, upload, digest, now=now)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        # The commit may have gone through although its answer was lost: look before deleting.
+        with anyio.CancelScope(shield=True):
+            await _drop_unused(db, store, key)
+        raise
+    if outcome.clean_up:
+        await _drop_unused(db, store, key)
+    return outcome
+
+
+async def _drop_unused(db: AsyncSession, store: ObjectStore, key: str) -> None:
+    """Remove an object that this request stored and that did not become an asset. If that fails,
+    it stays: the orphan sweep only reports originals."""
+    try:
+        if not await _referenced(db, key):
+            await store.delete([key])
+        await db.rollback()
+    except Exception as exc:
+        log.warning("left an unused object in the bucket: %s", type(exc).__name__)
 
 
 # --- Abort, cleanup, expiry -------------------------------------------------------------------
@@ -1102,19 +1322,44 @@ async def _referenced(db: AsyncSession, key: str) -> bool:
     return bool(await db.scalar(select(exists().where(StoredObject.key == key))))
 
 
-async def clean_bucket(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
-    """Abort the multipart upload and delete the assembled object, unless an asset uses it.
+async def _is_useless(db: AsyncSession, store: ObjectStore, upload: Upload) -> bool:
+    """Whether the server has read the assembled file, and it is damaged, not what the client
+    announced, or a second copy of a file that is in the bucket."""
+    if upload.state == "failed":
+        return upload.failure in ("hash_mismatch", "integrity")
+    if upload.state != "complete" or upload.outcome != "duplicate":
+        return False
+    first = await db.scalar(
+        select(StoredObject.key).where(
+            StoredObject.asset_id == upload.asset_id, StoredObject.role == Role.ORIGINAL.label
+        )
+    )
+    return first is not None and await store.exists(first)
 
-    Both are idempotent, so this can run again after a crash or a failed attempt. After a restore
-    from a backup, a session that is open here may have been completed since: the object stays.
+
+async def clean_bucket(db: AsyncSession, store: ObjectStore, upload: Upload) -> None:
+    """Abort the multipart upload, and delete the assembled object if it is of no use.
+
+    Both are idempotent, so this can run again after a crash or a failed attempt. A session that
+    was aborted or has expired normally has no assembled object. If it has one, the server crashed
+    between the bucket and the database, or the database is an older copy and the upload was
+    completed since. Then it is a photo, perhaps the only copy: it stays, whatever the session
+    says, and the orphan sweep reports it.
     """
     if upload.state == "complete" and upload.outcome != "duplicate":
         return
     if upload.multipart_id is not None:
         await store.abort_multipart(upload.object_key, upload.multipart_id)
     key = upload.object_key
-    if not await _referenced(db, key) and not await restores.keeps(db, store, key):
+    if await _referenced(db, key):
+        return
+    if await _is_useless(db, store, upload):
         await store.delete([key])
+    elif await store.exists(key):
+        log.warning(
+            "kept a finished file that no photo uses",
+            extra={"upload_id": str(upload.id), "state": upload.state},
+        )
 
 
 async def clean_up_now(
@@ -1237,9 +1482,10 @@ async def verify(
         return None
     kek = await library_kek(keyring, db, upload)
     await db.commit()  # no transaction stays open during the read-back
+    failure = None
     try:
-        digest: str | None = await plaintext_sha256(store, upload, kek)
-        failure = None
+        # Set when an earlier run read the object and had to wait for a purge.
+        digest: str | None = upload.sha256 or await plaintext_sha256(store, upload, kek)
     except (AuthError, FormatError):
         digest, failure = None, "integrity"
     try:
@@ -1269,7 +1515,31 @@ async def verify(
                 now=now,
             )
         await db.commit()
+    except UploadError as exc:
+        await db.rollback()
+        if exc.code != "asset_being_deleted" or digest is None:
+            raise
+        await _verify_later(db, upload_id, digest, now)
+        return None
     except BaseException:
         await db.rollback()
         raise
     return outcome
+
+
+async def _verify_later(db: AsyncSession, upload_id: uuid.UUID, digest: str, now: datetime) -> None:
+    """The purge of the same file has not finished: keep the hash, so that the object is not read
+    again, and look again soon."""
+    try:
+        library_id = await db.scalar(
+            update(Upload)
+            .where(Upload.id == upload_id, Upload.state == "verifying")
+            .values(sha256=digest, updated_at=now)
+            .returning(Upload.library_id)
+        )
+        if library_id is not None:
+            await _queue_verify(db, library_id, upload_id, now=now, run_after=now + PURGE_RETRY)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise

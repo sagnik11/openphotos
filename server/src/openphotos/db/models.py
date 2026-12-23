@@ -119,8 +119,9 @@ PREVIEW_SOURCES = ("image", "embedded", "demosaic")
 # Outcome of the video proxy (OP-028). ``pending``: probed, proxy not finished. ``ready``: a
 # ``video720`` object exists. ``direct``, ``off``
 # and ``skipped``: there is none and the ``video`` variant serves the original (``proxy_reason``:
-# ``browser_playable``, ``disabled``, ``duration`` or ``size``). ``failed``: no proxy (reason is the
-# error code) and ``video`` answers 404.
+# ``browser_playable``, ``disabled``, ``duration``, ``size`` or ``format``, which means that nothing
+# here has a decoder for it). ``failed``: no proxy (reason is the error code) and
+# ``video`` answers 404.
 PROXY_STATUSES = ("pending", "ready", "direct", "off", "skipped", "failed")
 OBJECT_ROLES = (
     "original",
@@ -623,8 +624,9 @@ class Asset(Base):
     # thumbnail loads. Like phash and dominant_color it is derived from content at low resolution.
     thumbhash: Mapped[Blob | None] = mapped_column(LargeBinary)
     # Outcome of the thumb stage: ready, failed (preview_error says why: corrupt, pixel_limit,
-    # too_large, timeout, memory, crashed, unsupported) or unsupported (a RAW LibRaw cannot read:
-    # preview_error is raw_undecodable).
+    # too_large, timeout, memory, crashed, unsupported) or unsupported (stored as it is:
+    # preview_error is raw_undecodable for a RAW LibRaw cannot read, format for a video there is no
+    # decoder for, too_large for one there is no room for).
     preview_status: Mapped[str | None] = mapped_column(Text)
     preview_error: Mapped[str | None] = mapped_column(Text)
     preview_source: Mapped[str | None] = mapped_column(Text)
@@ -1027,7 +1029,7 @@ ALBUM_KINDS = ("manual",)
 
 
 class Album(Base):
-    """A manual album (OP-030). Membership is ``album_assets``; smart albums are a later kind."""
+    """A manual album (OP-030). Membership is ``album_assets``; see ``SmartAlbum`` for filters."""
 
     __tablename__ = "albums"
     __table_args__ = (
@@ -1050,6 +1052,22 @@ class Album(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SmartAlbum(Base):
+    """A filter with a name (OP-066, ``openphotos.api.smart_albums``). Not a kind of ``Album``:
+    what shares, exports or counts albums works on that table, and this is never shared."""
+
+    __tablename__ = "smart_albums"
+    __table_args__ = (CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    name: Mapped[str] = mapped_column(Text)
+    filter: Mapped[dict[str, Any]] = mapped_column(JSONB)  # the set fields of ``FilterBody``
+    sort: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AlbumAsset(Base):
     __tablename__ = "album_assets"
 
@@ -1066,6 +1084,21 @@ class AlbumAsset(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # The manual order (openphotos.library.order); null until something is moved.
     position: Mapped[Decimal | None] = mapped_column(Numeric)
+
+
+class SimilarReview(Base):
+    """A photo the user kept when reviewing look-alikes (OP-066, ``openphotos.library.similar``).
+    Those kept together share a ``review_id``. Not a column of the asset: it changes nothing about
+    the photo, so it does not touch its revision or the change feed."""
+
+    __tablename__ = "similar_reviews"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    reviewed_at: Mapped[datetime] = _created_at()
 
 
 CHANGE_ENTITIES = ("asset", "album")

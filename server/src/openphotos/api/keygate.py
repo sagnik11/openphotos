@@ -1,4 +1,5 @@
-"""Key-error mode (design 5.3): while the key checks refuse, only ``/api/health`` answers.
+"""Key-error mode (design 5.3): while the key checks refuse, only ``/api/health`` answers (and
+for a key that does not belong to the database, ``/api/admin/keys/repair``).
 
 When the startup checks end in a refusal (missing, damaged or wrong master key, stored keys
 that fail authentication), every ``/api/*`` request gets ``503`` with the machine-readable code
@@ -12,25 +13,40 @@ a verdict requests pass, but none that needs the keys can succeed: ``Keyring.req
 refuses, and the key routes run the checks themselves first.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from openphotos import __version__
-from openphotos.keys.keyring import Keyring
+from openphotos.keys.keyring import MASTER_KEY_MISMATCH, Keyring
 from openphotos.keys.sql import SqlKeyRepository
 
 log = logging.getLogger("openphotos.api")
 
 HEALTH = "/api/health"
+#: Answers only when the database may be an older copy of itself (``api.keys_repair``).
+REPAIR = "/api/admin/keys/repair"
+#: Seconds a check waits for its database connection. The next one is due soon after.
+CONNECT_LIMIT = 10.0
 _EXEMPT = frozenset({HEALTH, "/api/docs", "/api/openapi.json", "/api/docs/oauth2-redirect"})
 
 
 async def run_key_checks(app: Any) -> None:
     keyring: Keyring = app.state.keyring
     async with app.state.sessionmaker() as db:
+        # Its connection first: requests that hold theirs may wait for the check to end. One short
+        # attempt, outside the check: within it, everyone else would wait for a second one too.
+        try:
+            async with asyncio.timeout(CONNECT_LIMIT):
+                await db.connection()
+        except (SQLAlchemyError, TimeoutError) as exc:
+            log.warning("key checks could not reach the database: %s", type(exc).__name__)
+            keyring.database_unreachable()
+            return
         await keyring.check(SqlKeyRepository(db))
 
 
@@ -69,6 +85,9 @@ class KeyGateMiddleware:
         if keyring.recheck_due():
             await run_key_checks(application)
         status = keyring.status
+        if path == REPAIR and status.code == MASTER_KEY_MISMATCH:
+            await self.app(scope, receive, send)
+            return
         if status.refused:
             await _respond(send, {"detail": {"code": status.code, "message": status.message}})
             return

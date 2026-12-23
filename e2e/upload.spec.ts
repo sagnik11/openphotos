@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
+import { idOf, loaded, makeRow, mockLibrary } from './libraryMock'
 
 // The upload UI against a mocked server (no real server in e2e). The mock follows the contract in
 // server/README.md ("Uploads"): 1-based parts, camelCase bodies, error bodies {detail: {code, message}}.
@@ -17,6 +19,9 @@ type Mock = {
   /** Called for each part before it is stored: return a status to fail it, or 'hold' to never answer. */
   onPart: (s: Session, part: number) => { status: number; code: string; message?: string; extra?: object } | 'hold' | undefined
   partDelayMs: number
+  /** Part requests being answered now, and the most there were (a test may set it back). */
+  inFlight: number
+  most: number
 }
 
 const json = (route: Route, status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -46,7 +51,7 @@ function describeSession(s: Session) {
 }
 
 async function mockServer(page: Page): Promise<Mock> {
-  const mock: Mock = { sessions: new Map(), puts: [], creates: [], onPart: () => undefined, partDelayMs: 0 }
+  const mock: Mock = { sessions: new Map(), puts: [], creates: [], onPart: () => undefined, partDelayMs: 0, inFlight: 0, most: 0 }
   let next = 1
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -94,7 +99,9 @@ async function mockServer(page: Page): Promise<Mock> {
       if (verdict) {
         return json(route, verdict.status, { detail: { code: verdict.code, message: verdict.message ?? verdict.code, ...verdict.extra } })
       }
+      mock.most = Math.max(mock.most, ++mock.inFlight)
       if (mock.partDelayMs) await new Promise((r) => setTimeout(r, mock.partDelayMs))
+      mock.inFlight--
       s.received.add(n)
       const size = Math.min(PART, s.size - (n - 1) * PART)
       return json(route, 200, { partNumber: n, size, sha256: 'x', alreadyStored: false })
@@ -165,6 +172,31 @@ test('uploads several files in parallel with progress, then finishes', async ({ 
 
   await done.getByRole('button', { name: 'Clear finished' }).click()
   await expect(page.getByRole('region', { name: /Upload/ })).toHaveCount(0)
+})
+
+test('sends more files at once while that is faster, and loses none when the server is busy', async ({ page, browserName }) => {
+  // Everything is mocked before it reaches a connection, except that other browsers still count to six.
+  test.skip(browserName !== 'chromium', 'one browser is enough for the timing')
+  test.setTimeout(90_000)
+  await page.addInitScript(() => {
+    Object.defineProperty(PerformanceResourceTiming.prototype, 'nextHopProtocol', { get: () => 'h2' })
+  })
+  const mock = await mockServer(page)
+  mock.partDelayMs = 700
+  await openApp(page)
+  await page.locator('input[type=file]').first().setInputFiles(Array.from({ length: 150 }, (_, i) => jpeg(`p${i}.jpg`, 20_000 + i)))
+
+  await expect.poll(() => mock.puts.length).toBeGreaterThan(8)
+  expect(mock.most).toBe(4)
+  await expect.poll(() => mock.most, { timeout: 30_000 }).toBeGreaterThanOrEqual(6)
+
+  // Now the server is busy for a moment: every file arrives all the same.
+  mock.partDelayMs = 100
+  let refused = 0
+  mock.onPart = () => (refused < 12 ? (refused++, { status: 429, code: 'too_many_requests' }) : undefined)
+  await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('upload-live')).toContainText('Uploads finished: 150 uploaded')
+  expect(refused).toBeGreaterThan(0)
 })
 
 test('an upload refused with 401 ends the session and asks to sign in', async ({ page }) => {
@@ -278,4 +310,41 @@ test('after a reload, re-selecting the file resumes and sends only the missing p
   await expect(page.getByRole('region', { name: 'Uploads finished' })).toBeVisible({ timeout: 20_000 })
   expect(mock.creates).toEqual(['up-1']) // no second session
   expect(mock.puts.map((p) => p.part).sort()).toEqual([3, 4]) // only the missing parts
+})
+
+test('says which photo a file is the same as, and opens it', async ({ page }) => {
+  // 200 photos, the first of them far below what the page has loaded.
+  const m = await mockLibrary(page, Array.from({ length: 200 }, (_, i) => makeRow(i + 1)))
+  const sea = { name: 'DSC_7001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('the sea') }
+  const known = { [createHash('sha256').update(sea.buffer).digest('hex')]: idOf(1) }
+  await page.route('**/api/uploads/check', (route) => json(route, 200, { known }))
+  await page.goto('/')
+  await expect.poll(() => loaded(page)).toBeGreaterThan(5)
+  const before = m.rowRequests.length
+  await page.locator('input[type=file]').first().setInputFiles([
+    { ...sea, name: 'IMG_0001.jpg' },
+    sea,
+    { ...sea, name: 'sea again.jpg' },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') },
+  ])
+
+  const panel = page.getByRole('region', { name: 'Uploads finished' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText('4 files: 1 already in your library, 2 exact copies of other photos, 1 skipped')).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Already in your library: open IMG_0001.jpg' })).toBeVisible()
+  const same = panel.getByRole('link', { name: 'Same as IMG_0001.jpg' })
+  await expect(same).toHaveCount(2)
+  await expect(same.first().locator('img')).toHaveJSProperty('complete', true)
+  expect(m.rowRequests.slice(before).filter((ids) => ids.includes(idOf(1)))).toHaveLength(1)
+  await expectNoSeriousViolations(page)
+
+  await same.first().focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(new RegExp(`[?]open=${idOf(1)}$`))
+  const viewer = page.getByRole('dialog', { name: /IMG_0001/ })
+  await expect(viewer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(page).not.toHaveURL(/open=/)
+  await expect(panel).toBeVisible()
 })

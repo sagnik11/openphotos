@@ -3,7 +3,7 @@
   inset-block-start: 0;
   z-index: var(--z-topbar);
   height: var(--topbar-height);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) max(var(--space-4), env(safe-area-inset-right)) var(--space-3) max(var(--space-4), env(safe-area-inset-left));
   display: flex;
   gap: var(--space-3);
   align-items: center;

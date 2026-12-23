@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { loadState } from '../lib/stack'
-import { makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
+import { makeCameraFiles, makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
 import { readZip } from '../lib/zip'
 
 // One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
@@ -574,7 +574,127 @@ test('album sharing: the owner shares an album by email, the member sees it unde
   await expect(mp.getByRole('link', { name: /Trip/ })).toHaveCount(0)
 })
 
-// --- 7. no external requests ------------------------------------------------------------------------
+// --- 7. export, erase, import ----------------------------------------------------------------------
+
+/** What an export has to bring back, by file name, since ids are new after an import. */
+async function describeLibrary(page: Page) {
+  type Row = AssetRow & { favorite: boolean; bytes: number; location: { lat: number; lon: number } | null; takenAt: { local: string | null; tzOffsetMin: number | null } }
+  const rows = (await listAssets(page)) as Row[]
+  const names = new Map(rows.map((r) => [r.id, r.fileName]))
+  const albums = (await (await page.request.get('/api/albums')).json()) as Array<{ id: string; name: string; coverAssetId: string | null; createdAt: string }>
+  const described = []
+  for (const album of albums) {
+    // The index in the album's own order: a header of 32 bytes, then 16 per id.
+    const index = await page.request.post('/api/timeline/index', { headers: { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }, data: { albumId: album.id, sort: 'album' } })
+    expect(index.status()).toBe(200)
+    const body = await index.body()
+    const ids = Array.from({ length: body.readUInt32LE(8) }, (_, i) =>
+      body.toString('hex', 32 + 16 * i, 48 + 16 * i).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'),
+    )
+    // A photo the member added is not in the owner's export.
+    const order = ids.flatMap((id) => names.get(id) ?? [])
+    described.push({ name: album.name, createdAt: album.createdAt, cover: album.coverAssetId && names.get(album.coverAssetId), order })
+  }
+  return {
+    photos: Object.fromEntries(
+      rows.map((r) => [
+        r.fileName,
+        { bytes: r.bytes, favorite: r.favorite, pair: r.pair?.fileName ?? null, date: [r.takenAt.local, r.takenAt.tzOffsetMin], place: r.location && [r.location.lat, r.location.lon] },
+      ]),
+    ),
+    albums: described.sort((a, b) => a.name.localeCompare(b.name)),
+  }
+}
+
+test('export, erase, import: the library comes back as it was', async () => {
+  test.setTimeout(15 * 60_000)
+  const { page } = ownerSession
+  const send = async (method: 'post' | 'put' | 'patch' | 'delete', path: string, data?: unknown) => {
+    const response = await page.request[method](`/api${path}`, { headers: { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }, data })
+    expect(response.ok(), `${method} ${path}: ${await response.text()}`).toBe(true)
+  }
+  const [sunset, pair, forest] = [assetIds.get('sunset-exif')!, assetIds.get(media.rawPair.stem)!, assetIds.get('forest')!]
+  const albums = (await (await page.request.get('/api/albums')).json()) as Array<{ id: string; name: string }>
+  const holiday = albums.find((a) => a.name === 'Holiday')!
+
+  await send('put', `/assets/${sunset}/favorite`)
+  await send('patch', `/assets/${forest}`, { takenAt: { local: '1987-06-05T04:03:02', tzOffsetMin: 120 } })
+  await send('patch', `/assets/${forest}/location`, { mode: 'set', lat: 48.8584, lon: 2.2945 })
+  await send('post', `/albums/${holiday.id}/assets`, { assetIds: [forest] })
+  await send('post', `/albums/${holiday.id}/order`, { assetIds: [forest], beforeId: null })
+  await send('post', `/albums/${holiday.id}/order`, { assetIds: [pair], beforeId: sunset })
+  await send('patch', `/albums/${holiday.id}`, { coverAssetId: forest })
+  const before = await describeLibrary(page)
+  expect(Object.keys(before.photos)).toHaveLength(5)
+  expect(before.albums.find((a) => a.name === 'Holiday')).toMatchObject({ cover: 'forest.png', order: [media.rawPair.jpeg.name, media.exifJpeg.name, 'forest.png'] })
+
+  // Export everything, through the browser's own downloads.
+  await page.goto('/account')
+  await page.getByRole('link', { name: 'Export everything' }).click()
+  const start = page.getByRole('button', { name: /browser’s downloads instead|^Start downloading/ })
+  await expect(start).toBeEnabled()
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), start.click()])
+  const file = test.info().outputPath('export.zip')
+  await download.saveAs(file)
+  await expect(page.getByText('The export was sent to your browser.')).toBeVisible({ timeout: 60_000 })
+
+  // Erase every photo for good. One album goes too, the other stays, empty of the owner's photos.
+  await send('post', '/assets/trash', { assetIds: Object.values(Object.fromEntries(assetIds)) })
+  await send('post', '/trash/empty')
+  await send('delete', `/albums/${holiday.id}`)
+  expect((await describeLibrary(page)).photos).toEqual({})
+
+  await page.goto('/import')
+  await page.locator('.settings-page input[accept*=zip]').setInputFiles(file)
+  await expect(page.getByText(/^6 photos and videos, .*, 2 albums$/)).toBeVisible()
+  await page.getByRole('button', { name: 'Start the import' }).click()
+  await expect(page.getByText('The import is complete.')).toBeVisible({ timeout: 8 * 60_000 })
+
+  // The worker reads the files again: dates and places from them, and the RAW+JPEG pair.
+  await expect.poll(() => describeLibrary(page), { timeout: 4 * 60_000, intervals: [3_000] }).toEqual(before)
+  const again = (await listAssets(page)).find((r) => r.fileName === media.video.name)!
+  const original = await page.request.get(`/api/assets/${again.id}/original`)
+  expect(sha256(await original.body()), 'the video, byte for byte').toBe(media.video.sha256)
+})
+
+// --- 8. camera formats ------------------------------------------------------------------------------
+
+test('camera formats: MXF and MPEG get a poster and play, and what ffmpeg cannot open is stored and says so', async () => {
+  test.setTimeout(6 * 60_000)
+  const { page } = ownerSession
+  const { opened, stored } = makeCameraFiles(media.dir, state)
+  await page.goto('/')
+  await page.locator('input[type=file]').first().setInputFiles([...opened, ...stored].map((f) => f.path))
+  await expect(page.getByText(/^Uploads finished/).first()).toBeVisible({ timeout: 2 * 60_000 })
+  await expect(page.getByText('Uploads finished with errors')).toHaveCount(0)
+
+  const states = async () => {
+    const rows = await listAssets(page)
+    return Object.fromEntries([...opened, ...stored].map((f) => {
+      const row = rows.find((r) => r.fileName === f.name)
+      return [f.name, row && [row.previewStatus, row.previewError, row.videoStatus]]
+    }))
+  }
+  await expect.poll(states, { timeout: 3 * 60_000, intervals: [3_000] }).toEqual({
+    'C0001.MXF': ['ready', null, 'ready'],
+    'MOV001.MPG': ['ready', null, 'ready'],
+    'A001_C001.mov': ['unsupported', 'format', 'ready'],
+    'A002_C002.R3D': ['unsupported', 'format', 'ready'],
+  })
+
+  await page.reload()
+  for (const f of stored) {
+    const name = f.name.replace(/\.[^.]+$/, '')
+    await expect(page.getByRole('button', { name: new RegExp(`^Open ${name}.*No preview for this file type`) }), 'the tile says it').toHaveCount(1)
+    const dialog = await openViewer(page, name)
+    await expect(dialog.getByRole('status').filter({ hasText: 'There is no preview of this file.' })).toBeVisible()
+    await expect(dialog.locator('video')).toHaveCount(0)
+    expect(await downloaded(page, 'Download original', f.name)).toBe(f.sha256)
+    await closeViewer(page)
+  }
+})
+
+// --- 9. no external requests ------------------------------------------------------------------------
 
 test('nothing left the stack: no request to any other origin', () => {
   expect(foreignRequests).toEqual([])

@@ -27,7 +27,7 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
   const mapSearch = useMapSearch()
   const { t } = useTranslation()
   const { state } = useAuth()
-  const usage = useUsage()
+  const usage = useUsage({ late: true })
   const role = state.status === 'signed-in' ? state.user.role : null
   return (
     <aside className="sidebar">
@@ -95,6 +95,12 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
           <NavLink to={{ pathname: '/shared', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="shared" />
             <span>{t('nav.shared')}</span>
+          </NavLink>
+        )}
+        {mode === 'server' && (
+          <NavLink to="/duplicates" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="similar" />
+            <span>{t('nav.duplicates')}</span>
           </NavLink>
         )}
         {mode === 'server' && (

@@ -23,7 +23,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     case 'unreachable':
       return <Unreachable step={state.step} starting={state.starting} gone={state.gone} message={state.message} />
     case 'key_error':
-      return <KeyError message={state.message} />
+      return <KeyError code={state.code} message={state.message} />
     case 'signed-in':
       if (state.keys === 'owner_pending' && !isPublicAuthPath(location.pathname)) return <OwnerFinishing />
       return <>{children}</>

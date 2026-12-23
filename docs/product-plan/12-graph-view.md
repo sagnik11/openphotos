@@ -4,6 +4,8 @@ Back to [index](./README.md). Related: [04 Browse, sort, filter](./04-browse-sor
 
 This is the spec for the view the owner added in [11 Q17](./11-decisions.md): a graph showing photos connected by date, location and people. Built in Phase 7 ([08](./08-roadmap.md)), after the map (places) and faces (people) exist.
 
+**Paused** (2026-12-23): without places or people in the library there is nothing to connect. Why, and what would make it worthwhile: [OP-058](./10-backlog.md#phase-7-graph-view-v09).
+
 ## 1. Purpose and principles
 
 The timeline answers "when", the map answers "where", People answers "who". The graph answers "how do these relate": who appears with whom, who was where, which trips shared the same people.

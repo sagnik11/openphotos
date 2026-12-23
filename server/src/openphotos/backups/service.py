@@ -8,7 +8,8 @@ dump never becomes a valid-looking backup object.
 
 Restore needs only the bucket and the kit, never the ``db_backups`` table:
 
-1. read ``meta/instance.json`` and check the kit's MKID against it;
+1. read ``meta/instance.json``. The kit normally is the one it names; until a master-key
+   rotation is finished the bucket opens with the kit before it as well;
 2. read ``keys/sys/v<n>.<MKID>.json`` for the version the backup's header names, unwrap the
    system key, and pick the newest object under ``backups/`` (or the one asked for);
 3. stream-decrypt it into ``pg_restore --single-transaction`` on an **empty** database; any
@@ -25,7 +26,7 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
 from sqlalchemy import text
@@ -42,7 +43,7 @@ from openphotos.backups.pg import (
     drain,
     stop,
 )
-from openphotos.backups.restores import note_restore
+from openphotos.backups.restores import backup_time, note_restore
 from openphotos.config import Settings
 from openphotos.crypto.errors import AuthError, CryptoError, FormatError
 from openphotos.crypto.keks import KekKind, unwrap_kek
@@ -61,6 +62,7 @@ from openphotos.keys.repo import (
     S_BACKUP_LAST_SUCCESS,
     S_INSTANCE_ID,
     S_KIT_CHALLENGE,
+    S_KIT_CONFIRMED_KEY,
     S_MASTER_KEY_ID,
     S_ROTATION,
     BackupRow,
@@ -81,6 +83,13 @@ WEEKLY_EVERY = timedelta(days=7) - timedelta(hours=1)  # a little slack for a ni
 BACKUP_EVERY = timedelta(days=1)
 #: The worker looks once an hour. Without the slack every backup would be later than the last one.
 BACKUP_SLACK = timedelta(hours=1)
+#: Sooner than after a day when this many photos and albums changed since the last backup, nothing
+#: changed for a while (half an import would be the wrong moment), and the last one is this old.
+CHANGES_ENOUGH = 25
+CHANGES_SETTLED = timedelta(minutes=30)
+CHANGES_EVERY = timedelta(hours=6)
+#: Retention keeps one daily backup for each day, but every backup of the newest days.
+KEEP_ALL_DAYS = 7
 BACKUP_SECONDS = 2 * 3600.0
 DETAIL_LIMIT = 500
 
@@ -216,17 +225,28 @@ async def prune_backups(
 ) -> list[uuid.UUID]:
     """Apply the retention policy to the backups recorded in ``db_backups``.
 
-    Keeps the newest ``keep_daily`` daily and ``keep_weekly`` weekly backups and always the
-    newest backup of all. Objects under ``backups/`` that the table does not know are left
-    alone. Returns the ids deleted.
+    Keeps the newest ``keep_weekly`` weekly backups, one daily backup (the newest) for each of the
+    last ``keep_daily`` days besides those, always the newest backup of all, and every backup of
+    the last week (or of ``keep_daily`` days, if fewer): there can be several a day, and they must
+    not push out the older days, nor take the place of the one from before a mistake. Objects under
+    ``backups/`` that the table does not know are left alone. Returns the ids deleted.
     """
     rows = await repo.list_backups()
     await repo.rollback()
     keep: set[uuid.UUID] = set()
     if rows:
         keep.add(rows[0].id)
-    keep.update(r.id for r in [r for r in rows if r.kind == "daily"][:keep_daily])
-    keep.update(r.id for r in [r for r in rows if r.kind == "weekly"][:keep_weekly])
+        recent = rows[0].created_at - timedelta(days=min(KEEP_ALL_DAYS, keep_daily))
+        keep.update(r.id for r in rows if r.created_at > recent)
+    weekly = [r for r in rows if r.kind == "weekly"][:keep_weekly]
+    keep.update(r.id for r in weekly)
+    # A day with a weekly backup is covered. Counting it would make the daily ones reach less far.
+    covered = {_day(r) for r in weekly}
+    days: dict[date, uuid.UUID] = {}
+    for row in rows:  # newest first
+        if row.kind == "daily" and _day(row) not in covered:
+            days.setdefault(_day(row), row.id)
+    keep.update(list(days.values())[:keep_daily])
     deleted: list[uuid.UUID] = []
     for row in rows:
         if row.id in keep:
@@ -239,18 +259,30 @@ async def prune_backups(
     return deleted
 
 
-# --- the daily backup ---------------------------------------------------------------------
+def _day(row: BackupRow) -> date:
+    return row.created_at.astimezone(UTC).date()
+
+
+# --- the scheduled backup -----------------------------------------------------------------
 
 
 async def backup_due(repo: KeyRepository, store: ObjectStore, now: datetime | None = None) -> bool:
-    """Whether the last good backup is about a day old, or is not in this bucket."""
+    """Whether the last good backup is about a day old, or is not in this bucket, or is
+    ``CHANGES_EVERY`` old and much has changed since (``CHANGES_ENOUGH``, ``CHANGES_SETTLED``)."""
+    now = now or utcnow()
     last = parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS))
     rows = await repo.list_backups()
     await repo.rollback()
     if last is None or not rows:
         return True
-    if not -BACKUP_SLACK < (now or utcnow()) - last < BACKUP_EVERY - BACKUP_SLACK:
+    if not -BACKUP_SLACK < now - last < BACKUP_EVERY - BACKUP_SLACK:
         return True
+    if now - last >= CHANGES_EVERY:
+        # Since it was begun: what changed while it ran may not be in it.
+        count, newest = await repo.changed_since(backup_time(rows[0].id))
+        await repo.rollback()
+        if count >= CHANGES_ENOUGH and newest is not None and now - newest >= CHANGES_SETTLED:
+            return True
     return not await store.exists(rows[0].key)
 
 
@@ -418,12 +450,6 @@ async def restore_backup(
             "bucket_marker_missing",
             f"{env.META_KEY} is not in the bucket; is this the right bucket and prefix?",
         )
-    if marker.master_key_id != master.key_id_hex:
-        raise BackupError(
-            "master_key_mismatch",
-            f"This kit is for key {master.key_id_hex}, but the bucket's instance uses key "
-            f"{marker.master_key_id}. Use the newest recovery kit.",
-        )
     instance_id = marker.instance_id
 
     if backup_id is None:
@@ -443,6 +469,12 @@ async def restore_backup(
     envelope = await env.read_envelope(
         store, KekKind.SYSTEM, instance_id, header.kek_version, master.key_id_hex
     )
+    if envelope is None and marker.master_key_id != master.key_id_hex:
+        raise BackupError(
+            "master_key_mismatch",
+            f"This kit is for key {master.key_id_hex}, but the bucket's instance uses key "
+            f"{marker.master_key_id}. Use the newest recovery kit.",
+        )
     if envelope is None:
         raise BackupError(
             "envelope_missing",
@@ -537,13 +569,8 @@ async def restore_backup(
 async def reconcile_keys(
     repo: KeyRepository, master: MasterKey, instance_id: uuid.UUID, store: ObjectStore
 ) -> bool:
-    """Design 5.5 step 4. Returns ``True`` if the dump's key rows had to be replaced.
-
-    For each key row of an older MKID, the envelope of the same kind, owner and version under
-    the current MKID is fetched and unwrapped (which verifies it) and inserted with the dump's
-    state. Retired rows carry over without a wrapped key. Sealed storage credentials made under
-    the old key cannot be opened and are cleared: re-enter them after the restore.
-    """
+    """Design 5.5 step 4 (``reconcile_rows``). Commits. Returns ``True`` if the dump's key rows
+    had to be replaced."""
     await repo.lock()
     try:
         dump_instance = await repo.get_setting(S_INSTANCE_ID)
@@ -552,80 +579,95 @@ async def reconcile_keys(
                 "restore_instance_mismatch",
                 f"The restored database belongs to instance {dump_instance}, not {instance_id}.",
             )
-        dump_mkid = await repo.get_setting(S_MASTER_KEY_ID)
-        if dump_mkid == master.key_id_hex:
+        if await repo.get_setting(S_MASTER_KEY_ID) == master.key_id_hex:
             await repo.rollback()
             return False
-        current = master.key_id
-        for kind in (KekKind.SYSTEM, KekKind.LIBRARY):
-            have = {
-                (r.owner_id, r.version) for r in await repo.key_rows(kind, master_key_id=current)
-            }
-            for row in await repo.key_rows(kind):
-                if row.master_key_id == current or (row.owner_id, row.version) in have:
-                    continue
-                owner = row.owner(instance_id)
-                wrapped: bytes | None = None
-                if row.state != KEY_RETIRED:
-                    envelope = await env.read_envelope(
-                        store, kind, owner, row.version, master.key_id_hex
-                    )
-                    if envelope is None:
-                        raise BackupError(
-                            "envelope_missing",
-                            f"The bucket has no envelope for {kind.name.lower()} key {owner} "
-                            f"v{row.version} under key {master.key_id_hex}; cannot reconcile.",
-                        )
-                    try:
-                        unwrap_kek(
-                            master,
-                            envelope.wrapped,
-                            instance_id=instance_id,
-                            kind=kind,
-                            owner_id=owner,
-                            version=row.version,
-                        )
-                    except (AuthError, FormatError):
-                        raise BackupError(
-                            "keystore_auth_failed",
-                            f"The bucket envelope for {owner} v{row.version} fails authentication.",
-                        ) from None
-                    wrapped = envelope.wrapped
-                await repo.insert_key_row(
-                    KeyRow(
-                        kind,
-                        row.owner_id,
-                        row.version,
-                        current,
-                        wrapped,
-                        row.state,
-                        row.created_at,
-                        row.retired_at,
-                    )
-                )
-                have.add((row.owner_id, row.version))
-        await repo.delete_key_rows_except(current)
-        cleared = 0
-        for config_id, blob in await repo.sealed_credentials():
-            if blob is not None and blob[1:9] != current:
-                await repo.set_sealed_credentials(config_id, None)
-                cleared += 1
-        await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex)
-        await repo.delete_setting(S_ROTATION)
-        await repo.delete_setting(S_KIT_CHALLENGE)
-        await repo.audit(
-            "backup.restore.keys_reconciled",
-            previous_master_key_id=dump_mkid,
-            master_key_id=master.key_id_hex,
-            credentials_cleared=cleared,
-        )
+        await reconcile_rows(repo, master, instance_id, store)
         await repo.commit()
     except BaseException:
         await repo.rollback()
         raise
+    return True
+
+
+async def reconcile_rows(
+    repo: KeyRepository, master: MasterKey, instance_id: uuid.UUID, store: ObjectStore
+) -> None:
+    """Make ``master`` the key of a database copy that names another one, from the bucket's copies
+    of the keys. In the caller's transaction, under the key lock.
+
+    For each key row of an older MKID, the envelope of the same kind, owner and version under
+    the current MKID is fetched and unwrapped (which verifies it) and inserted with the dump's
+    state. Retired rows carry over without a wrapped key. Sealed storage credentials made under
+    the old key cannot be opened and are cleared: re-enter them after the restore.
+    """
+    dump_mkid = await repo.get_setting(S_MASTER_KEY_ID)
+    current = master.key_id
+    for kind in (KekKind.SYSTEM, KekKind.LIBRARY):
+        have = {(r.owner_id, r.version) for r in await repo.key_rows(kind, master_key_id=current)}
+        for row in await repo.key_rows(kind):
+            if row.master_key_id == current or (row.owner_id, row.version) in have:
+                continue
+            owner = row.owner(instance_id)
+            wrapped: bytes | None = None
+            if row.state != KEY_RETIRED:
+                envelope = await env.read_envelope(
+                    store, kind, owner, row.version, master.key_id_hex
+                )
+                if envelope is None:
+                    raise BackupError(
+                        "envelope_missing",
+                        f"The bucket has no envelope for {kind.name.lower()} key {owner} "
+                        f"v{row.version} under key {master.key_id_hex}; cannot reconcile.",
+                    )
+                try:
+                    unwrap_kek(
+                        master,
+                        envelope.wrapped,
+                        instance_id=instance_id,
+                        kind=kind,
+                        owner_id=owner,
+                        version=row.version,
+                    )
+                except (AuthError, FormatError):
+                    raise BackupError(
+                        "keystore_auth_failed",
+                        f"The bucket envelope for {owner} v{row.version} fails authentication.",
+                    ) from None
+                wrapped = envelope.wrapped
+            await repo.insert_key_row(
+                KeyRow(
+                    kind,
+                    row.owner_id,
+                    row.version,
+                    current,
+                    wrapped,
+                    row.state,
+                    row.created_at,
+                    row.retired_at,
+                )
+            )
+            have.add((row.owner_id, row.version))
+    await repo.delete_key_rows_except(current)
+    cleared = 0
+    for config_id, blob in await repo.sealed_credentials():
+        if blob is not None and blob[1:9] != current:
+            await repo.set_sealed_credentials(config_id, None)
+            cleared += 1
+    if await repo.get_setting(S_KIT_CONFIRMED_KEY) is None:
+        # From before the id was noted: the kit confirmed then was the one of the dump's key.
+        await repo.set_setting(S_KIT_CONFIRMED_KEY, dump_mkid)
+    await repo.set_setting(S_MASTER_KEY_ID, master.key_id_hex)
+    await repo.delete_setting(S_ROTATION)
+    await repo.delete_setting(S_KIT_CHALLENGE)
+    await repo.audit(
+        "backup.restore.keys_reconciled",
+        previous_master_key_id=dump_mkid,
+        master_key_id=master.key_id_hex,
+        credentials_cleared=cleared,
+    )
     if cleared:
         log.warning(
             "stored bucket credentials were sealed under an older master key and were cleared; "
             "enter them again"
         )
-    return True

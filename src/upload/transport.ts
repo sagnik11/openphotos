@@ -53,11 +53,16 @@ export type CreateRequest = {
   relativePath?: string
 }
 
-export type CreateResult = { duplicate: true; assetId: string } | { duplicate: false; session: SessionInfo }
+/** `restored`: the duplicate was in the Trash until now. */
+export type CreateResult = { duplicate: true; assetId: string; restored?: boolean } | { duplicate: false; session: SessionInfo }
 
 export type CompleteResult =
-  | { state: 'complete'; assetId: string; duplicate: boolean }
+  | { state: 'complete'; assetId: string; duplicate: boolean; restored?: boolean }
   | { state: 'verifying' }
+
+/** Largest file worth trying to send in one request: the size of a part (server/README.md, "Uploads"). */
+export const WHOLE_MAX_BYTES = 8 * 1024 * 1024
+export const NEEDS_SESSION = 'too_large_for_one_request'
 
 export type RequestOptions = { signal: AbortSignal }
 
@@ -70,6 +75,15 @@ export interface UploadTransport {
     body: Blob,
     options: RequestOptions & { onProgress: (loaded: number) => void },
   ): Promise<{ size: number }>
+  /**
+   * Sends a small file as a whole, in one request without a session. Left out: always use sessions. Throws a
+   * `TransportError` with the code `NEEDS_SESSION` when this file, or this server, needs one.
+   */
+  sendWhole?(
+    request: CreateRequest,
+    body: Blob,
+    options: RequestOptions & { onProgress: (loaded: number) => void },
+  ): Promise<{ assetId: string; duplicate: boolean; restored?: boolean }>
   status(id: string, options: RequestOptions): Promise<SessionInfo>
   complete(id: string, options: RequestOptions): Promise<CompleteResult>
   /** Which of these SHA-256 hashes (hex) the library already has: hash -> asset id. One request, up to 1000 hashes. */

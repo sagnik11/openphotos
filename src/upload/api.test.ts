@@ -46,15 +46,15 @@ describe('http transport', () => {
       json(200, { duplicate: true, assetId: 'x', upload: null }),
       json(200, { known: { ab: 'asset' } }),
       json(202, { state: 'verifying', assetId: null, duplicate: false }),
-      json(200, { state: 'complete', assetId: 'z', duplicate: true }),
+      json(200, { state: 'complete', assetId: 'z', duplicate: true, restored: true }),
     ]
     const fetchMock = vi.fn(async () => answers.shift()!)
     const t = createHttpTransport(fetchMock as unknown as typeof fetch)
-    expect(await t.create({ fileName: 'a.jpg', size: 1, mime: '' }, { signal })).toEqual({ duplicate: true, assetId: 'x' })
+    expect(await t.create({ fileName: 'a.jpg', size: 1, mime: '' }, { signal })).toEqual({ duplicate: true, assetId: 'x', restored: false })
     expect(await t.check(['ab'], { signal })).toEqual({ ab: 'asset' })
     expect(JSON.parse((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)).toEqual({ sha256: ['ab'] })
     expect(await t.complete('u1', { signal })).toEqual({ state: 'verifying' })
-    expect(await t.complete('u1', { signal })).toEqual({ state: 'complete', assetId: 'z', duplicate: true })
+    expect(await t.complete('u1', { signal })).toEqual({ state: 'complete', assetId: 'z', duplicate: true, restored: true })
   })
 
   it('turns error answers into TransportErrors with code, detail and Retry-After', async () => {
@@ -144,6 +144,43 @@ describe('part upload (XHR)', () => {
     xhr.responseText = JSON.stringify({ detail: { code: 'part_mismatch', message: 'changed' } })
     xhr.onload?.()
     await expect(done).rejects.toMatchObject({ status: 409, code: 'part_mismatch', retryAfterMs: 2000 })
+  })
+
+  const sendWhole = () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const request = { fileName: 'Été 1.jpg', size: 10, mime: 'image/jpeg', sha256: 'ab', lastModified: 5, relativePath: 'a/Été 1.jpg' }
+    const done = createHttpTransport().sendWhole!(request, new Blob(['x']), { signal, onProgress: () => {} })
+    const answer = (status: number, body: unknown) => {
+      FakeXhr.last.status = status
+      FakeXhr.last.responseText = typeof body === 'string' ? body : JSON.stringify(body)
+      FakeXhr.last.onload?.()
+      return done
+    }
+    return { xhr: FakeXhr.last, answer }
+  }
+
+  it('sends a small file as a whole, with what a session would be told in a header', async () => {
+    const { xhr, answer } = sendWhole()
+    expect([xhr.method, xhr.url, xhr.headers[CSRF_HEADER]]).toEqual(['PUT', '/api/uploads/file', '1'])
+    const bytes = Uint8Array.from(atob(xhr.headers['X-OpenPhotos-File']), (c) => c.charCodeAt(0))
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
+      fileName: 'Été 1.jpg',
+      size: 10,
+      mime: 'image/jpeg',
+      sha256: 'ab',
+      lastModified: 5,
+      hints: { relativePath: 'a/Été 1.jpg' },
+    })
+    expect(await answer(200, { state: 'complete', assetId: 'a1', duplicate: false })).toEqual({ assetId: 'a1', duplicate: false, restored: false })
+  })
+
+  it('asks for a session where whole files are not taken, and passes other refusals on', async () => {
+    const needs = { code: 'too_large_for_one_request' }
+    await expect(sendWhole().answer(405, { detail: 'Method Not Allowed' })).rejects.toMatchObject(needs)
+    await expect(sendWhole().answer(413, '')).rejects.toMatchObject(needs)
+    await expect(sendWhole().answer(413, { detail: { code: 'file_too_large' } })).rejects.toMatchObject({ code: 'file_too_large' })
+    await expect(sendWhole().answer(415, { detail: { code: 'unsupported_media_type' } })).rejects.toMatchObject({ status: 415 })
+    await expect(sendWhole().answer(200, '<html>')).rejects.toMatchObject({ status: 502 })
   })
 })
 

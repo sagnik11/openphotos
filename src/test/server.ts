@@ -48,6 +48,7 @@ export function signedInRoutes(user: typeof owner = owner): Record<string, Handl
     },
     'GET /api/me': { body: user },
     'GET /api/admin/keys': { body: { status: 'ready', message: 'ok', keyFile: null, kitConfirmedAt: null, challenge: null } },
+    'GET /api/admin/keys/state': { body: { status: 'ready', keyFile: null, keySource: 'file', masterKeyId: null } },
     'GET /api/uploads': { body: [] },
     // An empty server library (OP-030).
     'GET /api/library': { body: { assets: 0, favorites: 0, albums: 0, syncToken: '0', storage: 'connected' } },

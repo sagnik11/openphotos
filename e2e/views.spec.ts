@@ -61,7 +61,7 @@ test('the switcher: keyboard, URL, memory per page, Back and reload', async ({ p
   await open(page)
   await expect(view(page, 'Timeline')).toHaveAttribute('aria-checked', 'true')
   await expect(view(page, 'Map')).not.toHaveAttribute('aria-disabled', 'true')
-  await expect(view(page, 'Graph')).toHaveAttribute('title', 'Not available yet')
+  await expect(view(page, 'Graph')).toHaveCount(0) // not built (OP-058)
   // The phones' menu does the same and must not show next to the switcher.
   await expect(page.getByRole('button', { name: /^View: / })).toBeHidden()
   await expectNoSeriousViolations(page)

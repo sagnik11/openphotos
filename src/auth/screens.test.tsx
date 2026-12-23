@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterFirstPictures } from '../grid/firstPictures'
 import { member, mockServer, owner, signedInRoutes } from '../test/server'
 import { renderApp, where } from '../test/renderApp'
 
@@ -39,6 +40,18 @@ describe('sign-in', () => {
     const post = server.find('POST', '/api/auth/sign-in/email')[0]!
     expect(post.headers['x-openphotos-csrf']).toBe('1')
     expect(post.body).toMatchObject({ email: 'owner@example.com', password: 'correct horse battery' })
+  })
+
+  it('makes whoever signs in next see their pictures first again', async () => {
+    mockServer(signedOut())
+    const run = vi.fn()
+    afterFirstPictures(run) // someone's pictures were there
+    expect(run).toHaveBeenCalledTimes(1)
+    renderApp('/sign-in')
+    await screen.findByRole('heading', { name: 'Sign in' })
+    const cancel = afterFirstPictures(run)
+    expect(run).toHaveBeenCalledTimes(1)
+    cancel()
   })
 
   it('answers a wrong password and an unknown email with the same message, and focuses the summary', async () => {
@@ -107,7 +120,7 @@ describe('guards', () => {
   it('holds an owner in the wizard until the kit is set up', async () => {
     mockServer({
       ...signedInRoutes(),
-      'GET /api/admin/keys': { body: { status: 'setup_required', message: '', keyFile: null, kitConfirmedAt: null, challenge: null } },
+      'GET /api/admin/keys/state': { body: { status: 'setup_required', keyFile: null, keySource: 'file', masterKeyId: null } },
     })
     renderApp('/')
     expect(await screen.findByRole('heading', { name: 'Your recovery kit' })).toBeInTheDocument()
@@ -129,7 +142,7 @@ describe('guards', () => {
     })
     const server = mockServer({
       ...signedInRoutes(),
-      'GET /api/admin/keys': status,
+      'GET /api/admin/keys/state': status,
       'POST /api/admin/keys/setup': () => {
         keys = 'kit_unconfirmed'
         return {

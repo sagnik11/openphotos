@@ -181,6 +181,30 @@ def test_the_allowed_containers_are_recognised(head: bytes, demuxer: str) -> Non
     assert demuxer in ff.DEMUXERS
 
 
+MPEG_PS = b"\x00\x00\x01\xba\x44" + bytes(64)
+MXF = bytes.fromhex("060e2b34020501010d01020101020400") + bytes(64)
+
+
+def test_mpeg_and_mxf_are_opened_only_under_their_own_name() -> None:
+    assert ff.detect_demuxer(MPEG_PS, "video/mpeg") == "mpeg"
+    assert ff.detect_demuxer(MXF, "video/mxf") == "mxf"
+    assert ff.detect_demuxer(TS, "video/mpeg") == "mpegts"  # an .mpg may be a transport stream
+    for mime in (None, "video/mp4", "video/quicktime", "video/mp2t", "video/x-matroska"):
+        assert ff.detect_demuxer(MPEG_PS, mime) is None
+        assert ff.detect_demuxer(MXF, mime) is None
+    assert ff.detect_demuxer(MXF, "video/mpeg") is None
+    assert ff.detect_demuxer(b"#EXTM3U\n", "video/mxf") is None
+    assert ff.detect_demuxer(bytes(4) + b"RED2" + bytes(64), "video/x-r3d") is None
+
+
+def test_a_codec_ffmpeg_does_not_know_is_none() -> None:
+    unnamed = video_stream()
+    del unnamed["codec_name"]
+    for stream in (unnamed, video_stream(codec_name="unknown"), video_stream(codec_name="none")):
+        p = ff.parse_probe(doc(stream))
+        assert p.video_codec is None and (p.width, p.height) == (1920, 1080)
+
+
 @pytest.mark.parametrize(
     "head",
     [
@@ -338,6 +362,12 @@ def test_failures_have_stable_codes() -> None:
     assert code(-6, "std::bad_alloc: Cannot allocate memory") == "memory"
     assert code(1, "Unknown encoder 'libx264'") == "unavailable"
     assert code(1, "something odd") == "failed"
+    for text in (
+        "Decoding requested, but no decoder found for: none\nError: Invalid argument",
+        "Decoder (codec none) not found for input stream #0:0",
+        "Error while decoding: Not yet implemented in FFmpeg, patches welcome",
+    ):
+        assert code(1, text) == "undecodable"
 
 
 # --- the tool runner ---------------------------------------------------------------------------
@@ -518,6 +548,22 @@ def test_jobs_that_run_together_cannot_promise_the_same_space_twice(
             pass
     with scratch.job_directory(settings, need_bytes=4 * gib):
         pass
+
+
+def test_a_relative_scratch_directory_counts_its_jobs_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gib = 1024**3
+    monkeypatch.chdir(tmp_path)
+    settings = settings_for(Path("scratch"))
+    _disk(monkeypatch, [12 * gib])
+    with scratch.job_directory(settings, need_bytes=8 * gib) as d:
+        assert d.is_absolute()
+        with (
+            pytest.raises(scratch.ScratchBusy),
+            scratch.job_directory(settings, need_bytes=4 * gib),
+        ):
+            pytest.fail("the two would fill the disk")
 
 
 def test_capacity_leaves_a_reserve_and_counts_what_running_jobs_give_back(

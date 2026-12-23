@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
 import { mockServer, newWorld } from './authMock'
+import { idOf, makeRow, mockLibrary } from './libraryMock'
 
 // Opening the app while the server is slow, asleep or gone, and a server that has no bucket yet. The start screen's
 // steps are the client's own requests, so the mock delays or refuses those.
@@ -60,6 +61,80 @@ test('no answer at all: which step failed, and Try again', async ({ page }) => {
   world.health = 'ok'
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
+})
+
+test.describe('the photos that are asked for while the sign-in is still checked', () => {
+  const tile = (page: Page, n: number) => page.locator(`[role=gridcell][data-id="${idOf(n)}"]`)
+
+  /** Opens Photos with /api/me held back until the early answers, with photos 1 to 3, are in the page. */
+  async function open(page: Page) {
+    const m = await mockLibrary(page, [makeRow(1), makeRow(2), makeRow(3)])
+    let answer: (reply?: { status: number; body: unknown }) => void = () => {}
+    const reply = new Promise<{ status: number; body: unknown } | undefined>((resolve) => (answer = resolve))
+    await page.route('**/api/me', async (route) => {
+      const own = await reply
+      if (own) await route.fulfill({ status: own.status, contentType: 'application/json', body: JSON.stringify(own.body) })
+      else await route.fallback()
+    })
+    const early = ['/api/timeline/index', '/api/assets/query'].map((path) => page.waitForResponse((r) => new URL(r.url()).pathname === path))
+    await page.goto('/')
+    for (const response of await Promise.all(early)) await response.finished()
+    await expect(step(page, 'Opening your library')).toHaveAttribute('data-state', 'running')
+    await expect(page.locator('[data-id]')).toHaveCount(0)
+    const asked = () => ['/api/timeline/index', '/api/assets/query'].map((path) => m.requests.filter((r) => r.path === path).length)
+    expect(asked()).toEqual([1, 1])
+    return { m, answer, asked }
+  }
+
+  test('are there at once, and are not asked for again', async ({ page }) => {
+    const { m, answer, asked } = await open(page)
+    answer()
+    await expect(tile(page, 3).locator('img.is-loaded')).toBeVisible()
+    await expect.poll(() => m.requests.some((r) => r.path === '/api/facets')).toBe(true)
+    expect(asked()).toEqual([1, 1])
+    expect(m.requests.filter((r) => r.path === '/api/assets/rows')).toHaveLength(0)
+  })
+
+  test('are dropped when the session turns out to be invalid', async ({ page }) => {
+    const { answer } = await open(page)
+    answer({ status: 401, body: { detail: { code: 'unauthenticated', message: 'Sign in.' } } })
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
+    await expect(page.locator('[data-id]')).toHaveCount(0)
+  })
+
+  test('are dropped when another account is signed in: that one sees its own photos', async ({ page }) => {
+    const { m, answer, asked } = await open(page)
+    m.rows.splice(0, m.rows.length, makeRow(8), makeRow(9))
+    const seen: string[] = []
+    await page.exposeFunction('sawTile', (id: string) => seen.push(id))
+    await page.evaluate(() => {
+      const report = () => document.querySelectorAll<HTMLElement>('[data-id]').forEach((e) => void (window as unknown as { sawTile: (id: string) => void }).sawTile(e.dataset.id!))
+      new MutationObserver(report).observe(document.body, { childList: true, subtree: true })
+    })
+    answer({ status: 200, body: { id: 'u2', email: 'o@example.com', displayName: 'Olga', role: 'member', libraryId: 'l2', createdAt: '2026-01-01T00:00:00Z' } })
+    await expect(tile(page, 9)).toBeVisible()
+    await expect(page.locator('[role=gridcell][data-id]')).toHaveCount(2)
+    expect(asked()).toEqual([2, 2])
+    expect([...new Set(seen)].sort()).toEqual([idOf(8), idOf(9)])
+  })
+
+  test('are dropped when the keys are not ready, and asked for again once they are', async ({ page }) => {
+    let ready = false
+    const { answer, asked } = await (async () => {
+      const opening = open(page)
+      await page.route('**/api/uploads', (route) =>
+        ready ? route.fallback() : route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: { code: 'setup_incomplete', message: 'Finish setup first.' } }) }),
+      )
+      return opening
+    })()
+    answer()
+    await expect(page.getByRole('heading', { name: 'The owner is finishing setup' })).toBeVisible()
+    await expect(page.locator('[data-id]')).toHaveCount(0)
+    ready = true
+    await page.getByRole('button', { name: 'Check again' }).click()
+    await expect(tile(page, 3)).toBeVisible()
+    expect(asked()).toEqual([2, 2])
+  })
 })
 
 test.describe('no bucket', () => {

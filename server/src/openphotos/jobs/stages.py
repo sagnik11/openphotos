@@ -37,6 +37,10 @@ STAGE_TRASH_PURGE = "trash-purge"  # deletes the assets marked ``purge_requested
 STAGE_TRASH_SWEEP = "trash-sweep"  # hourly, per library: marks expired trash, queues a purge
 STAGE_ORPHAN_SWEEP = "orphan-sweep"  # instance wide (attached to the oldest library's row)
 
+# Originals without a row become photos (``openphotos.library.bring_back``). Only when the owner
+# starts it. Instance wide, no payload.
+STAGE_BRING_BACK = "bring-back"
+
 # The bucket copies of the wrapped keys (``openphotos.jobs.keys``). Instance wide, no payload.
 STAGE_KEY_COPIES = "key-copies"
 

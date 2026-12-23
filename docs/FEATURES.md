@@ -48,6 +48,7 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Bucket connection wizard that tests credentials, permissions and common misconfigurations before saving | Available |
 | Bucket credentials encrypted at rest on the server | Available |
 | Works on amd64 and arm64 servers | Available |
+| Bring back photos the database has forgotten, for example after the database host restored an older copy: one button for the owner, each photo returns to the person who uploaded it | Available |
 | Bucket recovery tool: every original in a folder on your computer, with only the bucket and the recovery kit, no database or server (`openphotos recover`, [guide](./deploy-cloudflare.md#23-get-your-files-back-without-the-site)) | Available |
 
 ## 2. Encryption and keys
@@ -58,10 +59,12 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Master key held by your server, with per-library keys derived from it | Available |
 | Recovery kit shown once at setup and confirmed by typing part of it back | Available |
 | A copy of every library key in the bucket, locked with the master key: checked before each upload and every 15 minutes, and shown on the storage page | Available |
-| A daily encrypted database backup in the bucket, made by the server itself, with its state on the storage page | Available |
+| An encrypted database backup in the bucket every day, and sooner after a large upload or many edits, made by the server itself, with its state on the storage page | Available |
 | Restoring it on any computer from the bucket and the recovery kit (`openphotos backup list / restore`) | Available |
 | No presigned bucket URLs for user content: every file is decrypted and checked by the server on its way to you | Available |
-| Key rotation and re-keying a library from the UI | Planned |
+| Replacing the master key from the settings page, with a new recovery kit and without uploading a photo again; both kits work until it is finished | Available |
+| Repairing the keys from the bucket when the database host restored an older copy of the database | Available |
+| Giving a library new keys and encrypting its files again | Planned |
 
 This is encryption at rest with server-held keys. It protects your files from the storage provider and from anyone who only has the bucket. It does not protect them from whoever runs the server. The design is in [docs/design/encryption.md](./design/encryption.md) and has not yet been independently reviewed.
 
@@ -88,7 +91,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Built for **very large files**: chunked 8 MiB parts, streaming encryption on the server, up to 64 GiB per file by default | Available |
 | Duplicate detection: a file already in your library is never uploaded twice | Available |
 | Upload straight into an album, including a shared album you can add to | Available |
-| Photos (JPEG, PNG, HEIC/HEIF, AVIF, WebP, TIFF), camera RAW files and videos | Available |
+| Photos (JPEG, PNG, HEIC/HEIF, AVIF, WebP, TIFF), camera RAW files and videos (MP4, MOV, MTS, MXF, MPEG, MKV, AVI and more) | Available |
+| Cinema RAW (Blackmagic RAW, RED R3D, Canon CRM, Nikon NEV) is stored, exported and downloaded as it is, without a preview | Available |
 | Moving a library from the old browser-only version to the server, without losing names, dates, favorites or albums | Available |
 
 ## 5. Processing
@@ -114,6 +118,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Colour placeholders while thumbnails load. Fast scrolling skips photos you fly past | Available |
 | Thumbnails cached permanently by the browser, and as encrypted copies on the server, so revisiting a screen is instant | Available |
 | Viewer with the full preview, video playback, and keyboard navigation | Available |
+| Keyboard shortcuts for browsing, selecting and acting on photos, listed by `?`; single-key ones can be turned off | Available |
+| Jump to a date from the keyboard | Available |
 | Search by file name or album with `/` or Ctrl+K | Available |
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
@@ -122,17 +128,17 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
 | Filter by people and tags | Planned |
 | List view with sortable, resizable columns, and a bento grid of mixed tile sizes. Selection, filters, the viewer and live updates work the same in every view | Available |
-| Deep zoom for very large DSLR images, and an info panel | Planned |
+| Deep zoom for very large DSLR images, and an info panel | Available |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
 | Setting, changing or removing the location of one or many photos: by place name, on the map, by coordinates, or the same as a photo taken around the same time. Photos without a location are listed by day, with a suggestion for each day. The original file is never changed | Available |
-| Graph view connecting photos by date, place and people | Planned |
+| Graph view connecting photos by date, place and people | Planned, once there are places or people to connect |
 
 ## 7. Organising
 
 | Feature | Status |
 |---|---|
-| Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A | Available |
+| Select many photos by click, Shift-click range, long press on touch, or keyboard. Select all with Ctrl+A, confirmed with the number above 1,000 | Available |
 | Bulk actions: favorite, add to album, remove from album, set cover, move in album order, download, move to Trash | Available |
 | Albums: create, rename, set cover, delete (photos stay in the library), add photos | Available |
 | A photo can be in many albums | Available |
@@ -142,8 +148,9 @@ This is encryption at rest with server-held keys. It protects your files from th
 | **Trash** with **Undo**, restore, delete forever and empty trash. Items are deleted for good after 30 days by default | Available |
 | Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
 | Automatic cleanup of leftover files in the bucket | Available |
-| Correct the date and time of one or many photos | Planned |
-| Smart albums and a near-duplicate finder | Planned |
+| Correct the date and time of one or many photos | Available |
+| **Similar photos**: groups of shots of the same scene and copies of the same picture, with a side-by-side compare and a suggestion which to keep. You choose; the others go to the Trash only after you confirm | Available |
+| **Smart albums**: save the current filter under a name. New photos that match show up on their own. Only you see them | Available |
 
 ## 8. Sharing
 
@@ -171,7 +178,7 @@ Everyone needs an account to see anything. There are no public links.
 | Download a selection or a whole album as **one ZIP**. It streams, so albums of many gigabytes work, with no compression and untouched files | Available |
 | RAW+JPEG pairs download both files | Available |
 | **Export** everything, an album or a selection: your untouched originals, with a JSON and an XMP file for each photo (date, place, favorite, your corrections) and a file per album, in ZIP parts of a size you pick. Each part works on its own and can be downloaded again | Available |
-| Import an export, or a folder with sidecars | Planned |
+| **Import** an OpenPhotos export, or a folder of photos with XMP files: favorites, corrected dates and places, and albums with their order and cover come back. Photos you already have are not uploaded again, and an interrupted import can be run again | Available |
 
 ## 10. Privacy and quality
 
@@ -181,6 +188,7 @@ Everyone needs an account to see anything. There are no public links.
 | Accessible: keyboard navigation throughout, screen reader labels, 44 px touch targets, reduced motion respected. Tested with axe | Available |
 | Works in Chrome, Edge, Firefox and Safari, on desktop and phone | Available |
 | Ready for translation (English first) | Available |
+| Install it on a phone, tablet or computer as an app of its own. Without a connection it opens and says so; no photo is stored for offline use | Available |
 | Every change runs unit, integration and browser tests on Chromium, Firefox and WebKit, plus a full-stack test against the real Docker deployment | Available |
 | Third-party licence notices and a GPL source offer for bundled codecs | Available |
 | External security and cryptography review | Planned, before v1.0 |

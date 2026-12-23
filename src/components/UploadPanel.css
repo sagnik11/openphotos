@@ -131,6 +131,39 @@
   outline: 1px solid var(--color-danger);
 }
 
+/* The photo a file is the same as: its thumbnail and name, opening it. As tall as a finger, without a taller row. */
+.upload-match {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
+.upload-match::after {
+  position: absolute;
+  inset: -0.6rem 0;
+  content: "";
+}
+
+.upload-match img {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+}
+
+.upload-match .upload-status {
+  min-width: 0;
+  overflow: hidden;
+  text-decoration: underline;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .upload-row__error {
   margin: var(--space-1) 0 0;
   color: var(--color-danger);

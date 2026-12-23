@@ -96,7 +96,8 @@ def _written(path: Path) -> int:
 
 
 def _make_root(settings: Settings) -> Path:
-    root = scratch_root(settings)
+    # Absolute, as ``mkdtemp`` answers from Python 3.12 on: the paths in ``_open`` are compared.
+    root = Path(os.path.abspath(scratch_root(settings)))
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         root.chmod(0o700)

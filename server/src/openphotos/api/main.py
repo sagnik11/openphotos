@@ -19,17 +19,21 @@ from openphotos.api import (
     assets,
     dates,
     downloads,
+    duplicates,
     events,
     exports,
     facets,
     health,
+    imports,
     keys,
+    keys_repair,
     library,
     locations,
     maps,
     me,
     places,
     shares,
+    smart_albums,
     timeline,
     trash,
     uploads,
@@ -41,7 +45,7 @@ from openphotos.auth.session import SECURE_COOKIE_NAME
 from openphotos.config import Settings, get_settings
 from openphotos.crypto.errors import MasterKeyError
 from openphotos.crypto.master import check_key_config
-from openphotos.db.session import create_sessionmaker, engine_from_settings, pooler_warning
+from openphotos.db.session import api_engine, create_reader, create_sessionmaker, pooler_warning
 from openphotos.export.progress import Transfers
 from openphotos.jobs.runner import listen_dsn
 from openphotos.jobs.wake import WakeHeaderMiddleware
@@ -109,10 +113,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     if warning := pooler_warning(settings.database_url):
         log.warning(warning)
-    engine = engine_from_settings(settings)
+    engine = api_engine(settings)
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = create_sessionmaker(engine)
+    app.state.reader = create_reader(engine)  # for routes marked ``reads_only``
     # Reads OPENPHOTOS_MASTER_KEY_FILE / OPENPHOTOS_MASTER_KEY from the environment when it
     # checks, never from Settings (so the key is not held in a settings object).
     app.state.keyring = Keyring(cache_ttl=settings.key_cache_ttl_seconds)
@@ -139,7 +144,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Bundled world basemap and the bucket's map manifest (OP-044).
     app.state.maps = maps.MapsRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
-    app.state.events = ChangeHub(listen_dsn(settings.database_url))
+    app.state.events = ChangeHub(
+        listen_dsn(settings.database_url), on_keys=lambda: app.state.keyring.announce()
+    )
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)
@@ -149,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(me.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
     app.include_router(keys.router, prefix="/api")
+    app.include_router(keys_repair.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(maps.router, prefix="/api")
@@ -166,6 +174,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(shares.router, prefix="/api")
     app.include_router(downloads.router, prefix="/api")
     app.include_router(exports.router, prefix="/api")
+    app.include_router(imports.router, prefix="/api")
+    app.include_router(duplicates.router, prefix="/api")
+    app.include_router(smart_albums.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app

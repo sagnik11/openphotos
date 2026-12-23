@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from librarykit import Who, add_asset
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 from timelinekit import decode
 
@@ -31,7 +31,7 @@ from openphotos.jobs.places import backfill
 from openphotos.library import filters
 from openphotos.library.facets import facet_counts
 from openphotos.library.filters import BBox, Filter
-from openphotos.library.listing import count_assets
+from openphotos.library.listing import count_of
 from openphotos.library.places import resolve_circles
 from openphotos.places.gazetteer import load_gazetteer
 
@@ -708,7 +708,7 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
             flt = await resolve_circles(db, alice, flt)
             result = await facet_counts(db, alice, user, flt, world["gazetteer"])
             c = result.counts
-            assert result.total == await count_assets(db, alice, flt), flt
+            assert result.total == await db.scalar(select(count_of(alice, flt))), flt
             expected: list[tuple[str, str, int, Filter]] = []
 
             def add(
@@ -758,7 +758,7 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
             assert sum(y.count for y in c.date.years) == sum(m[1] for m in months)
             for facet, value, count, selected in expected:
                 selected = await resolve_circles(db, alice, selected)
-                got = await count_assets(db, alice, selected)
+                got = await db.scalar(select(count_of(alice, selected)))
                 assert got == count, (facet, value, count, got, flt)
                 checked += 1
                 nonzero += count > 0

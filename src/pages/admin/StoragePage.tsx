@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
 import { fetchKeyStatus, fetchStorage, recheckStorage, type BackupHealth, type BucketKeys, type StorageConfig } from '../../auth/api'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
@@ -12,6 +13,11 @@ import { formatDate } from '../account/format'
 import { ReportView } from '../storage/ReportView'
 import { isR2Endpoint } from '../storage/r2'
 import { StorageForm } from '../storage/StorageForm'
+import { HeldFilesPanel } from './HeldFilesPanel'
+import { hasHeldNews } from './heldNews'
+import { TrashHoldPanel } from './TrashHoldPanel'
+
+const PROGRESS_MS = 5000
 
 /**
  * The connected bucket and its last checks, with Recheck; without one, the form that connects it (the setup wizard's).
@@ -48,6 +54,13 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  const running = config?.bringBack?.state === 'running'
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => void load(), PROGRESS_MS)
+    return () => clearInterval(timer)
+  }, [running, load])
 
   const recheck = async () => {
     setStatus('')
@@ -140,6 +153,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {keys.problem === 'bucket_instance_mismatch' && <p>{t('admin.storage.keys.otherServer')}</p>}
               <p className="field-hint">{t('admin.storage.keys.why')}</p>
               {keys.checkedAt && <p className="field-hint">{t('admin.storage.keys.checked', { date: formatDate(keys.checkedAt) })}</p>}
+              <Link to="/admin/keys">{t('admin.storage.keys.manage')}</Link>
             </Panel>
           )}
           {backup && (
@@ -148,8 +162,28 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {backup.problem === 'postgres_version_unsupported' && <p>{t('admin.storage.backup.version')}</p>}
               {backup.detail && <p className="field-hint">{t('admin.storage.backup.detail', { date: formatDate(backup.failedAt), detail: backup.detail })}</p>}
               {backup.lastSuccessAt && <p className="field-hint">{t('admin.storage.backup.last', { date: formatDate(backup.lastSuccessAt) })}</p>}
+              {typeof backup.photosSince === 'number' && <p className="field-hint">{t('admin.storage.backup.since', { count: backup.photosSince })}</p>}
               <p className="field-hint">{t('admin.storage.backup.why')}</p>
             </Panel>
+          )}
+          {config.trashHold && (
+            <TrashHoldPanel
+              hold={config.trashHold}
+              onDone={() => {
+                setStatus(t('admin.storage.trash.done'))
+                void load()
+              }}
+            />
+          )}
+          {hasHeldNews(config.heldFiles, config.bringBack) && (
+            <HeldFilesPanel
+              held={config.heldFiles ?? null}
+              run={config.bringBack ?? null}
+              onStarted={() => {
+                setStatus(t('admin.storage.bring.started'))
+                void load()
+              }}
+            />
           )}
           {config.report ? <ReportView report={config.report} headingLevel={2} /> : <p>{t('admin.storage.noReport')}</p>}
         </>

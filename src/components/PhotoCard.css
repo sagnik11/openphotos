@@ -249,6 +249,14 @@
   -webkit-user-drag: none;
 }
 
+/* A long press selects the photo; it must not select its caption as text. */
+@media (pointer: coarse) {
+  .photo-card {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 /* The round buttons draw at 28px; their hit area reaches the 44px target. */
 .select-btn::after,
 .favorite-btn::after {

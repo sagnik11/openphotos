@@ -26,6 +26,10 @@ poster and thumbnails and no proxy. One that does not fit at all, or is over
 ``too_large``, and the job succeeds, because nothing went wrong and trying again would not help.
 Both are ``skipped`` with the reason ``size``, so the player gets the original.
 
+A format that nothing here can open is stored the same way, with the reason ``format``: cinema RAW
+(``uploads/media.py``, ``NO_DECODER``), of which only the first bytes are read, and any other file
+whose codec this ffmpeg has no decoder for.
+
 Everything is replaced, never edited: new objects are written first, the database switches in
 one commit, then the old objects are deleted (a crash leaves at worst an unreferenced object), so
 a rerun after a crash or after ``rerun_stale`` is safe. Failures name their reason: a poster that
@@ -68,8 +72,11 @@ from openphotos.jobs.thumbs import (
 )
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.media import ffmpeg as ff
+from openphotos.media.containers import container_of
 from openphotos.media.derive import to_signed64
 from openphotos.media.sandbox import SandboxError, SandboxLimits, decode
+from openphotos.storage.types import ByteRange
+from openphotos.uploads.media import NO_DECODER
 
 # Bump with the poster position, the proxy parameters or the direct-play rule, then call
 # ``rerun_stale(stage="video")``. Settings (height, CRF) are not in it: change them and rerun
@@ -85,13 +92,27 @@ class _Failed(Exception):
         self.message = message
 
 
+class _Undecodable(Exception):  # noqa: N818
+    """The file is sound and ffmpeg has no decoder for its pictures."""
+
+    def __init__(self, probe: ff.Probe) -> None:
+        super().__init__("no decoder")
+        self.probe = probe
+
+
 def _mib(n: int) -> int:
     return n * 1024 * 1024
 
 
 async def _open_original(
-    ctx: JobContext, store: EncryptedStore, asset: Asset, original: StoredObject
+    ctx: JobContext,
+    store: EncryptedStore,
+    asset: Asset,
+    original: StoredObject,
+    *,
+    first: int | None = None,
 ) -> AsyncIterator[bytes]:
+    """The decrypted original, or only its ``first`` bytes."""
     kek = await ctx.keyring.library_kek(
         SqlKeyRepository(ctx.session), asset.library_id, original.library_key_version
     )
@@ -100,6 +121,15 @@ async def _open_original(
         role=Role.from_label(original.role),
         object_id=uuid.UUID(original.key.rsplit("/", 1)[-1]),
     )
+    if first is not None:
+        return await store.get_range(
+            original.key,
+            ByteRange(0, first - 1),
+            kek=kek,
+            expect=expect,
+            header=original.crypto_header,
+            plaintext_bytes=original.plaintext_bytes,
+        )
     return await store.get(
         original.key,
         kek=kek,
@@ -230,9 +260,11 @@ async def _fail_preview(ctx: JobContext, asset: Asset, code: str, message: str) 
     raise PermanentError(f"{code}: {message}"[:500])
 
 
-async def _store_only(ctx: JobContext, asset: Asset, size: int, room: int) -> None:
-    """Too large to open here: say so on the asset. The original is stored and plays as it is
-    where the browser can."""
+async def _store_only(
+    ctx: JobContext, asset: Asset, reason: str, error: str, probe: ff.Probe | None = None
+) -> None:
+    """Nothing can be made from it here: say why on the asset. The original is stored, and the
+    ``video`` variant is the original."""
     asset = await _lock(ctx, asset.id)
     has_thumb = await ctx.session.scalar(
         select(StoredObject.id)
@@ -240,13 +272,25 @@ async def _store_only(ctx: JobContext, asset: Asset, size: int, room: int) -> No
         .limit(1)
     )
     if has_thumb is None:  # a rerun on a smaller worker keeps what a larger one made
-        await _set_status(ctx, asset, "skipped", "size")
+        if probe is None:
+            await _set_status(ctx, asset, "skipped", reason)
+        else:
+            await _save_facts(ctx, asset, probe, "skipped", reason)
         asset.preview_status = PREVIEW_STATUS_UNSUPPORTED
-        asset.preview_error = "too_large"
-    ctx.log.warning(
-        "video too large to process here; the original is stored",
-        extra={"bytes": size, "scratch_capacity": room},
-    )
+        asset.preview_error = error
+
+
+async def _no_decoder(
+    ctx: JobContext, store: EncryptedStore, asset: Asset, original: StoredObject
+) -> None:
+    """A format nothing here can open. Its first bytes must still be what its name says; the rest,
+    often tens of gigabytes, stays in the bucket."""
+    stream = await _open_original(ctx, store, asset, original, first=ff.HEAD_BYTES)
+    head = b"".join([chunk async for chunk in stream])
+    if container_of(head) != ("r3d" if asset.mime == "video/x-r3d" else "mov"):
+        return await _fail_preview(ctx, asset, "unsupported", f"this is not {asset.mime}")
+    await _store_only(ctx, asset, "format", "format")
+    ctx.log.info("no decoder for this format; the original is stored", extra={"mime": asset.mime})
 
 
 def _memory(settings: Settings) -> int:
@@ -391,13 +435,20 @@ async def video(ctx: JobContext) -> None:
     ).scalar_one_or_none()
     if original is None:
         raise PermanentError("asset has no stored original")
+    if asset.mime in NO_DECODER:
+        return await _no_decoder(ctx, EncryptedStore(await ctx.object_store()), asset, original)
     size = original.plaintext_bytes
     room = capacity(settings)
     # The poster and other small files, then the proxy: rarely more than the original.
     need = size + _mib(64)
     need_with_proxy = need + min(size, 4 * 1024**3)
     if size > settings.video_max_original_bytes or need > room:
-        return await _store_only(ctx, asset, size, room)
+        await _store_only(ctx, asset, "size", "too_large")
+        ctx.log.warning(
+            "video too large to process here; the original is stored",
+            extra={"bytes": size, "scratch_capacity": room},
+        )
+        return
     with_proxy = need_with_proxy <= room
     try:
         ffmpeg_path = ff.find_tool(settings.ffmpeg_path)
@@ -427,6 +478,12 @@ async def video(ctx: JobContext) -> None:
                 )
     except _Failed as exc:
         await _fail_preview(ctx, asset, exc.code, exc.message)
+    except _Undecodable as exc:
+        await _store_only(ctx, asset, "format", "format", exc.probe)
+        ctx.log.warning(
+            "no decoder for this codec; the original is stored",
+            extra={"container": exc.probe.container, "codec": exc.probe.video_codec},
+        )
 
 
 async def _process(
@@ -452,9 +509,9 @@ async def _process(
         raise _Failed("too_large", "the original is larger than it was stored") from None
     with source.open("rb") as f:
         head = f.read(ff.HEAD_BYTES)
-    demuxer = ff.detect_demuxer(head)
+    demuxer = ff.detect_demuxer(head, asset.mime)
     if demuxer is None:
-        raise _Failed("unsupported", "this is not an MP4, MOV, Matroska, AVI or MPEG-TS video")
+        raise _Failed("unsupported", "the content is not a video of a type this server opens")
 
     # 2. Probe.
     try:
@@ -472,6 +529,8 @@ async def _process(
         if exc.code == "unavailable":
             raise RuntimeError(exc.message) from None
         raise _Failed(exc.code, exc.message) from None
+    if probe.video_codec is None:
+        raise _Undecodable(probe)
     faststart = demuxer == "mov" and ff.moov_first(source)
     plan = ff.plan_proxy(
         probe,
@@ -509,6 +568,8 @@ async def _process(
     except ff.ToolError as exc:
         if exc.code == "unavailable":
             raise RuntimeError(exc.message) from None
+        if exc.code == "undecodable":
+            raise _Undecodable(probe) from None
         raise _Failed(exc.code, exc.message) from None
     except SandboxError as exc:
         if exc.code == "unavailable":

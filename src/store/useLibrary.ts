@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { createLibraryApi } from './api'
+import { takeEarly } from './early'
 import { LocalLibraryStore } from './library'
 import { ServerLibraryStore } from './server'
 import type { LibraryStore } from './types'
@@ -25,5 +26,5 @@ export function useLibraryStore(
 }
 
 function defaultStore(serverUser: string | null): LibraryStore {
-  return serverUser ? new ServerLibraryStore(createLibraryApi()) : new LocalLibraryStore()
+  return serverUser ? new ServerLibraryStore(createLibraryApi(), { early: (filter) => takeEarly(serverUser, filter) }) : new LocalLibraryStore()
 }

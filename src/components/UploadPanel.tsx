@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatList } from '../i18n/format'
 import { createAnnouncer, type UploadNotice } from '../upload/announce'
@@ -6,16 +6,22 @@ import type { SkippedFile } from '../upload/files'
 import type { UploadError, UploadItemView, UploadSnapshot } from '../upload/engine'
 import { useStorageText } from '../storage/storageText'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
+import { NONE_LEFT_OUT, tallyUploads, type LeftOut } from '../upload/tally'
 import type { Processing } from '../upload/useProcessing'
 import type { UploadActions } from '../upload/useUploads'
 import { Button, IconButton } from '../ui/Button'
 import { cx } from '../ui/cx'
 import { Icon } from './Icon'
 import { StorageAction } from './StorageNotice'
+import { UploadList, UploadMatch, type MatchProps, type UploadLibrary } from './UploadList'
 
 type PanelProps = {
   snapshot: UploadSnapshot
   notice: UploadNotice | null
+  /** Chosen files that are not in the list, so that the numbers add up to what was chosen. */
+  left?: LeftOut
+  /** Knows the photos that files turned out to be the same as. It changes in place: draw the panel again when it does. */
+  library?: UploadLibrary
   actions: UploadActions
   onDismissNotice: () => void
   /** Opens the file picker, for resuming interrupted uploads. */
@@ -148,7 +154,19 @@ function SkippedNotice({ skipped, onDismiss }: { skipped: SkippedFile[]; onDismi
   )
 }
 
-function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; actions: UploadActions; thumbnail: boolean; stage: Processing | undefined }) {
+type RowProps = {
+  item: UploadItemView
+  actions: UploadActions
+  thumbnail: boolean
+  stage: Processing | undefined
+  /** The file is the same as a photo that is there already: the one the match props are about. */
+  match: boolean
+  position?: number
+  of?: number
+} & MatchProps
+
+/** Drawn again only when something about the file changed: the list hears of every step of every file. */
+const UploadRow = memo(function UploadRow({ item, actions, thumbnail, stage, match, matchName, matchThumb, openId, position, of }: RowProps) {
   const { t } = useTranslation()
   const errorText = useErrorText()
   const name = item.name
@@ -160,6 +178,7 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
 
   let chip: string = t(`upload.status.${item.state}`)
   if (item.state === 'done' && stage) chip = t(`upload.status.${stage === 'failed' ? 'noPreview' : stage}`)
+  else if (item.restored) chip = t('upload.status.restored')
   else if (moving && item.waiting === 'storage') chip = t('upload.status.waitingStorage')
   else if (item.state === 'uploading' && item.waiting === 'network') chip = t('upload.status.waitingNetwork')
   else if (item.state === 'uploading' && item.waiting === 'server') chip = t('upload.status.waitingServer')
@@ -172,7 +191,7 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
     if (item.speed > 0) detail.push(formatSpeed(item.speed))
     if (item.etaSeconds !== null) detail.push(formatEta(item.etaSeconds))
-  } else if (item.state === 'paused' && item.bytesDone > 0) {
+  } else if ((item.state === 'paused' || item.state === 'interrupted') && item.bytesDone > 0) {
     detail.push(t('upload.row.of', { done: formatBytes(item.bytesDone), total: formatBytes(item.size) }))
   } else if (item.state !== 'failed') {
     detail.push(formatBytes(item.size))
@@ -183,17 +202,21 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
     : t('upload.row.valueText', { percent: item.percent, done: formatBytes(item.bytesDone), total: formatBytes(item.size) })
 
   return (
-    <li className="upload-row" data-state={item.state} data-stage={item.state === 'done' ? stage : undefined}>
+    <li className="upload-row" data-state={item.state} data-stage={item.state === 'done' ? stage : undefined} aria-posinset={position} aria-setsize={of}>
       <Thumbnail item={item} enabled={thumbnail} />
       <div className="upload-row__main">
         <p className="upload-row__name" title={item.relativePath ?? name}>
           {name}
         </p>
         <p className="upload-row__meta">
-          <span className={cx('upload-status', `upload-status--${item.state}`, item.state === 'done' && stage && `is-${stage}`)}>
-            {item.state === 'done' && stage === 'processing' && <span className="spinner" aria-hidden="true" />}
-            {chip}
-          </span>
+          {match ? (
+            <UploadMatch name={name} matchName={matchName} matchThumb={matchThumb} openId={openId} />
+          ) : (
+            <span className={cx('upload-status', `upload-status--${item.state}`, item.state === 'done' && stage && `is-${stage}`)}>
+              {item.state === 'done' && stage === 'processing' && <span className="spinner" aria-hidden="true" />}
+              {chip}
+            </span>
+          )}
           {detail.length > 0 && <span>{formatList(detail)}</span>}
         </p>
         {showBar && (
@@ -245,13 +268,13 @@ function UploadRow({ item, actions, thumbnail, stage }: { item: UploadItemView; 
       </div>
     </li>
   )
-}
+})
 
 /**
  * The upload list: bottom-right on desktop, a sheet above the tab bar on small screens, a compact pill when
  * collapsed. Nothing renders while there is nothing to show.
  */
-export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSelectFiles, processing = NOTHING_PROCESSING }: PanelProps) {
+export function UploadPanel({ snapshot, notice, left = NONE_LEFT_OUT, library, actions, onDismissNotice, onSelectFiles, processing = NOTHING_PROCESSING }: PanelProps) {
   const { t } = useTranslation()
   const storageText = useStorageText()
   const bodyId = useId()
@@ -282,15 +305,27 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
   else if (items.length > 0) title = t('upload.head.done')
   else title = problems > 0 ? t('upload.head.notUploaded', { count: problems }) : t('upload.head.skipped')
 
-  const counts = [
-    ...(summary.done ? [t('upload.counts.done', { count: summary.done })] : []),
-    ...(summary.duplicate ? [t('upload.counts.duplicate', { count: summary.duplicate })] : []),
-    ...(summary.failed ? [t('upload.counts.failed', { count: summary.failed })] : []),
-  ]
+  const tally = tallyUploads(items)
+  const parts = (
+    [
+      ['done', tally.uploaded],
+      ['restored', tally.restored],
+      ['duplicate', tally.already],
+      ['copies', tally.copies],
+      ['failed', tally.failed],
+      // When everything was skipped, the title says it already.
+      ['skipped', items.length > 0 || left.removed > 0 ? left.skipped : 0],
+      ['removed', left.removed],
+    ] as const
+  ).filter(([, count]) => count > 0)
+  const counts = parts.map(([key, count]) => t(`upload.counts.${key}`, { count }))
   let subtitle = ''
   if (summary.offline) subtitle = t('upload.head.offline')
   else if (summary.busy && summary.speed > 0) {
     subtitle = formatList([formatSpeed(summary.speed), ...(summary.etaSeconds !== null ? [formatEta(summary.etaSeconds)] : []), ...counts])
+  } else if (!summary.busy && summary.paused + summary.interrupted === 0 && parts.length > 1) {
+    // A total only when every file is in one of the numbers.
+    subtitle = t('upload.counts.total', { count: parts.reduce((sum, [, count]) => sum + count, 0), counts: formatList(counts) })
   } else subtitle = formatList(counts)
 
   const hasPaused = summary.paused > 0
@@ -388,18 +423,27 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
             </div>
           )}
           {items.length > 0 && (
-            <ul className="upload-list">
-              {items.map((item, index) => (
+            <UploadList
+              items={items}
+              tally={tally}
+              busy={summary.busy}
+              library={library}
+              row={(item, index, match) => (
                 <UploadRow
                   key={item.id}
                   item={item}
                   actions={actions}
                   thumbnail={index < THUMBNAIL_ROWS}
                   stage={item.assetId ? processing.get(item.assetId) : undefined}
+                  match={match !== null}
+                  {...match}
+                  position={index + 1}
+                  of={items.length}
                 />
-              ))}
-            </ul>
+              )}
+            />
           )}
+          {!summary.busy && tally.copies > 0 && <p className="upload-keepopen">{t('upload.copiesNote')}</p>}
           {summary.busy && !blocked && <p className="upload-keepopen">{t('upload.keepOpen')}</p>}
           {!summary.busy && preparing > 0 && <p className="upload-keepopen">{t('upload.processingNote')}</p>}
         </div>
@@ -412,7 +456,12 @@ export function UploadPanel({ snapshot, notice, actions, onDismissNotice, onSele
  * The polite live region for uploads. It stays mounted so assistive technology is already watching when text
  * arrives, and it speaks only at milestones (see `createAnnouncer`), never for every percent.
  */
-export function UploadAnnouncer({ snapshot, notice, processing = NOTHING_PROCESSING }: { snapshot: UploadSnapshot; notice: UploadNotice | null; processing?: ReadonlyMap<string, Processing> }) {
+export function UploadAnnouncer({
+  snapshot,
+  notice,
+  left = NONE_LEFT_OUT,
+  processing = NOTHING_PROCESSING,
+}: Pick<PanelProps, 'snapshot' | 'notice' | 'left' | 'processing'>) {
   const { t } = useTranslation()
   const [message, setMessage] = useState('')
   const announcer = useMemo(
@@ -421,9 +470,9 @@ export function UploadAnnouncer({ snapshot, notice, processing = NOTHING_PROCESS
   )
   useEffect(() => {
     const preparing = [...processing.values()].filter((stage) => stage === 'processing').length
-    const next = announcer(snapshot.summary, notice, preparing, processing.size - preparing)
+    const next = announcer(snapshot.summary, notice, preparing, processing.size - preparing, { ...tallyUploads(snapshot.items), ...left })
     if (next) setMessage(next)
-  }, [announcer, snapshot.summary, notice, processing])
+  }, [announcer, snapshot, notice, left, processing])
   return (
     <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="upload-live">
       {message}

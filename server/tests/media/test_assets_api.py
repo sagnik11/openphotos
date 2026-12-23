@@ -15,11 +15,11 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select, update
 
+from keysetup import keys_set_up
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.auth.deps import Principal, current_principal
 from openphotos.config import Settings
-from openphotos.crypto import MasterKey
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import (
@@ -58,10 +58,9 @@ class Who:
 @pytest.fixture
 async def app(migrated_url: str) -> AsyncIterator[FastAPI]:
     application = create_app(Settings(database_url=migrated_url, log_format="console"))
-    master, _kit = MasterKey.generate()
-    application.state.keyring.adopt(master, uuid7(), confirmed=True)
     application.state.store = MemoryStore()
-    yield application
+    async with keys_set_up(application):
+        yield application
     await application.state.storage.aclose()
     await application.state.engine.dispose()
 
