@@ -117,6 +117,13 @@ function scrolledSince(scrollY: number): boolean {
   return moved > 0 || window.scrollY < end - 1
 }
 
+/** Whether some of this item's row is on screen, with the grid's top at `gridTop` in the viewport. */
+function inView(layout: LayoutResult, index: number, gridTop: number): boolean {
+  const row = layout.tileRow[index]
+  const top = gridTop + layout.rowTop[row]
+  return top < window.innerHeight && top + layout.rowHeight[row] > 0
+}
+
 const instant = 'instant' as ScrollBehavior
 
 /**
@@ -159,7 +166,8 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
   const pendingFocus = useRef<{ id: string; layout: LayoutResult } | null>(null)
   // The item focus was on last, and where: a Shift+click selects from it, and focus returns there (or next to it)
   // when a new layout takes its element away. `el` is null once it left the page for another reason (scrolling).
-  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean } | null>(null)
+  // `onScreen`: it was in view in the layout before this one, and is to stay in view.
+  const lastFocus = useRef<{ id: string; index: number; el: HTMLElement | null; lost?: boolean; onScreen?: boolean } | null>(null)
   const laidOut = useRef(layout)
   const clickFrom = useRef<string | null>(null)
 
@@ -225,6 +233,12 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     const last = seen.current
     const el = root.current
     if (last && el && last.layout !== layout) {
+      const focus = lastFocus.current
+      if (focus?.el && !(focus.lost && focus.onScreen)) {
+        const moved = scrolledSince(last.scrollY) ? 0 : window.scrollY - last.scrollY
+        const index = last.snapshot.find(focus.id)
+        focus.onScreen = index >= 0 && inView(last.layout, index, el.getBoundingClientRect().top + moved)
+      }
       const switched = last.layout.options.style !== layout.options.style
       // Scrolls are looked at once a frame, so the page may have moved since: then the anchor is what is at the top
       // now, in the layout that was on screen. The old one would undo the scroll.
@@ -425,8 +439,15 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     if (!layout?.count || !snapshot.count) return
     const at = snapshot.find(last.id)
     const id = snapshot.idAt(at >= 0 ? at : Math.min(last.index, snapshot.count - 1, layout.count - 1))
-    // The page stays where it is: the user may have scrolled, and the layout keeps its own anchor.
-    cellOf(id, focusColumn)?.focus({ preventScroll: true })
+    const cell = cellOf(id, focusColumn)
+    // The page stays where it is: the user may have scrolled, and the layout keeps its own anchor. But a photo that was
+    // in view stays in view. (A shorter layout on the way to this one moves the page: the photo could now be so far
+    // away that it is not drawn, and focus would never return.)
+    const top = root.current?.getBoundingClientRect().top
+    const away = last.onScreen && at >= 0 && at < layout.count && top !== undefined && !inView(layout, at, top)
+    if (away && !cell) return scrollToItem(id, at, layout)
+    cell?.focus({ preventScroll: true })
+    if (away) cell?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   })
 
   /** What a drag or a move key on this item takes: the selection when the item is in it, else the item. */

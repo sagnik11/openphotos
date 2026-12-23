@@ -284,6 +284,36 @@ test('jump to a date while the new grouping is still being laid out: focus gets 
   await expect(page.locator('[role="gridcell"]:focus')).toHaveAttribute('aria-label', /Jul \d+, 2023/)
 })
 
+test('a photo that was jumped to keeps the focus through layouts that arrive after it', async ({ page }) => {
+  // Every layout is held back a moment, and `waiting` counts those that have not arrived.
+  await page.addInitScript(() => {
+    const w = window as unknown as { late?: boolean; waiting: number }
+    w.waiting = 0
+    const post = Worker.prototype.postMessage as (...args: unknown[]) => void
+    const heard = new WeakSet<Worker>()
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      if (!w.late) return post.apply(this, args)
+      if (!heard.has(this)) this.addEventListener('message', () => w.waiting--)
+      heard.add(this)
+      w.waiting++
+      setTimeout(() => post.apply(this, args), 250)
+    }
+  })
+  // One month, so the last photo is far down by day and near by year.
+  await open(page, Array.from({ length: 40 }, (_, i) => makeRow(i + 1)))
+  await page.evaluate(() => Object.assign(window, { late: true }))
+  await press(page, '3', '2', '1')
+  await expect(page.getByRole('radio', { name: 'Day' })).toHaveAttribute('aria-checked', 'true')
+  await press(page, 'g', 'd')
+  await page.getByRole('dialog', { name: 'Jump to date' }).getByLabel('Date').fill('2023-07-31')
+  await press(page, 'Enter')
+  await expect.poll(() => focusedId(page)).toBe(idOf(1))
+  await expect.poll(() => page.evaluate(() => (window as unknown as { waiting: number }).waiting)).toBe(0)
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await expect.poll(() => focusedId(page)).toBe(idOf(1))
+  await expect(focused(page)).toBeInViewport()
+})
+
 test('actions: favorite, add to an album, Move to Trash and Undo, on the focused photo', async ({ page }) => {
   const mock = await mockLibrary(page, library(6))
   mock.albums.push({ id: 'al1', name: 'Goa', members: new Set() })
