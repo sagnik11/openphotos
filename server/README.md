@@ -536,7 +536,8 @@ original if the database is lost; without them they are not. So (`openphotos.key
 * **A copy is never replaced or deleted on a guess.** A copy that opens to a *different* key than the
   database's stays (`envelope_conflict`): photos may need it. Rotate that library's key to go on.
   Copies of keys the database does not know stay too: after restoring an older backup they may be
-  the last ones.
+  the last ones. A master-key rotation copies them under the new key as well; the copy under the old
+  key goes at the end of the rotation, and only if the new one opens.
 * **Status:** `bucketKeys` in `GET /api/admin/keys`, on the storage page and in
   `openphotos keys status`: `ok`, `missing` (with a count), `error`, `overdue` (no check for two
   hours) or `unchecked`. It is kept in the setting `crypto.bucket_keys`.
