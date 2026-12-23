@@ -24,10 +24,12 @@ from uploadkit import (
     upload_row,
 )
 
-from openphotos.db.models import Asset, StoredObject
+from openphotos.db.models import Asset, Job, StoredObject
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, load_handlers
 from openphotos.library import orphans
+from openphotos.uploads import service
+from openphotos.uploads.runtime import UploadRuntime
 
 pytestmark = pytest.mark.anyio
 
@@ -178,7 +180,12 @@ async def test_adding_a_trashed_file_again_takes_it_out_of_the_trash(
 
     again = await create(api, data, name="again.jpg")
     assert again.status_code == 200, again.text
-    assert again.json() == {"duplicate": True, "assetId": asset_id, "upload": None}
+    assert again.json() == {
+        "duplicate": True,
+        "restored": True,
+        "assetId": asset_id,
+        "upload": None,
+    }
     assert await in_library(api) == (1, 0)
     assert await photo_objects(store) == objects  # nothing was stored twice
 
@@ -202,11 +209,12 @@ async def test_a_trashed_file_sent_without_its_hash_also_comes_back(
     done = await complete(api, upload["id"])
     assert done.status_code == 200, done.text
     assert done.json()["duplicate"] is True and done.json()["assetId"] == asset_id
+    assert done.json()["restored"] is True
     assert await in_library(api) == (1, 0)
     assert await photo_objects(store) == objects  # the second copy was removed
 
 
-async def test_an_upload_of_a_file_whose_asset_is_being_purged_fails_cleanly(
+async def test_an_upload_of_a_file_whose_asset_is_being_purged_waits_for_the_purge(
     app: FastAPI, api: httpx.AsyncClient, store: TestStore
 ) -> None:
     data = payload(PART + 11, seed=34)
@@ -221,8 +229,8 @@ async def test_an_upload_of_a_file_whose_asset_is_being_purged_fails_cleanly(
     wait = await create(api, data, name="again.jpg")
     assert wait.status_code == 503 and error_code(wait) == "asset_being_deleted"
     assert int(wait.headers["Retry-After"]) > 0
-    # ... and when another one just sends it, completing it (the old row still holds the hash) fails
-    # instead of attaching the new bytes to an asset that is about to disappear.
+    # ... and when another one just sends it, completing it (the old row still holds the hash)
+    # is refused instead of attaching the new bytes to an asset that is about to disappear.
     upload = await start(api, data, name="again.jpg", declare=False)
     for n, chunk in enumerate((data[:PART], data[PART:]), start=1):
         response = await api.put(
@@ -232,9 +240,63 @@ async def test_an_upload_of_a_file_whose_asset_is_being_purged_fails_cleanly(
         )
         assert response.status_code == 200, response.text
     failed = await complete(api, upload["id"])
-    assert failed.status_code == 409 and error_code(failed) == "asset_being_deleted"
-    assert not store.has((await upload_row(app, upload["id"])).object_key)  # cleaned up
+    assert failed.status_code == 503 and error_code(failed) == "asset_being_deleted"
+    assert int(failed.headers["Retry-After"]) > 0
+    row = await upload_row(app, upload["id"])
+    assert row.state == "uploading" and store.has(row.object_key)  # nothing is sent again
 
     await run_purge_jobs(app, store)
-    retry = await upload_file(api, data, name="again.jpg")  # after the purge it just works
-    assert retry.json()["duplicate"] is False
+    retry = await complete(api, upload["id"])  # the same session: after the purge it just works
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["duplicate"] is False and retry.json()["assetId"] != asset_id
+    assert store.has(row.object_key)
+
+
+async def test_a_large_upload_waits_for_the_purge_without_being_read_again(
+    app: FastAPI, api: httpx.AsyncClient, store: TestStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.state.settings.upload_inline_verify_max_bytes = 0
+    data = payload(PART + 11, seed=37)
+    asset_id = (await upload_file(api, data)).json()["assetId"]
+    await api.post("/api/assets/trash", json={"assetIds": [asset_id]})
+    await api.post("/api/trash/purge", json={"assetIds": [asset_id]})
+    upload = await start(api, data, name="again.jpg", declare=False)
+    for n, chunk in enumerate((data[:PART], data[PART:]), start=1):
+        response = await api.put(
+            f"/api/uploads/{upload['id']}/parts/{n}",
+            content=chunk,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert response.status_code == 200, response.text
+    app.state.uploads = UploadRuntime(app.state.settings)  # the running hash is gone
+    assert (await complete(api, upload["id"])).status_code == 202
+    row = await upload_row(app, upload["id"])
+
+    reads: list[int] = []
+    real = service.plaintext_sha256
+
+    async def counted(*args: Any) -> str:
+        reads.append(1)
+        return await real(*args)
+
+    monkeypatch.setattr(service, "plaintext_sha256", counted)
+
+    async def verify() -> service.Outcome | None:
+        async with app.state.sessionmaker() as db:
+            return await service.verify(
+                db, keyring=app.state.keyring, store=store, upload_id=row.id
+            )
+
+    assert await verify() is None
+    assert (await upload_row(app, upload["id"])).state == "verifying"
+    async with app.state.sessionmaker() as db:
+        jobs = await db.scalar(
+            select(func.count()).select_from(Job).where(Job.stage == service.STAGE_VERIFY)
+        )
+    assert jobs == 2  # the one from the completion, and one for later
+
+    await run_purge_jobs(app, store)
+    outcome = await verify()
+    assert outcome is not None and outcome.state == "complete" and not outcome.duplicate
+    assert reads == [1]
+    assert store.has(row.object_key)

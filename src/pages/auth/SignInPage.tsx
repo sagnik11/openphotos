@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isApiError } from '../../api/http'
 import { authClient, callAuth } from '../../auth/client'
@@ -6,6 +6,7 @@ import { errorText } from '../../auth/errors'
 import { useAuth } from '../../auth/session'
 import { useForm } from '../../auth/useForm'
 import { Button } from '../../ui/Button'
+import { subscribeKept, uploadsWait } from '../../upload/keep'
 import { ErrorSummary, TextField } from '../../ui/Form'
 import { AuthLayout } from './AuthLayout'
 
@@ -23,6 +24,7 @@ export function SignInPage() {
   const [passkeyBusy, setPasskeyBusy] = useState(false)
   const mounted = useRef(true)
 
+  const uploads = useSyncExternalStore(subscribeKept, uploadsWait)
   const notice = state.status === 'signed-out' ? state.notice : undefined
 
   const finish = async () => {
@@ -87,6 +89,7 @@ export function SignInPage() {
       {notice && (
         <p className="auth-notice" role="status">
           {notice === 'reauth' ? t('signIn.noticeReauth') : t('signIn.noticeExpired')}
+          {uploads && ` ${t('signIn.noticeUploads')}`}
         </p>
       )}
       <form onSubmit={onSubmit} noValidate>

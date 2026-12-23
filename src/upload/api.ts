@@ -169,7 +169,7 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
   return {
     async create(request: CreateRequest, { signal }): Promise<CreateResult> {
       const { body } = await send('/api/uploads', { method: 'POST', signal, body: toJson(request) })
-      if (body.duplicate === true) return { duplicate: true, assetId: String(body.assetId) }
+      if (body.duplicate === true) return { duplicate: true, assetId: String(body.assetId), restored: body.restored === true }
       return { duplicate: false, session: toSession(body.upload as Json) }
     },
 
@@ -183,7 +183,7 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
         const answer = await putBody('/api/uploads/file', blob, { 'X-OpenPhotos-File': toBase64(toJson(request)) }, options)
         // Something else than the server answered (a proxy's page, say): do not take the file for stored.
         if (typeof answer?.assetId !== 'string') throw new TransportError('http', { status: 502 })
-        return { assetId: answer.assetId, duplicate: answer.duplicate === true }
+        return { assetId: answer.assetId, duplicate: answer.duplicate === true, restored: answer.restored === true }
       } catch (error) {
         // An older server does not know the address, and a proxy with an older configuration stops the body.
         const unknown =
@@ -210,7 +210,7 @@ export function createHttpTransport(fetchImpl: typeof fetch = (...args) => fetch
     async complete(id, { signal }): Promise<CompleteResult> {
       const { status, body } = await send(`/api/uploads/${encodeURIComponent(id)}/complete`, { method: 'POST', signal })
       if (status === 202 || body.state === 'verifying') return { state: 'verifying' }
-      return { state: 'complete', assetId: String(body.assetId), duplicate: body.duplicate === true }
+      return { state: 'complete', assetId: String(body.assetId), duplicate: body.duplicate === true, restored: body.restored === true }
     },
 
     async abort(id) {

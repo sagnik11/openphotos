@@ -528,6 +528,7 @@
     "counts": {
       "done": "{count, number} uploaded",
       "duplicate": "{count, number} already in your library",
+      "restored": "{count, number} back from the Trash",
       "failed": "{count, number} failed"
     },
     "progress": {
@@ -560,6 +561,7 @@
       "paused": "Paused",
       "done": "Uploaded",
       "duplicate": "Already in your library",
+      "restored": "Back from the Trash",
       "failed": "Failed",
       "interrupted": "Select the file again",
       "waitingNetwork": "Waiting for network",
@@ -622,7 +624,7 @@
       "online": "Back online. Uploads resumed.",
       "noStorage": "Uploads are waiting: there is no bucket to store files in.",
       "storageBack": "The bucket is ready. Uploads resumed.",
-      "finished": "Uploads finished: {done, number} uploaded, {duplicate, number} already in your library, {failed, number} failed.",
+      "finished": "Uploads finished: {done, number} uploaded, {restored, plural, =0 {} other {# back from the Trash, }}{duplicate, number} already in your library, {failed, number} failed.",
       "ready": "The server is done preparing your uploaded files."
     },
     "processingNote": "Your files are safe on the server, which is now making previews. This can take a minute or two. You can close this tab."
@@ -709,6 +711,7 @@
     "emailRequired": "Enter your email address.",
     "passwordRequired": "Enter your password.",
     "noticeExpired": "Your session ended. Sign in again to continue.",
+    "noticeUploads": "Keep this tab open: your uploads go on after that.",
     "noticeReauth": "For your security, sign in again to continue.",
     "passkeyWaiting": "Waiting for your passkey…"
   },

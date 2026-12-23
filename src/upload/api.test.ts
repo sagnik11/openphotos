@@ -46,15 +46,15 @@ describe('http transport', () => {
       json(200, { duplicate: true, assetId: 'x', upload: null }),
       json(200, { known: { ab: 'asset' } }),
       json(202, { state: 'verifying', assetId: null, duplicate: false }),
-      json(200, { state: 'complete', assetId: 'z', duplicate: true }),
+      json(200, { state: 'complete', assetId: 'z', duplicate: true, restored: true }),
     ]
     const fetchMock = vi.fn(async () => answers.shift()!)
     const t = createHttpTransport(fetchMock as unknown as typeof fetch)
-    expect(await t.create({ fileName: 'a.jpg', size: 1, mime: '' }, { signal })).toEqual({ duplicate: true, assetId: 'x' })
+    expect(await t.create({ fileName: 'a.jpg', size: 1, mime: '' }, { signal })).toEqual({ duplicate: true, assetId: 'x', restored: false })
     expect(await t.check(['ab'], { signal })).toEqual({ ab: 'asset' })
     expect(JSON.parse((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)).toEqual({ sha256: ['ab'] })
     expect(await t.complete('u1', { signal })).toEqual({ state: 'verifying' })
-    expect(await t.complete('u1', { signal })).toEqual({ state: 'complete', assetId: 'z', duplicate: true })
+    expect(await t.complete('u1', { signal })).toEqual({ state: 'complete', assetId: 'z', duplicate: true, restored: true })
   })
 
   it('turns error answers into TransportErrors with code, detail and Retry-After', async () => {
@@ -171,7 +171,7 @@ describe('part upload (XHR)', () => {
       lastModified: 5,
       hints: { relativePath: 'a/Été 1.jpg' },
     })
-    expect(await answer(200, { state: 'complete', assetId: 'a1', duplicate: false })).toEqual({ assetId: 'a1', duplicate: false })
+    expect(await answer(200, { state: 'complete', assetId: 'a1', duplicate: false })).toEqual({ assetId: 'a1', duplicate: false, restored: false })
   })
 
   it('asks for a session where whole files are not taken, and passes other refusals on', async () => {

@@ -111,7 +111,7 @@ describe('retries', () => {
   })
 
   it('fails the file after the retry budget and keeps the session for Retry', async () => {
-    const { engine, transport, state, store } = setup({ retry: { attempts: 2 } })
+    const { engine, transport, state, store } = setup({ retry: { lastingMs: 2000 } })
     transport.partBehavior = () => new TransportError('http', { status: 503, code: 'storage_unavailable' })
     engine.add([makeFile('a.jpg', 10)])
     await settle()
@@ -534,7 +534,8 @@ describe('classify', () => {
     expect(http(409, 'part_mismatch').action).toBe('restart')
     expect(http(410).action).toBe('restart')
     expect(http(415).action).toBe('fatal')
-    expect(http(401).action).toBe('fatal')
+    expect(http(401).action).toBe('wait-signin')
+    expect(http(403).action).toBe('fatal')
     expect(http(409, 'parts_missing', { missingParts: [3] })).toEqual({ action: 'missing', parts: [3] })
   })
 })

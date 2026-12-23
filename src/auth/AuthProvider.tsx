@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onApiEvent } from '../api/http'
 import { serverForcedOff } from '../upload/api'
+import { letGo } from '../upload/keep'
 import { AuthContext, bootstrap, defaultBootstrap, type AuthState, type Bootstrap } from './session'
 
 type ProviderProps = { children: ReactNode; deps?: Bootstrap }
@@ -67,6 +68,7 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
     } catch {
       // The cookie may already be gone; the local view ends either way.
     }
+    letGo()
     if (live.current) setState({ status: 'signed-out' })
   }, [])
 

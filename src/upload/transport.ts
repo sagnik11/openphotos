@@ -53,10 +53,11 @@ export type CreateRequest = {
   relativePath?: string
 }
 
-export type CreateResult = { duplicate: true; assetId: string } | { duplicate: false; session: SessionInfo }
+/** `restored`: the duplicate was in the Trash until now. */
+export type CreateResult = { duplicate: true; assetId: string; restored?: boolean } | { duplicate: false; session: SessionInfo }
 
 export type CompleteResult =
-  | { state: 'complete'; assetId: string; duplicate: boolean }
+  | { state: 'complete'; assetId: string; duplicate: boolean; restored?: boolean }
   | { state: 'verifying' }
 
 /** Largest file worth trying to send in one request: the size of a part (server/README.md, "Uploads"). */
@@ -82,7 +83,7 @@ export interface UploadTransport {
     request: CreateRequest,
     body: Blob,
     options: RequestOptions & { onProgress: (loaded: number) => void },
-  ): Promise<{ assetId: string; duplicate: boolean }>
+  ): Promise<{ assetId: string; duplicate: boolean; restored?: boolean }>
   status(id: string, options: RequestOptions): Promise<SessionInfo>
   complete(id: string, options: RequestOptions): Promise<CompleteResult>
   /** Which of these SHA-256 hashes (hex) the library already has: hash -> asset id. One request, up to 1000 hashes. */
