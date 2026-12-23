@@ -55,27 +55,43 @@ class StoreProvider:
         self._loaded_at = 0.0
         self._retired: list[ObjectStore] = []
 
-    async def get(self) -> ObjectStore:
+    async def get(self, db: AsyncSession | None = None) -> ObjectStore:
+        """The bucket. A request passes its own session as ``db``: whoever holds a connection must
+        not wait for another one, or for someone who does, because when all requests do that none
+        of them goes on. ``db`` is left as it was: with its connection, or without one."""
         if self._store is not None and self._clock() - self._loaded_at < CACHE_TTL_S:
             return self._store
+        if is_environment_managed(self._settings):
+            return await self._current(None)
+        if db is None:
+            async with self._sessionmaker() as own:
+                return await self.get(own)
+        held = db.in_transaction()
+        try:
+            await db.connection()  # before the lock, which others wait for with theirs
+            return await self._current(db)
+        finally:
+            if not held:
+                await db.rollback()
+
+    async def _current(self, db: AsyncSession | None) -> ObjectStore:
         async with self._lock:
             if self._store is None or self._clock() - self._loaded_at >= CACHE_TTL_S:
-                fresh = await self._load()
+                fresh = await self._load(db)
                 if self._store is not None:
                     self._retired.append(self._store)
                 self._store, self._loaded_at = fresh, self._clock()
             return cast(ObjectStore, self._store)
 
-    async def _load(self) -> ObjectStore:
-        if not is_environment_managed(self._settings):
-            async with self._sessionmaker() as db:
-                row = await load_row(db)
-                if row is not None:
-                    credentials = None
-                    if row.credentials_enc is not None:
-                        master, instance_id = self._keys()
-                        credentials = open_credentials(master, row, instance_id=instance_id)
-                    return build_store(row_settings(row), credentials)
+    async def _load(self, db: AsyncSession | None) -> ObjectStore:
+        if db is not None:
+            row = await load_row(db)
+            if row is not None:
+                credentials = None
+                if row.credentials_enc is not None:
+                    master, instance_id = self._keys()
+                    credentials = open_credentials(master, row, instance_id=instance_id)
+                return build_store(row_settings(row), credentials)
             try:
                 return create_store(self._settings)
             except StorageConfigError as exc:

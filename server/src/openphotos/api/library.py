@@ -169,7 +169,7 @@ async def library_summary(lib: Lib, db: Db, request: Request) -> LibrarySummary:
         favorites=favorites,
         albums=albums,
         sync_token=str(token or 0),
-        storage=await storage_state(request),
+        storage=await storage_state(request, db),
     )
 
 

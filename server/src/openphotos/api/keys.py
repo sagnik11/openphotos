@@ -22,6 +22,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field, StringConstraints
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.schemas import ApiModel, RequestModel
@@ -70,14 +71,14 @@ async def get_key_repo(db: Db) -> AsyncIterator[KeyRepository]:
     yield SqlKeyRepository(db)
 
 
-async def get_store(request: Request) -> ObjectStore | None:
+async def get_store(request: Request, db: Db) -> ObjectStore | None:
     """The bucket, if one is available. Key envelopes are published to it when it is.
 
     ``app.state.store`` is an override (tests); otherwise it is the app's ``StoreProvider``: the
     connection saved through ``/api/admin/storage``, else the ``OPENPHOTOS_STORAGE_*`` settings.
     """
     try:
-        return await _open_store(request)
+        return await _open_store(request, db)
     except _NO_STORE_ERRORS as exc:
         log.warning("no object store: %s", type(exc).__name__)
         return None
@@ -88,19 +89,19 @@ _NO_STORE_ERRORS = (StorageError, KeyLifecycleError, CredentialsUnreadable)
 StorageState = Literal["connected", "not_connected", "unreadable"]
 
 
-async def _open_store(request: Request) -> ObjectStore:
+async def _open_store(request: Request, db: AsyncSession) -> ObjectStore:
     state = request.app.state
     if getattr(state, "store", None) is not None:
         return state.store
-    return await state.storage.get()
+    return await state.storage.get(db)
 
 
-async def require_store(request: Request) -> ObjectStore:
+async def require_store(request: Request, db: Db) -> ObjectStore:
     """The bucket, or a 503 whose code says why there is none: ``storage_not_configured`` (the
     owner has not connected one), ``credentials_unreadable`` (one is saved, but this server's
     master key does not open its credentials) or ``storage_unavailable`` (anything else)."""
     try:
-        return await _open_store(request)
+        return await _open_store(request, db)
     except StorageNotConfigured:
         code, message = "storage_not_configured", "No storage bucket is connected."
     except (KeyLifecycleError, CredentialsUnreadable) as exc:
@@ -112,11 +113,11 @@ async def require_store(request: Request) -> ObjectStore:
     raise api_error(503, code, message, headers={"Retry-After": "30"})
 
 
-async def storage_state(request: Request) -> StorageState:
+async def storage_state(request: Request, db: AsyncSession) -> StorageState:
     """Whether uploads have a bucket to go to, so the client can say so before anyone tries.
     Opens the saved connection only; it does not ask the bucket."""
     try:
-        await _open_store(request)
+        await _open_store(request, db)
     except StorageNotConfigured:
         return "not_connected"
     except _NO_STORE_ERRORS as exc:

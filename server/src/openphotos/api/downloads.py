@@ -122,7 +122,7 @@ async def _planned(
         assets = found
 
     async def store() -> EncryptedStore:
-        return EncryptedStore(await require_store(request))
+        return EncryptedStore(await require_store(request, db))
 
     try:
         planned = await service.plan(
@@ -180,7 +180,7 @@ async def _archive(
     )
     name = f"{album.name}.zip" if album is not None else f"OpenPhotos ({len(planned.entries)}).zip"
     await db.rollback()  # no pooled connection is held while the archive streams
-    estore = EncryptedStore(await require_store(request))
+    estore = EncryptedStore(await require_store(request, db))
     body = stream_zip(planned.entries, service.opener(estore, planned.keks))
     headers = {
         **SECURITY_HEADERS,

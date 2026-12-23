@@ -13,10 +13,12 @@ a verdict requests pass, but none that needs the keys can succeed: ``Keyring.req
 refuses, and the key routes run the checks themselves first.
 """
 
+import contextlib
 import json
 import logging
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from openphotos import __version__
@@ -34,6 +36,10 @@ _EXEMPT = frozenset({HEALTH, "/api/docs", "/api/openapi.json", "/api/docs/oauth2
 async def run_key_checks(app: Any) -> None:
     keyring: Keyring = app.state.keyring
     async with app.state.sessionmaker() as db:
+        # Its connection first: requests that hold theirs may wait for the check to end. Without a
+        # database the check itself says so.
+        with contextlib.suppress(SQLAlchemyError):
+            await db.connection()
         await keyring.check(SqlKeyRepository(db))
 
 

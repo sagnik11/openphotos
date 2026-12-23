@@ -295,7 +295,7 @@ async def download_export(
         raise _not_found("This download link is not valid any more.")
     archive = await _build(request, db, lib, link.asset_ids, labels.labels())
     await db.rollback()  # no pooled connection is held while the archive streams
-    reader = Reader(EncryptedStore(await require_store(request)), archive.planned)
+    reader = Reader(EncryptedStore(await require_store(request, db)), archive.planned)
     entries = archive.planned.entries
     size = archive_size(entries)
     transfer = _transfers(request).open(lib.user_id, token, size)
