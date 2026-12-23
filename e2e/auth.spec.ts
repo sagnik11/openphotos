@@ -400,13 +400,14 @@ test.describe('an owner who signed in more than 12 hours ago', () => {
     expect(world.invites).toHaveLength(0)
   })
 
-  test('has to sign in when the recovery kit is not confirmed yet, and then confirms it', async ({ page }) => {
+  test('has to sign in when the recovery kit is not confirmed yet, and then comes to that step', async ({ page }) => {
     const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner', fresh: false, keys: 'kit_unconfirmed' }))
     await page.goto('/')
     await expect(page).toHaveURL(/\/sign-in\?next=%2F$/)
     await signIn(page)
     await expect(page).toHaveURL(/\/setup\/kit$/)
-    expect(world.requests.filter((r) => r.path === '/api/timeline/index')).toHaveLength(1) // dropped
+    // Asked early, and not again: there is nothing to show before the kit is confirmed.
+    expect(world.requests.filter((r) => r.path === '/api/timeline/index')).toHaveLength(1)
   })
 })
 
