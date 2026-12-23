@@ -4,10 +4,12 @@ import base64
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
-from sqlalchemy import Select, select
+from sqlalchemy import ScalarSelect, Select, and_, func, literal_column, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute, aliased, load_only
 
 from openphotos.api.schemas import ApiModel
 from openphotos.db.models import Asset, AssetVideo, Camera, StoredObject
@@ -111,11 +113,102 @@ def _original(value: dict[str, Any] | None) -> TakenAt | None:
     )
 
 
-def row_select() -> Select[Asset, str]:
-    """Assets with their video proxy status (left join)."""
+class Found(NamedTuple):
+    """What ``row_select`` reads for one row: the asset and what a row needs from other tables."""
+
+    asset: Asset
+    proxy_status: str | None
+    camera_make: str | None
+    camera_model: str | None
+    objects: str | None  # ``_objects_of``
+    # The other file of its pair, while that is live (not in the trash).
+    partner_name: str | None
+    partner_mime: str | None
+    partner_is_raw: bool | None
+    partner_objects: str | None
+
+
+RowSelect = Select[Asset, str, str, str, str, str, str, bool, str]
+
+_Partner = aliased(Asset, name="row_partner")
+
+# The columns of ``assets`` that rows are made of (and the cursors, ``library.listing``, and the
+# trash). The others stay in the database: a page of rows was a quarter of a megabyte, which takes
+# as long as several more round trips when the database is far away, because a connection sends
+# only 14 KB before it waits for the first answer, then twice that, and so on.
+_COLUMNS = (
+    Asset.id,
+    Asset.library_id,
+    Asset.kind,
+    Asset.mime,
+    Asset.file_name,
+    Asset.is_raw,
+    Asset.paired_with,
+    Asset.bytes,
+    Asset.width,
+    Asset.height,
+    Asset.duration_ms,
+    Asset.taken_at_local,
+    Asset.tz_offset_min,
+    Asset.taken_at_source,
+    Asset.taken_at_original,
+    Asset.taken_at_sort,
+    Asset.uploaded_at,
+    Asset.favorite,
+    Asset.trashed_at,
+    Asset.gps_lat,
+    Asset.gps_lon,
+    Asset.dominant_color,
+    Asset.thumbhash,
+    Asset.preview_status,
+    Asset.preview_error,
+    Asset.rev,
+)
+
+
+def _objects_of(
+    asset_id: InstrumentedAttribute[uuid.UUID], roles: Sequence[str]
+) -> ScalarSelect[str]:
+    """The stored objects of an asset in one column, oldest first: ``role id keyVersion,...``."""
+    one = func.concat_ws(" ", StoredObject.role, StoredObject.id, StoredObject.library_key_version)
+    order = aggregate_order_by(literal_column("','"), StoredObject.created_at, StoredObject.id)
     return (
-        select(Asset, AssetVideo.proxy_status)
+        select(func.string_agg(one, order))
+        .where(StoredObject.asset_id == asset_id, StoredObject.role.in_(roles))
+        .correlate_except(StoredObject)
+        .scalar_subquery()
+    )
+
+
+def _versions(objects: str | None) -> dict[str, str]:
+    """Variant name -> version, from ``_objects_of``."""
+    out: dict[str, str] = {}
+    for one in objects.split(",") if objects else ():
+        role, object_id, key_version = one.split(" ")
+        tag = etag_of(uuid.UUID(object_id), int(key_version))
+        out[VARIANT_OF_ROLE[role]] = tag.strip('"')  # later ones win
+    return out
+
+
+def row_select() -> RowSelect:
+    """All that ``build_rows`` needs, in one statement (``Found``): a round trip to the database
+    can take a quarter of a second."""
+    return (
+        select(
+            Asset,
+            AssetVideo.proxy_status,
+            Camera.make,
+            Camera.model,
+            _objects_of(Asset.id, tuple(VARIANT_OF_ROLE)),
+            _Partner.file_name,
+            _Partner.mime,
+            _Partner.is_raw,
+            _objects_of(_Partner.id, ("original",)),
+        )
         .outerjoin(AssetVideo, AssetVideo.asset_id == Asset.id)
+        .outerjoin(Camera, Camera.id == Asset.camera_id)
+        .outerjoin(_Partner, and_(_Partner.id == Asset.paired_with, _Partner.trashed_at.is_(None)))
+        .options(load_only(*_COLUMNS, raiseload=True))
         # Rows must reflect the database even if the session already holds these assets.
         .execution_options(populate_existing=True)
     )
@@ -224,65 +317,21 @@ def _without_gps_source(taken: TakenAt | None) -> TakenAt | None:
     return taken.model_copy(update={"source": "exif-other"})
 
 
-async def _details(
-    db: AsyncSession, assets: Sequence[Asset]
-) -> tuple[
-    dict[uuid.UUID, dict[str, str]],
-    dict[uuid.UUID, PairRef],
-    dict[uuid.UUID, tuple[str | None, str | None]],
-]:
-    """What a row needs from other tables, by asset id, in one statement: the variants
-    (``variant_versions``), the live partner for the assets that have one, and the camera."""
-    partner_of = {a.id: a.paired_with for a in assets if a.paired_with is not None}
-    versions: dict[uuid.UUID, dict[str, str]] = {
-        i: {} for i in (*(a.id for a in assets), *partner_of.values())
-    }
-    if not versions:
-        return versions, {}, {}
-    cameras: dict[uuid.UUID, tuple[str | None, str | None]] = {}
-    partners: dict[uuid.UUID, tuple[str, str, bool]] = {}
-    read = await db.execute(
-        select(
-            Asset.id,
-            Asset.trashed_at.is_(None),
-            Asset.file_name,
-            Asset.mime,
-            Asset.is_raw,
-            Camera.make,
-            Camera.model,
-            StoredObject.role,
-            StoredObject.id,
-            StoredObject.library_key_version,
-        )
-        .outerjoin(Camera, Camera.id == Asset.camera_id)
-        .outerjoin(StoredObject, StoredObject.asset_id == Asset.id)
-        .where(Asset.id.in_(list(versions)))
-        .order_by(StoredObject.created_at, StoredObject.id)
+def _pair_of(found: Found) -> PairRef | None:
+    if found.asset.paired_with is None or found.partner_name is None:
+        return None
+    return PairRef(
+        id=found.asset.paired_with,
+        file_name=found.partner_name,
+        mime=found.partner_mime or "",
+        is_raw=bool(found.partner_is_raw),
+        original=_versions(found.partner_objects).get("original"),
     )
-    for ident, live, file_name, mime, is_raw, make, model, role, object_id, key_version in read:
-        cameras[ident] = (make, model)
-        if live:
-            partners[ident] = (file_name, mime, is_raw)
-        name = VARIANT_OF_ROLE.get(role) if role is not None else None
-        if name is not None:
-            versions[ident][name] = etag_of(object_id, key_version).strip('"')  # later rows win
-    pairs = {
-        ident: PairRef(
-            id=partner,
-            file_name=partners[partner][0],
-            mime=partners[partner][1],
-            is_raw=partners[partner][2],
-            original=versions[partner].get("original"),
-        )
-        for ident, partner in partner_of.items()
-        if partner in partners
-    }
-    return versions, pairs, cameras
 
 
 async def build_rows(
     db: AsyncSession,
-    found: Sequence[tuple[Asset, str | None]],
+    found: Sequence[Found],
     *,
     viewer_library: uuid.UUID | None = None,
 ) -> list[AssetRow]:
@@ -291,19 +340,20 @@ async def build_rows(
     They also say ``mine: false`` and the owner's name, and, unless the owner chose to include
     locations, nothing about one: neither where the photo was taken nor whether the file knows
     (07 section 8)."""
-    versions, pairs, cameras = await _details(db, [a for a, _ in found])
     rows = [
         to_row(
-            asset,
-            status,
-            versions[asset.id],
-            pairs.get(asset.id),
-            cameras.get(asset.id, (None, None)),
+            f.asset,
+            f.proxy_status,
+            _versions(f.objects),
+            _pair_of(f),
+            (f.camera_make, f.camera_model),
         )
-        for asset, status in found
+        for f in found
     ]
     if viewer_library is not None:
-        foreign = {a.id: a.library_id for a, _ in found if a.library_id != viewer_library}
+        foreign = {
+            f.asset.id: f.asset.library_id for f in found if f.asset.library_id != viewer_library
+        }
         if foreign:
             names = await owner_names(db, set(foreign.values()))
             located = await granted_among(db, viewer_library, foreign)
@@ -352,5 +402,5 @@ async def load_rows(
     if not include_hidden:
         where.append(displayed())
     result = await db.execute(row_select().where(*where))
-    found = [(a, s) for a, s in result.tuples()]
+    found = [Found(*row) for row in result.tuples()]
     return await build_rows(db, found, viewer_library=viewer_library)

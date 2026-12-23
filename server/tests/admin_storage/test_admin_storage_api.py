@@ -581,7 +581,7 @@ class TestAuditAndLogs:
 
 
 class TestRuntimeCache:
-    async def test_cached_store_is_reloaded_after_the_ttl(
+    async def test_after_the_ttl_the_store_is_replaced_only_if_the_connection_changed(
         self, api: httpx.AsyncClient, app: FastAPI, master: MasterKey, instance_id: uuid.UUID
     ) -> None:
         from openphotos.storage.runtime import CACHE_TTL_S, StoreProvider
@@ -597,8 +597,16 @@ class TestRuntimeCache:
         first = await provider.get()
         assert await provider.get() is first
         now[0] += CACHE_TTL_S + 1
+        assert await provider.get() is first  # with its open connections to the bucket
+        await api.put("/api/admin/storage", json=s3_body(prefix="elsewhere"))  # another process
+        assert await provider.get() is first
+        now[0] += CACHE_TTL_S + 1
         second = await provider.get()
         assert second is not first
+        assert await provider.get() is second
+        await api.put("/api/admin/storage", json=s3_body(prefix="elsewhere"))  # sealed again
+        now[0] += CACHE_TTL_S + 1
+        assert await provider.get() is not second
         await provider.aclose()
 
 

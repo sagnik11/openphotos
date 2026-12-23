@@ -45,7 +45,7 @@ from openphotos.jobs.runner import Worker, listen_dsn
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.repo import KeyRepository
 from openphotos.storage.memory import MemoryStore
-from openphotos.storage.types import ByteRange, ObjectInfo
+from openphotos.storage.types import ByteRange, ObjectInfo, PartRef
 from openphotos.uploads.service import enqueue_pipeline
 
 SM = async_sessionmaker[AsyncSession]
@@ -55,10 +55,28 @@ _SQL = re.compile(rb"(?:SELECT|INSERT|UPDATE|DELETE|WITH|BEGIN|COMMIT|ROLLBACK|L
 _DEAD = "SELECT stage, error FROM jobs WHERE status NOT IN ('queued', 'running', 'succeeded')"
 
 
-class DistantDatabase:
-    """``async with DistantDatabase(url, rtt) as far``: use ``far.url`` instead of ``url``."""
+WINDOW = 10 * 1448  # what a TCP connection sends before the first acknowledgement
 
-    def __init__(self, url: str, rtt: float) -> None:
+
+def slow_start_waits(size: int, window: int = WINDOW) -> int:
+    """How often a sender waits for an acknowledgement in ``size`` bytes, doubling each time."""
+    waits = 0
+    while size > window:
+        size -= window
+        window *= 2
+        waits += 1
+    return waits
+
+
+class DistantDatabase:
+    """``async with DistantDatabase(url, rtt) as far``: use ``far.url`` instead of ``url``. With
+    ``slow_start`` a large answer takes the time it does on a real line: a connection that was idle
+    starts with a small window (Linux, ``tcp_slow_start_after_idle``)."""
+
+    def __init__(self, url: str, rtt: float, *, slow_start: bool = False) -> None:
+        self._rtt = rtt
+        self._slow_start = slow_start
+        self.bytes_down = 0
         self._target = make_url(url)
         self._delay = rtt / 2
         self._server: asyncio.Server | None = None
@@ -87,6 +105,23 @@ class DistantDatabase:
         up_reader, up_writer = await asyncio.open_connection(
             self._target.host, self._target.port or 5432
         )
+        window, sent, begun, last = WINDOW, 0, 0.0, 0.0
+
+        def leaves(size: int) -> float:
+            """When the last of these bytes leaves the server."""
+            nonlocal window, sent, begun, last
+            now = time.monotonic()
+            if now - last > self._rtt + 0.2:  # idle for longer than a retransmission takes
+                window, sent, begun = WINDOW, 0, now
+            elif now - begun > self._rtt:
+                sent, begun = 0, now
+            while sent + size > window:
+                size -= window - sent
+                window, sent, begun = window * 2, 0, begun + self._rtt
+            sent += size
+            last = max(now, begun)
+            return last
+
         waiting = False  # the client has asked something the server has not answered yet
 
         async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter, asks: bool) -> None:
@@ -115,7 +150,9 @@ class DistantDatabase:
                         self.statements[" ".join(text.split())[:70]] += 1
                     elif not asks and data:
                         waiting = False
-                    queue.put_nowait((time.monotonic() + self._delay, data))
+                        self.bytes_down += len(data)
+                    at = leaves(len(data)) if self._slow_start and not asks else time.monotonic()
+                    queue.put_nowait((at + self._delay, data))
                     if not data:
                         await out
                         return
@@ -158,6 +195,11 @@ class DistantStore(MemoryStore):
                 yield chunk
 
         return paced()
+
+    async def upload_part(self, key: str, upload_id: str, part_number: int, body: bytes) -> PartRef:
+        self.requests["upload_part"] += 1
+        await asyncio.sleep(self.write + len(body) / self.bandwidth)
+        return await MemoryStore.upload_part(self, key, upload_id, part_number, body)
 
     async def delete(self, keys: Sequence[str]) -> None:
         self.requests["delete"] += 1

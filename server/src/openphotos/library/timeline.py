@@ -54,6 +54,7 @@ from sqlalchemy.orm import aliased
 
 from openphotos.db.models import Album, AlbumShare, Asset, Library, LibrarySequence
 from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
+from openphotos.library.listing import last_seq, seq_of
 from openphotos.library.order import ALBUM_SORT, in_album_order
 
 MAGIC = b"OPTL"
@@ -287,6 +288,22 @@ async def index_rows(
     await no_jit(db)
     result = await db.execute(index_select(viewer_library, flt, sort))
     return cast("list[IndexTuple]", list(result))
+
+
+async def index_rows_and_seq(
+    db: AsyncSession, viewer_library: uuid.UUID, flt: Filter, sort: str = DEFAULT_SORT
+) -> tuple[list[IndexTuple], int]:
+    """``index_rows`` and the library's ``last_seq``, as of the same moment and in one statement
+    (``listing.rows_and_seq``, which says why an empty answer is read again)."""
+    await no_jit(db)
+    statement = index_select(viewer_library, flt, sort).add_columns(seq_of(viewer_library))
+    read = list(await db.execute(statement))
+    if not read:
+        seq = await last_seq(db, viewer_library)
+        read = list(await db.execute(statement))
+        if not read:
+            return [], seq
+    return cast("list[IndexTuple]", [tuple(row[:-1]) for row in read]), int(read[0][-1] or 0)
 
 
 async def scope_libraries(

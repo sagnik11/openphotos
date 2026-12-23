@@ -14,16 +14,19 @@ matches). A user who may not read an asset gets the same answer as for an asset 
 exist, so ids reveal nothing.
 
 The trash (OP-031): the owner can still read an asset in the trash, nobody else can
-(``can_read_filter`` and ``readable_asset`` both say so). An asset marked for purge
+(``can_read_filter`` and ``_readable`` both say so). An asset marked for purge
 (``purge_requested_at``) is unreadable for everyone, owner included.
 """
 
 import uuid
+from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from openphotos.db.models import AlbumAsset, Asset, AssetVideo, Library, StoredObject
+from openphotos.db.models import AlbumAsset, Asset, AssetTile, AssetVideo, Library, StoredObject
 from openphotos.sharing.access import visible_album_ids
 
 # ``asset_videos.proxy_status`` values for which the ``video`` variant is the original itself.
@@ -44,17 +47,65 @@ def can_read_filter(user_id: uuid.UUID) -> ColumnElement[bool]:
     return or_(Library.owner_id == user_id, and_(Asset.trashed_at.is_(None), in_visible_album))
 
 
+def _readable(statement: Any, user_id: uuid.UUID, asset_id: uuid.UUID) -> Any:
+    """``statement``, which selects from ``assets``, for this asset, if the user may read it."""
+    return statement.join(Library, Library.id == Asset.library_id).where(
+        Asset.id == asset_id,
+        Asset.purge_requested_at.is_(None),
+        can_read_filter(user_id),
+        or_(Library.owner_id == user_id, Asset.trashed_at.is_(None)),
+    )
+
+
 async def readable_asset(db: AsyncSession, user_id: uuid.UUID, asset_id: uuid.UUID) -> Asset | None:
-    return await db.scalar(
-        select(Asset)
-        .join(Library, Library.id == Asset.library_id)
-        .where(
-            Asset.id == asset_id,
-            Asset.purge_requested_at.is_(None),
-            can_read_filter(user_id),
-            or_(Library.owner_id == user_id, Asset.trashed_at.is_(None)),
+    return await db.scalar(_readable(select(Asset), user_id, asset_id))
+
+
+async def readable_objects(
+    db: AsyncSession, user_id: uuid.UUID, asset_id: uuid.UUID, roles: Sequence[str]
+) -> tuple[Asset, dict[str, StoredObject], str | None] | None:
+    """An asset the user may read (only the columns that serving a file needs), its newest stored
+    object of each of ``roles`` and the proxy status of a video; None: not readable. One statement,
+    because every thumbnail asks this."""
+    found = await db.execute(
+        _readable(select(Asset, StoredObject, AssetVideo.proxy_status), user_id, asset_id)
+        .outerjoin(
+            StoredObject,
+            and_(
+                StoredObject.asset_id == Asset.id,
+                StoredObject.library_id == Asset.library_id,
+                StoredObject.role.in_(roles),
+            ),
+        )
+        .outerjoin(AssetVideo, AssetVideo.asset_id == Asset.id)
+        .options(load_only(Asset.library_id, Asset.mime, Asset.file_name, raiseload=True))
+        .order_by(StoredObject.created_at, StoredObject.id)
+    )
+    rows: list[Any] = list(found.all())
+    if not rows:
+        return None
+    objects = {row[1].role: row[1] for row in rows if row[1] is not None}  # later rows win
+    return rows[0][0], objects, rows[0][2]
+
+
+async def readable_tiles(
+    db: AsyncSession, user_id: uuid.UUID, asset_id: uuid.UUID
+) -> tuple[AssetTile, StoredObject] | None:
+    """The deep-zoom pyramid of an asset the user may read, and its pack; None: there is none, or
+    they may not."""
+    found = await db.execute(
+        _readable(select(AssetTile, StoredObject).select_from(Asset), user_id, asset_id)
+        .join(AssetTile, AssetTile.asset_id == Asset.id)
+        .join(
+            StoredObject,
+            and_(
+                StoredObject.id == AssetTile.object_id,
+                StoredObject.library_id == Asset.library_id,
+            ),
         )
     )
+    row: Any = found.first()
+    return None if row is None else (row[0], row[1])
 
 
 async def stored_objects_of(db: AsyncSession, asset: Asset) -> dict[str, StoredObject]:

@@ -26,12 +26,19 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ScalarSelect, Select, and_, func, select, tuple_
+from sqlalchemy import ScalarSelect, and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
 from openphotos.library.filters import DEFAULT_SORT, Filter, conditions, no_jit, sort_spec
-from openphotos.library.rows import AssetRow, build_rows, row_select, sort_key_of
+from openphotos.library.rows import (
+    AssetRow,
+    Found,
+    RowSelect,
+    build_rows,
+    row_select,
+    sort_key_of,
+)
 
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
@@ -154,11 +161,11 @@ async def last_seq(db: AsyncSession, library_id: uuid.UUID) -> int:
 
 
 async def rows_and_seq(
-    db: AsyncSession, library_id: uuid.UUID, statement: Select[Asset, str]
-) -> tuple[list[tuple[Asset, str | None]], int]:
-    """The rows of ``statement`` and ``last_seq``, as of the same moment. When nothing matches, no
-    row carries the number: it is then read first and the rows again, so that a photo that arrives
-    in between is in the answer or comes after its number, never neither."""
+    db: AsyncSession, library_id: uuid.UUID, statement: RowSelect
+) -> tuple[list[Found], int]:
+    """The rows of ``statement`` (a ``row_select``) and ``last_seq``, as of the same moment. When
+    nothing matches, no row carries the number: it is then read first and the rows again, so that a
+    photo that arrives in between is in the answer or comes after its number, never neither."""
     with_seq = statement.add_columns(seq_of(library_id))
     read = (await db.execute(with_seq)).tuples().all()
     if not read:
@@ -166,7 +173,7 @@ async def rows_and_seq(
         read = (await db.execute(with_seq)).tuples().all()
         if not read:
             return [], seq
-    return [(asset, status) for asset, status, _ in read], int(read[0][2] or 0)
+    return [Found(*row[:-1]) for row in read], int(read[0][-1] or 0)
 
 
 async def list_assets(
@@ -194,7 +201,7 @@ async def list_assets(
     items = await build_rows(db, found, viewer_library=library_id)
     next_cursor = None
     if more and found:
-        next_cursor = encode_sort_cursor(sort, found[-1][0])
+        next_cursor = encode_sort_cursor(sort, found[-1].asset)
     return Page(items=items, next_cursor=next_cursor, sync_token=token)
 
 

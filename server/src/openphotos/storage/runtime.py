@@ -2,8 +2,10 @@
 
 ``StoreProvider`` loads the saved bucket connection (credentials unsealed with the master key from
 the keyring) and falls back to the environment settings (``create_store``) when nothing is saved,
-which is what development and the tests use. The instance is cached and reloaded after a save or
-when the cache is older than ``CACHE_TTL_S`` (so other API processes pick up a change).
+which is what development and the tests use. The instance is cached. After a save, or when the last
+look at the saved connection is older than ``CACHE_TTL_S`` (so other API processes pick up a
+change), it is read again, and replaced only if it changed: a new store has to open new connections
+to the bucket.
 
 While nothing is saved and the environment names no usable bucket (a production instance whose
 owner has not finished the setup wizard yet), ``get`` raises ``StorageNotConfigured``: the worker
@@ -53,6 +55,7 @@ class StoreProvider:
         self._lock = anyio.Lock()
         self._store: ObjectStore | None = None
         self._loaded_at = 0.0
+        self._loaded_from: object = None
         self._retired: list[ObjectStore] = []
 
     async def get(self, db: AsyncSession | None = None) -> ObjectStore:
@@ -77,29 +80,38 @@ class StoreProvider:
     async def _current(self, db: AsyncSession | None) -> ObjectStore:
         async with self._lock:
             if self._store is None or self._clock() - self._loaded_at >= CACHE_TTL_S:
-                fresh = await self._load(db)
-                if self._store is not None:
-                    self._retired.append(self._store)
-                self._store, self._loaded_at = fresh, self._clock()
+                fresh, source = await self._load(db)
+                if fresh is not None:
+                    if self._store is not None:
+                        self._retired.append(self._store)
+                    self._store, self._loaded_from = fresh, source
+                self._loaded_at = self._clock()
             return cast(ObjectStore, self._store)
 
-    async def _load(self, db: AsyncSession | None) -> ObjectStore:
+    async def _load(self, db: AsyncSession | None) -> tuple[ObjectStore | None, object]:
+        """The store and what it was made from. No store: the current one was made from the same."""
         if db is not None:
             row = await load_row(db)
             if row is not None:
-                credentials = None
+                master, instance_id = None, None
+                source: object = (row.id, row_settings(row))
                 if row.credentials_enc is not None:
                     master, instance_id = self._keys()
+                    source = (source, bytes(row.credentials_enc), master.key_id, instance_id)
+                if self._store is not None and source == self._loaded_from:
+                    return None, source
+                credentials = None
+                if master is not None and instance_id is not None:
                     credentials = open_credentials(master, row, instance_id=instance_id)
-                return build_store(row_settings(row), credentials)
+                return build_store(row_settings(row), credentials), source
             try:
-                return create_store(self._settings)
+                return create_store(self._settings), None
             except StorageConfigError as exc:
                 raise StorageNotConfigured(
                     f"no bucket is connected yet; the owner connects one in the setup wizard "
                     f"({exc})"
                 ) from exc
-        return create_store(self._settings)
+        return create_store(self._settings), None
 
     def reload(self) -> None:
         """Drop the cached store: the next ``get`` loads the saved connection again.

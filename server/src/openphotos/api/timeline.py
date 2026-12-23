@@ -102,10 +102,16 @@ async def timeline_index(
     flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter())
     if body.sort == ALBUM_SORT and flt.album_id is None:
         raise api_error(422, "album_sort_needs_album", "Album order needs exactly one album.")
-    # Read before the rows (as the listing does): a change after it may already be in the
-    # payload, none before it is missing.
-    libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
-    seqs = await timeline.sequences(db, libraries)
+    rows = None
+    if if_none_match is None and not flt.albums:
+        # The app opens: nothing to compare with, and one library in scope. One statement less.
+        rows, seq = await timeline.index_rows_and_seq(db, lib.library_id, flt, body.sort)
+        seqs = {lib.library_id: seq}
+    else:
+        # Read before the rows: a change after it may already be in the payload, none before it
+        # is missing.
+        libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
+        seqs = await timeline.sequences(db, libraries)
     # Without albums the scope is the viewer's own library, where the choices change nothing.
     grants = await grants_of(db, lib.library_id) if flt.albums else []
     tag = timeline.index_etag(lib.library_id, flt, seqs, body.sort, grants)
@@ -113,10 +119,11 @@ async def timeline_index(
         "Cache-Control": "private, no-cache",
         "Vary": "Accept-Encoding",
     }
-    if _matches(if_none_match, tag):
+    if rows is None and _matches(if_none_match, tag):
         return Response(status_code=304, headers={**headers, "ETag": f'"{tag}"'})
     sync_token = seqs.get(lib.library_id, 0)
-    rows = await timeline.index_rows(db, lib.library_id, flt, body.sort)
+    if rows is None:
+        rows = await timeline.index_rows(db, lib.library_id, flt, body.sort)
     await db.rollback()  # nothing to write; frees the connection before the CPU work
     payload = await anyio.to_thread.run_sync(timeline.encode_index, rows, sync_token)
     if len(payload) >= GZIP_MIN_BYTES and _accepts_gzip(accept_encoding):
