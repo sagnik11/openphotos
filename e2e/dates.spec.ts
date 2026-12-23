@@ -69,9 +69,17 @@ test('a bulk edit moves the photos to their new place and keeps the scroll ancho
 
   await expect(toast(page)).toContainText('Changed the date of 2 photos')
   expect(m.requests.filter((r) => r.method === 'POST' && r.path === '/api/assets/dates')).toHaveLength(1)
-  // The tile that was first on screen is still there, where it was.
-  await expect.poll(async () => (await anchorNow(page))?.id).toBe(before.id)
+  // The new layout is on screen once focus, which was on a photo that has moved away, is on one that has not. Before
+  // that the page has not changed yet, or is about to: checking it then would pass whatever happens next.
+  const focused = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[role="gridcell"]')?.dataset.id)
+  await expect.poll(async () => {
+    const id = await focused()
+    return !!id && !moved.includes(id)
+  }).toBe(true)
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  // The tile that was first on screen is still there, where it was: the page did not go after the focused photo.
   const after = (await anchorNow(page))!
+  expect(after.id).toBe(before.id)
   expect(Math.abs(after.top - before.top)).toBeLessThan(3)
   // Both photos are now the newest: the first two tiles of the timeline.
   await page.evaluate(() => window.scrollTo(0, 0))
