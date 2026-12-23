@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/http'
 import type { Me } from './api'
 import type { ServerProbe } from '../upload/api'
-import { forgetServer } from './serverSeen'
+import { forgetServer, rememberServer } from './serverSeen'
 import { bootstrap, type Bootstrap, type StartProgress } from './session'
 
 const me = (role: Me['role']): Me => ({ id: 'u', email: 'a@b.c', displayName: 'A', role, libraryId: 'l', createdAt: '' })
@@ -53,7 +53,7 @@ describe('bootstrap', () => {
   })
 
   it('first run: setup mode, with whether a token is needed', async () => {
-    expect(await bootstrap(fake({ setupStatus: async () => ({ needsSetup: true, setupTokenRequired: false }) }))).toEqual({ status: 'setup', tokenRequired: false })
+    expect(await bootstrap(fake({ session: async () => null, setupStatus: async () => ({ needsSetup: true, setupTokenRequired: false }) }))).toEqual({ status: 'setup', tokenRequired: false })
   })
 
   it('no session: signed out', async () => {
@@ -209,18 +209,57 @@ describe('bootstrap', () => {
       ['owner', 'keyState'],
       ['admin', 'keysReady'],
       ['member', 'keysReady'],
-    ] as const)('three requests one after another, not five: %s', async (role, keys) => {
-      const { deps, rounds } = held(role)
+    ] as const)('two rounds of requests, three on the first visit: %s', async (role, keys) => {
+      const first = held(role)
+      const visit = bootstrap(first.deps)
+      expect(await first.rounds()).toEqual([['health'], ['session'], [keys, 'me']])
+      expect(await visit).toMatchObject({ status: 'signed-in', keys: 'ready' })
+
+      const { deps, rounds } = held(role) // the server is known now
       const state = bootstrap(deps)
-      expect(await rounds()).toEqual([['health'], ['session', 'setup'], [keys, 'me']])
+      expect(await rounds()).toEqual([['health', 'session'], [keys, 'me']])
       expect(await state).toMatchObject({ status: 'signed-in', keys: 'ready' })
+    })
+
+    it('asks about first-run setup only when nobody is signed in', async () => {
+      rememberServer()
+      const { deps, rounds } = held('member')
+      const state = bootstrap({ ...deps, session: async () => null })
+      expect(await rounds()).toEqual([['health'], ['setup']])
+      expect(await state).toEqual({ status: 'signed-out' })
+    })
+
+    it.each<[string, ServerProbe, object]>([
+      ['refuses to run', { kind: 'key_error', message: 'key missing' }, { status: 'key_error', message: 'key missing' }],
+      ['is gone', { kind: 'none' }, { status: 'unreachable', step: 'connect', gone: true }],
+      ['does not answer', { kind: 'unreachable' }, { status: 'unreachable', step: 'connect' }],
+      ['never finishes starting', { kind: 'starting', retryAfterMs: 60_000 }, { status: 'unreachable', step: 'connect', starting: true }],
+    ])('an early session opens nothing when the server %s', async (_, probe, outcome) => {
+      rememberServer()
+      const session = vi.fn(async () => ({ user: { id: 'u', role: 'owner' } }))
+      const library = vi.fn(() => null)
+      const asked = vi.fn(async () => me('owner'))
+      const state = await bootstrap(fake({ probe: async () => probe, session, library, me: asked }), { at: { pathname: '/', search: '' }, sleep: async () => {} })
+      expect(state).toEqual(outcome)
+      expect(session).toHaveBeenCalledTimes(1)
+      expect(library).not.toHaveBeenCalled()
+      expect(asked).not.toHaveBeenCalled()
+    })
+
+    it('an early question that failed is asked again once the server is up, without a wait', async () => {
+      rememberServer()
+      const session = vi.fn<Bootstrap['session']>(async () => ({ user: { id: 'u' } })).mockRejectedValueOnce(new ApiError({ status: 503 }))
+      const sleep = vi.fn(async () => {})
+      expect(await bootstrap(fake({ session }), { sleep })).toMatchObject({ status: 'signed-in' })
+      expect(session).toHaveBeenCalledTimes(2)
+      expect(sleep).not.toHaveBeenCalled()
     })
 
     it('no longer for an owner who signed in long ago, who is asked only what may be answered', async () => {
       const { deps, asked, rounds } = held('owner')
       const createdAt = new Date(Date.now() - 13 * 3_600_000).toISOString()
       const state = bootstrap({ ...deps, session: async () => (asked.push('session'), { user: { id: 'u', role: 'owner' }, session: { createdAt } }) })
-      expect(await rounds()).toEqual([['health'], ['setup'], ['keysReady', 'me']])
+      expect(await rounds()).toEqual([['health'], ['keysReady', 'me']])
       expect(await state).toMatchObject({ status: 'signed-in', keys: 'ready' })
       expect(asked).not.toContain('keyState')
     })
@@ -242,15 +281,16 @@ describe('bootstrap', () => {
       const seen: StartProgress[] = []
       const state = await bootstrap(
         fake({
-          setupStatus: async () => ({ needsSetup: true, setupTokenRequired: true }),
-          session: async () => (asked++, Promise.reject(new ApiError({ status: 503 }))),
+          session: async () => ({ user: { id: 'u', role: 'member' } }),
+          me: async () => (await new Promise((resolve) => setTimeout(resolve)), Promise.reject(new ApiError({ status: 401 }))),
+          keysReady: async () => (asked++, Promise.reject(new ApiError({ status: 503 }))),
         }),
         { sleep: (_, signal) => (waits.push(signal), new Promise((resolve) => signal?.addEventListener('abort', () => resolve()))), onProgress: (p) => seen.push(p) },
       )
-      expect(state).toEqual({ status: 'setup', tokenRequired: true })
+      expect(state).toEqual({ status: 'signed-out', notice: 'expired' })
       const reported = seen.length
       await new Promise((resolve) => setTimeout(resolve))
-      expect(waits.every((signal) => signal?.aborted)).toBe(true)
+      expect(waits.map((signal) => signal?.aborted)).toEqual([true])
       expect(asked).toBe(1)
       expect(seen).toHaveLength(reported)
     })
@@ -289,7 +329,7 @@ describe('bootstrap', () => {
     })
 
     it('retries a later step too: the services start one by one', async () => {
-      const { state, seen } = await run(fake({ setupStatus: flaky([down(503), down(502)], { needsSetup: false, setupTokenRequired: true }) }))
+      const { state, seen } = await run(fake({ session: flaky([down(503), down(502)], { user: { id: 'u' } }) }))
       expect(state).toMatchObject({ status: 'signed-in' })
       expect(seen).toContainEqual({ step: 'session', trouble: 'starting' })
     })

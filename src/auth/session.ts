@@ -3,8 +3,8 @@
  *
  *   1. Is there a server?                     GET /api/health            none -> local mode (no sign-in, as before),
  *        unless this browser has used a server here before (serverSeen.ts): then it cannot be reached
- *   2. Is it in first-run setup?              GET /api/auth/setup/status needsSetup -> /setup
- *   3. Is someone signed in?                  GET /api/auth/get-session  null -> /sign-in
+ *   2. Is someone signed in?                  GET /api/auth/get-session
+ *   3. If not: is it in first-run setup?      GET /api/auth/setup/status needsSetup -> /setup, else /sign-in
  *   4. Who, and is the library usable?        GET /api/me, then keys:
  *        owner:  GET /api/admin/keys/state  (not "ready" -> the wizard's key step)
  *        others: GET /api/uploads           (409 setup_incomplete -> "the owner is finishing setup")
@@ -12,9 +12,10 @@
  *        and sign in again only when the keys are not ready. Looking at photos needs no recent sign-in; the pages
  *        that do need one ask for it themselves (`ReauthPrompt`).
  *
- * The library opens only after all this, and each request can take a second, so 2 and 3 are asked at the same time, and
- * so are both parts of 4 (the session says which role to expect; `/api/me` has the last word). What the answers mean
- * keeps the order above. The list of the page that opens is asked for as soon as there is a session (`store/early.ts`);
+ * The library opens only after all this, and each request can take a second. So where a server has answered before, 2 is
+ * asked at the same time as 1 (its answer counts only once 1 is known), 3 only of those who are not signed in (a session
+ * means that there is an owner), and both parts of 4 together (the session says which role to expect; `/api/me` has the
+ * last word). What the answers mean keeps the order above. The list of the page that opens is asked for as soon as there is a session (`store/early.ts`);
  * its answers are dropped unless 4 ends with that same user signed in and the keys ready.
  *
  * A server that sleeps when idle needs up to a couple of minutes to start, and answers with an empty 502 or 503 (from
@@ -28,7 +29,7 @@ import { ApiError } from '../api/http'
 import { askEarly, type EarlyLibrary } from '../store/early'
 import { probeServer } from '../upload/api'
 import { rememberServer, serverSeen } from './serverSeen'
-import { ROLES, fetchKeyState, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type KeyState, type Me, type Role } from './api'
+import { ROLES, extendSession, fetchKeyState, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type KeyState, type Me, type Role } from './api'
 
 /** The steps of the bootstrap, in order: is there a server, who is signed in, may they open the library. */
 export const START_STEPS = ['connect', 'session', 'library'] as const
@@ -93,10 +94,13 @@ export type Bootstrap = {
 export const defaultBootstrap: Bootstrap = {
   probe: probeServer,
   setupStatus: fetchSetupStatus,
-  // The Better Auth client is loaded only once a server answered, so local mode does not download it.
+  // The Better Auth client is loaded only where a server has answered, so local mode does not download it.
   session: async () => {
     const { authClient, callAuth } = await import('./client')
-    return callAuth((fetchOptions) => authClient.getSession({ fetchOptions }), { sessionCall: false })
+    const answer = await callAuth((fetchOptions) => authClient.getSession({ fetchOptions }), { sessionCall: false })
+    // Once a day the session is due to live longer. Nobody has to wait for that; if it fails, the next start asks again.
+    if (answer && 'needsRefresh' in answer && answer.needsRefresh === true) extendSession().catch(() => {})
+    return answer
   },
   me: fetchMe,
   keyState: fetchKeyState,
@@ -211,6 +215,14 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
   /** Ours until the library has it; ends with the rest. */
   let early: EarlyLibrary | null = null
   over.signal.addEventListener('abort', () => early?.drop(), { once: true })
+  /** Asked before the server is known to be up. If that failed, the question is asked again when it is. */
+  let sooner = serverSeen() && !over.signal.aborted ? deps.session() : null
+  sooner?.catch(() => {})
+  const askSession = () => {
+    const first = sooner
+    sooner = null
+    return first ? first.catch(() => deps.session()) : deps.session()
+  }
   let sessionUser: string | null = null
   /** The library opens for `user`, with the early answers if they were asked for as the same user. */
   const opens = (user: Me): AuthState => {
@@ -231,11 +243,11 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     if (probe.kind === 'none') return { status: 'local' }
     rememberServer()
     if (probe.kind === 'key_error') return { status: 'key_error', code: probe.code, message: probe.message }
-    const asked = ahead('session', deps.session)
-    const setup = await attempt('session', deps.setupStatus)
-    if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }
-    const session = await asked
-    if (!session) return { status: 'signed-out' }
+    const session = await attempt('session', askSession)
+    if (!session) {
+      const setup = await attempt('session', deps.setupStatus)
+      return setup.needsSetup ? { status: 'setup', tokenRequired: setup.setupTokenRequired } : { status: 'signed-out' }
+    }
     sessionUser = session.user.id
     if (at && !over.signal.aborted) early = deps.library?.(sessionUser, at) ?? null
     const signedInAt = session.session?.createdAt

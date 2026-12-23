@@ -17,6 +17,9 @@ export const fetchMe = () => apiRequest<Me>('/api/me', { emit: false }).then((r)
 export type SetupStatus = { needsSetup: boolean; setupTokenRequired: boolean }
 export const fetchSetupStatus = () => getJson<SetupStatus>('/api/auth/setup/status', { emit: false })
 
+/** Lets the session live another `OPENPHOTOS_SESSION_IDLE_DAYS`, up to its absolute end (auth/README.md). */
+export const extendSession = () => postJson('/api/auth/get-session', undefined, { emit: false })
+
 export const setupOwner = (body: { setupToken?: string; email: string; name: string; password: string }) =>
   postJson<{ user: unknown }>('/api/auth/setup', body, { emit: false })
 
