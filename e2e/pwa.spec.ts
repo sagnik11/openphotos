@@ -112,7 +112,7 @@ const cached = (page: Page) =>
     return found.sort()
   })
 
-const OFFLINE_FILES = ['/favicon.svg', '/offline.html', '/offline.js']
+const OFFLINE_FILES = ['/favicon.svg', '/offline.html', '/offline.js', '/theme.js']
 const appHeading = (page: Page) => page.getByRole('heading', { name: 'Your library is quiet' })
 
 test.describe('the worker', () => {
@@ -127,6 +127,9 @@ test.describe('the worker', () => {
     await page.goto(`${site.url}/albums`)
     await expect(page.getByRole('heading', { name: "You're offline" })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Try again' })).toBeVisible()
+    // The offline page has its theme with no server either.
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expectNoSeriousViolations(page)
 
     await site.up()

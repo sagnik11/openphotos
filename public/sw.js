@@ -1,7 +1,7 @@
 // The OpenPhotos service worker. It does one thing: when a page cannot be fetched at all, it shows the offline page
 // (public/offline.html) instead of the browser's error.
 //
-// It keeps only the three files of that page. The app itself (index.html and /assets/) is never stored or answered
+// It keeps only the files of that page. The app itself (index.html and /assets/) is never stored or answered
 // here, so after a deploy no tab or installed app can be held on old files or get a mix of old and new ones.
 // It never touches /api: sign-in, uploads, video ranges, the live event stream and downloads go to the network as if
 // there were no worker, and no photo, thumbnail, name or answer of the server is ever stored.
@@ -12,9 +12,9 @@
 const ENABLED = true
 
 // A hash of the offline page's files; src/pwa/worker.test.ts says what to write here after changing one.
-const VERSION = 'f96bbcee'
+const VERSION = 'a410aec8'
 const CACHE = `openphotos-offline-${VERSION}`
-const FILES = ['/offline.html', '/offline.js', '/favicon.svg']
+const FILES = ['/offline.html', '/offline.js', '/theme.js', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
   // Nothing of the app depends on the worker's version, so a new one takes over at once.

@@ -1,3 +1,4 @@
+import { browserStorage } from '../browserStorage'
 import { useEffect, useState } from 'react'
 import { isApiError } from '../api/http'
 import { createLibraryApi } from '../store/api'
@@ -26,7 +27,7 @@ export function useAlbumAdds(
     const api = createLibraryApi()
     const queue = new AlbumAdds({
       userId,
-      storage: typeof localStorage === 'undefined' ? null : localStorage,
+      storage: browserStorage(),
       send: (albumId, ids) => api.addToAlbum(albumId, ids),
       albumExists: (albumId) =>
         api.album(albumId).then(

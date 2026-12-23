@@ -14,6 +14,7 @@ import { formatNumber } from '../i18n/format'
 import type { BBox } from '../map/geo'
 import { circleBounds } from '../map/overlay'
 import { fetchPoints, type Located } from '../map/points'
+import { useTheme } from '../theme'
 import { hasWebGL, mapStyleUrl } from '../map/support'
 import { LibraryPage, type LibraryContext } from '../pages/LibraryPage'
 import { Button } from '../ui/Button'
@@ -247,6 +248,7 @@ function frameOf(place: Place, bounds: BBox | null): BBox {
 /** The small map with a link to the full one over it. Nothing where the browser cannot draw it. */
 function PlaceMap({ detail, search }: { detail: PlaceDetail; search: string }) {
   const { t, i18n } = useTranslation()
+  const theme = useTheme()
   const { place, bounds, count } = detail
   const webgl = useMemo(hasWebGL, [])
   const [failed, setFailed] = useState(false)
@@ -270,7 +272,7 @@ function PlaceMap({ detail, search }: { detail: PlaceDetail; search: string }) {
   return (
     <div className="mini-map">
       <Suspense fallback={<Loading shape="stage" label={t('map.loading')} />}>
-        <MiniMap styleUrl={mapStyleUrl(i18n.resolvedLanguage)} bounds={frame} points={points} circle={circle} onFail={() => setFailed(true)} />
+        <MiniMap styleUrl={mapStyleUrl(i18n.resolvedLanguage, theme)} bounds={frame} points={points} circle={circle} onFail={() => setFailed(true)} />
       </Suspense>
       <Link className="mini-map__link" to={{ pathname: '/map', search }} aria-label={t('places.openOnMap', { name: placeName(place) })} />
     </div>

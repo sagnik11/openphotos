@@ -5,6 +5,7 @@
   { "path": "/favicon.svg", "why": "an unhashed file of the build" },
   { "path": "/assets/missing-00000000.js", "why": "a missing asset stays a 404" },
   { "path": "/sw.js", "why": "the service worker: revalidated, so a change or switching it off arrives" },
+  { "path": "/theme.js", "why": "the theme script, before the first paint: revalidated" },
   { "path": "/manifest.webmanifest", "why": "the web manifest" },
   { "path": "/offline.html", "why": "the offline page, a file of its own and not the SPA fallback" },
   { "path": "/api/health", "why": "API" },

@@ -3448,7 +3448,7 @@ without a lock: run one `maps` command at a time.
 | Route | Who | |
 |---|---|---|
 | `GET /api/maps` | signed in | `styleUrl`, `attribution`, `world` and the active `extract` (name, url, zoom range, bounds, size, attribution) |
-| `GET /api/maps/style.json[?lang=de]` | signed in | MapLibre style; every URL is absolute on the origin of the request |
+| `GET /api/maps/style.json[?lang=de&theme=dark]` | signed in | MapLibre style; every URL is absolute on the origin of the request |
 | `GET`, `HEAD /api/maps/{name}.pmtiles` | signed in | byte ranges of one archive |
 | `GET /api/maps/fonts/{fontstack}/{range}.pbf` | signed in | glyphs; a range that is not shipped is an empty glyph set |
 | `GET /api/admin/maps` | owner | bundled and bucket archives (sha256, source, added), and the active one |

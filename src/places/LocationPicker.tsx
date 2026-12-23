@@ -1,6 +1,7 @@
 import { lazy, Suspense, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { WORLD } from '../map/geo'
+import { useTheme } from '../theme'
 import { hasWebGL, mapStyleUrl } from '../map/support'
 import { TextField } from '../ui/Form'
 import type { Place } from './api'
@@ -28,6 +29,7 @@ type Props = {
  */
 export function LocationPicker({ state, onChange, radiusM = null, onPlace, id, errors = {} }: Props) {
   const { t, i18n } = useTranslation()
+  const theme = useTheme()
   const hintId = useId()
   const webgl = useMemo(hasWebGL, [])
   const [failed, setFailed] = useState(false)
@@ -51,7 +53,7 @@ export function LocationPicker({ state, onChange, radiusM = null, onPlace, id, e
           }
         >
           <PickMap
-            styleUrl={mapStyleUrl(i18n.resolvedLanguage)}
+            styleUrl={mapStyleUrl(i18n.resolvedLanguage, theme)}
             value={state.value}
             radiusM={radiusM}
             start={WORLD}

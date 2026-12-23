@@ -93,9 +93,8 @@
   }
 }
 
-/* TODO(dark theme): this set is defined and contrast-tested (tokens.test.ts) but not switched on.
- * Nothing sets data-theme yet; a theme switch and prefers-color-scheme wiring come with the settings screen.
- * --color-white means "raised surface" (input focus, chip background); it is not literally white here. */
+/* The dark theme. public/theme.js sets data-theme from the person's choice or the device; dark.css has what tokens
+ * cannot say. --color-white means "raised surface" (input focus, chip background); it is not literally white here. */
 :root[data-theme='dark'] {
   color-scheme: dark;
   --color-paper: oklch(19% 0.02 265);
