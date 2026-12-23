@@ -36,6 +36,7 @@ import { boundsOfPoints, containsPoint, formatPosition, padBBox, parsePosition, 
 import type { MapFailure, MapStart, Viewport } from './MapCanvas'
 import { fetchCountIn, fetchPoints, PointCache, scopeBody, type MapScope } from './points'
 import { PhotoStrip } from './PhotoStrip'
+import { useTheme } from '../theme'
 import { hasWebGL, mapStyleUrl } from './support'
 import './map.css'
 
@@ -151,6 +152,7 @@ function besidesPosition(search: string): string {
 
 function MapView({ view, store, query, setToast }: Props) {
   const { t, i18n } = useTranslation()
+  const theme = useTheme()
   const filters = useFilters()
   const { invalid, set: setFilters } = filters
   // Every photo here has a location, so that filter (and the place "No location") is neither applied nor shown.
@@ -374,7 +376,7 @@ function MapView({ view, store, query, setToast }: Props) {
                 fallback={<Loading shape="stage" label={t('map.loading')} />}
               >
                 <MapCanvas
-                  styleUrl={mapStyleUrl(i18n.resolvedLanguage)}
+                  styleUrl={mapStyleUrl(i18n.resolvedLanguage, theme)}
                   start={seed.start ?? { bounds: WORLD }}
                   points={points}
                   onViewport={onViewport}

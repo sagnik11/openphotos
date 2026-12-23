@@ -33,15 +33,36 @@ FONTS = (FONT_REGULAR, FONT_MEDIUM)
 _LANG = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
 _RANGE = re.compile(r"^([0-9]{1,5})-([0-9]{1,5})$")
 
-# Colours: a quiet light theme close to the app's neutral surfaces.
-LAND = "#f2efe9"
-WATER = "#c9dbe8"
-GREEN = "#dfe8d3"
-LINE_COUNTRY = "#a79f96"
-LINE_REGION = "#c5beb5"
-ROAD = "#dcd3c8"
-TEXT = "#4b4a50"
-HALO = "#ffffff"
+# Colours: a quiet theme close to the app's neutral surfaces, light and dark.
+LIGHT = {
+    "land": "#f2efe9",
+    "water": "#c9dbe8",
+    "green": "#dfe8d3",
+    "glacier": "#fbfcfd",
+    "barren": "#ece7dc",
+    "urban": "#eae6df",
+    "country": "#a79f96",
+    "region": "#c5beb5",
+    "road": "#dcd3c8",
+    "text": "#4b4a50",
+    "region_text": "#77757c",
+    "halo": "#ffffff",
+}
+DARK = {
+    "land": "#232833",
+    "water": "#121a28",
+    "green": "#222f2b",
+    "glacier": "#353c4a",
+    "barren": "#282c34",
+    "urban": "#2a2f3b",
+    "country": "#6d7383",
+    "region": "#484e5d",
+    "road": "#3a4050",
+    "text": "#d6d4cc",
+    "region_text": "#a4a8b5",
+    "halo": "#161a23",
+}
+THEMES = {"light": LIGHT, "dark": DARK}
 
 
 def valid_lang(lang: str) -> bool:
@@ -53,7 +74,9 @@ def _name(lang: str) -> list[Any]:
     return ["coalesce", *fields]
 
 
-def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]]:
+def _layers(
+    src: str, pfx: str, lang: str, colors: dict[str, str], *, base: bool
+) -> list[dict[str, Any]]:
     def layer(id_: str, type_: str, source_layer: str, **rest: Any) -> dict[str, Any]:
         return {
             "id": f"{pfx}{id_}",
@@ -67,10 +90,14 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
     layers: list[dict[str, Any]] = []
     if base:
         layers.append(
-            {"id": "background", "type": "background", "paint": {"background-color": WATER}}
+            {
+                "id": "background",
+                "type": "background",
+                "paint": {"background-color": colors["water"]},
+            }
         )
     layers += [
-        layer("earth", "fill", "earth", paint={"fill-color": LAND}),
+        layer("earth", "fill", "earth", paint={"fill-color": colors["land"]}),
         layer(
             "landcover",
             "fill",
@@ -80,14 +107,14 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
                     "match",
                     kind,
                     ["forest", "grassland", "scrub"],
-                    GREEN,
+                    colors["green"],
                     "glacier",
-                    "#fbfcfd",
+                    colors["glacier"],
                     "barren",
-                    "#ece7dc",
+                    colors["barren"],
                     "urban_area",
-                    "#eae6df",
-                    LAND,
+                    colors["urban"],
+                    colors["land"],
                 ],
                 "fill-opacity": 0.85,
             },
@@ -102,16 +129,16 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
                 kind,
                 ["literal", ["park", "national_park", "nature_reserve", "wood", "forest"]],
             ],
-            paint={"fill-color": GREEN, "fill-opacity": 0.7},
+            paint={"fill-color": colors["green"], "fill-opacity": 0.7},
         ),
-        layer("water", "fill", "water", paint={"fill-color": WATER}),
+        layer("water", "fill", "water", paint={"fill-color": colors["water"]}),
         layer(
             "roads",
             "line",
             "roads",
             minzoom=4,
             paint={
-                "line-color": ROAD,
+                "line-color": colors["road"],
                 "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.4, 10, 1.4, 16, 3],
             },
         ),
@@ -122,7 +149,7 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
             minzoom=3,
             filter=["in", kind, ["literal", ["region", "macroregion"]]],
             paint={
-                "line-color": LINE_REGION,
+                "line-color": colors["region"],
                 "line-width": 0.7,
                 "line-dasharray": [3, 2],
             },
@@ -133,12 +160,16 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
             "boundaries",
             filter=["in", kind, ["literal", ["country", "unrecognized_country"]]],
             paint={
-                "line-color": LINE_COUNTRY,
+                "line-color": colors["country"],
                 "line-width": ["interpolate", ["linear"], ["zoom"], 0, 0.5, 6, 1.2, 12, 2],
             },
         ),
     ]
-    text_paint = {"text-color": TEXT, "text-halo-color": HALO, "text-halo-width": 1.4}
+    text_paint = {
+        "text-color": colors["text"],
+        "text-halo-color": colors["halo"],
+        "text-halo-width": 1.4,
+    }
     layers += [
         layer(
             "places-locality",
@@ -173,7 +204,7 @@ def _layers(src: str, pfx: str, lang: str, *, base: bool) -> list[dict[str, Any]
                 "text-letter-spacing": 0.08,
                 "text-max-width": 8,
             },
-            paint={**text_paint, "text-color": "#77757c"},
+            paint={**text_paint, "text-color": colors["region_text"]},
         ),
         layer(
             "places-country",
@@ -206,6 +237,7 @@ def build_style(
     extract: tuple[str, str] | None = None,
     *,
     lang: str = "en",
+    theme: str = "light",
 ) -> dict[str, Any]:
     """The style document. ``origin`` is ``scheme://host[:port]`` of this server as the client sees
     it. ``extract`` is ``(archive name, plain-text attribution)`` of the active bucket archive."""
@@ -219,7 +251,8 @@ def build_style(
             "attribution": _attribution_html(world.attribution, world.attribution_url),
         }
     }
-    layers = _layers("world", "", lang, base=True)
+    colors = THEMES[theme]
+    layers = _layers("world", "", lang, colors, base=True)
     if extract is not None:
         name, attribution = extract
         sources["extract"] = {
@@ -229,7 +262,7 @@ def build_style(
             if attribution == world.attribution
             else _attribution_html(attribution, None),
         }
-        layers += _layers("extract", "x-", lang, base=False)
+        layers += _layers("extract", "x-", lang, colors, base=False)
     return {
         "version": 8,
         "name": "OpenPhotos",

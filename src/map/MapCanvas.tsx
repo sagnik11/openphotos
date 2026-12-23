@@ -137,6 +137,7 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
   useEffect(() => () => queue.dispose(), [queue])
   const latest = useRef({ onViewport, onOpen, onFail, start })
   latest.current = { onViewport, onOpen, onFail, start }
+  const shownStyle = useRef(styleUrl)
 
   useEffect(() => {
     const el = container.current
@@ -146,7 +147,7 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
     let map: MapLibreMap
     try {
       map = new MapLibreMap({
-        ...baseOptions(el, styleUrl, t('map.canvasLabel'), t),
+        ...baseOptions(el, shownStyle.current, t('map.canvasLabel'), t),
         ...('position' in first
           ? { center: [first.position.lon, first.position.lat] as [number, number], zoom: first.position.zoom }
           : { bounds: toLngLatBounds(first.bounds), fitBoundsOptions: { padding: 48, maxZoom: 13 } }),
@@ -188,7 +189,14 @@ export default function MapCanvas({ styleUrl, start, points, onViewport, onOpen,
       }
       map.remove()
     }
-  }, [styleUrl, t])
+  }, [t])
+
+  // Another theme (or language) is another style on the same map, so the view stays where it is.
+  useEffect(() => {
+    if (shownStyle.current === styleUrl) return
+    shownStyle.current = styleUrl
+    mapRef.current?.setStyle(styleUrl)
+  }, [styleUrl])
 
   const clusters = useMemo(() => new PhotoClusters(points.map((p, rank) => ({ id: p.id, lat: p.lat, lon: p.lon, rank }))), [points])
   const byId = useMemo(() => new Map(points.map((p) => [p.id, p.photo])), [points])

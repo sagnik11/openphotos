@@ -54,7 +54,7 @@ describe('the service worker', () => {
   it('stores the offline page and nothing else', async () => {
     const worker = start(source)
     await worker.run('install')
-    expect(worker.stored).toEqual(['/offline.html', '/offline.js', '/favicon.svg'])
+    expect(worker.stored).toEqual(['/offline.html', '/offline.js', '/theme.js', '/favicon.svg'])
     expect(worker.self.skipWaiting).toHaveBeenCalled()
   })
 
@@ -113,7 +113,7 @@ describe('the service worker', () => {
 
   it('has a new cache name whenever the offline page changes', () => {
     const hash = createHash('sha256')
-    for (const file of ['offline.html', 'offline.js', 'favicon.svg']) hash.update(read(file).toString().replaceAll('\r\n', '\n'))
+    for (const file of ['offline.html', 'offline.js', 'theme.js', 'favicon.svg']) hash.update(read(file).toString().replaceAll('\r\n', '\n'))
     // A different value: write it into VERSION in public/sw.js, so browsers fetch the files again.
     expect(source.match(/const VERSION = '(.*)'/)?.[1]).toBe(hash.digest('hex').slice(0, 8))
   })

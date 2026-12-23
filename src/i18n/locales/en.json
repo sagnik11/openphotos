@@ -347,6 +347,13 @@
       "missing": "This photo is no longer here."
     }
   },
+  "theme": {
+    "title": "Appearance",
+    "system": "Same as this device",
+    "light": "Light",
+    "dark": "Dark",
+    "hint": "Kept in this browser. Your photos look the same in both."
+  },
   "install": {
     "title": "Install the app",
     "body": "Put OpenPhotos on this device. It opens from its own icon, in its own window.",

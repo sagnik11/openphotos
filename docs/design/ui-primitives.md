@@ -33,7 +33,7 @@ Spacing and type tokens are used by the new primitives and by the split styleshe
 
 ### Dark set
 
-`:root[data-theme='dark']` in `tokens.css` is a complete colour set, but nothing sets `data-theme` yet, so it is inactive (marked TODO there). `src/styles/tokens.test.ts` computes WCAG contrast from the real values for both sets: 4.5:1 for text pairs, 3:1 for focus and control edges. Add a pair there when you add a new foreground/background combination.
+`:root[data-theme='dark']` in `tokens.css` is the dark colour set. `public/theme.js` sets `data-theme` before the first paint, from the choice on the Account page or the device; `src/styles/dark.css` holds the few rules a token cannot express. `src/styles/tokens.test.ts` computes WCAG contrast from the real values for both sets: 4.5:1 for text pairs, 3:1 for focus and control edges. Add a pair there when you add a new foreground/background combination.
 
 ## Primitives
 

@@ -188,6 +188,7 @@ Everyone needs an account to see anything. There are no public links.
 | Accessible: keyboard navigation throughout, screen reader labels, 44 px touch targets, reduced motion respected. Tested with axe | Available |
 | Works in Chrome, Edge, Firefox and Safari, on desktop and phone | Available |
 | Ready for translation (English first) | Available |
+| Light and dark theme, following the device or chosen in each browser; the map too | Available |
 | Install it on a phone, tablet or computer as an app of its own. Without a connection it opens and says so; no photo is stored for offline use | Available |
 | Every change runs unit, integration and browser tests on Chromium, Firefox and WebKit, plus a full-stack test against the real Docker deployment | Available |
 | Third-party licence notices and a GPL source offer for bundled codecs | Available |
