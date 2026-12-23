@@ -48,6 +48,7 @@ We built OpenPhotos for our own team and released it under AGPL-3.0 so others wi
 | Bucket connection wizard that tests credentials, permissions and common misconfigurations before saving | Available |
 | Bucket credentials encrypted at rest on the server | Available |
 | Works on amd64 and arm64 servers | Available |
+| Bring back photos the database has forgotten, for example after the database host restored an older copy: one button for the owner, each photo returns to the person who uploaded it | Available |
 | Bucket recovery tool: every original in a folder on your computer, with only the bucket and the recovery kit, no database or server (`openphotos recover`, [guide](./deploy-cloudflare.md#23-get-your-files-back-without-the-site)) | Available |
 
 ## 2. Encryption and keys

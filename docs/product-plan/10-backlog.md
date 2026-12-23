@@ -986,13 +986,13 @@ The system key encrypts the database backups. A master-key rotation wraps it aga
 
 **Labels:** `phase:later` `type:feature` `area:storage` `area:web` · **Size:** M · **Depends on:** OP-021, OP-031
 
-An original in the bucket without a row is never deleted, only counted in **Admin > Storage**. It is a photo that a restored database has forgotten, or left over from an upload that was cut off. Today the way back is `openphotos recover` and uploading again.
+An original in the bucket without a row is never deleted, only counted in **Admin > Storage**. It is a photo that a restored database has forgotten, or left over from an upload that was cut off. "Bring them back" makes them photos again. Deleting them is still to be done.
 
 **Acceptance criteria**
-- [ ] The owner sees each such file with its date, size, library and, if it can be decrypted, a small picture, and starts everything: nothing happens by itself.
-- [ ] "Add to the library" checks the file with its library's key and hash, creates its rows and derivatives, and does not upload or copy it. A file the library already has is reported as a second copy.
+- [x] The owner sees how many there are, and starts everything: nothing happens by itself. No pictures, names or libraries: they can be other people's photos.
+- [x] "Bring them back" checks the file with its library's key and hash, creates its rows and derivatives, and does not upload or copy it. A file the library already has is reported as a second copy.
 - [ ] "Delete" needs a confirmation with the number and the size, and is refused while the database looks like an older copy.
-- [ ] An upload whose file was finished but never recorded is checked and added instead of kept.
+- [x] An upload whose file was finished but never recorded is checked and added in the same way.
 
 ---
 
