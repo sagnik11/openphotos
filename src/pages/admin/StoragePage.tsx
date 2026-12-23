@@ -6,6 +6,7 @@ import { errorText, needsReauth } from '../../auth/errors'
 import { useAction } from '../../auth/useAction'
 import { StorageMeter } from '../../components/StorageMeter'
 import { useUsage } from '../../storage/useUsage'
+import { formatBytes } from '../../upload/format'
 import { Button } from '../../ui/Button'
 import { Loading, LoadFailed } from '../../ui/Loading'
 import { Panel, ReauthPrompt } from '../account/shared'
@@ -151,6 +152,35 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
               {backup.detail && <p className="field-hint">{t('admin.storage.backup.detail', { date: formatDate(backup.failedAt), detail: backup.detail })}</p>}
               {backup.lastSuccessAt && <p className="field-hint">{t('admin.storage.backup.last', { date: formatDate(backup.lastSuccessAt) })}</p>}
               <p className="field-hint">{t('admin.storage.backup.why')}</p>
+            </Panel>
+          )}
+          {config.heldFiles && (
+            <Panel id="storage-held" title={t('admin.storage.held.title')}>
+              {config.heldFiles.setBack && (
+                <p className="field-error">
+                  {config.heldFiles.setBackTo
+                    ? t('admin.storage.held.setBackTo', { date: formatDate(config.heldFiles.setBackTo) })
+                    : t('admin.storage.held.setBack')}
+                </p>
+              )}
+              {config.heldFiles.count > 0 && (
+                <>
+                  <p>
+                    {t('admin.storage.held.count', {
+                      count: config.heldFiles.count,
+                      size: formatBytes(config.heldFiles.bytes),
+                      from: formatDate(config.heldFiles.firstAt),
+                      to: formatDate(config.heldFiles.lastAt),
+                    })}
+                  </p>
+                  <p>{t('admin.storage.held.why')}</p>
+                </>
+              )}
+              {config.heldFiles.backupId && (
+                <p>{t('admin.storage.held.backup', { id: config.heldFiles.backupId, date: formatDate(config.heldFiles.backupAt) })}</p>
+              )}
+              <p>{t('admin.storage.held.fix')}</p>
+              <p className="field-hint">{t('admin.storage.held.checked', { date: formatDate(config.heldFiles.checkedAt) })}</p>
             </Panel>
           )}
           {config.report ? <ReportView report={config.report} headingLevel={2} /> : <p>{t('admin.storage.noReport')}</p>}

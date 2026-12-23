@@ -5,9 +5,9 @@
   locked by a processing job when the run ends fails the attempt, and the backoff retries it.
 * ``trash-sweep``: the auto-purge. Hourly per library (``jobs.periodic``) it marks what has been
   in the trash longer than ``OPENPHOTOS_TRASH_RETENTION_DAYS`` and queues a purge.
-* ``orphan-sweep``: deletes bucket objects no row refers to, older than
-  ``OPENPHOTOS_ORPHAN_GRACE_HOURS`` (``library.orphans``). Before the owner has connected a
-  bucket it succeeds without doing anything.
+* ``orphan-sweep``: deletes derivatives no row refers to, older than
+  ``OPENPHOTOS_ORPHAN_GRACE_HOURS``, and counts such originals (``library.orphans``). Before the
+  owner has connected a bucket it succeeds without doing anything.
 
 None of the three carries an asset id (a job row of an asset is deleted with it), and none has a
 payload: the database says what to do.
@@ -91,6 +91,13 @@ async def orphan_sweep(ctx: JobContext) -> None:
         grace=timedelta(hours=ctx.settings.orphan_grace_hours),
         dry_run=False,
     )
+    await orphans.record(ctx.session, report)
+    if report.held or report.missed:
+        ctx.log.warning(
+            "the bucket holds originals this database does not know, or the database is an older "
+            "copy; the originals are kept",
+            extra={"held": report.held, "database_set_back": bool(report.missed)},
+        )
     if report.deleted:
         ctx.log.warning(
             "deleted orphaned bucket objects",

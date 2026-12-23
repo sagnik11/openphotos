@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from storagekit import Actor, Backend
 
 from keysetup import forget_keys
+from openphotos.backups.restores import LONG_AGO, Restore, backup_time
 from openphotos.crypto import (
     AuthError,
     MasterKey,
@@ -20,6 +22,8 @@ from openphotos.crypto import (
     storage_credentials_name,
 )
 from openphotos.db.models import AuditLog, StorageConfig
+from openphotos.ids import uuid7
+from openphotos.library import orphans
 from openphotos.storage import S3Store
 
 pytestmark = pytest.mark.anyio
@@ -611,3 +615,30 @@ class TestCloudflareR2:
     async def test_other_endpoints_keep_the_sdk_default(self, api: httpx.AsyncClient) -> None:
         response = await api.put("/api/admin/storage", json=s3_body())
         assert response.json()["checksumMode"] == "when_supported"
+
+
+async def test_originals_the_database_does_not_know_are_in_the_answer(
+    api: httpx.AsyncClient, app: FastAPI
+) -> None:
+    async def held() -> Any:
+        return (await api.get("/api/admin/storage")).json()["heldFiles"]
+
+    async def last_sweep(**found: Any) -> None:
+        async with app.state.sessionmaker() as db:
+            await orphans.record(db, orphans.OrphanReport(False, orphans.MIN_GRACE, **found))
+
+    assert await held() is None  # not looked yet
+    await last_sweep()
+    assert await held() is None  # nothing to tell
+    stored = datetime(2030, 1, 5, tzinfo=UTC)
+    await last_sweep(held=2, held_bytes=70, held_from=stored, held_to=stored)
+    found = await held()
+    assert (found["count"], found["bytes"], found["setBack"]) == (2, 70, False)
+    assert datetime.fromisoformat(found["firstAt"]) == stored and found["backupId"] is None
+
+    backup = uuid7()
+    await last_sweep(missed_backups=[backup], missed=[Restore(LONG_AGO, stored)])
+    found = await held()
+    assert found["count"] == 0 and found["setBack"] is True and found["setBackTo"] is None
+    assert found["backupId"] == str(backup)
+    assert datetime.fromisoformat(found["backupAt"]) == backup_time(backup)

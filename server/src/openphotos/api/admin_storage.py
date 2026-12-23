@@ -28,13 +28,15 @@ from openphotos.api.errors import api_error, error_responses
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.audit import audit
 from openphotos.auth.deps import AppSettings, Db, Owner, client_address
+from openphotos.backups.restores import backup_time
 from openphotos.crypto import MasterKey
-from openphotos.db.models import StorageConfig
+from openphotos.db.models import Setting, StorageConfig
 from openphotos.ids import uuid7
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.lifecycle import try_publish
 from openphotos.keys.publish import publish_envelopes
+from openphotos.keys.repo import S_HELD_FILES, parse_time
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.storage.checks import CheckReport, run_checks
 from openphotos.storage.connection import (
@@ -137,6 +139,24 @@ class CredentialsOut(ApiModel):
     hint: str | None = None  # last four characters of the key id
 
 
+class HeldFilesOut(ApiModel):
+    """Originals in the bucket that the database does not know. They are never deleted."""
+
+    checked_at: datetime
+    count: int
+    bytes: int
+    #: When the first and the last of them were stored.
+    first_at: datetime | None
+    last_at: datetime | None
+    #: The bucket has database backups that this database has not recorded: it looks like an older
+    #: copy, from about ``set_back_to`` (null: unknown).
+    set_back: bool
+    set_back_to: datetime | None
+    #: The newest backup from before the older copy was put back, and when it was made.
+    backup_id: uuid.UUID | None
+    backup_at: datetime | None
+
+
 class StorageConfigOut(ApiModel):
     configured: bool
     source: Literal["database", "environment", "none"]
@@ -154,6 +174,8 @@ class StorageConfigOut(ApiModel):
     last_check_at: datetime | None = None
     report: CheckReportOut | None = None
     updated_at: datetime | None = None
+    # From the last orphan sweep. Null when every original has a row.
+    held_files: HeldFilesOut | None = None
 
 
 def report_out(report: CheckReport) -> CheckReportOut:
@@ -358,6 +380,28 @@ def _config_out(row: StorageConfig, *, locked: bool) -> StorageConfigOut:
     )
 
 
+def _held_files(raw: Any) -> HeldFilesOut | None:
+    if not isinstance(raw, dict):
+        return None
+    found: dict[str, Any] = raw
+    checked_at = parse_time(found.get("checked_at"))
+    if checked_at is None or not (found.get("count") or found.get("set_back")):
+        return None
+    backup = found.get("backup")
+    backup_id = uuid.UUID(backup) if isinstance(backup, str) else None
+    return HeldFilesOut(
+        checked_at=checked_at,
+        count=int(found.get("count") or 0),
+        bytes=int(found.get("bytes") or 0),
+        first_at=parse_time(found.get("from")),
+        last_at=parse_time(found.get("to")),
+        set_back=bool(found.get("set_back")),
+        set_back_to=parse_time(found.get("set_back_to")),
+        backup_id=backup_id,
+        backup_at=backup_time(backup_id) if backup_id else None,
+    )
+
+
 def _environment_out(settings: AppSettings) -> StorageConfigOut:
     if settings.storage_provider == "s3":
         return StorageConfigOut(
@@ -458,9 +502,12 @@ def _resolve(
 async def get_config(_: Owner, db: Db, settings: AppSettings) -> StorageConfigOut:
     """The current connection, without credentials."""
     row = await load_row(db)
+    held = _held_files(await db.scalar(select(Setting.value).where(Setting.key == S_HELD_FILES)))
     if row is not None and not is_environment_managed(settings):
-        return _config_out(row, locked=await objects_exist(db))
-    return _environment_out(settings)
+        out = _config_out(row, locked=await objects_exist(db))
+    else:
+        out = _environment_out(settings)
+    return out.model_copy(update={"held_files": held})
 
 
 @router.post("/test")

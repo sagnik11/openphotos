@@ -146,7 +146,7 @@ async def test_the_orphan_sweep_leaves_an_open_upload_sessions_object_alone(
     assert report.orphans == 0 and report.referenced == 1
     assert store.has(row.object_key)
 
-    # Once the session is finished and cleaned up, the key is no longer protected.
+    # Once the session is finished and cleaned up, it counts as an original without a row.
     async with app.state.sessionmaker() as db:
         await db.execute(
             update(type(row)).where(type(row).id == row.id).values(cleaned_at=datetime.now(UTC))
@@ -154,7 +154,7 @@ async def test_the_orphan_sweep_leaves_an_open_upload_sessions_object_alone(
         await db.commit()
     async with app.state.sessionmaker() as db:
         report = await orphans.sweep_orphans(db, store, grace=timedelta(hours=48), dry_run=False)
-    assert report.deleted == 1 and not store.has(row.object_key)
+    assert report.held == 1 and report.deleted == 0 and store.has(row.object_key)
 
 
 async def in_library(api: httpx.AsyncClient) -> tuple[int, int]:

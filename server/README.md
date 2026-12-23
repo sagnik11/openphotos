@@ -753,9 +753,15 @@ Restore into an empty database works on any computer with the image, the bucket 
    are cleared and must be entered again.
 5. Run `alembic upgrade head` if the server is newer than the backup, then start it.
 
-Photos uploaded after the backup are in the bucket but unknown to the restored database. The restore
-notes the time in between (`backup.restores`), and neither the orphan sweep nor the upload clean-up ever
-deletes an unknown object written in it, or within a day of either end (`openphotos/backups/restores.py`).
+Photos uploaded after the backup are in the bucket but unknown to the restored database. No clean-up
+deletes them: an original without a row is only reported ([Orphan sweep](#orphan-sweep)). The restore also
+notes the time in between (`backup.restores`), so that thumbnails and other derivatives written in it, or
+within a day of either end, are kept as well (`openphotos/backups/restores.py`).
+
+**The database host's own restore** (PlanetScale, a volume snapshot) puts an older copy back without
+OpenPhotos knowing. Originals are safe for the same reason. The sweep notices it when the bucket has a
+database backup that `db_backups` does not list, keeps the derivatives of that time, and says so in **Admin >
+Storage**.
 
 `OPENPHOTOS_PG_DUMP_PATH` and `OPENPHOTOS_PG_RESTORE_PATH` choose the binaries. They must have the major
 version of the server they talk to: older tools refuse a newer server, and a newer `pg_restore` writes
@@ -2709,7 +2715,14 @@ row piles up per run. There is no per-user retention setting yet.
 ### Orphan sweep
 
 Bucket objects under `o/` and `d/` that no row refers to (a crash between writing an object and its
-row, a derivative that raced a purge) are found by `library/orphans.py`. An object is deleted
+row, a derivative that raced a purge) are found by `library/orphans.py`.
+
+**An original (`o/`) without a row is never deleted**, however old it is. It may be a photo that a database
+put back to an older copy has forgotten, and then the bucket has the only copy; neither the object nor
+the database can prove the opposite. The sweep counts these files, and **Admin > Storage** tells the owner how
+many there are, how large, from when, and how to get them back (`heldFiles` in `GET /api/admin/storage`).
+
+A derivative (`d/`) can be made again from its original. It is deleted
 only if it is older than the grace period, **never under 24 hours** (`OPENPHOTOS_ORPHAN_GRACE_HOURS`,
 default 48, minimum 24), has no `stored_objects` row, and is not the `object_key` of an upload
 session that still has to be cleaned up (`cleaned_at` null: open sessions, and finished ones whose
@@ -2722,9 +2735,22 @@ cleanup job has not run). `keys/`, `backups/` and `meta/` are never listed.
   unless `--no-dry-run` is given**: it prints up to 50 orphans with size and age, and a summary
   (`scanned`, `in use`, `too young`, `orphaned`, bytes).
 
-After a restore from a backup, objects without a row that were written between the backup and the
-restore are kept, whatever their age: they may be photos the restored database does not know
-([Encrypted database backups](#encrypted-database-backups)). The report counts them as kept.
+Derivatives without a row are kept, whatever their age, if they were written while the database missed
+something: between a backup and its restore, or around a backup that is in the bucket and not in
+`db_backups` ([Encrypted database backups](#encrypted-database-backups)). The report counts them as
+kept. If the backups or the originals cannot be listed, the sweep fails before it deletes anything.
+
+Everything else that deletes from the bucket, and what it goes by:
+
+| Code | Deletes | After an older copy of the database was put back |
+|---|---|---|
+| `uploads/service.py` `clean_bucket` | The file of a session that failed its checks, or a second copy whose first is in the bucket | Safe. An aborted or expired session never loses a finished file: it may have been completed since |
+| `uploads/service.py` `_drop_unused` | An object the same request has just stored | Safe: the client is told that the upload failed |
+| `library/purge.py` | Files of assets that are marked for deletion | Goes by the mark, not by a missing row. But a photo that was taken out of the trash after the copy is in the trash again, and is deleted when its time there is over |
+| `backups/service.py` `prune_backups` | Backups that `db_backups` lists, beyond the number to keep | Safe: backups it does not list stay |
+| `keys/publish.py` `_delete_stale` | Key copies the database calls retired, or has a confirmed newer copy of | Safe: keys it does not know stay |
+| `jobs/thumbs.py`, `tiles.py`, `video.py` | Derivatives they replace or have just written | Safe: never an original |
+| `maps/registry.py` | Map files | Not affected: their list is in the bucket |
 
 ### Storage meter
 

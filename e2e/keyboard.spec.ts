@@ -264,6 +264,26 @@ test('Select all of more than 1,000 says how many and asks first', async ({ page
   await expect(selectedText(page)).toHaveText('1,200 selected')
 })
 
+test('jump to a date while the new grouping is still being laid out: focus gets there', async ({ page }) => {
+  // The layout comes from a worker: hold its answer back, as a slow machine would.
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage as (...args: unknown[]) => void
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      if ((window as unknown as { late?: boolean }).late) setTimeout(() => post.apply(this, args), 1500)
+      else post.apply(this, args)
+    }
+  })
+  await open(page)
+  await press(page, '3')
+  await expect(page.getByRole('radio', { name: 'Year' })).toHaveAttribute('aria-checked', 'true')
+  await page.evaluate(() => Object.assign(window, { late: true }))
+  await press(page, '1', 'g', 'd')
+  const jump = page.getByRole('dialog', { name: 'Jump to date' })
+  await jump.getByLabel('Date').fill('2023-07-31')
+  await press(page, 'Enter')
+  await expect(page.locator('[role="gridcell"]:focus')).toHaveAttribute('aria-label', /Jul \d+, 2023/)
+})
+
 test('actions: favorite, add to an album, Move to Trash and Undo, on the focused photo', async ({ page }) => {
   const mock = await mockLibrary(page, library(6))
   mock.albums.push({ id: 'al1', name: 'Goa', members: new Set() })

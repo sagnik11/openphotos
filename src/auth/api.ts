@@ -145,6 +145,21 @@ export type CheckReport = {
   results: CheckStep[]
 }
 
+/** Originals in the bucket that the database does not know (from the server's last weekly look). They are never deleted. */
+export type HeldFiles = {
+  checkedAt: string
+  count: number
+  bytes: number
+  firstAt: string | null
+  lastAt: string | null
+  /** The bucket has backups the database has not recorded: it looks like an older copy, from about `setBackTo`. */
+  setBack: boolean
+  setBackTo: string | null
+  /** The newest backup from before that: later ones do not know the missing photos either. */
+  backupId: string | null
+  backupAt: string | null
+}
+
 export type StorageConfig = {
   configured: boolean
   source: 'database' | 'environment' | 'none'
@@ -158,6 +173,7 @@ export type StorageConfig = {
   locked: boolean
   lastCheckAt: string | null
   report: CheckReport | null
+  heldFiles?: HeldFiles | null
 }
 
 export const fetchStorage = () => getJson<StorageConfig>('/api/admin/storage')
