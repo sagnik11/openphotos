@@ -73,13 +73,18 @@ test.describe('the library', () => {
   })
 
   test('an empty library says so only once the answer is in', async ({ page }) => {
-    await mockLibrary(page, [])
+    const m = await mockLibrary(page, [])
+    const asked = (path: string) => m.requests.filter((r) => r.path === path).length
     const open = await hold(page, '**/api/timeline/index')
     await page.goto('/')
     await expect(page.getByText('Loading photos…')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Your library is quiet' })).toHaveCount(0)
+    expect(asked('/api/storage/usage')).toBe(0)
     open()
     await expect(page.getByRole('heading', { name: 'Your library is quiet' })).toBeVisible()
+    // No pictures to wait for: what comes after them starts now, not after the 4 seconds.
+    await expect.poll(() => asked('/api/storage/usage'), { timeout: 1500 }).toBe(1)
+    await expect.poll(() => asked('/api/facets'), { timeout: 1500 }).toBe(1)
     await expect(page.getByText('Loading photos…')).toHaveCount(0)
   })
 

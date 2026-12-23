@@ -9,7 +9,7 @@ export const FIRST_PICTURES_MS = 4_000
 let shown = false
 const waiting = new Set<() => void>()
 
-/** The thumbnails near the viewport are there, or there is nothing to wait for. Stays so until the page is reloaded. */
+/** The thumbnails near the viewport are there, or there is nothing to wait for. Stays so until the user signs out. */
 export function picturesShown() {
   shown = true
   const runs = [...waiting]
@@ -35,7 +35,7 @@ export function afterFirstPictures(run: () => void): () => void {
   }
 }
 
-/** For tests: as in a page that was just opened. */
+/** The user signed out: the first pictures of whoever signs in next come first again. */
 export function forgetPictures() {
   shown = false
 }

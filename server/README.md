@@ -2409,7 +2409,9 @@ page, `library.listing.rows_and_seq`).
 - The session, its user and their library are read in one statement (`auth.session.load_principal`).
 - A route marked `@reads_only` (`auth.deps`) runs each statement as a transaction of its own, without
   `BEGIN` and `ROLLBACK`. Such a route must not write.
-- The API sets what large scans need (`db.session.SCAN_SETTINGS`) once per connection.
+- The API sets what large scans need (`db.session.SCAN_SETTINGS`) once per connection. On a PgBouncer
+  port (6432) nothing lasts longer than a transaction: there every scan sets them itself, in an
+  ordinary transaction, for a few more round trips. Use the direct port 5432.
 - What a row needs from other tables is one statement for all rows (`library.rows`).
 
 ## Filters and facets

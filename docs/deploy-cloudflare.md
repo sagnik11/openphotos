@@ -133,7 +133,8 @@ Write the following down as you go; the steps say when to note each:
 5. Change it in two places before you save it:
    * **The port must be 5432**, the direct Postgres port. **Not 6432**, PlanetScale's PgBouncer
      pooler: OpenPhotos uses `LISTEN/NOTIFY` for live updates and job wake-ups, and those need a
-     direct session. (On 6432 it still works, but warns in its log and falls back to polling.)
+     direct session. (On 6432 it still works, but warns in its log, falls back to polling and opens
+     the library more slowly.)
    * **Start it with `postgresql+psycopg://`** instead of `postgresql://` (the same form as in
      `compose.yml`; the auth service accepts it too).
    * The end must be `?sslmode=verify-full` (encrypted, and the server's certificate and name

@@ -16,17 +16,20 @@ from pipelinekit import DistantDatabase
 from sessionkit import cookie
 from sitekit import Site, photo
 from sqlalchemy import select, text, update
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.crypto.keks import KekKind
+from openphotos.db import session as db_session
 from openphotos.db.models import Asset, Camera
 from openphotos.db.session import SCAN_SETTINGS
 from openphotos.ids import uuid7
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import listing
+from openphotos.library.filters import no_jit
 
 pytestmark = pytest.mark.anyio
 
@@ -251,9 +254,13 @@ async def test_a_new_member_can_start_with_a_single_connection(site: Site) -> No
     await site.wizard()
     single = {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 5.0}
     site.settings = site.settings.model_copy(update=single)
+    process = site.process()
+    ready = await site.call("GET", STATE, api=process)  # checks the keys, as a server that starts
+    assert ready.json()["status"] == "ready", ready.text
     member = site.seed.session(site.seed.user("member"))
-    first = await site.call("GET", "/api/library", member, api=site.process())
-    assert (first.status_code, first.json()["assets"]) == (200, 0), first.text
+    first = await site.call("GET", "/api/library", member, api=process)
+    assert first.status_code == 200, first.text
+    assert first.json()["assets"] == 0
 
 
 async def test_a_photo_that_arrives_while_an_empty_library_is_read_is_not_missed(
@@ -278,3 +285,21 @@ async def test_the_connections_are_ready_for_large_scans(site: Site) -> None:
     async with site.apps[0].state.reader() as db:
         for name, value in SCAN_SETTINGS.items():
             assert await db.scalar(text(f"SHOW {name}")) == value
+
+
+async def test_behind_a_transaction_pooler_each_scan_brings_its_settings(
+    site: Site, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await site.wizard()
+    port = make_url(migrated_url).port or 5432
+    monkeypatch.setattr(db_session, "POOLER_PORTS", frozenset({port}))
+    process = site.process()
+    async with site.apps[-1].state.reader() as db:
+        await no_jit(db)
+        for name, value in SCAN_SETTINGS.items():
+            assert await db.scalar(text(f"SHOW {name}")) == value
+        await db.rollback()  # the next transaction may be on another connection
+        assert await db.scalar(text("SHOW work_mem")) != SCAN_SETTINGS["work_mem"]
+    assert (await site.call("GET", STATE, api=process)).json()["status"] == "ready"
+    index = await site.call("POST", "/api/timeline/index", api=process, json={})
+    assert index.status_code == 200, index.text

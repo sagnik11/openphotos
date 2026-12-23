@@ -100,6 +100,16 @@ async def test_the_api_keeps_the_connections_it_may_open(monkeypatch: pytest.Mon
         assert pool._max_overflow == 0  # pyright: ignore[reportAttributeAccessIssue]
         reader = create_reader(engine)()
         assert reader.get_bind().pool is pool  # pyright: ignore[reportAttributeAccessIssue]
+        assert reader.get_bind().get_execution_options()["isolation_level"] == "AUTOCOMMIT"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_a_reader_behind_a_transaction_pooler_uses_transactions() -> None:
+    engine = api_engine(Settings(database_url=URL.replace(":5432", ":6432")))
+    try:
+        assert "isolation_level" not in create_reader(engine)().get_bind().get_execution_options()
     finally:
         await engine.dispose()
 
