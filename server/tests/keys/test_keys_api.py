@@ -242,12 +242,13 @@ def test_external_key_mode_over_http(ctx: Ctx) -> None:
     assert ok.json()["status"] == "ready"
     assert kit not in ok.text
 
-    # Rotation needs a new secret: a clear 409, and nothing changes.
+    # Rotation needs a second secret: a clear 409, and nothing changes.
     rotation = ctx.post("/api/admin/keys/rotation")
     assert rotation.status_code == 409
     detail = rotation.json()["detail"]
     assert detail["code"] == "master_key_external"
-    assert "new secret" in detail["message"] and "OP-067" in detail["message"]
+    assert "OPENPHOTOS_MASTER_KEY_NEXT" in detail["message"]
+    assert ctx.post("/api/admin/keys/rotation/finish").status_code == 409
     assert ctx.post("/api/admin/keys/rotation/cleanup").status_code == 409
     abandon = ctx.client.delete("/api/admin/keys/rotation", headers={CSRF_HEADER: "1"})
     assert abandon.status_code == 409

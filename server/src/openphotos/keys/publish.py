@@ -8,8 +8,10 @@ forgotten; ``publish_envelopes`` reads every copy back and says which keys are c
 * a copy that opens to a *different* key is never overwritten (``envelope_conflict``): objects may
   have been encrypted with it;
 * a copy is deleted only when the database proves it is not needed: the key is retired, or the
-  copy was made under an older master key and the current one is confirmed. A copy of a key the
-  database does not know (it was restored to an earlier time, say) may be the last one. It stays.
+  copy was made under an older master key, the current one is confirmed, the owner has confirmed
+  the current key's recovery kit, and no master-key rotation needs the copy
+  (``openphotos.keys.rotation``). A copy of a key the database does not know (it was restored to an
+  earlier time, say) may be the last one. It stays.
 
 The outcome is kept in the setting ``crypto.bucket_keys``, which the key status is made from.
 Key names and versions only, never key material.
@@ -34,7 +36,10 @@ from openphotos.keys.repo import (
     KEY_RETIRED,
     S_BUCKET_KEYS,
     S_CREATED_AT,
+    S_KIT_CONFIRMED_AT,
+    S_KIT_CONFIRMED_KEY,
     S_MASTER_KEY_ID,
+    S_ROTATION,
     KeyRepository,
     KeyRow,
     parse_time,
@@ -221,7 +226,10 @@ async def publish_envelopes(
             await _confirm_marker(store, master, marker, live)
             report = await _confirm_all(store, master, instance_id, live)
             if library_id is None:
-                unknown = await _delete_stale(store, instance_id, master.key_id_hex, rows, report)
+                keep = await _still_needed(repo, master.key_id_hex)
+                unknown = await _delete_stale(
+                    store, instance_id, master.key_id_hex, rows, report, keep
+                )
                 report = replace(report, unknown=unknown)
     except TimeoutError:
         raise StorageUnavailable("the bucket did not answer in time") from None
@@ -234,6 +242,39 @@ async def publish_envelopes(
     for name, code in report.problems.items():
         log.error("key copy in the bucket: %s", code, extra={"envelope": name})
     return report
+
+
+async def confirm_copies(
+    store: ObjectStore, master: MasterKey, instance_id: uuid.UUID, rows: Sequence[KeyRow]
+) -> PublishReport:
+    """Put a copy of every live key among ``rows`` (all wrapped under ``master``) in the bucket and
+    read it back. Neither ``meta/instance.json`` nor any other copy is touched."""
+    live = [r for r in rows if r.state != KEY_RETIRED and r.wrapped_key is not None]
+    try:
+        async with asyncio.timeout(PUBLISH_SECONDS + PUBLISH_SECONDS_PER_KEY * len(live)):
+            return await _confirm_all(store, master, instance_id, live)
+    except TimeoutError:
+        raise StorageUnavailable("the bucket did not answer in time") from None
+
+
+async def is_kit_confirmed(repo: KeyRepository, master_key_id: str) -> bool:
+    """Whether the kit the owner last confirmed is the kit of this key. An instance from before
+    the key id was noted confirmed the key it had then, and only a confirmed kit replaces that."""
+    key_id = await repo.get_setting(S_KIT_CONFIRMED_KEY)
+    if key_id is None:
+        return await repo.get_setting(S_KIT_CONFIRMED_AT) is not None
+    return key_id == master_key_id
+
+
+async def _still_needed(repo: KeyRepository, mkid: str) -> frozenset[str] | None:
+    """Master keys whose copies must stay although another key is current: both keys of a rotation
+    that is not finished. ``None``: all of them, because the current kit is not confirmed."""
+    if not await is_kit_confirmed(repo, mkid):
+        return None
+    rotation = await repo.get_setting(S_ROTATION)
+    if not isinstance(rotation, dict):
+        return frozenset()
+    return frozenset(str(rotation.get(k)) for k in ("prev_mkid", "next_mkid"))
 
 
 async def _confirm_all(
@@ -270,8 +311,10 @@ async def _delete_stale(
     mkid: str,
     rows: Sequence[KeyRow],
     report: PublishReport,
+    keep: frozenset[str] | None,
 ) -> tuple[str, ...]:
-    """Delete the copies the database proves are not needed; returns the ones it does not know."""
+    """Delete the copies the database proves are not needed; returns the ones it does not know.
+    ``keep`` (``_still_needed``): older master keys whose copies stay, ``None`` for all."""
     known = {
         env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid): row for row in rows
     }
@@ -285,7 +328,12 @@ async def _delete_stale(
         row = known.get(now)
         if row is None:
             unknown.append(name)
-        elif row.state == KEY_RETIRED or (name_mkid != mkid and now in report.confirmed):
+        elif row.state == KEY_RETIRED or (
+            name_mkid != mkid
+            and now in report.confirmed
+            and keep is not None
+            and name_mkid not in keep
+        ):
             stale.append(name)
     if stale:
         await store.delete(stale)

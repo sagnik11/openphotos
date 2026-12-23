@@ -69,16 +69,19 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TextIO
 
+from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.backups import service as backups
 from openphotos.backups.pg import PgToolError, PgTools, newest_pg_restore
+from openphotos.backups.repair import repair_keys
 from openphotos.config import Settings, get_settings
 from openphotos.crypto.errors import FormatError, MasterKeyError
 from openphotos.crypto.master import (
     ENV_KEY,
     ENV_KEY_FILE,
+    ENV_KEY_NEXT,
     MasterKey,
     key_source,
     load_master_key,
@@ -87,7 +90,7 @@ from openphotos.crypto.master import (
 from openphotos.db.session import create_engine, create_sessionmaker
 from openphotos.keys import keyfile, lifecycle
 from openphotos.keys.errors import KeyLifecycleError
-from openphotos.keys.keyring import READY, SETUP_REQUIRED, Keyring
+from openphotos.keys.keyring import MASTER_KEY_MISMATCH, READY, SETUP_REQUIRED, Keyring
 from openphotos.keys.kit import kit_groups
 from openphotos.keys.repo import KeyRepository
 from openphotos.keys.sql import SqlKeyRepository
@@ -103,10 +106,12 @@ from openphotos.recovery.service import (
     Stop,
     summary_lines,
 )
+from openphotos.storage.connection import Credentials, build_store
 from openphotos.storage.errors import StorageError
-from openphotos.storage.factory import create_store
+from openphotos.storage.factory import StorageNotConfigured, create_store
 from openphotos.storage.protocol import ObjectStore
 from openphotos.storage.runtime import StoreProvider, is_environment_managed
+from openphotos.storage.saved import load_row, row_settings
 
 EXIT_OK = 0
 EXIT_INCOMPLETE = 1  # recover: it is through, and something is missing
@@ -158,7 +163,7 @@ async def _keys_and_bucket(
     """
     engine = create_engine(settings.database_url)
     sessionmaker = create_sessionmaker(engine)
-    keyring = Keyring()
+    keyring = Keyring(name="cli")
     storage = StoreProvider(
         settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
     )
@@ -177,7 +182,7 @@ async def _db_and_bucket(settings: Settings) -> AsyncIterator[tuple[AsyncSession
     """A database session and the bucket the API and the worker use (see ``_keys_and_bucket``)."""
     engine = create_engine(settings.database_url)
     sessionmaker = create_sessionmaker(engine)
-    keyring = Keyring()
+    keyring = Keyring(name="cli")
     storage = StoreProvider(
         settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
     )
@@ -186,6 +191,32 @@ async def _db_and_bucket(settings: Settings) -> AsyncIterator[tuple[AsyncSession
             await keyring.check(SqlKeyRepository(session))
             await session.rollback()
             yield session, await storage.get()
+    finally:
+        await storage.aclose()
+        await engine.dispose()
+
+
+@asynccontextmanager
+async def _keys_and_any_bucket(
+    settings: Settings,
+) -> AsyncIterator[tuple[KeyRepository, Keyring, ObjectStore | None]]:
+    """Like ``_keys_and_bucket``, but goes on without a bucket if none is connected. One that is
+    connected and cannot be opened is an error."""
+    engine = create_engine(settings.database_url)
+    sessionmaker = create_sessionmaker(engine)
+    keyring = Keyring(name="cli")
+    storage = StoreProvider(
+        settings, sessionmaker, lambda: keyring.require_master(allow_unconfirmed=True)
+    )
+    try:
+        async with sessionmaker() as session:
+            repo = SqlKeyRepository(session)
+            await keyring.check(repo)
+            try:
+                store = await storage.get()
+            except StorageNotConfigured:
+                store = None
+            yield repo, keyring, store
     finally:
         await storage.aclose()
         await engine.dispose()
@@ -303,7 +334,7 @@ def keys_check(*, stdin: bool, stream: TextIO | None = None) -> int:
 
 async def keys_status(settings: Settings) -> int:
     async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
+        keyring = Keyring(name="cli")
         await keyring.check(repo)
         report = await lifecycle.report(
             keyring,
@@ -322,6 +353,14 @@ async def keys_status(settings: Settings) -> int:
     print(f"kit confirmed:    {report.kit_confirmed_at or 'no'}")
     print(f"kit check due:    {'yes' if report.kit_reminder_due else 'no'}")
     print(f"rotation:         {report.rotation or '-'}")
+    if report.external is not None:
+        for name, process in (
+            ("this command", report.external.api),
+            ("the worker", report.external.worker),
+        ):
+            if process is not None:
+                nxt = process.next_key_id or process.next_problem or "-"
+                print(f"keys of {name}: {process.key_id or 'unreadable'}, next: {nxt}")
     print(f"old key file:     {'present' if report.previous_key_file_present else 'no'}")
     if not report.disk_encryption_ack_required:
         print("disk encryption:  not applicable (no key file)")
@@ -362,7 +401,7 @@ async def _confirm(
 async def keys_setup(settings: Settings, prompt: Prompt) -> int:
     store = _optional_store(settings)
     async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
+        keyring = Keyring(name="cli")
         status = await keyring.check(repo)
         if status.code != SETUP_REQUIRED:
             print(f"Key setup is not possible ({status.code}): {status.message}", file=sys.stderr)
@@ -375,16 +414,13 @@ async def keys_setup(settings: Settings, prompt: Prompt) -> int:
 async def keys_confirm(settings: Settings, prompt: Prompt) -> int:
     store = _optional_store(settings)
     async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
+        keyring = Keyring(name="cli")
         await keyring.check(repo)
         return await _confirm(keyring, repo, store, prompt)
 
 
 async def keys_rotate(settings: Settings, prompt: Prompt, *, abandon: bool) -> int:
-    store = _optional_store(settings)
-    async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
-        await keyring.check(repo)
+    async with _keys_and_any_bucket(settings) as (repo, keyring, store):
         if abandon:
             await lifecycle.abandon_master_rotation(keyring, repo, actor_id=None)
             print("Rotation abandoned; the kit it showed is void.")
@@ -400,14 +436,76 @@ async def keys_rotate(settings: Settings, prompt: Prompt, *, abandon: bool) -> i
             keyring, repo, answers, actor_id=None, store=store
         )
         print(f"Master key rotated; the instance now uses key {mkid}. No photo was rewritten.")
+        if issued.external:
+            print(f"1. Set {ENV_KEY} to the new recovery kit.")
+            print(f"2. Delete {ENV_KEY_NEXT}.")
+            print("3. When both processes have restarted, run `openphotos keys finish`.")
+            print("Keep the old recovery kit until then: both kits work.")
+            return EXIT_OK
         print("Restart the other OpenPhotos processes so they load the new key file.")
         print("Once the new kit is stored safely, run `openphotos keys cleanup`.")
         return EXIT_OK
 
 
+async def keys_finish(settings: Settings) -> int:
+    async with _keys_and_any_bucket(settings) as (repo, keyring, store):
+        await lifecycle.finish_master_rotation(keyring, repo, actor_id=None, store=store)
+    print("Rotation finished. Only the new recovery kit opens the bucket now.")
+    return EXIT_OK
+
+
+async def keys_repair(settings: Settings, prompt: Prompt, secret_prompt: Prompt) -> int:
+    """After an older copy of the database was restored (``openphotos.backups.repair``)."""
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_sessionmaker(engine)() as session:
+            repo = SqlKeyRepository(session)
+            keyring = Keyring(name="cli")
+            status = await keyring.check(repo)
+            if status.code != MASTER_KEY_MISMATCH:
+                print(f"No repair needed ({status.code}).")
+                return EXIT_OK
+            master = load_master_key()
+            row = None if is_environment_managed(settings) else await load_row(session)
+            entered: Credentials | None = None
+            if row is None:
+                store = create_store(settings)
+            else:
+                if row.credentials_enc is not None:
+                    if row.provider != "s3":
+                        print("error: use the web page to repair with this bucket", file=sys.stderr)
+                        return EXIT_ERROR
+                    print(f"Bucket {row.bucket}: enter its access key again.")
+                    entered = Credentials(
+                        access_key_id=SecretStr(prompt("Access key id: ").strip()),
+                        secret_access_key=SecretStr(
+                            secret_prompt("Secret access key (input hidden): ").strip()
+                        ),
+                    )
+                store = build_store(row_settings(row), entered)
+            row_id = row.id if row is not None else None
+            await session.rollback()
+            try:
+                await repair_keys(
+                    repo,
+                    store,
+                    master,
+                    actor_id=None,
+                    credentials=(row_id, entered) if row_id and entered else None,
+                )
+            finally:
+                if (closer := getattr(store, "aclose", None)) is not None:
+                    await closer()
+            status = await keyring.check(repo)
+    finally:
+        await engine.dispose()
+    print(f"Repaired ({status.code}). Restart OpenPhotos, then confirm your recovery kit.")
+    return EXIT_OK if status.usable else EXIT_ERROR
+
+
 async def keys_cleanup(settings: Settings) -> int:
     async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
+        keyring = Keyring(name="cli")
         await keyring.check(repo)
         removed = await lifecycle.cleanup_previous_key(keyring, repo, actor_id=None)
     print("Previous key file deleted." if removed else "No previous key file.")
@@ -417,7 +515,7 @@ async def keys_cleanup(settings: Settings) -> int:
 async def keys_rotate_library(settings: Settings, library_id: uuid.UUID) -> int:
     store = _optional_store(settings)
     async with _repo(settings.database_url) as repo:
-        keyring = Keyring()
+        keyring = Keyring(name="cli")
         await keyring.check(repo)
         version = await lifecycle.rotate_library_key(
             keyring, repo, library_id, actor_id=None, store=store
@@ -429,7 +527,7 @@ async def keys_rotate_library(settings: Settings, library_id: uuid.UUID) -> int:
 async def keys_restore_file(settings: Settings, secret_prompt: Prompt) -> int:
     kit = secret_prompt("Recovery kit (input hidden): ")
     async with _repo(settings.database_url) as repo:
-        mkid = await lifecycle.restore_key_file(Keyring(), repo, kit)
+        mkid = await lifecycle.restore_key_file(Keyring(name="cli"), repo, kit)
     print(f"Key file written for key {mkid}. Restart OpenPhotos.")
     return EXIT_OK
 
@@ -727,6 +825,11 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_parser("confirm", help="type two groups of the recovery kit")
     rotate = k.add_parser("rotate", help="rotate the master key (new kit, no object rewrite)")
     rotate.add_argument("--abandon", action="store_true", help="drop a prepared rotation")
+    k.add_parser("finish", help="end a rotation: from then on only the new kit works")
+    k.add_parser(
+        "repair",
+        help="after an older copy of the database was restored: take the keys from the bucket",
+    )
     k.add_parser("cleanup", help="delete the previous key file after a rotation")
     lib = k.add_parser("rotate-library", help="create a new library key version")
     lib.add_argument("library_id", type=uuid.UUID)
@@ -825,6 +928,10 @@ async def dispatch(
             return await keys_confirm(settings, prompt)
         case ("keys", "rotate"):
             return await keys_rotate(settings, prompt, abandon=args.abandon)
+        case ("keys", "finish"):
+            return await keys_finish(settings)
+        case ("keys", "repair"):
+            return await keys_repair(settings, prompt, secret_prompt)
         case ("keys", "cleanup"):
             return await keys_cleanup(settings)
         case ("keys", "rotate-library"):

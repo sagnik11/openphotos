@@ -15,7 +15,13 @@ from keykit import Env, Harness, answers_for, wrong_answers
 
 from openphotos import cli
 from openphotos.crypto.errors import MasterKeyError
-from openphotos.crypto.master import ENV_KEY, ENV_KEY_FILE, MasterKey, check_key_config
+from openphotos.crypto.master import (
+    ENV_KEY,
+    ENV_KEY_FILE,
+    ENV_KEY_NEXT,
+    MasterKey,
+    check_key_config,
+)
 from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.keys import lifecycle
@@ -158,7 +164,7 @@ async def test_a_wrong_truncated_or_garbled_secret_is_refused(
     assert await harness.setting(S_MASTER_KEY_ID) is None
 
 
-async def test_rotation_and_file_operations_answer_409(harness: Harness, tmp_path: Path) -> None:
+async def test_without_a_second_key_nothing_rotates(harness: Harness, tmp_path: Path) -> None:
     value, _ = init_value()
     env = external_env(tmp_path, value)
     keyring = Keyring(env.mapping)
@@ -167,19 +173,21 @@ async def test_rotation_and_file_operations_answer_409(harness: Harness, tmp_pat
     await lifecycle.confirm_kit(
         keyring, harness.repo, answers_for(value, issued.challenge.groups), actor_id=None
     )
-    for operation in (
-        lifecycle.prepare_master_rotation(keyring, harness.repo, actor_id=None),
-        lifecycle.commit_master_rotation(keyring, harness.repo, ["a", "b"], actor_id=None),
-        lifecycle.abandon_master_rotation(keyring, harness.repo, actor_id=None),
-        lifecycle.cleanup_previous_key(keyring, harness.repo, actor_id=None),
-        lifecycle.restore_key_file(keyring, harness.repo, value),
+    args = (keyring, harness.repo)
+    for code, call in (
+        ("master_key_external", lambda: lifecycle.prepare_master_rotation(*args, actor_id=None)),
+        ("no_rotation", lambda: lifecycle.commit_master_rotation(*args, ["a", "b"], actor_id=None)),
+        ("no_rotation", lambda: lifecycle.finish_master_rotation(*args, actor_id=None)),
+        ("no_rotation", lambda: lifecycle.abandon_master_rotation(*args, actor_id=None)),
+        ("master_key_external", lambda: lifecycle.cleanup_previous_key(*args, actor_id=None)),
+        ("master_key_external", lambda: lifecycle.restore_key_file(*args, value)),
     ):
         with pytest.raises(KeyLifecycleError) as caught:
-            await operation
-        assert caught.value.code == "master_key_external"
-        assert caught.value.status == 409
-        assert "new secret" in caught.value.message and "OP-067" in caught.value.message
+            await call()
+        assert (caught.value.code, caught.value.status) == (code, 409)
         assert value not in caught.value.message
+        if code == "master_key_external":
+            assert ENV_KEY_NEXT in caught.value.message
     assert os.listdir(tmp_path) == []
     assert keyring.status.code == READY
 

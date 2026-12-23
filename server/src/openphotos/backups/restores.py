@@ -16,12 +16,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Setting
-from openphotos.keys.repo import S_RESTORES, KeyRepository, parse_time, utcnow
+from openphotos.keys.repo import (
+    S_BACKUP_LAST_SUCCESS,
+    S_BUCKET_KEYS,
+    S_CREATED_AT,
+    S_RESTORES,
+    KeyRepository,
+    parse_time,
+    utcnow,
+)
 from openphotos.storage.protocol import ObjectStore
 
 #: Before the backup: a large original can be in the bucket for hours before its row is written.
 #: After the restore: the old server may still take uploads until the new one replaces it.
 MARGIN = timedelta(days=1)
+EPOCH = datetime(1970, 1, 2, tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +49,26 @@ def backup_time(backup_id: uuid.UUID) -> datetime:
 
 async def note_restore(repo: KeyRepository, backup_id: uuid.UUID) -> None:
     """In the restored database, in the caller's transaction. Earlier restores stay noted."""
+    await _note(repo, str(backup_id), backup_time(backup_id))
+
+
+async def note_outside_restore(repo: KeyRepository) -> None:
+    """The same for a copy of the database that did not come from one of our backups. Nobody says
+    how old it is, so it counts from the last regular work it remembers."""
+    copies = await repo.get_setting(S_BUCKET_KEYS)
+    times = [
+        parse_time(copies.get("checked_at") if isinstance(copies, dict) else None),
+        parse_time(await repo.get_setting(S_BACKUP_LAST_SUCCESS)),
+        parse_time(await repo.get_setting(S_CREATED_AT)),
+    ]
+    await _note(repo, None, max((t for t in times if t is not None), default=EPOCH))
+
+
+async def _note(repo: KeyRepository, backup: str | None, copied_at: datetime) -> None:
     earlier: Any = await repo.get_setting(S_RESTORES)
     entry = {
-        "backup": str(backup_id),
-        "backed_up_at": backup_time(backup_id).isoformat(),
+        "backup": backup,
+        "backed_up_at": copied_at.isoformat(),
         "restored_at": utcnow().isoformat(),
     }
     await repo.set_setting(S_RESTORES, [*(earlier if isinstance(earlier, list) else []), entry])

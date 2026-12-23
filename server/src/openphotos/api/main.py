@@ -26,6 +26,7 @@ from openphotos.api import (
     health,
     imports,
     keys,
+    keys_repair,
     library,
     locations,
     maps,
@@ -152,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(me.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
     app.include_router(keys.router, prefix="/api")
+    app.include_router(keys_repair.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(maps.router, prefix="/api")

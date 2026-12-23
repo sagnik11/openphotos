@@ -302,6 +302,7 @@ async def test_crash_inside_the_commit_transaction_changes_nothing(
             h.repo,
             answers_for(issued.kit, issued.challenge.groups),
             actor_id=None,
+            store=store,
         )
     h.memory.fault = None
     # Nothing of the transaction is visible.
@@ -355,8 +356,8 @@ async def test_crash_after_the_switch_before_publishing(
         world.keyring, world.harness.repo, actor_id=None
     )
 
-    async def crash(*args: object, **kwargs: object) -> None:
-        raise KeyLifecycleError("simulated", "simulated crash before publish")
+    async def crash(*args: object, **kwargs: object) -> bool:
+        return False
 
     monkeypatch.setattr(lifecycle, "finish_rotation", crash)
     await lifecycle.commit_master_rotation(
@@ -401,6 +402,7 @@ async def test_crash_between_the_two_renames(world: World) -> None:
                 world.harness.repo,
                 answers_for(issued.kit, issued.challenge.groups),
                 actor_id=None,
+                store=world.store,
             )
     finally:
         lifecycle.keyfile.switch_to_next = real_switch  # type: ignore[assignment]
