@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isTextEntry, rangeIds } from './selection'
+import { useShortcuts } from '../keys/useShortcuts'
+import { rangeIds } from './selection'
+
+/** "Select all" asks first above this many (04 section 9). */
+export const CONFIRM_ALL_ABOVE = 1000
 
 type State = { scope: string; ids: ReadonlySet<string>; anchor: string | null }
 
@@ -15,9 +19,13 @@ export type Selection = {
   /** Selects one photo (a long press), keeping the rest. */
   add: (id: string) => void
   /** Shift-click and Shift+arrows: selects every photo from the anchor to `id`, keeping the rest. */
-  extendTo: (id: string) => void
+  extendTo: (id: string, from?: string | null) => void
   /** Ctrl/Cmd+A: every photo in the list (on the timeline, the whole index, loaded or not). */
   selectAll: () => void
+  /** How many "Select all" is waiting to be confirmed for, when it is many. */
+  pendingAll: number | null
+  confirmAll: () => void
+  cancelAll: () => void
   /** Selects or deselects many at once ("Select day"). */
   setMany: (ids: readonly string[], selected: boolean) => void
   clear: () => void
@@ -49,6 +57,9 @@ export function useSelection(order: SelectionOrder, scope: string): Selection {
     [scope],
   )
 
+  const [asking, setAsking] = useState<{ scope: string; count: number } | null>(null)
+  const pendingAll = asking?.scope === scope ? asking.count : null
+
   const ids = useMemo(() => (current.ids.size ? resolve(order).filter((id) => current.ids.has(id)) : []), [order, current.ids])
 
   return useMemo<Selection>(
@@ -65,13 +76,24 @@ export function useSelection(order: SelectionOrder, scope: string): Selection {
           return { ...s, ids: next, anchor: id }
         }),
       add: (id) => update((s) => ({ ...s, ids: new Set(s.ids).add(id), anchor: id })),
-      extendTo: (id) =>
+      extendTo: (id, from = null) =>
         update((s) => {
           const next = new Set(s.ids)
-          for (const x of rangeIds(resolve(orderRef.current), s.anchor, id)) next.add(x)
-          return { ...s, ids: next, anchor: s.anchor ?? id }
+          const anchor = s.anchor ?? from ?? id
+          for (const x of rangeIds(resolve(orderRef.current), anchor, id)) next.add(x)
+          return { ...s, ids: next, anchor }
         }),
-      selectAll: () => update((s) => ({ ...s, ids: new Set(resolve(orderRef.current)) })),
+      selectAll: () => {
+        const all = resolve(orderRef.current)
+        if (all.length > CONFIRM_ALL_ABOVE) setAsking({ scope, count: all.length })
+        else update((s) => ({ ...s, ids: new Set(all) }))
+      },
+      pendingAll,
+      confirmAll: () => {
+        setAsking(null)
+        update((s) => ({ ...s, ids: new Set(resolve(orderRef.current)) }))
+      },
+      cancelAll: () => setAsking(null),
       setMany: (many, selected) =>
         update((s) => {
           const next = new Set(s.ids)
@@ -83,34 +105,23 @@ export function useSelection(order: SelectionOrder, scope: string): Selection {
         }),
       clear: () => update((s) => ({ ...s, ids: EMPTY, anchor: null })),
     }),
-    [ids, current.ids, update],
+    [ids, current.ids, update, pendingAll, scope],
   )
 }
 
 /**
- * Ctrl/Cmd+A selects every loaded photo and Escape clears the selection, wherever focus is on the page, except in a
- * text field or inside a dialog (the viewer and the album dialogs have their own Escape).
+ * Ctrl/Cmd+A selects every photo and Escape clears the selection, wherever focus is on the page, except in a text
+ * field or inside a dialog (the viewer and the album dialogs have their own Escape).
  */
 export function useSelectionShortcuts(selection: Selection, enabled: boolean) {
-  const latest = useRef(selection)
-  useEffect(() => {
-    latest.current = selection
-  })
-  useEffect(() => {
-    if (!enabled) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isTextEntry(e.target)) return
-      if (e.target instanceof Element && e.target.closest('dialog')) return
-      const s = latest.current
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
-        e.preventDefault()
-        s.selectAll()
-      } else if (e.key === 'Escape' && s.count + s.hidden > 0) {
-        e.preventDefault()
-        s.clear()
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [enabled])
+  useShortcuts(
+    {
+      selectAll: () => selection.selectAll(),
+      clearSelection: () => {
+        if (selection.count + selection.hidden === 0) return false
+        selection.clear()
+      },
+    },
+    enabled,
+  )
 }

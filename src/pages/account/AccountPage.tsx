@@ -10,6 +10,7 @@ import { Button } from '../../ui/Button'
 import { ErrorSummary, TextField, type FormProblem } from '../../ui/Form'
 import { Loading, LoadFailed } from '../../ui/Loading'
 import { AboutSection } from './AboutSection'
+import { KeyboardSection } from './KeyboardSection'
 import { LocalLibrarySection } from './LocalLibrarySection'
 import { StorageSection } from './StorageSection'
 import { PasskeysSection } from './PasskeysSection'
@@ -232,6 +233,7 @@ export function AccountPage() {
       <PasskeysSection />
       <SessionsSection />
       <StorageSection />
+      <KeyboardSection />
       <LocalLibrarySection />
       <Panel id="account-export" title={t('export.title')}>
         <p className="panel-lead">{t('export.accountBody')}</p>

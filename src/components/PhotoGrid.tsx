@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ThumbLoaderProvider, useThumbLoader } from '../grid/thumbLoader'
-import { GRID_KEYS, moveByBoxes, moveInRows, type ClickKind, type GridKey } from '../selection/selection'
+import { matchCommand } from '../keys/shortcuts'
+import { moveByBoxes, moveInRows, type ClickKind, type GridKey } from '../selection/selection'
 import type { Selection } from '../selection/useSelection'
 import type { Photo } from '../types'
 import { Button } from '../ui/Button'
@@ -158,11 +159,22 @@ export function PhotoGrid({ photos, label, selection, selecting, paging, onOpen,
     }
   })
 
-  function moveFocus(index: number, extend: boolean) {
+  // The focused photo was removed: focus goes to the one in its place.
+  const lastIndex = useRef<number | null>(null)
+  useEffect(() => {
+    if (lastIndex.current === null || !focusId || !photos.length) return
+    if (document.activeElement && document.activeElement !== document.body) return
+    if (photos.some((p) => p.id === focusId)) return
+    const at = Math.min(lastIndex.current, photos.length - 1)
+    lastIndex.current = null
+    moveFocus(at, false)
+  })
+
+  function moveFocus(index: number, extend: boolean, from: string | null = null) {
     const target = photos[index]
     if (!target) return
     setFocusId(target.id)
-    if (extend) selection.extendTo(target.id)
+    if (extend) selection.extendTo(target.id, from)
     const el = cellOf(target.id)
     if (el) return focusCell(el)
     pendingFocus.current = target.id
@@ -176,22 +188,21 @@ export function PhotoGrid({ photos, label, selection, selecting, paging, onOpen,
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement
     const cell = target.closest<HTMLElement>('[role="gridcell"]')
-    if (!cell || e.altKey) return
+    if (!cell) return
     const index = Number(cell.dataset.index)
     const photo = photos[index]
     if (!photo) return
     // Focus can sit on a tile's own button after a click (and after the viewer it opened closes): arrows still
     // move from there, but Enter and Space stay with the button.
     const onTile = target === cell
-    if (onTile && e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const command = matchCommand(e, ['open', 'toggle', 'extend', 'gridMove', 'gridRowEnds', 'gridEnds', 'gridPage'])
+    if (!command) return
+    if (command === 'open' || command === 'toggle' || (command === 'extend' && e.key === ' ')) {
+      if (!onTile) return
       e.preventDefault()
-      return selecting ? selection.toggle(photo.id) : onOpen(photo)
+      if (command === 'extend') return selection.extendTo(photo.id)
+      return command === 'toggle' || selecting ? selection.toggle(photo.id) : onOpen(photo)
     }
-    if (onTile && e.key === ' ' && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault()
-      return e.shiftKey ? selection.extendTo(photo.id) : selection.toggle(photo.id)
-    }
-    if (!GRID_KEYS.has(e.key)) return
     e.preventDefault()
     const key = e.key as GridKey
     let to: number
@@ -201,11 +212,11 @@ export function PhotoGrid({ photos, label, selection, selecting, paging, onOpen,
     } else {
       to = moveByBoxes(key, index, cells().map((el) => el.getBoundingClientRect()), window.innerHeight)
     }
-    if (to !== index) moveFocus(to, e.shiftKey)
+    if (to !== index) moveFocus(to, command === 'extend', photo.id)
   }
 
   function activate(photo: Photo, kind: ClickKind) {
-    if (kind === 'range') selection.extendTo(photo.id)
+    if (kind === 'range') selection.extendTo(photo.id, focusId)
     else if (kind === 'toggle' || selecting) selection.toggle(photo.id)
     else onOpen(photo)
   }
@@ -249,7 +260,10 @@ export function PhotoGrid({ photos, label, selection, selecting, paging, onOpen,
                 onActivate={activate}
                 onCheck={check}
                 onLongPress={(p) => selection.add(p.id)}
-                onFocusTile={(p) => setFocusId(p.id)}
+                onFocusTile={(p) => {
+                  lastIndex.current = photos.indexOf(p)
+                  setFocusId(p.id)
+                }}
                 onToggleFavorite={onToggleFavorite}
                 onRetry={onRetry}
               />

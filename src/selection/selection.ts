@@ -21,17 +21,6 @@ export const clickKind = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boo
 
 export type GridKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End' | 'PageUp' | 'PageDown'
 
-export const GRID_KEYS: ReadonlySet<string> = new Set<GridKey>([
-  'ArrowLeft',
-  'ArrowRight',
-  'ArrowUp',
-  'ArrowDown',
-  'Home',
-  'End',
-  'PageUp',
-  'PageDown',
-])
-
 export type GridShape = {
   /** Tiles in the list (loaded so far). */
   count: number

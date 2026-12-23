@@ -10,7 +10,7 @@ import { TopBar } from './components/TopBar'
 import { UploadDropZone } from './components/UploadDropZone'
 import { UploadAnnouncer, UploadPanel } from './components/UploadPanel'
 import { Loading } from './ui/Loading'
-import { useSearchShortcut } from './hooks/useSearchShortcut'
+import { PageShortcuts } from './keys/PageShortcuts'
 import { useToast } from './hooks/useToast'
 import { AlbumAddPage } from './pages/AlbumAddPage'
 import { TrashPage } from './pages/TrashPage'
@@ -117,7 +117,6 @@ function Shell() {
   const [toast, setToast, dismissToast] = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  useSearchShortcut(searchRef)
   // With an OpenPhotos server behind this page and someone signed in, the library and the upload queue are the
   // server's; otherwise everything stays in the browser-only library as in 0.1.0 (see README, "Uploading").
   const { state: auth } = useAuth()
@@ -207,6 +206,7 @@ function Shell() {
   return (
     <UsageProvider store={store}>
     <div className="app-shell">
+      <PageShortcuts server={store.mode === 'server'} toast={toast} dismissToast={dismissToast} />
       <Sidebar
         counts={store.metaState() === 'ready' ? store.counts() : null}
         mode={store.mode}

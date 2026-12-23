@@ -1,6 +1,6 @@
 import { useRef, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
-import { shortcutLabel } from '../hooks/useSearchShortcut'
+import { isMacPlatform } from '../keys/shortcuts'
 import type { UploadInput } from '../upload/engine'
 import { ACCEPT, fromFileList, supportsFolderPick } from '../upload/files'
 import { Button } from '../ui/Button'
@@ -36,7 +36,7 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles, upl
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder={t('search.placeholder')}
         />
-        <kbd aria-hidden="true">{shortcutLabel()}</kbd>
+        <kbd aria-hidden="true">{isMacPlatform() ? t('shortcut.mac') : t('shortcut.other')}</kbd>
       </label>
       <input
         ref={inputRef}

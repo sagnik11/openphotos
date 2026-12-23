@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
@@ -38,6 +38,15 @@ export function SelectionBar({ count, actions, onClear }: Props) {
   const total = actions.length + 1
   const current = Math.min(active, total - 1)
 
+  // An action that empties the selection takes the toolbar away: focus goes back to the grid, not to nowhere.
+  const used = useRef(false)
+  useEffect(() => {
+    if (count > 0 || !used.current) return
+    used.current = false
+    if (document.activeElement && document.activeElement !== document.body) return
+    document.querySelector<HTMLElement>('[role="grid"] [tabindex="0"]')?.focus({ preventScroll: true })
+  })
+
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const from = refs.current.findIndex((el) => el === document.activeElement)
     if (from < 0) return
@@ -58,7 +67,10 @@ export function SelectionBar({ count, actions, onClear }: Props) {
       refs.current[index] = el
     },
     tabIndex: index === current ? 0 : -1,
-    onFocus: () => setActive(index),
+    onFocus: () => {
+      used.current = true
+      setActive(index)
+    },
   })
 
   return (

@@ -274,3 +274,43 @@
 .timeline--narrow .list-resizer {
   display: none;
 }
+
+/* Touch (OP-040, B19): the small controls of a row answer over 44px. The name opens what the whole row opens, so it
+ * needs no area of its own. */
+@media (pointer: coarse) {
+  .list-check {
+    position: relative;
+  }
+
+  .list-check::after {
+    content: '';
+    position: absolute;
+    inset: -12px;
+  }
+
+  .list-sort {
+    min-width: var(--target-min);
+  }
+
+  .list-favorite {
+    width: var(--target-min);
+    height: var(--target-min);
+    opacity: 1;
+  }
+
+  .timeline--narrow .list-row .list-favorite {
+    position: absolute;
+    inset-block-start: calc(50% - 22px);
+    inset-inline-end: 0;
+  }
+
+  .timeline--narrow .list-row .list-cell--name {
+    padding-inline-end: var(--target-min);
+  }
+
+  /* A line of small text is no target on a phone; the Camera filter does the same. */
+  .timeline--narrow .list-link {
+    pointer-events: none;
+    text-decoration: none;
+  }
+}

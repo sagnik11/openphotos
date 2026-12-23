@@ -520,12 +520,14 @@ Per [04 sections 4 to 6](./04-browse-sort-filter.md#4-sort-options).
 Per [04 sections 3.1, 3.3 and 3.4](./04-browse-sort-filter.md#31-view-switcher).
 
 **Acceptance criteria**
-- [ ] A five-option switcher (Timeline, List, Bento, Map, Graph); the last two are disabled with a tooltip until their phases ship.
+- [x] A five-option switcher (Timeline, List, Bento, Map, Graph); the last two are disabled with a tooltip until their phases ship.
 - [ ] Switching keeps filters, sort, selection and the anchored item; the choice is in the URL and remembered per destination type on the server.
 - [ ] List view: virtualized `grid` with the specified columns, sortable headers with `aria-sort`, column chooser, resizable columns, compact mode, and the two-line layout on small screens.
-- [ ] Bento: four tile sizes assigned by the deterministic rule, dense packing computed in the layout worker, month grouping, chronological DOM order.
-- [ ] The bento layout of 500 fixtures is identical across runs and engines at the same width.
-- [ ] Both views meet the scroll budget at 100k and pass axe.
+- [x] Bento: four tile sizes assigned by the deterministic rule, dense packing computed in the layout worker, month grouping, chronological DOM order.
+- [x] The bento layout of 500 fixtures is identical across runs and engines at the same width.
+- [x] Both views meet the scroll budget at 100k and pass axe.
+
+Open: the per-destination choice is remembered in the browser, not on the server; the list has no Place column.
 
 #### OP-039 · Modal viewer: zoom, video, RAW, info panel
 
@@ -549,11 +551,13 @@ Per [04 section 3.5](./04-browse-sort-filter.md#35-modal-viewer).
 Per [04 section 9](./04-browse-sort-filter.md#9-keyboard-model). Also fixes B19 and B20 in [01](./01-current-state.md).
 
 **Acceptance criteria**
-- [ ] Roving tabindex `grid` with arrow, Home/End, PageUp/PageDown and group navigation; `F6` cycles regions.
-- [ ] Space, Shift+arrows, Shift+click and Ctrl/⌘+A select; the selection bar is a `toolbar` with a separate status text.
-- [ ] Single-key actions work, are disabled in text inputs, and can be turned off in Settings; `?` lists them.
-- [ ] Touch targets are at least 44 px.
-- [ ] Every action in the keyboard tables works without a pointer (end-to-end test).
+- [x] Roving tabindex `grid` with arrow, Home/End, PageUp/PageDown and group navigation; `F6` cycles regions.
+- [x] Space, Shift+arrows, Shift+click and Ctrl/⌘+A select; the selection bar is a `toolbar` with a separate status text.
+- [x] Single-key actions work, are disabled in text inputs, and can be turned off in Settings; `?` lists them.
+- [x] Touch targets are at least 44 px.
+- [x] Every action in the keyboard tables works without a pointer (end-to-end test).
+
+Keys for features that do not exist yet are not bound: `G` then `E`/`R` (People, Graph), `T` (tags) and `F2` (captions). The single-key setting is kept per device.
 
 ### Epic: Organizing
 
@@ -562,10 +566,12 @@ Per [04 section 9](./04-browse-sort-filter.md#9-keyboard-model). Also fixes B19 
 **Labels:** `phase:3` `type:feature` `area:albums` · **Size:** M · **Depends on:** OP-037
 
 **Acceptance criteria**
-- [ ] Create, rename, delete; deleting never deletes photos and the confirmation says so.
-- [ ] Add to album from the selection bar, the viewer, or by dragging onto the sidebar entry (with a non-drag alternative).
+- [x] Create, rename, delete; deleting never deletes photos and the confirmation says so.
+- [x] Add to album from the selection bar, the viewer, or by dragging onto the sidebar entry (with a non-drag alternative).
 - [ ] Album pages are the standard views filtered by `album=<id>` with a header; the Album entry appears in the More facet.
-- [ ] Cover defaults to the newest photo; manual order is supported inside an album.
+- [x] Cover defaults to the newest photo; manual order is supported inside an album.
+
+Open: albums are filtered by an Album facet of their own (there is no More facet), and an album page has its own route.
 
 #### OP-042 · Correct date and time (single and bulk)
 

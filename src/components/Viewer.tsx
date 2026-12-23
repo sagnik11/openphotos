@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { useTranslation } from 'react-i18next'
 import { formatDate, formatNumber } from '../i18n/format'
 import { downloadsOf, type DownloadKind } from '../download'
+import { matchCommand } from '../keys/shortcuts'
 import type { Photo, ServerMedia } from '../types'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
@@ -43,6 +44,10 @@ type Props = {
   onSetLocation?: (photo: Photo) => void
   /** Absent for photos the user cannot remove (someone else's). */
   onRemove?: (ids: string[]) => void
+  /** The Delete key, where it differs from the button (it always asks first). */
+  onRemoveKey?: (ids: string[]) => void
+  /** Open the info panel, whatever it was last time ("I" on a tile). */
+  showInfo?: boolean
   /** The server library: "Move to Trash" (it asks first) instead of the browser-only library's "Remove". */
   trash?: boolean
   /** Server library: opens the album picker for this photo. */
@@ -149,6 +154,8 @@ export function Viewer({
   onEditDate,
   onSetLocation,
   onRemove,
+  onRemoveKey,
+  showInfo = false,
   trash = false,
   onAddToAlbum,
   onSetCover,
@@ -159,7 +166,7 @@ export function Viewer({
   const shellRef = useRef<HTMLDivElement>(null)
   const zoomRef = useRef<ZoomControls>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const [infoOpen, setInfoOpen] = useState(initialInfo)
+  const [infoOpen, setInfoOpen] = useState(() => showInfo || initialInfo())
   const [fullscreen, setFullscreen] = useState(false)
   // The pair toggle and the deep-zoom source belong to one photo: stepping resets them.
   const [other, setOther] = useState<{ id: string; on: boolean }>({ id: photo.id, on: false })
@@ -228,68 +235,84 @@ export function Viewer({
     const video = videoRef.current
     const pan = (dx: number, dy: number) => zoom?.pan(dx, dy) ?? false
     const step = 96
+    const command = matchCommand(e, [
+      'viewerClose', 'pan', 'viewerStep', 'viewerEnds', 'viewerFavorite', 'viewerAddToAlbum', 'viewerTrash', 'viewerShare',
+      'viewerDownload', 'zoomIn', 'zoomOut', 'zoomFit', 'zoomActual', 'viewerInfo', 'viewerSetLocation', 'fullscreen', 'playPause', 'mute',
+    ])
     let handled = true
-    switch (e.key) {
-      case 'Escape':
+    switch (command) {
+      case 'viewerClose':
         onClose()
         break
-      case 'ArrowLeft':
-        if (!(e.shiftKey && pan(step, 0))) onPrev()
+      // Shift with an arrow pans a zoomed picture; at fit, left and right step as without it.
+      case 'pan':
+        if (e.key === 'ArrowUp') handled = pan(0, step)
+        else if (e.key === 'ArrowDown') handled = pan(0, -step)
+        else if (!pan(e.key === 'ArrowLeft' ? step : -step, 0)) (e.key === 'ArrowLeft' ? onPrev : onNext)()
         break
-      case 'ArrowRight':
-        if (!(e.shiftKey && pan(-step, 0))) onNext()
+      case 'viewerStep':
+        if (e.key === 'ArrowLeft') onPrev()
+        else onNext()
         break
-      case 'ArrowUp':
-        handled = pan(0, step)
+      case 'viewerEnds':
+        if (e.key === 'Home') onFirst()
+        else onLast()
         break
-      case 'ArrowDown':
-        handled = pan(0, -step)
+      case 'viewerFavorite':
+        if (onFavorite && !inTrash) onFavorite(photo.id)
+        else handled = false
         break
-      case 'Home':
-        onFirst()
+      case 'viewerAddToAlbum':
+        if (onAddToAlbum && !inTrash) onAddToAlbum(photo)
+        else handled = false
         break
-      case 'End':
-        onLast()
+      case 'viewerTrash': {
+        const remove = onRemoveKey ?? onRemove
+        if (remove && !inTrash) remove([photo.id])
+        else handled = false
         break
-      case '+':
-      case '=':
+      }
+      case 'viewerShare':
+        if (inTrash) handled = false
+        else onShare(photo)
+        break
+      case 'viewerDownload': {
+        const link = shellRef.current?.querySelector<HTMLAnchorElement>('.lightbox-actions a[download]')
+        if (link) link.click()
+        else handled = false
+        break
+      }
+      case 'zoomIn':
         if (zoom) zoom.zoomIn()
         else handled = false
         break
-      case '-':
-      case '_':
+      case 'zoomOut':
         if (zoom) zoom.zoomOut()
         else handled = false
         break
-      case '0':
+      case 'zoomFit':
         if (zoom) zoom.fit()
         else handled = false
         break
-      case '1':
+      case 'zoomActual':
         if (zoom) zoom.actual()
         else handled = false
         break
-      case 'i':
-      case 'I':
+      case 'viewerInfo':
         toggleInfo()
         break
-      case 'l':
-      case 'L':
+      case 'viewerSetLocation':
         if (onSetLocation) onSetLocation(photo)
         else handled = false
         break
-      case 'f':
-      case 'F':
+      case 'fullscreen':
         toggleFullscreen()
         break
-      case ' ':
-      case 'k':
-      case 'K':
+      case 'playPause':
         if (video && !(onControl && e.key === ' ')) togglePlay(video)
         else handled = false
         break
-      case 'm':
-      case 'M':
+      case 'mute':
         if (video) video.muted = !video.muted
         else handled = false
         break

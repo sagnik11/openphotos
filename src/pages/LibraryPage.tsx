@@ -31,11 +31,14 @@ import { useViewerParam } from '../hooks/useViewerParam'
 import { spotName } from '../locations/api'
 import { DayLocation } from '../locations/DayLocation'
 import { useDaySuggestions } from '../locations/useDaySuggestions'
-import { useLocationShortcut } from '../locations/useLocationShortcut'
 import { useFacets } from '../filters/facets'
-import { activeFilterCount, clearAll, DEFAULT_SORT, isDateSort, toServerFilter, writeFilters } from '../filters/model'
+import { activeFilterCount, chipsOf, clearAll, DEFAULT_SORT, isDateSort, toServerFilter, writeFilters } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
+import { JumpToDate } from '../components/JumpToDate'
+import { SelectAllConfirm } from '../components/SelectAllConfirm'
+import { useShortcuts } from '../keys/useShortcuts'
+import { dayOf } from '../timeline/groups'
 import { sharePhoto } from '../share/sharePhoto'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import { isoDay, type GroupMode } from '../timeline/groups'
@@ -71,7 +74,7 @@ export type PlaceScope = { id: string; title: string; header: ReactNode }
 
 type Props = LibraryContext & { view: View; place?: PlaceScope }
 
-type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | null
+type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | 'jump' | null
 
 const NO_PHOTOS: Photo[] = []
 const PLACE_FACETS = ['place', 'location'] as const
@@ -345,7 +348,78 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     }
   }
 
-  useLocationShortcut(mine && store.canEditDates && selected.length > 0 && !active && dialog === null, () => photoActions.setLocation(selected, clear))
+  // The keys of the grid and the list that act on photos (04 section 9): on the selection, else on the focused one.
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null)
+  const [infoFor, setInfoFor] = useState<string | null>(null)
+  const focusedId = () => document.activeElement?.closest('[role="grid"] [data-id]')?.getAttribute('data-id') ?? null
+  /** The photos a key acts on, under the same rules as the selection bar's buttons. */
+  const targets = () => {
+    const focused = focusedId()
+    const ids = selected.length ? selected : focused ? [focused] : []
+    if (!ids.length) return null
+    const foreign =
+      timelineOn &&
+      ids.some((id) => {
+        const at = snapshot.positionOf(id)
+        return at >= 0 && snapshot.isForeign(at)
+      })
+    return { ids, mine: owned && !foreign, done: selected.length ? clear : undefined }
+  }
+  /** Focus goes to the first item on or past the day, going the way the list is ordered. */
+  const jump = (day: number) => {
+    const count = snapshot.count
+    if (!count) return
+    const down = snapshot.keys[0]! >= snapshot.keys[count - 1]!
+    let at = 0
+    while (at < count - 1 && (down ? dayOf(snapshot.keys[at]!) > day : dayOf(snapshot.keys[at]!) < day)) at++
+    setFocusRequest({ id: snapshot.idAt(at) })
+  }
+  const views = !albumList && timelineOn
+  useShortcuts(
+    {
+      favorite: () => {
+        const target = targets()
+        if (!target?.mine) return false
+        void photoActions.favorite(target.ids)
+      },
+      addToAlbum: () => {
+        const target = targets()
+        if (!target || !editAlbums) return false
+        photoActions.addToAlbum(target.ids, target.done)
+      },
+      trash: () => {
+        const target = targets()
+        if (!target?.mine) return false
+        photoActions.removeByKey(target.ids, target.done)
+      },
+      info: () => {
+        const id = focusedId()
+        if (!id) return false
+        setInfoFor(id)
+        viewer.open(id)
+      },
+      setLocation: () => {
+        const target = targets()
+        if (!target?.mine || !store.canEditDates) return false
+        photoActions.setLocation(target.ids, target.done)
+      },
+      removeChip: (e) => {
+        const input = e.target
+        if (!(input instanceof HTMLInputElement) || !input.closest('.topbar') || input.value) return false
+        const chip = chipsOf(filterState).at(-1)
+        if (!chip) return false
+        setFilters(chip.remove(filterState))
+      },
+      ...(views && {
+        viewTimeline: () => setViewMode('timeline'),
+        viewList: () => setViewMode('list'),
+        viewBento: () => setViewMode('bento'),
+      }),
+      ...(views && dateSort && { jumpDate: () => setDialog('jump') }),
+      ...(views && dateSort && viewMode === 'timeline' && { groupDay: () => setMode('day'), groupMonth: () => setMode('month'), groupYear: () => setMode('year') }),
+    },
+    !active && dialog === null,
+  )
 
   /** Favorites a tile whose row may not be loaded yet (the store needs its revision). */
   const toggleFavorite = (id: string) => {
@@ -478,6 +552,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
                 )
               : undefined
           }
+          focusRequest={focusRequest}
         />
       )
     }
@@ -662,6 +737,8 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
       {photoActions.dialogs}
+      <SelectAllConfirm selection={selection} />
+      {dialog === 'jump' && <JumpToDate onJump={jump} onClose={() => setDialog(null)} />}
       {dialog === 'move' && canReorder && selected.length > 0 && (
         <MoveDialog count={selected.length} onMove={moveStep} onClose={() => setDialog(null)} />
       )}
@@ -715,12 +792,17 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           onFirst={() => total > 0 && stepTo(idAt(0))}
           onLast={() => total > 0 && stepTo(idAt(total - 1))}
           position={activeIndex >= 0 ? { index: activeIndex, total } : undefined}
-          onClose={viewer.close}
+          showInfo={infoFor === active.id}
+          onClose={() => {
+            setInfoFor(null)
+            viewer.close()
+          }}
           onFavorite={owned && !activeForeign ? (id) => store.toggleFavorite(id) : undefined}
           onShare={share}
           onDownload={(url) => void downloadForeign(url, clickDownload, t, setToast)}
           trash={server}
           onRemove={owned && !activeForeign ? (ids) => photoActions.moveToTrash(ids, () => viewer.openId && viewer.close()) : undefined}
+          onRemoveKey={owned && !activeForeign ? (ids) => photoActions.removeByKey(ids, () => viewer.openId && viewer.close()) : undefined}
           onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}
           onSetLocation={owned && !activeForeign && store.canEditDates ? (p) => photoActions.setLocation([p.id]) : undefined}
           onAddToAlbum={editAlbums && !activeForeign ? (p) => photoActions.addToAlbum([p.id]) : undefined}
