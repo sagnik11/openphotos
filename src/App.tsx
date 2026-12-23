@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
+import { OfflineNotice } from './components/OfflineNotice'
 import { Sidebar } from './components/Sidebar'
 import { TabBar } from './components/TabBar'
 import { Toast } from './components/Toast'
@@ -102,6 +103,7 @@ export default function App({ bootstrap }: { bootstrap?: Bootstrap }) {
   return (
     <AuthProvider deps={bootstrap}>
       <AuthedApp />
+      <OfflineNotice />
     </AuthProvider>
   )
 }

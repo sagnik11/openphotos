@@ -349,6 +349,23 @@
       "missing": "This photo is no longer here."
     }
   },
+  "install": {
+    "title": "Install the app",
+    "body": "Put OpenPhotos on this device. It opens from its own icon, in its own window.",
+    "action": "Install OpenPhotos",
+    "done": "OpenPhotos is installed: you are using it as an app.",
+    "ios": {
+      "share": "In Safari, tap the Share button.",
+      "add": "Choose Add to Home Screen. You may have to scroll down to find it.",
+      "confirm": "Tap Add.",
+      "signIn": "The app on the Home Screen keeps its own sign-in, so sign in once more there."
+    },
+    "mac": "In Safari, open the File menu and choose Add to Dock.",
+    "menu": "Open your browser's menu and look for Install app or Add to Home screen. Some browsers cannot install apps."
+  },
+  "offline": {
+    "notice": "You're offline. OpenPhotos carries on when the connection is back."
+  },
   "error": {
     "title": "Something went wrong",
     "body": "This page hit an unexpected problem. Your photos are not affected.",
