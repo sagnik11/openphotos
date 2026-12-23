@@ -224,46 +224,60 @@ def _without_gps_source(taken: TakenAt | None) -> TakenAt | None:
     return taken.model_copy(update={"source": "exif-other"})
 
 
-async def _pairs(db: AsyncSession, assets: Sequence[Asset]) -> dict[uuid.UUID, PairRef]:
-    """Asset id -> its live partner, for the assets that have one."""
-    partner_ids = [a.paired_with for a in assets if a.paired_with is not None]
-    if not partner_ids:
-        return {}
-    partners = (
-        await db.execute(
-            select(Asset.id, Asset.file_name, Asset.mime, Asset.is_raw).where(
-                Asset.id.in_(partner_ids), Asset.trashed_at.is_(None)
-            )
-        )
-    ).tuples()
-    found = {pid: (name, mime, raw) for pid, name, mime, raw in partners}
-    versions = await variant_versions(db, list(found))
-    out: dict[uuid.UUID, PairRef] = {}
-    for asset in assets:
-        partner = asset.paired_with
-        if partner is not None and partner in found:
-            name, mime, raw = found[partner]
-            out[asset.id] = PairRef(
-                id=partner,
-                file_name=name,
-                mime=mime,
-                is_raw=raw,
-                original=versions[partner].get("original"),
-            )
-    return out
-
-
-async def _cameras(
+async def _details(
     db: AsyncSession, assets: Sequence[Asset]
-) -> dict[uuid.UUID | None, tuple[str | None, str | None]]:
-    """Camera id -> (make, model), for the cameras of these assets."""
-    ids = {a.camera_id for a in assets if a.camera_id is not None}
-    if not ids:
-        return {}
-    rows = await db.execute(
-        select(Camera.id, Camera.make, Camera.model).where(Camera.id.in_(list(ids)))
+) -> tuple[
+    dict[uuid.UUID, dict[str, str]],
+    dict[uuid.UUID, PairRef],
+    dict[uuid.UUID, tuple[str | None, str | None]],
+]:
+    """What a row needs from other tables, by asset id, in one statement: the variants
+    (``variant_versions``), the live partner for the assets that have one, and the camera."""
+    partner_of = {a.id: a.paired_with for a in assets if a.paired_with is not None}
+    versions: dict[uuid.UUID, dict[str, str]] = {
+        i: {} for i in (*(a.id for a in assets), *partner_of.values())
+    }
+    if not versions:
+        return versions, {}, {}
+    cameras: dict[uuid.UUID, tuple[str | None, str | None]] = {}
+    partners: dict[uuid.UUID, tuple[str, str, bool]] = {}
+    read = await db.execute(
+        select(
+            Asset.id,
+            Asset.trashed_at.is_(None),
+            Asset.file_name,
+            Asset.mime,
+            Asset.is_raw,
+            Camera.make,
+            Camera.model,
+            StoredObject.role,
+            StoredObject.id,
+            StoredObject.library_key_version,
+        )
+        .outerjoin(Camera, Camera.id == Asset.camera_id)
+        .outerjoin(StoredObject, StoredObject.asset_id == Asset.id)
+        .where(Asset.id.in_(list(versions)))
+        .order_by(StoredObject.created_at, StoredObject.id)
     )
-    return {camera_id: (make, model) for camera_id, make, model in rows}
+    for ident, live, file_name, mime, is_raw, make, model, role, object_id, key_version in read:
+        cameras[ident] = (make, model)
+        if live:
+            partners[ident] = (file_name, mime, is_raw)
+        name = VARIANT_OF_ROLE.get(role) if role is not None else None
+        if name is not None:
+            versions[ident][name] = etag_of(object_id, key_version).strip('"')  # later rows win
+    pairs = {
+        ident: PairRef(
+            id=partner,
+            file_name=partners[partner][0],
+            mime=partners[partner][1],
+            is_raw=partners[partner][2],
+            original=versions[partner].get("original"),
+        )
+        for ident, partner in partner_of.items()
+        if partner in partners
+    }
+    return versions, pairs, cameras
 
 
 async def build_rows(
@@ -277,16 +291,14 @@ async def build_rows(
     They also say ``mine: false`` and the owner's name, and, unless the owner chose to include
     locations, nothing about one: neither where the photo was taken nor whether the file knows
     (07 section 8)."""
-    versions = await variant_versions(db, [a.id for a, _ in found])
-    pairs = await _pairs(db, [a for a, _ in found])
-    cameras = await _cameras(db, [a for a, _ in found])
+    versions, pairs, cameras = await _details(db, [a for a, _ in found])
     rows = [
         to_row(
             asset,
             status,
             versions[asset.id],
             pairs.get(asset.id),
-            cameras.get(asset.camera_id, (None, None)),
+            cameras.get(asset.id, (None, None)),
         )
         for asset, status in found
     ]

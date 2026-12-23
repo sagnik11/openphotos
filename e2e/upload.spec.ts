@@ -313,8 +313,8 @@ test('after a reload, re-selecting the file resumes and sends only the missing p
 })
 
 test('says which photo a file is the same as, and opens it', async ({ page }) => {
-  // 150 photos, the first of them far below what the page has loaded.
-  const m = await mockLibrary(page, Array.from({ length: 150 }, (_, i) => makeRow(i + 1)))
+  // 200 photos, the first of them far below what the page has loaded.
+  const m = await mockLibrary(page, Array.from({ length: 200 }, (_, i) => makeRow(i + 1)))
   const sea = { name: 'DSC_7001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('the sea') }
   const known = { [createHash('sha256').update(sea.buffer).digest('hex')]: idOf(1) }
   await page.route('**/api/uploads/check', (route) => json(route, 200, { known }))

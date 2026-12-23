@@ -27,7 +27,7 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
   const mapSearch = useMapSearch()
   const { t } = useTranslation()
   const { state } = useAuth()
-  const usage = useUsage()
+  const usage = useUsage({ late: true })
   const role = state.status === 'signed-in' ? state.user.role : null
   return (
     <aside className="sidebar">

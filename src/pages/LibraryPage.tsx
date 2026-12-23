@@ -32,6 +32,7 @@ import { spotName } from '../locations/api'
 import { DayLocation } from '../locations/DayLocation'
 import { useDaySuggestions } from '../locations/useDaySuggestions'
 import { useFacets } from '../filters/facets'
+import { picturesShown } from '../grid/firstPictures'
 import { activeFilterCount, chipsOf, clearAll, DEFAULT_SORT, isDateSort, toServerFilter, writeFilters } from '../filters/model'
 import { useFilters } from '../filters/useFilters'
 import { useSelection, useSelectionShortcuts } from '../selection/useSelection'
@@ -195,6 +196,11 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     [timelineOn, loader, listQuery, view, album, query],
   )
   const facets = useFacets(facetBody)
+  // No pictures to wait for: a list that failed or is empty, or the album cards.
+  const noPictures = albumList || (timelineOn ? timeline.status === 'error' || (!!timeline.layout && total === 0) : list.error)
+  useEffect(() => {
+    if (noPictures) picturesShown()
+  }, [noPictures])
   const filtering = activeFilterCount(filterState) > 0
 
   // A link with values that cannot be read: say so once, and show the URL of what was kept.

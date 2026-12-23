@@ -130,6 +130,11 @@ export class ThumbQueue {
     }, ms)
   }
 
+  /** Every thumbnail near the viewport is there (or failed). */
+  get isIdle() {
+    return this.pending.size === 0 && this.inFlight.size === 0
+  }
+
   get isPaused() {
     return this.paused
   }

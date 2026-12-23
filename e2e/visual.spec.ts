@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, utimesSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test'
 
@@ -11,6 +11,16 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'screenshots are generated on Chromium only')
+
+/**
+ * Without a date of their own these photos take the file's, which is when the repository was checked out. A long one
+ * ("Wednesday, December 23, 2026 at 10:00 AM") takes two lines in the info panel and moves everything below it.
+ */
+test.beforeAll(() => {
+  for (const [name, date] of [['sunset.png', '2024-05-05T12:00:00Z'], ['forest.png', '2024-05-05T11:00:00Z']] as const) {
+    utimesSync(fixture(name), new Date(date), new Date(date))
+  }
+})
 
 async function addTwoPhotos(page: Page) {
   await page.goto('/')

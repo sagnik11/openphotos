@@ -19,9 +19,9 @@ The guarantee "no library exists without a key once keys are set up" holds becau
 
 import uuid
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openphotos.auth.session import library_id_of
 from openphotos.db.models import Library
 from openphotos.ids import uuid7
 from openphotos.keys import lifecycle
@@ -32,9 +32,7 @@ from openphotos.keys.sql import SqlKeyRepository
 
 
 async def library_of(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID | None:
-    return await db.scalar(
-        select(Library.id).where(Library.owner_id == user_id).order_by(Library.created_at).limit(1)
-    )
+    return await db.scalar(library_id_of(user_id))
 
 
 async def ensure_library(

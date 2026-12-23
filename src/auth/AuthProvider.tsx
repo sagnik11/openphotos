@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onApiEvent } from '../api/http'
+import { forgetPictures } from '../grid/firstPictures'
 import { serverForcedOff } from '../upload/api'
 import { letGo } from '../upload/keep'
 import { AuthContext, bootstrap, defaultBootstrap, type AuthState, type Bootstrap } from './session'
@@ -60,6 +61,11 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
       }),
     [],
   )
+
+  const signedOut = state.status === 'signed-out'
+  useEffect(() => {
+    if (signedOut) forgetPictures()
+  }, [signedOut])
 
   const signOut = useCallback(async () => {
     try {
