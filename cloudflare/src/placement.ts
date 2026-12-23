@@ -41,9 +41,12 @@ export function serverPlace(env: { OPENPHOTOS_SERVER_LOCATION?: string }): Place
 }
 
 /** The place an object was made for, from its name. */
-export function placeOf(name: string | undefined): Place {
+export function placeOf({ name, jurisdiction }: Pick<DurableObjectId, 'name' | 'jurisdiction'>): Place {
   const place = name?.startsWith(`${INSTANCE}-`) ? name.slice(INSTANCE.length + 1) : '';
-  return isNamed(place) ? place : '';
+  if (isNamed(place)) return place;
+  // The default object has none. Taken for it, this one would start a second set of containers.
+  if (jurisdiction) throw new Error(`an object in the jurisdiction "${jurisdiction}" does not know its place (${name})`);
+  return '';
 }
 
 /** The object of a container class for a place. The same place always gives the same object. */

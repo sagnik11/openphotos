@@ -119,7 +119,7 @@ export abstract class ServiceContainer extends DurableObject<Env> {
   protected abstract get namespace(): DurableObjectNamespace<ServiceContainer>;
 
   /** Which place this object is for (placement.ts). */
-  protected readonly place: Place = placeOf(this.ctx.id.name);
+  protected readonly place: Place = placeOf(this.ctx.id);
   /** How often this object gave the service up: a start that was allowed before may not go on. */
   private releases = 0;
   /** One change of the holder at a time. */

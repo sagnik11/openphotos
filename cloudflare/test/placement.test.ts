@@ -37,8 +37,10 @@ describe('the object for a place', () => {
   });
 
   it('knows its place from its name', () => {
-    for (const place of Object.keys(PLACES)) expect(placeOf(`main-${place}`)).toBe(place);
-    for (const name of ['main', 'main-', 'main-2', 'other-enam', undefined]) expect(placeOf(name)).toBe('');
+    for (const place of Object.keys(PLACES)) expect(placeOf({ name: `main-${place}` })).toBe(place);
+    for (const name of ['main', 'main-', 'main-2', 'other-enam', undefined]) expect(placeOf({ name })).toBe('');
+    expect(placeOf({ name: 'main-enam', jurisdiction: 'us' })).toBe('enam');
+    expect(() => placeOf({ jurisdiction: 'us' })).toThrow(); // or there would be two default objects
   });
 
   it('leaves an unknown place to Cloudflare, and says so', () => {

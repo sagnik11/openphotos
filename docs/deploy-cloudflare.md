@@ -115,6 +115,7 @@ Write the following down as you go; the steps say when to note each:
    **Create PlanetScale database** (labels as of this writing; **verify on first deploy**).
 2. **Engine**: **Postgres**. **Region**: the one closest to you; the containers run near the
    visitor, but the database stays where you put it, so close to you means faster pages for you.
+   (If yours is far away already, see ["Where the server runs"](#where-the-server-runs).)
    **Size**: the smallest one whose **connection limit** is at least **30**. OpenPhotos opens at
    most 28 connections (api 11, worker 11 with its default three job slots, auth 5; each
    with the default pool settings; and one for the daily backup). A deploy
@@ -463,6 +464,31 @@ in the worker's log. Instance types:
 [Containers limits](https://developers.cloudflare.com/containers/platform-details/limits/).
 
 Worker **secrets** (step 10) are changed on the Worker, not here.
+
+### Where the server runs
+
+Cloudflare starts the containers near whoever opened the site first. The server asks the database
+at least twice for every page and picture, so if the database is on another continent, a server
+next to the database can be faster although it is further away from you. **Admin > Storage** shows
+where the server runs now and how long the database and the bucket take to answer it.
+
+`OPENPHOTOS_SERVER_LOCATION` moves all containers. Set it to the region of the **database**, for
+example `enam` for one in Virginia, and deploy. What to expect:
+
+* The site is away for a moment, as at any other update. The old containers stop
+  before the new ones start, so there are never two workers. Uploads go on where they were:
+  the parts already sent are in the bucket and in the database.
+* `enam` and `wnam` keep the containers in North America, `weur` and `eeur` in the European Union.
+  Which side of the continent is up to Cloudflare
+  ([Container placement](https://developers.cloudflare.com/containers/concepts/placement/)): look
+  at **Admin > Storage** afterwards. If it is the far side, a restart (`OPENPHOTOS_RESTART`) may
+  bring it closer. For the other places there is only a wish, and the server may run elsewhere.
+* The bucket does not move. If it is near you, originals and videos start more slowly, because
+  they go to the server first.
+* **To go back**, remove the variable and deploy. The server stays at least 5 minutes in one place.
+* Before you go back to a version of OpenPhotos that does not know this setting, remove the
+  variable and deploy, open the site, and only then go back. The older version does not stop the
+  containers of the other place.
 
 ## 16. Costs
 

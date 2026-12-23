@@ -1047,6 +1047,7 @@ Every route is owner-only and needs a session younger than `OPENPHOTOS_ELEVATED_
 | `POST /api/admin/storage/test` | Runs the checks with the settings and credentials in the body. Stores nothing |
 | `PUT /api/admin/storage` | Runs the checks again and saves the connection, only if no step failed (422 `storage_check_failed` with the report otherwise) |
 | `GET /api/admin/storage` | The current connection and its last report. Credentials are never returned: only `stored`, the kind, and the last four characters of the key id |
+| `GET /api/admin/storage/distance` | Milliseconds until the database (`databaseMs`) and the bucket (`bucketMs`) answer this server, and on Cloudflare where its container runs (`location`, `region`, `country`) |
 | `POST /api/admin/storage/recheck` | Re-runs the checks on the saved connection with the saved credentials and stores the report |
 
 ```json
@@ -1155,7 +1156,8 @@ credentials answers 409 `credentials_unreadable`. Master-key rotation reseals th
 
 At runtime the app's store comes from `StoreProvider` (`storage/runtime.py`): the saved connection if there
 is one, otherwise the `OPENPHOTOS_STORAGE_*` settings (`file` in development and tests). It is cached,
-reloaded after a save, and refreshed every 60 seconds so other API processes follow a change.
+reloaded after a save, and compared with the saved connection every 60 seconds so other API processes
+follow a change. As long as nothing changed it keeps its open connections.
 `storage.save` and `storage.recheck` go to the audit log with the provider, bucket and result counts.
 
 ### Limits
