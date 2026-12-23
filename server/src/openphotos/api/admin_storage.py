@@ -15,6 +15,7 @@ scope. The checks need the owner's access to the bucket and nothing else.
 
 import logging
 import uuid
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -38,7 +39,7 @@ from openphotos.keys.lifecycle import try_publish
 from openphotos.keys.publish import publish_envelopes
 from openphotos.keys.repo import S_HELD_FILES, parse_time
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.library import trash, trash_hold
+from openphotos.library import bring_back, trash, trash_hold
 from openphotos.storage.checks import CheckReport, run_checks
 from openphotos.storage.connection import (
     ChecksumMode,
@@ -158,6 +159,27 @@ class HeldFilesOut(ApiModel):
     backup_at: datetime | None
 
 
+class BringBackOut(ApiModel):
+    """The run that makes such files photos again: the one going on, or the last one. Only counts:
+    whose photos they are is not said."""
+
+    #: ``stopped``: it failed too often; starting it again goes on where it was.
+    state: Literal["running", "stopped", "done"]
+    started_at: datetime
+    finished_at: datetime | None
+    found: int
+    found_bytes: int
+    handled: int
+    handled_bytes: int
+    added: int
+    #: These stay in the bucket as they are.
+    duplicate: int
+    damaged: int
+    unknown_library: int
+    unknown_key: int
+    unknown_type: int
+
+
 class TrashHoldOut(ApiModel):
     """The database looks like an older copy, so the trash is not emptied by itself."""
 
@@ -194,6 +216,8 @@ class StorageConfigOut(ApiModel):
     updated_at: datetime | None = None
     # From the last orphan sweep. Null when every original has a row.
     held_files: HeldFilesOut | None = None
+    # Null when it was never started.
+    bring_back: BringBackOut | None = None
     # From the last trash sweep that had something to delete. Null when nothing is held back.
     trash_hold: TrashHoldOut | None = None
 
@@ -528,8 +552,39 @@ async def get_config(_: Owner, db: Db, settings: AppSettings) -> StorageConfigOu
     else:
         out = _environment_out(settings)
     return out.model_copy(
-        update={"held_files": held, "trash_hold": await _trash_hold(db, settings)}
+        update={
+            "held_files": held,
+            "bring_back": await _bring_back(db),
+            "trash_hold": await _trash_hold(db, settings),
+        }
     )
+
+
+async def _bring_back(db: AsyncSession) -> BringBackOut | None:
+    run = await bring_back.current(db)
+    if run is None:
+        return None
+    if run.finished_at is not None:
+        state = "done"
+    else:
+        state = "running" if await bring_back.has_job(db) else "stopped"
+    return BringBackOut.model_validate({**asdict(run), "state": state})
+
+
+@router.post("/bring-back", status_code=202)
+async def start_bring_back(request: Request, principal: Owner, db: Db) -> BringBackOut | None:
+    """Make the originals the database does not know photos again, each in the library it belongs
+    to (a job; see ``bringBack`` in ``GET /api/admin/storage``). While that is going on, this
+    changes nothing."""
+    if await bring_back.start(db, actor_id=principal.user.id):
+        audit(
+            db,
+            "storage.bring_back",
+            actor_id=principal.user.id,
+            ip=client_address(request),
+        )
+    await db.commit()
+    return await _bring_back(db)
 
 
 async def _trash_hold(db: AsyncSession, settings: AppSettings) -> TrashHoldOut | None:

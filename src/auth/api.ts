@@ -146,6 +146,25 @@ export type CheckReport = {
 }
 
 /** Originals in the bucket that the database does not know (from the server's last weekly look). They are never deleted. */
+/** The run that makes originals the database does not know photos again: the one going on, or the last one. */
+export type BringBack = {
+  /** `stopped`: it failed too often; started again, it goes on where it was. */
+  state: 'running' | 'stopped' | 'done'
+  startedAt: string
+  finishedAt: string | null
+  found: number
+  foundBytes: number
+  handled: number
+  handledBytes: number
+  added: number
+  /** These stay in the bucket as they are. */
+  duplicate: number
+  damaged: number
+  unknownLibrary: number
+  unknownKey: number
+  unknownType: number
+}
+
 /** The database looks like an older copy, so the server does not empty the trash by itself. */
 export type TrashHold = {
   since: string
@@ -186,6 +205,7 @@ export type StorageConfig = {
   lastCheckAt: string | null
   report: CheckReport | null
   heldFiles?: HeldFiles | null
+  bringBack?: BringBack | null
   trashHold?: TrashHold | null
 }
 
@@ -194,6 +214,7 @@ export const testStorage = (settings: StorageSettings) => postJson<CheckReport>(
 export const saveStorage = (settings: StorageSettings) =>
   apiRequest<StorageConfig>('/api/admin/storage', { method: 'PUT', json: settings }).then((r) => r.data)
 export const recheckStorage = () => postJson<CheckReport>('/api/admin/storage/recheck')
+export const startBringBack = () => postJson<BringBack>('/api/admin/storage/bring-back').then(() => {})
 export const confirmTrash = (signs: string[]) => postJson<void>('/api/admin/storage/trash-confirm', { signs }).then(() => {})
 
 /** Members cannot read key status; any upload route answers 409 `setup_incomplete` until the owner finishes setup. */

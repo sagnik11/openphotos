@@ -398,7 +398,8 @@ for an earlier version, you can remove it; with both you only get a few more bac
 5. `docker compose up -d` (migrations run first, see below).
 
 Photos uploaded after the backup was made are still in the bucket, but the restored server does not
-show them. It never deletes them, and **Admin > Storage** says how many there are. Photos you took out of
+show them. It never deletes them. **Admin > Storage** says how many there are, and **Bring them back** there
+makes them photos again, without their names, albums and corrected dates. Photos you took out of
 the Trash after the backup are in it again: nothing is deleted from the Trash by itself until you press
 **The Trash is in order** there.
 
