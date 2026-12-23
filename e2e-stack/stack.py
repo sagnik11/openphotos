@@ -7,6 +7,7 @@ by the worker image's own ffmpeg.
 
     python3 e2e-stack/stack.py up [--no-build]
     python3 e2e-stack/stack.py logs        # compose logs to .stack/compose.log
+    python3 e2e-stack/stack.py memory api  # what a service uses and used at most, as JSON
     python3 e2e-stack/stack.py down
 
 Linux with Docker and the compose plugin, and sudo (or root) for the key directory.
@@ -96,6 +97,43 @@ def logs(_: argparse.Namespace) -> int:
     return 0
 
 
+# Runs in the container. The peaks of its processes are added up, so the sum is at least the real
+# peak. The cgroup's own peak counts cached file pages too, which the kernel gives back.
+MEMORY_PROBE = """
+import json, os, re
+from pathlib import Path
+
+rss = peak = 0
+for status in Path("/proc").glob("[0-9]*/status"):
+    if status.parent.name == str(os.getpid()):
+        continue
+    try:
+        text = status.read_text()
+    except OSError:
+        continue
+    now, most = (re.search(name + r":\\s+(\\d+) kB", text) for name in ("VmRSS", "VmHWM"))
+    rss += int(now[1]) * 1024 if now else 0
+    peak += int(most[1]) * 1024 if most else 0
+
+def cgroup(name, pattern):
+    try:
+        found = re.search(pattern, Path("/sys/fs/cgroup", name).read_text(), re.M)
+    except OSError:
+        return None
+    return int(found[1]) if found else None
+
+print(json.dumps({"rss": rss, "peakRss": peak, "cgroupPeak": cgroup("memory.peak", r"^(\\d+)"),
+                  "oomKills": cgroup("memory.events", r"^oom_kill (\\d+)")}))
+"""
+
+
+def memory(args: argparse.Namespace) -> int:
+    _, stack = load()
+    done = ds.run(stack.compose("exec", "-T", args.service, "python", "-c", MEMORY_PROBE))
+    print(done.stdout.decode().strip())
+    return 0
+
+
 def down(_: argparse.Namespace) -> int:
     if not STATE_FILE.exists():
         return 0
@@ -114,6 +152,9 @@ def main() -> int:
     up_parser.add_argument("--no-build", action="store_true")
     up_parser.set_defaults(run=up)
     sub.add_parser("logs").set_defaults(run=logs)
+    memory_parser = sub.add_parser("memory")
+    memory_parser.add_argument("service", choices=["api", "worker"])
+    memory_parser.set_defaults(run=memory)
     sub.add_parser("down").set_defaults(run=down)
     args = parser.parse_args()
     try:

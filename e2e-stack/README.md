@@ -37,3 +37,17 @@ python3 e2e-stack/stack.py down          # removes containers and volumes
 `stack.py` reuses the helpers of `scripts/deploy_smoke.py` and writes `.stack/stack.json` (setup token and
 bucket credentials, git-ignored). The test needs a fresh stack: run `down` and `up` again between runs.
 CI: `.github/workflows/e2e-stack.yml` (pull requests touching the app, nightly).
+
+## A very large video
+
+`large/large-upload.spec.ts` picks a 3 GiB video in the browser, uploads it, waits for the worker, reads it back
+and compares the SHA-256. It fails when the api's processes used 512 MiB or more at any time. It needs about
+10 GB of free disk and a fresh stack:
+
+```sh
+python3 e2e-stack/stack.py up
+LARGE_UPLOAD_GB=3 npx playwright test -c e2e-stack/large
+```
+
+CI: `.github/workflows/large-upload.yml`, once a week, by hand (the size can be chosen), and on pull requests that
+change the test itself.
