@@ -438,6 +438,7 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 | `OPENPHOTOS_WORKER_WAKE_MINUTES` | `60` | While nobody uploads, the worker is started for its regular chores at most this often (10 to 1440). They run together in one start. Longer costs less; expired trash and repairs then wait that long |
 | `OPENPHOTOS_DB_POOL_SIZE`, `OPENPHOTOS_DB_MAX_OVERFLOW` | `5`, `5` | Database connections of the api and the worker, each (at most the sum; the api adds one for live updates). Lower them if PlanetScale reports too many connections |
 | `OPENPHOTOS_AUTH_DB_POOL_MAX` | `5` | Database connections of the auth service |
+| `OPENPHOTOS_SERVER_LOCATION` | unset | Where the containers run: `enam` or `wnam` (eastern and western North America), `weur` or `eeur` (the European Union), `apac`, `apac-ne`, `apac-se` or `oc` (a wish only). Unset: wherever Cloudflare starts them, usually near the first visitor. See ["Where the server runs"](#where-the-server-runs) |
 | `OPENPHOTOS_RESTART` | unset | Any new value (for example today's date) restarts every container after the next deploy |
 | `OPENPHOTOS_TRASH_RETENTION_DAYS` | `30` | Days an item stays in the trash before it is deleted for good (1 to 3650). Lowering it also applies to items already there |
 | `OPENPHOTOS_DOWNLOAD_MAX_FILES` | `10000` | Most files in one ZIP download |

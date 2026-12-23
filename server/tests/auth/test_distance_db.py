@@ -232,7 +232,10 @@ async def test_pictures_and_their_rows_ask_little_of_the_database(
     connection that was idle sends 14 KB, waits for the first answer, sends 29 KB, and so on."""
     await site.wizard()
     pictures = await fill(site, 200)
-    async with Far(site, Place("here"), migrated_url).opened() as far:
+    async with Far(site, Place("here"), migrated_url).opened(upload_part_size_bytes=PART) as far:
+        await far.ask("GET", pictures.thumbs[1])  # the library's key is known from here on
+        video = os.urandom(PART + 1)
+        upload = await _start_upload(far, video)
         seen: dict[str, tuple[int, int, int]] = {}
         for name, limit, asked in (
             ("index", (2, 30_000, 0), (*INDEX, {"json": {}})),
@@ -240,6 +243,8 @@ async def test_pictures_and_their_rows_ask_little_of_the_database(
             ("thumbnail", (2, 6_000, 1), ("GET", pictures.thumbs[0], {})),
             ("tile", (2, 6_000, 1), ("GET", pictures.tiles[0], {})),
             ("original", (2, 6_000, 1), ("GET", pictures.original, {})),
+            # Who, which upload, and giving the connection back; then the part, before and after.
+            ("part", (7, 6_000, 1), ("PUT", f"{upload}/parts/1", {"content": video[:PART]})),
         ):
             method, path, kw = asked
             *cost, answer = await far.cost(method, path, **kw)
@@ -289,14 +294,19 @@ async def _screen(far: Far, paths: list[str]) -> float:
     return min(first)
 
 
-async def _upload(far: Far, data: bytes, at_once: int) -> None:
+async def _start_upload(far: Far, data: bytes) -> str:
     body = {
         "fileName": f"{uuid7()}.mp4",
         "mime": "video/mp4",
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
-    upload = (await far.ask("POST", "/api/uploads", json=body)).json()["upload"]["id"]
+    answer = (await far.ask("POST", "/api/uploads", json=body)).json()
+    return f"/api/uploads/{answer['upload']['id']}"
+
+
+async def _upload(far: Far, data: bytes, at_once: int) -> None:
+    upload = await _start_upload(far, data)
     uplink, places = asyncio.Lock(), asyncio.Semaphore(at_once)
 
     async def part(n: int) -> None:
@@ -305,10 +315,10 @@ async def _upload(far: Far, data: bytes, at_once: int) -> None:
             for _ in range(8):  # the parts share the line
                 async with uplink:
                     await asyncio.sleep(len(chunk) / 8 / UPLINK)
-            await far.ask("PUT", f"/api/uploads/{upload}/parts/{n + 1}", content=chunk)
+            await far.ask("PUT", f"{upload}/parts/{n + 1}", content=chunk)
 
     await asyncio.gather(*(part(n) for n in range(-(-len(data) // PART))))
-    await far.ask("POST", f"/api/uploads/{upload}/complete")
+    await far.ask("POST", f"{upload}/complete")
 
 
 async def _dump(url: str) -> None:

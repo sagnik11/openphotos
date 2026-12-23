@@ -212,6 +212,15 @@ export type StorageConfig = {
 }
 
 export const fetchStorage = () => getJson<StorageConfig>('/api/admin/storage')
+/** Where the server runs (null unless on Cloudflare), and how long its database and bucket take to answer, in milliseconds. */
+export type ServerDistance = {
+  location: string | null
+  region: string | null
+  country: string | null
+  databaseMs: number
+  bucketMs: number | null
+}
+export const fetchDistance = () => getJson<ServerDistance>('/api/admin/storage/distance')
 export const testStorage = (settings: StorageSettings) => postJson<CheckReport>('/api/admin/storage/test', settings)
 export const saveStorage = (settings: StorageSettings) =>
   apiRequest<StorageConfig>('/api/admin/storage', { method: 'PUT', json: settings }).then((r) => r.data)

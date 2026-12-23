@@ -27,7 +27,7 @@ from openphotos.ids import uuid7
 from openphotos.keys.repo import S_BRING_BACK, S_TRASH_HOLD
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.library import bring_back, orphans
-from openphotos.storage import S3Store
+from openphotos.storage import MemoryStore, S3Store, StorageError
 
 pytestmark = pytest.mark.anyio
 
@@ -638,6 +638,36 @@ class TestCloudflareR2:
     async def test_other_endpoints_keep_the_sdk_default(self, api: httpx.AsyncClient) -> None:
         response = await api.put("/api/admin/storage", json=s3_body())
         assert response.json()["checksumMode"] == "when_supported"
+
+
+async def test_the_owner_sees_where_the_server_runs(
+    api: httpx.AsyncClient, app: FastAPI, actor: Actor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("LOCATION", "REGION", "COUNTRY_A2"):
+        monkeypatch.delenv(f"CLOUDFLARE_{name}", raising=False)
+    found = (await api.get("/api/admin/storage/distance")).json()
+    assert found.pop("databaseMs") > 0
+    assert found == {"location": None, "region": None, "country": None, "bucketMs": None}
+
+    app.state.store = MemoryStore()
+    monkeypatch.setenv("CLOUDFLARE_LOCATION", "iad01")
+    monkeypatch.setenv("CLOUDFLARE_REGION", "ENAM")
+    monkeypatch.setenv("CLOUDFLARE_COUNTRY_A2", "US")
+    found = (await api.get("/api/admin/storage/distance")).json()
+    assert (found["location"], found["region"], found["country"]) == ("iad01", "ENAM", "US")
+    assert found["bucketMs"] >= 0
+
+    async def refuse(key: str) -> bool:
+        raise StorageError("no answer")
+
+    monkeypatch.setattr(app.state.store, "exists", refuse)
+    answer = await api.get("/api/admin/storage/distance")
+    assert answer.status_code == 200 and answer.json()["bucketMs"] is None
+
+    actor.role = "admin"
+    assert (await api.get("/api/admin/storage/distance")).status_code == 403
+    actor.role, actor.session_age_hours = "owner", 13
+    assert error_code(await api.get("/api/admin/storage/distance")) == "reauth_required"
 
 
 async def test_originals_the_database_does_not_know_are_in_the_answer(

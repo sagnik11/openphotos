@@ -48,11 +48,12 @@ const READERS: Record<string, Service[]> = {
   OPENPHOTOS_WORKER_MAX_CONCURRENCY: ['worker'],
   OPENPHOTOS_WORKER_IDLE_MINUTES: ['worker'],
   OPENPHOTOS_WORKER_WAKE_MINUTES: ['worker'],
-  // Not passed on as they are: they pick the worker's instance type, restart the containers, and
-  // decide whether the worker sleeps (test/env.test.ts).
+  // Not passed on as they are: they pick the worker's instance type, restart the containers, decide
+  // whether the worker sleeps (test/env.test.ts) and where all of them run (test/placement.test.ts).
   OPENPHOTOS_WORKER_INSTANCE: [],
   OPENPHOTOS_RESTART: [],
   OPENPHOTOS_WORKER_SLEEP: [],
+  OPENPHOTOS_SERVER_LOCATION: [],
 };
 
 describe('optional settings', () => {
