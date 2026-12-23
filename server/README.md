@@ -2403,7 +2403,8 @@ the server time and prints it with the plan in the CI log's warnings summary.
 
 The database may be 230 ms away, so a request is as slow as the number of its round trips.
 `tests/auth/test_start_db.py` fails when one of those that an opening app waits for takes more: 3
-each for the index, a page and rows by id (2 for an index that has not changed).
+each for the index, a page and rows by id (2 for an index that has not changed; one more for an empty
+page, `library.listing.rows_and_seq`).
 
 - The session, its user and their library are read in one statement (`auth.session.load_principal`).
 - A route marked `@reads_only` (`auth.deps`) runs each statement as a transaction of its own, without

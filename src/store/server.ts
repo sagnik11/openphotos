@@ -28,10 +28,10 @@
 import { isApiError } from '../api/http'
 import type { DateEdit } from '../dates/edit'
 import { MAX_IDS, type LocationEdit } from '../locations/api'
-import { TimelineIndexLoader, type TimelineEventsConnector, type TimelineFilter } from '../timeline/indexLoader'
+import { TimelineIndexLoader, type TimelineEventsConnector } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
-import { PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
+import { FIRST_ROWS, PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
 import { albumToSummary, compareRows, rowToPhoto } from './rows'
 import type { DateOutcome, LibraryQuery, LibraryStore, ListState, LocationOutcome, MetaState, PhotoState, SharedAlbumsState, StorageState, StoreNotice } from './types'
 
@@ -199,7 +199,7 @@ export class ServerLibraryStore implements LibraryStore {
   private fetchedRows = new Map<string, true>()
   private rowRequests = new Map<string, Promise<void>>()
   /** The first rows of a timeline that opens, on their way: tiles wait for them before they ask for their own. */
-  private firstRows: Promise<void> | null = null
+  private firstRows: { loader: TimelineIndexLoader; request: Promise<void> } | null = null
   /** Ids the server said are gone or not readable: not asked for again until a sync brings them. */
   private missingRows = new Set<string>()
   /** Ids whose row could not be fetched, until they are asked for again. */
@@ -220,6 +220,7 @@ export class ServerLibraryStore implements LibraryStore {
     void this.refreshMeta()
     void this.refreshShared()
     const events = this.events
+    let opened = false
     if (events) {
       this.closeEvents = events({
         onAlbum: (event) => {
@@ -235,8 +236,13 @@ export class ServerLibraryStore implements LibraryStore {
           for (const handlers of [...this.timelineHandlers]) handlers.onReset()
         },
         onChange: () => this.scheduleSync(),
-        // The stream says what to fetch: `hello` when it begins, what was missed when it comes back.
-        onOpen: () => this.stopPolling(),
+        // When the stream begins, `hello` says whether there is something to fetch. When it comes back, a sync that
+        // failed while the connection was gone has to be made up for.
+        onOpen: () => {
+          this.stopPolling()
+          if (opened) this.scheduleSync()
+          opened = true
+        },
         onHello: (seq) => {
           for (const handlers of [...this.timelineHandlers]) handlers.onChange(seq)
           this.hello = seq
@@ -323,14 +329,15 @@ export class ServerLibraryStore implements LibraryStore {
       this.timelines.set(key, loader)
       return loader
     }
-    loader = new TimelineIndexLoader({
+    const made = new TimelineIndexLoader({
       filter: { ...extra, favorite: filter.favorite, albumId: filter.albumId, q: filter.q || null, sort },
       fetchImpl: this.timelineFetch,
       changes: (since) => this.api.changes(since),
       events: this.timelineEvents,
-      onFirstLoad: (first) => this.loadFirstRows(first),
+      onFirstLoad: () => this.loadFirstRows(made),
       syncDelayMs: this.syncDelayMs,
     })
+    loader = made
     this.timelines.set(key, loader)
     if (!this.disposed) loader.start()
     for (const [oldKey, old] of this.timelines) {
@@ -362,10 +369,10 @@ export class ServerLibraryStore implements LibraryStore {
    * The rows of the first screen, asked for together with the index: one after the other would double the wait for the
    * first picture. When it fails, the tiles ask for their rows themselves.
    */
-  private loadFirstRows(filter: TimelineFilter) {
-    if (filter.sort === 'album') return // rows are not listed in that order
+  private loadFirstRows(loader: TimelineIndexLoader) {
+    if (loader.filter.sort === 'album') return // rows are not listed in that order
     const request = this.api
-      .firstRows(filter)
+      .firstRows(loader.filter)
       .then(
         ({ items, syncToken }) => {
           if (this.disposed) return
@@ -374,11 +381,6 @@ export class ServerLibraryStore implements LibraryStore {
             this.put(row)
             this.fetchedRows.set(row.id, true)
           }
-          // Read before what the store holds already: what changed in between is read again.
-          if (this.token !== null && Number(syncToken) < Number(this.token)) {
-            this.token = syncToken
-            this.scheduleSync()
-          }
           this.takeToken(syncToken)
           this.trimFetchedRows()
           this.emit()
@@ -386,14 +388,26 @@ export class ServerLibraryStore implements LibraryStore {
         () => {},
       )
       .finally(() => {
-        if (this.firstRows === request) this.firstRows = null
+        if (this.firstRows?.request === request) this.firstRows = null
       })
-    this.firstRows = request
+    this.firstRows = { loader, request }
+  }
+
+  /** The ids whose rows are on their way with the first rows of their list. */
+  private amongFirstRows(ids: readonly string[]): Set<string> {
+    const index = this.firstRows?.loader.index
+    if (!index) return new Set()
+    return new Set(
+      ids.filter((id) => {
+        const at = index.indexOf(id)
+        return at >= 0 && at < FIRST_ROWS
+      }),
+    )
   }
 
   loadPhotos(ids: readonly string[]): Promise<void> {
     const waits: Promise<void>[] = []
-    const wanted: string[] = []
+    let wanted: string[] = []
     for (const id of ids) {
       if (this.fetchedRows.delete(id)) this.fetchedRows.set(id, true)
       if (this.rows.has(id) || this.missingRows.has(id)) continue
@@ -401,13 +415,15 @@ export class ServerLibraryStore implements LibraryStore {
       if (pending) waits.push(pending)
       else wanted.push(id)
     }
-    if (wanted.length && this.firstRows) {
-      const request = this.firstRows.then(() => {
-        for (const id of wanted) this.rowRequests.delete(id)
-        if (!this.disposed) return this.loadPhotos(wanted)
+    const first = this.amongFirstRows(wanted)
+    if (first.size && this.firstRows) {
+      const request = this.firstRows.request.then(() => {
+        for (const id of first) this.rowRequests.delete(id)
+        if (!this.disposed) return this.loadPhotos([...first])
       })
-      for (const id of wanted) this.rowRequests.set(id, request)
-      return Promise.all([...waits, request]).then(() => undefined)
+      for (const id of first) this.rowRequests.set(id, request)
+      waits.push(request)
+      wanted = wanted.filter((id) => !first.has(id))
     }
     let retrying = false
     for (const id of wanted) retrying = this.failedRows.delete(id) || retrying
@@ -752,9 +768,16 @@ export class ServerLibraryStore implements LibraryStore {
 
   // --- sync ---------------------------------------------------------------------------------------------------
 
-  /** The first answer that carries a sync token is where the store starts. */
+  /**
+   * The first answer that carries a sync token is where the store starts. One from before that (answers overtake each
+   * other) moves it back: what changed in between is read again.
+   */
   private takeToken(token: string) {
-    this.token ??= token
+    if (this.token === null) this.token = token
+    else if (Number(token) < Number(this.token)) {
+      this.token = token
+      this.scheduleSync()
+    }
     this.checkHello()
   }
 
@@ -806,9 +829,12 @@ export class ServerLibraryStore implements LibraryStore {
     let touched = false
     try {
       for (let round = 0; round < 50; round++) {
-        const changes = await this.api.changes(this.token)
+        const since: string = this.token
+        const changes = await this.api.changes(since)
         if (this.disposed) return
         touched = this.apply(changes) || touched
+        // Moved back meanwhile (`takeToken`): the next sync goes on from there.
+        if (this.token !== since) break
         this.token = changes.next
         if (!changes.more) break
       }

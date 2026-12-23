@@ -5,6 +5,7 @@ the number of its round trips. Real sessions, routes and Postgres; the bucket is
 """
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
@@ -15,6 +16,7 @@ from pipelinekit import DistantDatabase
 from sessionkit import cookie
 from sitekit import Site, photo
 from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
@@ -24,6 +26,7 @@ from openphotos.db.session import SCAN_SETTINGS
 from openphotos.ids import uuid7
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.library import listing
 
 pytestmark = pytest.mark.anyio
 
@@ -151,7 +154,7 @@ class Counted:
     async def at_most(self, limit: int, method: str, path: str, **kw: Any) -> httpx.Response:
         answer = await self.ask(method, path, **kw)
         trips = self.far.round_trips
-        self.counts[path.partition("?")[0]] = trips
+        self.counts[f"{path.partition('?')[0]} {answer.status_code}"] = trips
         detail = "\n".join(f"{n:4d}  {t}" for t, n in self.far.statements.most_common())
         assert trips <= limit, f"{path} takes {trips}:\n{detail}"
         return answer
@@ -227,7 +230,7 @@ async def test_the_first_pictures_take_few_round_trips(site: Site, counted: Coun
     assert (summary["assets"], summary["albums"]) == (3, 1)
     assert summary["syncToken"] == page["syncToken"]
     await counted.at_most(3, "GET", "/api/albums")
-    await counted.at_most(3, "GET", "/api/shared-albums")
+    await counted.at_most(2, "GET", "/api/shared-albums")
     await counted.at_most(8, "POST", "/api/facets", json={})
 
 
@@ -242,6 +245,33 @@ async def test_a_new_member_starts_with_an_empty_library(site: Site) -> None:
     rows = await site.call("POST", "/api/assets/rows", member, json={"ids": [str(uuid7())]})
     assert rows.json()["items"] == [] and len(rows.json()["missing"]) == 1
     await site.upload(member, photo(1))  # the library has its key
+
+
+async def test_a_new_member_can_start_with_a_single_connection(site: Site) -> None:
+    await site.wizard()
+    single = {"db_pool_size": 1, "db_max_overflow": 0, "db_pool_timeout_seconds": 5.0}
+    site.settings = site.settings.model_copy(update=single)
+    member = site.seed.session(site.seed.user("member"))
+    first = await site.call("GET", "/api/library", member, api=site.process())
+    assert (first.status_code, first.json()["assets"]) == (200, 0), first.text
+
+
+async def test_a_photo_that_arrives_while_an_empty_library_is_read_is_not_missed(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await site.wizard()
+    read = listing.last_seq
+
+    async def and_then_a_photo(db: AsyncSession, library_id: uuid.UUID) -> int:
+        seq = await read(db, library_id)
+        await site.upload(site.owner, photo(1))
+        return seq
+
+    monkeypatch.setattr(listing, "last_seq", and_then_a_photo)
+    page = (await site.call("GET", "/api/assets")).json()
+    assert len(page["items"]) == 1
+    changes = await site.call("GET", f"/api/changes?since={page['syncToken']}")
+    assert changes.json()["assets"] == []
 
 
 async def test_the_connections_are_ready_for_large_scans(site: Site) -> None:

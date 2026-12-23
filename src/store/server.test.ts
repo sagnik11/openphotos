@@ -692,8 +692,10 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
     const screen = store.loadPhotos(ids.slice(0, 100))
     const more = store.loadPhotos(ids.slice(50, 160))
     await flush()
-    expect(lib.api.rows).not.toHaveBeenCalled()
+    // What cannot be among the first rows does not wait for them.
+    expect(lib.api.rows.mock.calls).toEqual([[ids.slice(150, 160)]])
     expect(store.photoState(ids[0])).toBe('loading')
+    expect(store.photoState(ids[155])).toBe('ready')
     answer()
     await Promise.all([screen, more])
     expect(store.photo(ids[0])).toBeDefined()
@@ -720,6 +722,69 @@ describe('ServerLibraryStore: the timeline (OP-035)', () => {
     await store.timeline(timeline)!.load()
     await settle()
     expect(lib.api.changes).toHaveBeenCalledWith('0')
+    expect(store.photo(all[0].id)!.server!.fileName).toBe('renamed.jpg')
+  })
+
+  it('goes back to an answer from before the first rows, also while a sync is on its way', async () => {
+    const all = uuidRows(3)
+    const lib = fakeLibrary(all)
+    const summary = await lib.api.summary()
+    lib.upsert({ ...all[0], favorite: true }) // the library is at 1
+    let count = () => {}
+    lib.api.summary.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (count = resolve))
+      return summary
+    })
+    const store = timelineStore(lib, all)
+    await store.timeline(timeline)!.load()
+    await flush()
+    let feed = () => {}
+    const changes = lib.api.changes.getMockImplementation()!
+    lib.api.changes.mockImplementationOnce(async (since) => {
+      await new Promise<void>((resolve) => (feed = resolve))
+      return changes(since)
+    })
+    const syncing = store.sync()
+    count()
+    await flush()
+    feed()
+    await syncing
+    await settle()
+    expect(lib.api.changes).toHaveBeenCalledWith('1')
+    expect(lib.api.changes).toHaveBeenCalledWith('0')
+    expect(store.counts().favorites).toBe(1)
+  })
+
+  it('does not make another list wait for the first rows', async () => {
+    const all = uuidRows(3)
+    const lib = fakeLibrary(all)
+    const store = timelineStore(lib, all)
+    lib.api.firstRows.mockRejectedValueOnce(new Error('offline'))
+    await store.timeline(timeline)!.load()
+    await flush()
+    lib.api.firstRows.mockReturnValueOnce(new Promise(() => {}))
+    void store.timeline({ ...timeline, view: 'favorites' })!.load()
+    await store.loadPhotos([all[0].id])
+    expect(store.photo(all[0].id)).toBeDefined()
+  })
+
+  it('makes up for a failed sync when the live stream comes back', async () => {
+    const all = uuidRows(3)
+    const lib = fakeLibrary(all)
+    const live = liveConnector()
+    const store = timelineStore(lib, all, live.connector)
+    await store.timeline(timeline)!.load()
+    live.handlers.onOpen!()
+    live.handlers.onHello!(0)
+    await settle()
+    const changes = lib.api.changes.getMockImplementation()!
+    lib.api.changes.mockRejectedValue(new Error('offline')) // the store's and the timeline's
+    lib.upsert({ ...all[0], fileName: 'renamed.jpg', rev: 2 })
+    live.handlers.onChange!()
+    await settle()
+    lib.api.changes.mockImplementation(changes)
+    live.handlers.onOpen!()
+    await settle()
     expect(store.photo(all[0].id)!.server!.fileName).toBe('renamed.jpg')
   })
 

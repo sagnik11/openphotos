@@ -33,6 +33,9 @@ describe('what can wait for the first pictures', () => {
     vi.advanceTimersByTime(FIRST_PICTURES_MS)
     expect(run).toHaveBeenCalledTimes(1)
     expect(off).not.toHaveBeenCalled()
+    // A page without pictures waits once, not for every request.
+    afterFirstPictures(run)
+    expect(run).toHaveBeenCalledTimes(2)
   })
 
   it('the filter counts wait', () => {

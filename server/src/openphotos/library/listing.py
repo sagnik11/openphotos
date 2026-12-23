@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ScalarSelect, and_, func, select, tuple_
+from sqlalchemy import ScalarSelect, Select, and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
@@ -153,6 +153,22 @@ async def last_seq(db: AsyncSession, library_id: uuid.UUID) -> int:
     return int(value or 0)
 
 
+async def rows_and_seq(
+    db: AsyncSession, library_id: uuid.UUID, statement: Select[Asset, str]
+) -> tuple[list[tuple[Asset, str | None]], int]:
+    """The rows of ``statement`` and ``last_seq``, as of the same moment. When nothing matches, no
+    row carries the number: it is then read first and the rows again, so that a photo that arrives
+    in between is in the answer or comes after its number, never neither."""
+    with_seq = statement.add_columns(seq_of(library_id))
+    read = (await db.execute(with_seq)).tuples().all()
+    if not read:
+        seq = await last_seq(db, library_id)
+        read = (await db.execute(with_seq)).tuples().all()
+        if not read:
+            return [], seq
+    return [(asset, status) for asset, status, _ in read], int(read[0][2] or 0)
+
+
 async def list_assets(
     db: AsyncSession,
     library_id: uuid.UUID,
@@ -168,16 +184,11 @@ async def list_assets(
     where = conditions(library_id, flt)
     if cursor:
         where.append(_after(sort, cursor))
-    result = await db.execute(
-        row_select()
-        .add_columns(seq_of(library_id))
-        .where(and_(*where))
-        .order_by(*sort_spec(sort).order_by())
-        .limit(limit + 1)
+    found, token = await rows_and_seq(
+        db,
+        library_id,
+        row_select().where(and_(*where)).order_by(*sort_spec(sort).order_by()).limit(limit + 1),
     )
-    read = result.tuples().all()
-    token = int(read[0][2] or 0) if read else await last_seq(db, library_id)
-    found = [(a, s) for a, s, _ in read]
     more = len(found) > limit
     found = found[:limit]
     items = await build_rows(db, found, viewer_library=library_id)

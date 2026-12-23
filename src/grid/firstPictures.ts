@@ -3,7 +3,7 @@
  * the storage meter): those requests compete with them for the server and for its connections to the database.
  */
 
-/** Nothing waits longer than this: a page without pictures, or pictures that take long. */
+/** Nothing waits longer than this (a page without pictures, or pictures that take long), and after it nothing waits. */
 export const FIRST_PICTURES_MS = 4_000
 
 let shown = false
@@ -25,10 +25,9 @@ export function afterFirstPictures(run: () => void): () => void {
   }
   const once = () => {
     clearTimeout(timer)
-    waiting.delete(once)
     run()
   }
-  const timer = setTimeout(once, FIRST_PICTURES_MS)
+  const timer = setTimeout(picturesShown, FIRST_PICTURES_MS)
   waiting.add(once)
   return () => {
     clearTimeout(timer)

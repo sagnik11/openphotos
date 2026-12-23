@@ -25,7 +25,7 @@ from openphotos.auth.deps import Db, reads_only
 from openphotos.db.models import Asset, Library
 from openphotos.library import timeline
 from openphotos.library.filters import DEFAULT_SORT, Sort
-from openphotos.library.listing import last_seq, seq_of
+from openphotos.library.listing import rows_and_seq
 from openphotos.library.order import ALBUM_SORT
 from openphotos.library.rows import AssetRow, build_rows, row_select
 from openphotos.media.access import can_read_filter
@@ -150,20 +150,18 @@ async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
     in the trash, and assets of albums shared with them. Anything else is in ``missing``, the
     same as an id that does not exist."""
     wanted = list(dict.fromkeys(body.ids))
-    result = await db.execute(
+    found, token = await rows_and_seq(
+        db,
+        lib.library_id,
         row_select()
-        .add_columns(seq_of(lib.library_id))
         .join(Library, Library.id == Asset.library_id)
         .where(
             Asset.id.in_(wanted),
             Asset.trashed_at.is_(None),
             Asset.purge_requested_at.is_(None),
             can_read_filter(lib.user_id),
-        )
+        ),
     )
-    read = result.tuples().all()
-    token = int(read[0][2] or 0) if read else await last_seq(db, lib.library_id)
-    found = [(a, s) for a, s, _ in read]
     rows = {row.id: row for row in await build_rows(db, found, viewer_library=lib.library_id)}
     return RowsOut(
         items=[rows[i] for i in wanted if i in rows],
