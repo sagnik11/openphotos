@@ -9,7 +9,8 @@ from datetime import datetime
 
 from timelinekit import decode
 
-from openphotos.api.timeline import _accepts_gzip, _matches  # pyright: ignore[reportPrivateUsage]
+from openphotos.api.compress import accepts_gzip
+from openphotos.api.timeline import _matches  # pyright: ignore[reportPrivateUsage]
 from openphotos.ids import uuid7
 from openphotos.library import timeline
 from openphotos.library.filters import Filter
@@ -182,12 +183,12 @@ def test_the_etag_follows_viewer_filter_and_every_sequence() -> None:
 
 
 def test_accept_encoding_and_if_none_match_parsing() -> None:
-    assert _accepts_gzip("gzip, deflate, br")
-    assert _accepts_gzip("br;q=1.0, gzip;q=0.8")
-    assert _accepts_gzip("*")
-    assert not _accepts_gzip("gzip;q=0")
-    assert not _accepts_gzip("br")
-    assert not _accepts_gzip(None)
+    assert accepts_gzip("gzip, deflate, br")
+    assert accepts_gzip("br;q=1.0, gzip;q=0.8")
+    assert accepts_gzip("*")
+    assert not accepts_gzip("gzip;q=0")
+    assert not accepts_gzip("br")
+    assert not accepts_gzip(None)
     tag = "tl1-abc"
     assert _matches('"tl1-abc"', tag)
     assert _matches('"tl1-abc-gzip"', tag)

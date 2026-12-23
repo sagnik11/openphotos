@@ -6,9 +6,8 @@ from openphotos.api.errors import error_responses
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel
-from openphotos.auth.deps import CurrentPrincipal, Db
-from openphotos.library import usage
-from openphotos.library.usage import ServerUsage, Usage
+from openphotos.auth.deps import CurrentPrincipal, Db, reads_only
+from openphotos.library.usage import ServerUsage, Usage, usage_of
 
 router = APIRouter(
     tags=["storage"],
@@ -23,12 +22,11 @@ class UsageOut(ApiModel):
 
 
 @router.get("/storage/usage", response_model=UsageOut)
+@reads_only
 async def storage_usage(lib: Lib, principal: CurrentPrincipal, db: Db) -> UsageOut:
     """Bytes stored for the user's library, split into originals and derivatives (ciphertext
     length in the bucket), the number of photos and videos, and what the trash holds. Owners and
     admins also get the server total."""
-    mine = await usage.library_usage(db, lib.library_id)
-    server = None
-    if principal.user.role in ("owner", "admin"):
-        server = await usage.server_usage(db)
+    everything = principal.user.role in ("owner", "admin")
+    mine, server = await usage_of(db, lib.library_id, server=everything)
     return UsageOut(library=mine, server=server)

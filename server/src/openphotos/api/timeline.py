@@ -16,6 +16,7 @@ import anyio
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import Field
 
+from openphotos.api.compress import accepts_gzip, compressed
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.filters import FilterBody, prepare_filter
 from openphotos.api.keys import require_keys_ready
@@ -47,21 +48,6 @@ class IndexQuery(FilterBody):
 
     # "album": the manual order of the one album in the filter (openphotos.library.order).
     sort: Sort | Literal["album"] = DEFAULT_SORT
-
-
-def _accepts_gzip(header: str | None) -> bool:
-    for part in (header or "").split(","):
-        name, _, params = part.strip().partition(";")
-        if name.strip().lower() not in ("gzip", "*"):
-            continue
-        q = params.strip().lower()
-        if q.startswith("q="):
-            try:
-                return float(q[2:]) > 0
-            except ValueError:
-                return False
-        return True
-    return False
 
 
 def _matches(if_none_match: str | None, tag: str) -> bool:
@@ -126,7 +112,7 @@ async def timeline_index(
         rows = await timeline.index_rows(db, lib.library_id, flt, body.sort)
     await db.rollback()  # nothing to write; frees the connection before the CPU work
     payload = await anyio.to_thread.run_sync(timeline.encode_index, rows, sync_token)
-    if len(payload) >= GZIP_MIN_BYTES and _accepts_gzip(accept_encoding):
+    if len(payload) >= GZIP_MIN_BYTES and accepts_gzip(accept_encoding):
         payload = await anyio.to_thread.run_sync(timeline.gzip_payload, payload)
         headers["Content-Encoding"] = "gzip"
         headers["ETag"] = f'"{tag}-gzip"'
@@ -152,6 +138,7 @@ class RowsOut(ApiModel):
 
 @router.post("/assets/rows", response_model=RowsOut)
 @reads_only
+@compressed
 async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
     """Rows (the listing's fields) for up to 500 ids: assets of the user's library that are not
     in the trash, and assets of albums shared with them. Anything else is in ``missing``, the

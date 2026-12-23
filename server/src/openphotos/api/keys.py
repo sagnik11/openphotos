@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.schemas import ApiModel, RequestModel
-from openphotos.auth.deps import AppSettings, Db, Principal, require_role
+from openphotos.auth.deps import AppSettings, Db, Principal, reads_only, require_role
 from openphotos.backups.health import BackupState
 from openphotos.crypto.master import key_source
 from openphotos.keys import keyfile, lifecycle
@@ -69,6 +69,13 @@ def get_keyring(request: Request) -> Keyring:
 
 async def get_key_repo(db: Db) -> AsyncIterator[KeyRepository]:
     yield SqlKeyRepository(db)
+
+
+async def get_repo_apart(request: Request) -> AsyncIterator[KeyRepository]:
+    """In a session of its own, for a route marked ``reads_only``: a check may have to finish a
+    rotation, in a transaction. It takes a connection only when it is used."""
+    async with request.app.state.sessionmaker() as db:
+        yield SqlKeyRepository(db)
 
 
 async def get_store(request: Request, db: Db) -> ObjectStore | None:
@@ -128,6 +135,7 @@ async def storage_state(request: Request, db: AsyncSession) -> StorageState:
 
 KeyringDep = Annotated[Keyring, Depends(get_keyring)]
 Repo = Annotated[KeyRepository, Depends(get_key_repo)]
+RepoApart = Annotated[KeyRepository, Depends(get_repo_apart)]
 Store = Annotated[ObjectStore | None, Depends(get_store)]
 
 
@@ -335,11 +343,15 @@ async def key_status(
 
 
 @router.get("/state", responses=error_responses(401, 403))
-async def key_state(owner: Owner, keyring: KeyringDep, repo: Repo, request: Request) -> KeyStateOut:
+@reads_only
+async def key_state(
+    owner: Owner, keyring: KeyringDep, repo: RepoApart, request: Request, db: Db
+) -> KeyStateOut:
     """Whether the keys are ready, for the start of the app: it waits for this before it shows the
     library, so ``ready`` is told from memory. Any other status is checked first, because another
     process may have finished the setup, and so is one that a key change was announced for."""
     if not keyring.vouched(listening=request.app.state.events.listening.is_set()):
+        await db.commit()  # gives its connection back before the check asks for one
         await keyring.check(repo)
     status = keyring.status
     path = keyfile.configured_key_file(keyring.environ)
