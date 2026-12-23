@@ -15,8 +15,8 @@
  * The library opens only after all this, and each request can take a second. So where a server has answered before, 2 is
  * asked at the same time as 1 (its answer counts only once 1 is known), 3 only of those who are not signed in (a session
  * means that there is an owner), and both parts of 4 together (the session says which role to expect; `/api/me` has the
- * last word). What the answers mean keeps the order above. The list of the page that opens is asked for as soon as there is a session (`store/early.ts`);
- * its answers are dropped unless 4 ends with that same user signed in and the keys ready.
+ * last word). What the answers mean keeps the order above. The list of the page that opens is asked for as soon as there
+ * is a session (`store/early.ts`); its answers are dropped unless 4 ends with that same user signed in and the keys ready.
  *
  * A server that sleeps when idle needs up to a couple of minutes to start, and answers with an empty 502 or 503 (from
  * the proxy in front of it) until then: each request above is repeated until it is up. `onProgress` says which step is
