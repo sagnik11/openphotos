@@ -419,6 +419,7 @@
       "master_key_changed": "The master key was just changed. Try again in a moment.",
       "no_kit_challenge": "This check is no longer valid. Reload the page and start again.",
       "no_rotation": "There is nothing to finish. Reload the page.",
+      "rotation_not_prepared": "No new recovery kit is waiting to be confirmed any more. Reload the page and compare the key ID there with the ones on your kits. Only the kit with that ID works.",
       "rotation_cleanup_refused": "That file holds the key in use, so it was not deleted.",
       "storage_unavailable": "The bucket did not answer. Try again.",
       "bucket_marker_missing": "The bucket has no OpenPhotos keys in it. Is it the right bucket?",
@@ -1347,7 +1348,10 @@
     "done": "Done",
     "avatars": "Shared with {count, plural, one {# person} other {# people}}",
     "more": "+{count, number}",
-    "loading": "Loading who can see this album…"
+    "loading": "Loading who can see this album…",
+    "preparing": "Getting {name} ready…",
+    "ready": "{name} is ready.",
+    "send": "Save or share"
   },
   "shared": {
     "eyebrow": "From other people",

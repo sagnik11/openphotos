@@ -251,7 +251,7 @@ async def test_abandon_a_prepared_rotation(world: World) -> None:
             answers_for(issued.kit, issued.challenge.groups),
             actor_id=None,
         )
-    assert caught.value.code == "no_rotation"
+    assert caught.value.code == "rotation_not_prepared"
     assert (await Keyring(world.env.mapping).check(world.harness.repo)).code == "ready"
 
 
@@ -308,13 +308,20 @@ async def test_crash_inside_the_commit_transaction_changes_nothing(
     # Nothing of the transaction is visible.
     assert h.memory.committed.settings[S_MASTER_KEY_ID] == old_id
     assert {r.master_key_id.hex() for r in h.memory.committed.keys.values()} == {old_id}
-    # The next start voids the uncommitted rotation and keeps the old key.
+    # The next start keeps the old key, and the kit the owner has just saved: it still counts.
     fresh = Keyring(env.mapping)
     assert (await fresh.check(h.repo)).code == "ready"
     assert fresh.status.master_key_id == old_id
-    assert not keyfile.next_path(env.key_file).exists()
-    assert S_ROTATION not in h.memory.committed.settings
-    assert "keys.rotation.voided" in await h.audit_actions()
+    assert keyfile.next_path(env.key_file).exists()
+    assert "keys.rotation.voided" not in await h.audit_actions()
+    new_id = await lifecycle.commit_master_rotation(
+        fresh,
+        h.repo,
+        answers_for(issued.kit, issued.challenge.groups),
+        actor_id=None,
+        store=store,
+    )
+    assert new_id == issued.master_key_id == fresh.status.master_key_id
     assert world.objects_unchanged()
 
 

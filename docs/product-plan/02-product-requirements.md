@@ -289,7 +289,7 @@ All features work in all of these. There is no reduced tier.
 | Firefox, desktop and Android | Last 2 versions |
 | Safari, macOS and iOS / iPadOS | 17 and later |
 
-Known platform limits that are stated in the UI and are not feature gaps of the app: iOS cannot pick a folder tree from the Photos picker and may hand over converted copies of HEIC files depending on picker settings (verify); no browser allows uploads to continue after the tab is closed. The test matrix for each release is in [08 section 5](./08-roadmap.md#5-release-and-quality-gates).
+Known platform limits that are stated in the UI and are not feature gaps of the app: iOS cannot pick a folder tree from the Photos picker and may hand over converted copies of HEIC files depending on picker settings (verify); iOS suspends uploads while the screen is locked or the browser is in the background, and they go on afterwards; its photo picker hands over only the still picture of a Live Photo (verify); no browser allows uploads to continue after the tab is closed. The test matrix for each release is in [08 section 5](./08-roadmap.md#5-release-and-quality-gates).
 
 ### 6.7 Maintainability
 

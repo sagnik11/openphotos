@@ -63,6 +63,7 @@ def test_routes_are_documented(ctx: Ctx) -> None:
     paths = ctx.client.get("/api/openapi.json").json()["paths"]
     for path in (
         "/api/admin/keys",
+        "/api/admin/keys/state",
         "/api/admin/keys/setup",
         "/api/admin/keys/challenge",
         "/api/admin/keys/confirm",
@@ -261,6 +262,8 @@ def test_file_mode_reports_its_key_file(ctx: Ctx) -> None:
     status = ctx.client.get("/api/admin/keys").json()
     assert status["keySource"] == "file"
     assert status["keyFile"] == str(ctx.env.key_file)
+    state = ctx.client.get("/api/admin/keys/state").json()
+    assert state == {k: status[k] for k in ("status", "masterKeyId", "keyFile", "keySource")}
     assert status["diskEncryptionAckRequired"] is True
     body = ctx.post("/api/admin/keys/setup").json()
     assert body["external"] is False and body["kit"]

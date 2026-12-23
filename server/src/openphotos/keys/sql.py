@@ -6,6 +6,7 @@ The session's transaction is the repository's transaction: ``commit`` and ``roll
 """
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -66,6 +67,12 @@ class SqlKeyRepository:
 
     async def get_setting(self, key: str) -> Any:
         return await self.session.scalar(select(Setting.value).where(Setting.key == key))
+
+    async def get_settings(self, keys: Collection[str]) -> dict[str, Any]:
+        rows = await self.session.execute(
+            select(Setting.key, Setting.value).where(Setting.key.in_(keys))
+        )
+        return {row.key: row.value for row in rows}
 
     async def set_setting(self, key: str, value: Any, *, actor_id: uuid.UUID | None = None) -> None:
         stmt = insert(Setting).values(key=key, value=value, updated_by=actor_id)

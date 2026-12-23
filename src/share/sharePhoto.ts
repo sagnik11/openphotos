@@ -1,6 +1,11 @@
 import type { Photo, ServerMedia } from '../types'
 
 export type ShareOutcome = 'shared' | 'downloaded' | 'cancelled'
+/**
+ * The browser would not open the share sheet: Safari allows it only for a moment after a tap, and getting a large
+ * original takes longer than that. `again` shares the file already here; call it straight from a new tap.
+ */
+export type ShareBlocked = { again: () => Promise<ShareOutcome> }
 
 const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }
 
@@ -35,23 +40,32 @@ function download(file: File) {
 }
 
 /** A server photo's original file, fetched (same origin, so the session cookie goes along). */
-async function fetchOriginal(photo: Photo & { server: ServerMedia }): Promise<File> {
+async function fetchOriginal(photo: Photo & { server: ServerMedia }, signal?: AbortSignal): Promise<File> {
   const media = photo.server
-  const response = await fetch(media.originalUrl, { credentials: 'same-origin' })
+  const response = await fetch(media.originalUrl, { credentials: 'same-origin', signal })
   if (!response.ok) throw new Error(`original: HTTP ${response.status}`)
   const blob = await response.blob()
   return new File([blob], media.fileName, { type: blob.type || media.mime })
 }
 
+async function send(file: File, title: string): Promise<ShareOutcome> {
+  try {
+    await navigator.share({ files: [file], title })
+    return 'shared'
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return 'cancelled'
+    throw e
+  }
+}
+
 /** Shares the image file where the browser allows it, otherwise downloads it. */
-export async function sharePhoto(photo: Photo): Promise<ShareOutcome> {
-  const file = photo.server ? await fetchOriginal({ ...photo, server: photo.server }) : photoToFile(photo)
+export async function sharePhoto(photo: Photo, signal?: AbortSignal): Promise<ShareOutcome | ShareBlocked> {
+  const file = photo.server ? await fetchOriginal({ ...photo, server: photo.server }, signal) : photoToFile(photo)
   if (typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: photo.name })
-      return 'shared'
+      return await send(file, photo.name)
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return 'cancelled'
+      if (e instanceof DOMException && e.name === 'NotAllowedError') return { again: () => send(file, photo.name) }
       throw e
     }
   }

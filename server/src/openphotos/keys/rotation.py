@@ -117,9 +117,10 @@ async def report_process(repo: KeyRepository, environ: Mapping[str, str], name: 
         return
     now = external_keys(environ, name)
     offered = now.next_key_id is not None or now.next_problem is not None
-    old = await repo.get_setting(S_PROCESS + name)
+    settings = await repo.get_settings((S_PROCESS + name, S_ROTATION))
+    old = settings.get(S_PROCESS + name)
     known = isinstance(old, dict) and {k: old.get(k) for k in now.to_json()} == now.to_json()
-    if known or not (offered or await repo.get_setting(S_ROTATION) is not None):
+    if known or not (offered or settings.get(S_ROTATION) is not None):
         await repo.rollback()
         return
     await repo.set_setting(S_PROCESS + name, now.to_json() | {"seen_at": utcnow().isoformat()})
@@ -127,7 +128,11 @@ async def report_process(repo: KeyRepository, environ: Mapping[str, str], name: 
 
 
 async def reported_process(repo: KeyRepository, name: str) -> ProcessKeys | None:
-    raw = await repo.get_setting(S_PROCESS + name)
+    return process_from(name, await repo.get_setting(S_PROCESS + name))
+
+
+def process_from(name: str, raw: Any) -> ProcessKeys | None:
+    """``ProcessKeys`` from the setting ``report_process`` wrote."""
     if not isinstance(raw, dict):
         return None
     return ProcessKeys(

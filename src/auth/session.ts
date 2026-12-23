@@ -1,13 +1,17 @@
 /**
- * Session bootstrap and state. On load the client finds out, in order:
+ * Session bootstrap and state. On load the client finds out:
  *
  *   1. Is there a server?                     GET /api/health            none -> local mode (no sign-in, as before),
  *        unless this browser has used a server here before (serverSeen.ts): then it cannot be reached
  *   2. Is it in first-run setup?              GET /api/auth/setup/status needsSetup -> /setup
  *   3. Is someone signed in?                  GET /api/auth/get-session  null -> /sign-in
  *   4. Who, and is the library usable?        GET /api/me, then keys:
- *        owner:  GET /api/admin/keys  (not "ready" -> the wizard's key step)
- *        others: GET /api/uploads     (409 setup_incomplete -> "the owner is finishing setup")
+ *        owner:  GET /api/admin/keys/state  (not "ready" -> the wizard's key step)
+ *        others: GET /api/uploads           (409 setup_incomplete -> "the owner is finishing setup")
+ *
+ * The library opens only after all this, and each request can take a second, so 2 and 3 are asked at the same time, and
+ * so are both parts of 4 (the session says which role to expect; `/api/me` has the last word). What the answers mean
+ * keeps the order above.
  *
  * A server that sleeps when idle needs up to a couple of minutes to start, and answers with an empty 502 or 503 (from
  * the proxy in front of it) until then: each request above is repeated until it is up. `onProgress` says which step is
@@ -19,7 +23,7 @@ import { createContext, useContext } from 'react'
 import { ApiError } from '../api/http'
 import { probeServer } from '../upload/api'
 import { rememberServer, serverSeen } from './serverSeen'
-import { fetchKeyStatus, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type Me } from './api'
+import { ROLES, fetchKeyState, fetchMe, fetchSetupStatus, probeKeysReady, type KeySource, type KeyState, type Me, type Role } from './api'
 
 /** The steps of the bootstrap, in order: is there a server, who is signed in, may they open the library. */
 export const START_STEPS = ['connect', 'session', 'library'] as const
@@ -71,9 +75,9 @@ export const AuthContext = createContext<AuthValue | null>(null)
 export type Bootstrap = {
   probe: typeof probeServer
   setupStatus: typeof fetchSetupStatus
-  session: () => Promise<{ user: { id: string } } | null>
+  session: () => Promise<{ user: { id: string; role?: string | null } } | null>
   me: typeof fetchMe
-  keyStatus: typeof fetchKeyStatus
+  keyState: typeof fetchKeyState
   keysReady: typeof probeKeysReady
 }
 
@@ -86,7 +90,7 @@ export const defaultBootstrap: Bootstrap = {
     return callAuth((fetchOptions) => authClient.getSession({ fetchOptions }), { sessionCall: false })
   },
   me: fetchMe,
-  keyStatus: fetchKeyStatus,
+  keyState: fetchKeyState,
   keysReady: probeKeysReady,
 }
 
@@ -127,12 +131,20 @@ const SERVER_DOWN = (error: unknown) => error instanceof ApiError && (error.netw
 /** Works out the state described at the top of this file. */
 export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: BootstrapOptions = {}): Promise<AuthState> {
   const { onProgress, signal, sleep = pause } = options
+  /** Ends the requests that still run once the state is known, or the page is gone. */
+  const over = new AbortController()
+  const end = () => over.abort()
+  if (signal?.aborted) end()
+  else signal?.addEventListener('abort', end, { once: true })
+  const report = (progress: StartProgress) => {
+    if (!over.signal.aborted) onProgress?.(progress)
+  }
   let step: StartStep = 'connect'
   let gone = false
   /** Runs one request of a step, again and again while the server is starting. */
   const attempt = async <T,>(name: StartStep, run: () => Promise<T>): Promise<T> => {
     step = name
-    onProgress?.({ step, trouble: null })
+    report({ step, trouble: null })
     let waited = 0
     let silent = 0
     for (let tries = 1; ; tries++) {
@@ -141,16 +153,22 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
         return await run()
       } catch (error) {
         const trouble = troubleOf(error)
-        if (trouble === null || signal?.aborted) throw error
+        if (trouble === null || over.signal.aborted) throw error
         const wait = Math.min(RETRY_MAX_MS, (error as ApiError).retryAfterMs ?? 1000 * 2 ** (tries - 1))
         waited += Date.now() - began + wait
         silent = trouble === 'unreachable' ? silent + 1 : 0
         if (silent >= UNREACHABLE_TRIES || waited > STARTING_FOR_MS) throw error
-        onProgress?.({ step, trouble })
-        await sleep(wait, signal)
-        if (signal?.aborted) throw error
+        report({ step: name, trouble })
+        await sleep(wait, over.signal)
+        if (over.signal.aborted) throw error
       }
     }
+  }
+  /** Starts a request whose answer is looked at later, if at all. */
+  const ahead = <T,>(name: StartStep, run: () => Promise<T>): Promise<T> => {
+    const answer = attempt(name, run)
+    answer.catch(() => {})
+    return answer
   }
   try {
     const probe = await attempt('connect', async () => {
@@ -163,9 +181,14 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     if (probe.kind === 'none') return { status: 'local' }
     rememberServer()
     if (probe.kind === 'key_error') return { status: 'key_error', code: probe.code, message: probe.message }
+    const asked = ahead('session', deps.session)
     const setup = await attempt('session', deps.setupStatus)
     if (setup.needsSetup) return { status: 'setup', tokenRequired: setup.setupTokenRequired }
-    if (!(await attempt('session', deps.session))) return { status: 'signed-out' }
+    const session = await asked
+    if (!session) return { status: 'signed-out' }
+    const askKeys = (role: Role) => (role === 'owner' ? ahead<KeyState | null>('library', deps.keyState) : ahead('library', () => deps.keysReady().then(() => null)))
+    const expected = ROLES.find((role) => role === session.user.role)
+    const expectedKeys = expected && askKeys(expected)
     let user: Me
     try {
       user = await attempt('library', deps.me)
@@ -173,9 +196,10 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
       if (error instanceof ApiError && error.status === 401) return { status: 'signed-out', notice: 'expired' }
       throw error
     }
+    const keysOf = expectedKeys && (expected === 'owner') === (user.role === 'owner') ? expectedKeys : askKeys(user.role)
     if (user.role !== 'owner') {
       try {
-        await attempt('library', deps.keysReady)
+        await keysOf
       } catch (error) {
         if (error instanceof ApiError && error.status === 409 && error.code === 'setup_incomplete') {
           return { status: 'signed-in', user, keys: 'owner_pending' }
@@ -185,8 +209,8 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
       return { status: 'signed-in', user, keys: 'ready' }
     }
     try {
-      const keys = await attempt('library', deps.keyStatus)
-      if (keys.status === 'setup_required' || keys.status === 'kit_unconfirmed') {
+      const keys = await keysOf
+      if (keys?.status === 'setup_required' || keys?.status === 'kit_unconfirmed') {
         return {
           status: 'signed-in',
           user,
@@ -209,6 +233,9 @@ export async function bootstrap(deps: Bootstrap = defaultBootstrap, options: Boo
     // The server's own words, when it sent any.
     const message = error instanceof ApiError && error.status >= 500 && error.code !== undefined ? error.message : undefined
     return { status: 'unreachable', step, ...(gone ? { gone } : {}), ...(starting ? { starting } : {}), ...(message ? { message } : {}) }
+  } finally {
+    end()
+    signal?.removeEventListener('abort', end)
   }
 }
 

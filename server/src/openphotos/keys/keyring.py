@@ -30,13 +30,16 @@ registers the configured key instead of generating one. During a rotation the ne
 ``OPENPHOTOS_MASTER_KEY_NEXT``, and the process uses whichever of the two the database names
 (``openphotos.keys.rotation``).
 
-Before the checks, an interrupted master-key rotation with a key file is finished, or voided at the
-start of the API (design 5.4, "crash recovery at startup"). One with an external key waits for the
-owner.
+Before the checks, a master-key rotation with a key file that was interrupted after its commit is
+finished (design 5.4, "crash recovery at startup"). One that waits for the owner to confirm the new
+kit goes on waiting, also over a restart. One with an external key always waits for the owner.
 
 Unwrapped KEKs are cached in memory for ``cache_ttl`` seconds (and at most ``cache_size`` of
 them), so a key that is rotated, retired or wrapped differently is picked up from the database
 again within that time. Nothing in this module logs key material.
+
+Checks run beside the state in use (``Keyring.check``): requests keep the working key until a
+check has a verdict, which then replaces the whole state in one step.
 """
 
 import asyncio
@@ -47,6 +50,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -110,6 +114,11 @@ REFUSED = frozenset(
 #: neither keys nor the database keep answering.
 RECHECK = frozenset({UNCHECKED, KEYSTORE_UNAVAILABLE})
 RECHECK_INTERVAL = 5.0  # seconds between checks while the database is unreachable
+#: While nobody listens for ``openphotos_keys``, a check vouches for ``ready`` this many seconds.
+VOUCHED_UNHEARD = 60.0
+
+#: The settings a check reads, in one query.
+_CHECKED = (S_ROTATION, S_INSTANCE_ID, S_MASTER_KEY_ID, S_KIT_CONFIRMED_AT)
 
 #: ``KeyLifecycleError`` codes that say "the keys are not ready" rather than "this job's key is
 #: bad": setup not finished, checks not run (or the database unreachable), the master key changed
@@ -176,8 +185,8 @@ class Keyring:
     ) -> None:
         self._environ = environ
         self._name = name
-        #: The API's first check voids a rotation that was prepared before it started: the kit was
-        #: shown in a page that is gone. Later checks must not, the owner may be typing its groups.
+        #: Only the API's first check may void a prepared rotation, and only if its key file is
+        #: gone: another process may not see that file.
         self._void_prepared = name == API
         self._cache_ttl = cache_ttl
         self._cache_size = cache_size
@@ -190,6 +199,12 @@ class Keyring:
         self._status = KeyStatus(UNCHECKED, "The key checks have not run yet.")
         self._check_lock = asyncio.Lock()
         self._last_check = float("-inf")
+        #: Counts the changes this process made to the state (``adopt`` and so on), so that a check
+        #: that began before one of them does not undo it.
+        self._epoch = 0
+        #: Counts the changes other processes announced, and how many the last check had seen.
+        self._announced = 0
+        self._announced_seen = 0
         #: Which library keys are confirmed in the bucket (uploads need that).
         self.copies = KeyCopies(clock=clock)
 
@@ -224,6 +239,7 @@ class Keyring:
 
     def adopt(self, master: MasterKey, instance_id: uuid.UUID, *, confirmed: bool) -> None:
         """Use ``master`` from now on (after setup or a rotation switch). Clears the cache."""
+        self._epoch += 1
         self.forget_keys()
         self._master = master
         self._instance_id = instance_id
@@ -232,13 +248,16 @@ class Keyring:
 
     def mark_confirmed(self) -> None:
         if self._master is not None and self._instance_id is not None:
+            self._epoch += 1
             self._set(
                 KeyStatus(READY, _usable_message(READY), self._master.key_id_hex, self._instance_id)
             )
 
     def invalidate(self) -> None:
-        """Force a full re-check on the next use (another process changed the keys)."""
+        """Drop the key and force a full re-check on the next use: it was replaced."""
+        self._epoch += 1
         self.forget_keys()
+        self._master = None
         self._set(KeyStatus(UNCHECKED, "The keys changed; checking again."))
 
     def require_master(self, *, allow_unconfirmed: bool = False) -> tuple[MasterKey, uuid.UUID]:
@@ -264,6 +283,20 @@ class Keyring:
             )
         return master, instance_id
 
+    def announce(self) -> None:
+        """The keys may have changed in some process (``NOTIFY openphotos_keys``): the state here
+        no longer vouches for itself. The key stays in use until a check says otherwise."""
+        self._announced += 1
+
+    def vouched(self, *, listening: bool) -> bool:
+        """Whether ``ready`` can be told from memory. Not after an announced change until a check
+        has seen it; and without a listener for those, only soon after a check."""
+        return (
+            self._status.code == READY
+            and self._announced == self._announced_seen
+            and (listening or self._clock() - self._last_check < VOUCHED_UNHEARD)
+        )
+
     # --- checks --------------------------------------------------------------------------
 
     def recheck_due(self) -> bool:
@@ -276,22 +309,74 @@ class Keyring:
         )
 
     async def refresh(self, repo: KeyRepository, store: ObjectStore | None = None) -> KeyStatus:
-        """Run the checks again in a process that keeps using the keyring meanwhile (the worker).
+        """``check``, as the worker calls it while its jobs use the keys."""
+        return await self.check(repo, store)
 
-        ``check`` drops the key while it runs, so a job asking for a key at that moment would
-        fail. Here the checks run on a scratch keyring and the outcome replaces this keyring's
-        state in one step. Unwrapped keys stay cached while the master key stays the same.
+    async def ensure_checked(self, repo: KeyRepository, store: ObjectStore | None = None) -> None:
+        if self._status.code in RECHECK:
+            await self.check(repo, store)
+
+    async def check(self, repo: KeyRepository, store: ObjectStore | None = None) -> KeyStatus:
+        """Run the startup checks (and rotation crash recovery) and return the new status.
+
+        The checks take several round trips, and requests and jobs use the keys meanwhile. So
+        they run on a scratch keyring, whose outcome replaces the state here in one step. If the
+        database fails, there is no outcome: a key that works stays in use.
         """
-        probe = Keyring(
-            self._environ,
-            name=self._name,
-            cache_ttl=self._cache_ttl,
-            cache_size=self._cache_size,
-            clock=self._clock,
-        )
-        probe._void_prepared = False
-        probe._status = self._status  # so that only a change of status is logged
-        status = await probe.check(repo, store)
+        async with self._check_lock:
+            while True:
+                self._last_check = self._clock()
+                epoch, announced = self._epoch, self._announced
+                probe = Keyring(
+                    self._environ,
+                    name=self._name,
+                    cache_ttl=self._cache_ttl,
+                    cache_size=self._cache_size,
+                    clock=self._clock,
+                )
+                probe._status = self._status  # so that only a change of status is logged
+                try:
+                    settings = await repo.get_settings(_CHECKED)
+                    if isinstance(settings.get(S_ROTATION), dict):
+                        void = self._void_prepared
+                        await recover_rotation(repo, self.environ, store, void_prepared=void)
+                        settings = await repo.get_settings(_CHECKED)
+                    self._void_prepared = False
+                    await probe._inspect(repo, settings)
+                    # End the read transaction. The verdict stands, even if the database fails now.
+                    await _safe_rollback(repo)
+                except SQLAlchemyError as exc:
+                    await _safe_rollback(repo)
+                    log.warning("key checks could not read the database: %s", type(exc).__name__)
+                    if self._status.usable:
+                        return self._status
+                    announced = self._announced_seen
+                    probe._master = None
+                    probe._set(
+                        KeyStatus(
+                            KEYSTORE_UNAVAILABLE,
+                            "The database cannot be reached, so the keys cannot be checked.",
+                        )
+                    )
+                if epoch == self._epoch:
+                    self._announced_seen = announced
+                    status = self._replace(probe)
+                    if self._name == WORKER and status.instance_id is not None:
+                        await self._report(repo)
+                    return status
+                # This process changed the keys meanwhile: what was read may be older than that.
+
+    async def _report(self, repo: KeyRepository) -> None:
+        """Which keys this process was started with, for a rotation. The keys work without it."""
+        try:
+            await report_process(repo, self.environ, self._name)
+        except SQLAlchemyError as exc:
+            await _safe_rollback(repo)
+            log.warning("could not report the keys of this process: %s", type(exc).__name__)
+
+    def _replace(self, probe: "Keyring") -> KeyStatus:
+        """Take over the outcome of a check, with no ``await`` in between. Unwrapped keys stay
+        cached while the master key stays the same."""
         same_key = (
             self._master is not None
             and probe._master is not None
@@ -302,46 +387,14 @@ class Keyring:
             self._cache = probe._cache
         self._master = probe._master
         self._instance_id = probe._instance_id
-        self._last_check = probe._last_check
-        self._status = status
-        return status
+        self._status = probe._status
+        return self._status
 
-    async def ensure_checked(self, repo: KeyRepository, store: ObjectStore | None = None) -> None:
-        if self._status.code in RECHECK:
-            await self.check(repo, store)
-
-    async def check(self, repo: KeyRepository, store: ObjectStore | None = None) -> KeyStatus:
-        """Run the startup checks (and rotation crash recovery) and return the new status."""
-        async with self._check_lock:
-            self._last_check = self._clock()
-            try:
-                void = self._void_prepared
-                await recover_rotation(repo, self.environ, store, void_prepared=void)
-                self._void_prepared = False
-                status = await self._inspect(repo)
-                if self._name == WORKER and status.instance_id is not None:
-                    await report_process(repo, self.environ, self._name)
-                return status
-            except SQLAlchemyError as exc:
-                await _safe_rollback(repo)
-                log.warning("key checks could not read the database: %s", type(exc).__name__)
-                self.forget_keys()
-                self._master = None
-                return self._set(
-                    KeyStatus(
-                        KEYSTORE_UNAVAILABLE,
-                        "The database cannot be reached, so the keys cannot be checked.",
-                    )
-                )
-
-    async def _inspect(self, repo: KeyRepository) -> KeyStatus:
-        self.forget_keys()
-        self._master = None
-        self._instance_id = None
-        raw_instance = await repo.get_setting(S_INSTANCE_ID)
-        raw_mkid = await repo.get_setting(S_MASTER_KEY_ID)
-        confirmed_at = await repo.get_setting(S_KIT_CONFIRMED_AT)
-        await repo.rollback()  # end the read transaction
+    async def _inspect(self, repo: KeyRepository, settings: Mapping[str, Any]) -> KeyStatus:
+        """The checks proper. Runs on a new keyring only (``check``)."""
+        raw_instance = settings.get(S_INSTANCE_ID)
+        raw_mkid = settings.get(S_MASTER_KEY_ID)
+        confirmed_at = settings.get(S_KIT_CONFIRMED_AT)
 
         if raw_instance is None and raw_mkid is None:
             return self._set(self._first_run_status())
@@ -395,7 +448,6 @@ class Keyring:
                 )
         # The canary: every live system key of this MKID must unwrap, and exactly one is active.
         rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=master.key_id)
-        await repo.rollback()
         live = [row for row in rows if row.state != KEY_RETIRED]
         active = [row for row in live if row.state == KEY_ACTIVE]
         failed = KeyStatus(
@@ -616,8 +668,9 @@ async def recover_rotation(
     *,
     void_prepared: bool = True,
 ) -> None:
-    """Finish or void a master-key rotation that a crash interrupted. No-op without one, and with
-    an external key: there the owner changes the secrets and finishes it."""
+    """Finish a master-key rotation that a crash interrupted. No-op without one, and with an
+    external key: there the owner changes the secrets and finishes it. A prepared one is kept, so
+    that a kit the owner has just saved does not silently stop working."""
     rotation = await repo.get_setting(S_ROTATION)
     if not isinstance(rotation, dict) or is_external(environ):
         await repo.rollback()
@@ -637,13 +690,13 @@ async def recover_rotation(
         next_mkid = rotation.get("next_mkid")
         db_mkid = await repo.get_setting(S_MASTER_KEY_ID)
         nxt = keyfile.next_path(path)
-        if state == "prepared" and not void_prepared:
+        waiting = keyfile.key_id_of(nxt) == next_mkid and next_mkid != db_mkid
+        if state == "prepared" and (waiting or not void_prepared):
             await repo.rollback()
             return
         if state == "prepared":
-            # Never committed: the database still has the old key. The new kit is void.
-            if keyfile.key_id_of(nxt) == next_mkid and next_mkid != db_mkid:
-                keyfile.remove_key_file(nxt)
+            # The new key is gone (as after a restore from a backup that was made meanwhile), so
+            # nobody can confirm its kit. The database still has the old key.
             await repo.delete_setting(S_ROTATION)
             challenge = await repo.get_setting(S_KIT_CHALLENGE)
             if isinstance(challenge, dict) and challenge.get("purpose") == "rotation":
@@ -651,8 +704,8 @@ async def recover_rotation(
             await repo.audit("keys.rotation.voided", next_master_key_id=next_mkid)
             await repo.commit()
             log.warning(
-                "a master-key rotation was interrupted before it committed; the new recovery "
-                "kit it showed is void and the current key stays in use",
+                "the new key of a prepared master-key rotation is gone; the recovery kit it showed "
+                "is void and the current key stays in use",
                 extra={"next_master_key_id": next_mkid},
             )
             return

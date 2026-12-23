@@ -87,7 +87,7 @@ When the wizard finishes you land in your empty library, ready to upload.
 - If the panel says the browser sees an empty file, or cannot read it, the video is probably on a phone, a camera or a memory card, only in the cloud (OneDrive, iCloud), or still being copied. Copy it to a folder on your computer first and upload it from there.
 - Every video is stored in full and can be downloaded, whatever its size. One that is too large for the server to open has no picture or converted version; it plays only if your browser can play the original.
 
-On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks.
+On iPhone and iPad, keep the screen on and the browser in front while uploading. iOS stops uploads when the screen locks. Uploads go on when you come back; if Safari reloaded the page meanwhile, choose the same files again. The photo picker hands over only the still picture of a Live Photo.
 
 **To upload straight into an album,** open the album and click **Upload to this album**, or drop files onto the album page. See [Albums](#7-albums).
 
@@ -257,6 +257,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 ## 10. Downloading
 
 - **One photo:** open it and click **Download original**. You get the exact file you uploaded, byte for byte. For a RAW+JPEG pair, choose **Download JPEG** or **Download RAW**.
+- **Into the Photos app (iPhone and iPad):** open it, tap **Share**, then **Save Image** or **Save Video**. **Download original** saves to the Files app instead. For a large file the app asks you to tap **Save or share** once it has the file.
 - **Several photos:** select them and click **Download**. They arrive as one ZIP.
 - **A whole album:** open it and click **Download album**. This works for albums shared with you too.
 - **Other people's photos** come without the location, unless they included it. If a file is refused or missing from the ZIP, its location can't be removed; the person who added it can allow it.

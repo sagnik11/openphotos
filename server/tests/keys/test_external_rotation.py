@@ -9,6 +9,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from keyharness import MemoryHarness
@@ -621,15 +622,36 @@ async def test_a_key_file_rotation_is_finished_by_the_check_of_the_copies(tmp_pa
     assert not await site.bucket_opens_with(site.old_kit)
 
 
-async def test_looking_at_the_status_does_not_void_a_prepared_rotation(tmp_path: Path) -> None:
+async def test_a_prepared_rotation_outlasts_page_views_and_restarts(tmp_path: Path) -> None:
+    """The owner has just saved the new kit: it must not silently stop working."""
     site = await Site(MemoryHarness(), tmp_path, external=False).build()
     issued = await site.prepare()
+    await site.api.check(site.repo)  # the status in another tab
+    site.api.announce()
     await site.api.check(site.repo)
+    restarted = Keyring(dict(site.env.mapping))
+    assert (await restarted.check(site.repo)).master_key_id == site.old.key_id_hex
     worker = Keyring(dict(site.env.mapping), name=WORKER)
     await worker.check(site.repo)
     await worker.refresh(site.repo)
     assert keyfile.next_path(site.env.key_file).exists()
     await site.commit(issued)
+
+
+async def test_a_prepared_rotation_whose_key_is_gone_is_void_and_says_so(tmp_path: Path) -> None:
+    site = await Site(MemoryHarness(), tmp_path, external=False).build()
+    issued = await site.prepare()
+    keyfile.next_path(site.env.key_file).unlink()
+    await site.api.check(site.repo)
+    worker = Keyring(dict(site.env.mapping), name=WORKER)
+    await worker.check(site.repo)  # it may just not see the file
+    assert (await site.harness.setting(S_ROTATION))["state"] == "prepared"
+    site.api = Keyring(dict(site.env.mapping))
+    assert (await site.api.check(site.repo)).code == "ready"
+    assert await site.harness.setting(S_ROTATION) is None
+    with pytest.raises(KeyLifecycleError) as caught:
+        await site.commit(issued)
+    assert caught.value.code == "rotation_not_prepared"
 
 
 # --- a process that missed it ------------------------------------------------------------------
@@ -708,6 +730,31 @@ async def test_requests_keep_a_working_key_during_the_switch(site: Site) -> None
     watching._objects = site.store._objects
     await site.commit(issued, watching)
     assert set(seen) == {site.old.key_id_hex, site.new.key_id_hex}
+
+
+async def test_requests_keep_a_working_key_while_another_process_catches_up(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its check takes several round trips. Until it has a verdict the old key still opens
+    everything, because the old wraps stay until the rotation is finished."""
+    await site.offer()
+    issued = await site.prepare()
+    late = await site.start(site.old_kit, site.new_kit, name="late")
+    await site.commit(issued)
+    held: list[str] = []
+    for name in ("get_settings", "key_rows", "rollback"):
+        real = getattr(site.repo, name)
+
+        def watched(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            held.append(late.require_master()[0].key_id_hex)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(site.repo, name, watched)
+    await late.check(site.repo)
+    monkeypatch.undo()
+    assert set(held) == {site.old.key_id_hex}
+    await site.server_reads(late)
+    assert late.require_master()[0].key_id_hex == site.new.key_id_hex
 
 
 # --- nothing changes for anyone else -------------------------------------------------------------

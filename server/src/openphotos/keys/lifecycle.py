@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from openphotos.backups.health import BackupHealth, backup_health
+from openphotos.backups.health import BACKUP_SETTINGS, BackupHealth, health_from
 from openphotos.crypto.errors import AuthError, FormatError, MasterKeyError
 from openphotos.crypto.keks import Kek, KekKind, unwrap_kek, wrap_kek
 from openphotos.crypto.master import (
@@ -39,11 +39,13 @@ from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring, finish_rotation
 from openphotos.keys.kit import Challenge, Purpose, check_answers
 from openphotos.keys.publish import (
+    CONFIRMED_KIT,
     BucketKeys,
     PublishReport,
     bucket_keys,
     failure_code,
     is_kit_confirmed,
+    kit_confirmed,
     publish_envelopes,
     record_failure,
 )
@@ -51,6 +53,7 @@ from openphotos.keys.repo import (
     KEY_ACTIVE,
     KEY_RETIRED,
     KEY_RETIRING,
+    S_BUCKET_KEYS,
     S_CREATED_AT,
     S_DISK_ENCRYPTION_ACK,
     S_INSTANCE_ID,
@@ -59,6 +62,7 @@ from openphotos.keys.repo import (
     S_KIT_CONFIRMED_KEY,
     S_KIT_REMINDED_AT,
     S_MASTER_KEY_ID,
+    S_PROCESS,
     S_ROTATION,
     KeyRepository,
     KeyRow,
@@ -73,7 +77,7 @@ from openphotos.keys.rotation import (
     copy_keys,
     drop_old_keys,
     external_keys,
-    reported_process,
+    process_from,
     require_bucket,
 )
 from openphotos.storage.errors import StorageError
@@ -734,7 +738,11 @@ async def commit_master_rotation(
         old, instance_id = await keyring.hold_master(repo)
         rotation = await repo.get_setting(S_ROTATION)
         if not isinstance(rotation, dict) or rotation.get("state") != "prepared":
-            raise KeyLifecycleError("no_rotation", "No master-key rotation is prepared.")
+            raise KeyLifecycleError(
+                "rotation_not_prepared",
+                "No new recovery kit is waiting to be confirmed. Compare the key ID in use with "
+                "the one on the kit: only the kit with that ID works.",
+            )
         challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
         next_mkid = rotation.get("next_mkid")
         if (
@@ -1017,6 +1025,18 @@ class KeyReport:
     bucket_keys: BucketKeys | None
 
 
+_REPORTED = (
+    *CONFIRMED_KIT,
+    S_PROCESS + WORKER,
+    S_KIT_REMINDED_AT,
+    S_KIT_CHALLENGE,
+    S_ROTATION,
+    S_DISK_ENCRYPTION_ACK,
+    S_BUCKET_KEYS,
+    *BACKUP_SETTINGS,
+)
+
+
 async def report(
     keyring: Keyring,
     repo: KeyRepository,
@@ -1025,24 +1045,23 @@ async def report(
     backup_warn_hours: int,
 ) -> KeyReport:
     status = keyring.status
-    confirmed = parse_time(await repo.get_setting(S_KIT_CONFIRMED_AT))
-    reminded = parse_time(await repo.get_setting(S_KIT_REMINDED_AT)) or confirmed
-    challenge = Challenge.from_json(await repo.get_setting(S_KIT_CHALLENGE))
-    rotation = await repo.get_setting(S_ROTATION)
-    kit_confirmed = status.master_key_id is None or await is_kit_confirmed(
-        repo, status.master_key_id
-    )
+    settings = await repo.get_settings(_REPORTED)  # one query: the database may be far away
+    confirmed = parse_time(settings.get(S_KIT_CONFIRMED_AT))
+    reminded = parse_time(settings.get(S_KIT_REMINDED_AT)) or confirmed
+    challenge = Challenge.from_json(settings.get(S_KIT_CHALLENGE))
+    rotation = settings.get(S_ROTATION)
+    ack = settings.get(S_DISK_ENCRYPTION_ACK)
+    backup = health_from(settings, warn_hours=backup_warn_hours)
+    kit_ok = status.master_key_id is None or kit_confirmed(settings, status.master_key_id)
     external = None
     if is_external(keyring.environ):
-        external = ExternalKeys(
-            external_keys(keyring.environ), await reported_process(repo, WORKER)
-        )
-    ack = await repo.get_setting(S_DISK_ENCRYPTION_ACK)
-    backup = await backup_health(repo, warn_hours=backup_warn_hours)
+        worker = process_from(WORKER, settings.get(S_PROCESS + WORKER))
+        external = ExternalKeys(external_keys(keyring.environ), worker)
     copies = await bucket_keys(
         repo,
         status.instance_id,
         status.master_key_id,
+        recorded=settings.get(S_BUCKET_KEYS),
         overdue_after=KEY_COPIES_OVERDUE.total_seconds(),
     )
     await repo.rollback()
@@ -1061,11 +1080,7 @@ async def report(
         kit_confirmed_at=confirmed,
         kit_reminder_due=bool(
             status.code == READY
-            and (
-                reminded is None
-                or now - reminded > timedelta(days=reminder_days)
-                or not kit_confirmed
-            )
+            and (reminded is None or now - reminded > timedelta(days=reminder_days) or not kit_ok)
         ),
         challenge=challenge,
         rotation=rotation.get("state") if isinstance(rotation, dict) else None,

@@ -12,7 +12,7 @@ const fake = (overrides: Partial<Bootstrap> = {}): Bootstrap => ({
   setupStatus: async () => ({ needsSetup: false, setupTokenRequired: true }),
   session: async () => ({ user: { id: 'u' } }),
   me: async () => me('member'),
-  keyStatus: async () => ({ status: 'ready', message: '', keyFile: null, kitConfirmedAt: null, challenge: null }),
+  keyState: async () => ({ status: 'ready', keyFile: null }),
   keysReady: async () => true,
   ...overrides,
 })
@@ -70,13 +70,13 @@ describe('bootstrap', () => {
     expect(state).toMatchObject({ status: 'signed-in', keys: 'owner_pending' })
   })
 
-  it('an owner learns the key state from /api/admin/keys', async () => {
+  it('an owner learns the key state from /api/admin/keys/state', async () => {
     const owner = fake({
       me: async () => me('owner'),
-      keyStatus: async () => ({ status: 'kit_unconfirmed', message: '', keyFile: '/keys/k', kitConfirmedAt: null, challenge: null }),
+      keyState: async () => ({ status: 'kit_unconfirmed', keyFile: '/keys/k' }),
     })
     expect(await bootstrap(owner)).toMatchObject({ status: 'signed-in', keys: 'kit_unconfirmed', keyFile: '/keys/k' })
-    expect(await bootstrap({ ...owner, keyStatus: async () => ({ status: 'setup_required', message: '', keyFile: null, kitConfirmedAt: null, challenge: null }) })).toMatchObject({
+    expect(await bootstrap({ ...owner, keyState: async () => ({ status: 'setup_required', keyFile: null }) })).toMatchObject({
       keys: 'setup_required',
     })
     expect(await bootstrap(fake({ me: async () => me('owner') }))).toMatchObject({ keys: 'ready' })
@@ -84,9 +84,84 @@ describe('bootstrap', () => {
 
   it('an owner session too old for key status must sign in again', async () => {
     const state = await bootstrap(
-      fake({ me: async () => me('owner'), keyStatus: async () => Promise.reject(new ApiError({ status: 403, code: 'reauth_required' })) }),
+      fake({ me: async () => me('owner'), keyState: async () => Promise.reject(new ApiError({ status: 403, code: 'reauth_required' })) }),
     )
     expect(state).toEqual({ status: 'signed-out', notice: 'reauth' })
+  })
+
+  describe('how long the start takes', () => {
+    /** Requests that answer only when told to, so that what runs at the same time can be seen. */
+    const held = (role: Me['role'], sessionRole: string | undefined = role) => {
+      const waiting = new Map<string, () => void>()
+      const asked: string[] = []
+      const hold = <T,>(name: string, value: T) => () =>
+        new Promise<T>((resolve) => {
+          asked.push(name)
+          waiting.set(name, () => resolve(value))
+        })
+      const deps: Bootstrap = {
+        probe: hold('health', { kind: 'ok' } as ServerProbe),
+        setupStatus: hold('setup', { needsSetup: false, setupTokenRequired: true }),
+        session: hold('session', { user: { id: 'u', role: sessionRole } }),
+        me: hold('me', me(role)),
+        keyState: hold('keyState', { status: 'ready', keyFile: null }),
+        keysReady: hold('keysReady', true as const),
+      }
+      /** Answers everything that waits, round after round, and tells what each round had. */
+      const rounds = async () => {
+        const seen: string[][] = []
+        for (;;) {
+          await new Promise((resolve) => setTimeout(resolve))
+          if (waiting.size === 0) return seen
+          seen.push([...waiting.keys()].sort())
+          const answers = [...waiting.values()]
+          waiting.clear()
+          for (const answer of answers) answer()
+        }
+      }
+      return { deps, asked, rounds }
+    }
+
+    it.each([
+      ['owner', 'keyState'],
+      ['admin', 'keysReady'],
+      ['member', 'keysReady'],
+    ] as const)('three requests one after another, not five: %s', async (role, keys) => {
+      const { deps, rounds } = held(role)
+      const state = bootstrap(deps)
+      expect(await rounds()).toEqual([['health'], ['session', 'setup'], [keys, 'me']])
+      expect(await state).toMatchObject({ status: 'signed-in', keys: 'ready' })
+    })
+
+    it.each([
+      ['a role that changed', 'member'],
+      ['a session that names none', undefined],
+    ])('/api/me has the last word on %s', async (_, sessionRole) => {
+      const { deps, asked, rounds } = held('owner')
+      const state = bootstrap({ ...deps, session: async () => ({ user: { id: 'u', role: sessionRole } }), keyState: async () => (asked.push('keyState'), { status: 'setup_required', keyFile: null }) })
+      await rounds()
+      expect(await state).toMatchObject({ status: 'signed-in', keys: 'setup_required' })
+      expect(asked).toContain('keyState')
+    })
+
+    it('ends the other requests once the answer is known', async () => {
+      const waits: (AbortSignal | undefined)[] = []
+      let asked = 0
+      const seen: StartProgress[] = []
+      const state = await bootstrap(
+        fake({
+          setupStatus: async () => ({ needsSetup: true, setupTokenRequired: true }),
+          session: async () => (asked++, Promise.reject(new ApiError({ status: 503 }))),
+        }),
+        { sleep: (_, signal) => (waits.push(signal), new Promise((resolve) => signal?.addEventListener('abort', () => resolve()))), onProgress: (p) => seen.push(p) },
+      )
+      expect(state).toEqual({ status: 'setup', tokenRequired: true })
+      const reported = seen.length
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(waits.every((signal) => signal?.aborted)).toBe(true)
+      expect(asked).toBe(1)
+      expect(seen).toHaveLength(reported)
+    })
   })
 
   describe('a server that does not answer', () => {

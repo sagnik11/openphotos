@@ -143,7 +143,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Bundled world basemap and the bucket's map manifest (OP-044).
     app.state.maps = maps.MapsRuntime(settings)
     # Live updates (OP-030): one LISTEN connection, opened with the first /api/events stream.
-    app.state.events = ChangeHub(listen_dsn(settings.database_url))
+    app.state.events = ChangeHub(
+        listen_dsn(settings.database_url), on_keys=lambda: app.state.keyring.announce()
+    )
     app.add_exception_handler(RequestValidationError, validation_errors)  # type: ignore[arg-type]
     app.add_middleware(KeyGateMiddleware)
     app.add_middleware(CSRFMiddleware)

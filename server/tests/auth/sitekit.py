@@ -165,8 +165,11 @@ class Site:
         assert (await self.call("GET", "/api/me")).status_code == 200
         setup = await self.call("POST", "/api/admin/keys/setup")
         assert setup.status_code == 201, setup.text
+        await self.confirm_challenge(setup.json()["challenge"]["groups"])
+
+    async def confirm_challenge(self, asked: list[int]) -> None:
         groups = kit_groups(self.kit)
-        answers = [groups[n - 1] for n in setup.json()["challenge"]["groups"]]
+        answers = [groups[n - 1] for n in asked]
         done = await self.call("POST", "/api/admin/keys/confirm", json={"groups": answers})
         assert done.status_code == 200, done.text
 

@@ -96,6 +96,9 @@ export type Kit = {
 /** A kit the server just made and showed once (not an external key). */
 export type ShownKit = Kit & { kit: string }
 
+/** What the start needs of it: answered from the server's memory, where the full status takes many database reads. */
+export type KeyState = Pick<KeyStatus, 'status' | 'keyFile' | 'keySource' | 'masterKeyId'>
+export const fetchKeyState = () => getJson<KeyState>('/api/admin/keys/state', { emit: false })
 export const fetchKeyStatus = () => getJson<KeyStatus>('/api/admin/keys')
 export const setupKeys = () => postJson<Kit>('/api/admin/keys/setup')
 export const fetchKitChallenge = () => postJson<KeyChallenge>('/api/admin/keys/challenge')

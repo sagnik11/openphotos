@@ -22,7 +22,7 @@ import contextlib
 import hmac
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -260,9 +260,18 @@ async def confirm_copies(
 async def is_kit_confirmed(repo: KeyRepository, master_key_id: str) -> bool:
     """Whether the kit the owner last confirmed is the kit of this key. An instance from before
     the key id was noted confirmed the key it had then, and only a confirmed kit replaces that."""
-    key_id = await repo.get_setting(S_KIT_CONFIRMED_KEY)
+    return kit_confirmed(await repo.get_settings(CONFIRMED_KIT), master_key_id)
+
+
+#: What ``kit_confirmed`` reads.
+CONFIRMED_KIT = (S_KIT_CONFIRMED_KEY, S_KIT_CONFIRMED_AT)
+
+
+def kit_confirmed(settings: Mapping[str, Any], master_key_id: str) -> bool:
+    """``is_kit_confirmed`` from settings that were read already."""
+    key_id = settings.get(S_KIT_CONFIRMED_KEY)
     if key_id is None:
-        return await repo.get_setting(S_KIT_CONFIRMED_AT) is not None
+        return settings.get(S_KIT_CONFIRMED_AT) is not None
     return key_id == master_key_id
 
 
@@ -393,15 +402,20 @@ class BucketKeys:
 
 
 async def bucket_keys(
-    repo: KeyRepository, instance_id: uuid.UUID | None, mkid: str | None, *, overdue_after: float
+    repo: KeyRepository,
+    instance_id: uuid.UUID | None,
+    mkid: str | None,
+    *,
+    recorded: object,
+    overdue_after: float,
 ) -> BucketKeys | None:
-    """The recorded state, compared with the keys the database has now. ``None`` before setup."""
+    """The state in the setting ``S_BUCKET_KEYS`` (``recorded``), compared with the keys the
+    database has now. ``None`` before setup."""
     if instance_id is None or mkid is None:
         return None
     rows = await repo.key_rows(KekKind.SYSTEM, master_key_id=bytes.fromhex(mkid))
     rows += await repo.key_rows(KekKind.LIBRARY, master_key_id=bytes.fromhex(mkid))
-    raw = await repo.get_setting(S_BUCKET_KEYS)
-    record: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    record: dict[str, Any] = recorded if isinstance(recorded, dict) else {}
     live = {
         env.envelope_key(row.kind, row.owner(instance_id), row.version, mkid)
         for row in rows

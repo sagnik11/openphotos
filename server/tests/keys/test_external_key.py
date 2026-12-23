@@ -176,7 +176,10 @@ async def test_without_a_second_key_nothing_rotates(harness: Harness, tmp_path: 
     args = (keyring, harness.repo)
     for code, call in (
         ("master_key_external", lambda: lifecycle.prepare_master_rotation(*args, actor_id=None)),
-        ("no_rotation", lambda: lifecycle.commit_master_rotation(*args, ["a", "b"], actor_id=None)),
+        (
+            "rotation_not_prepared",
+            lambda: lifecycle.commit_master_rotation(*args, ["a", "b"], actor_id=None),
+        ),
         ("no_rotation", lambda: lifecycle.finish_master_rotation(*args, actor_id=None)),
         ("no_rotation", lambda: lifecycle.abandon_master_rotation(*args, actor_id=None)),
         ("master_key_external", lambda: lifecycle.cleanup_previous_key(*args, actor_id=None)),
