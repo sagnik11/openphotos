@@ -72,7 +72,7 @@ class Variant:
 
 
 # Role names are the ones in ``db.models.OBJECT_ROLES`` and ``crypto.ophe.Role``. ``facecrop`` is
-# not served here: a face crop belongs to a face, not to an asset (OP-0xx people).
+# not in this list: it belongs to a face, not to an asset (``FACE_PICTURE``).
 VARIANTS: Final[dict[str, Variant]] = {
     v.name: v
     for v in (
@@ -89,6 +89,9 @@ VARIANTS: Final[dict[str, Variant]] = {
 # The ``video`` variant of a video with no proxy (browser-playable original, proxy switched off or
 # skipped by a limit; ``asset_videos.proxy_status``): the original itself, cached like a proxy.
 VIDEO_ORIGINAL: Final = Variant("video", "original", None, "video", "")
+
+# The picture of a face (``GET /api/faces/{id}/picture``).
+FACE_PICTURE: Final = Variant("face", "facecrop", "image/webp", "derivative", "-face.webp")
 
 ONE_YEAR = 31_536_000
 ONE_DAY = 86_400

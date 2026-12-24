@@ -1367,6 +1367,39 @@ class FaceNotPerson(Base):
     library_id: Mapped[uuid.UUID] = _library_fk()
 
 
+class PeopleApart(Base):
+    """A user said that these two are not the same person. The smaller id is ``person_a``."""
+
+    __tablename__ = "people_apart"
+    __table_args__ = (CheckConstraint("person_a < person_b", name="order"),)
+
+    person_a: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"), primary_key=True
+    )
+    person_b: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("people.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+
+
+class PeopleMerge(Base):
+    """What a merge changed, for the minute in which it can be undone (``openphotos.ml.people``).
+    Not in backups, and deleted soon after."""
+
+    __tablename__ = "people_merges"
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    before: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+
+
 class MlProgress(Base):
     """How far the indexing of one feature is, and what it cost (``openphotos.ml.progress``).
 

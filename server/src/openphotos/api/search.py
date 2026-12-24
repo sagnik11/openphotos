@@ -83,7 +83,9 @@ async def search(
 ) -> SearchOut:
     if features.SEARCH not in features.available(settings):
         raise api_error(404, "search_off", "This server does not have this feature.")
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.filter.to_filter())
+    flt = await prepare_filter(
+        db, lib.user_id, lib.library_id, body.filter.to_filter(), people=lib.people
+    )
     answer = await service.search(
         db,
         index=request.app.state.vector_index,

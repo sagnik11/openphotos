@@ -5,8 +5,9 @@ last job of a batch is done. It queues a batch at backfill priority: at first on
 photos whose time says what the rest will cost, then ``BATCH`` at a time. If the owner has to be
 asked about the cost it takes the waiting jobs back (``ml.progress``).
 
-It also deletes the face pictures no face refers to: what was left of a deletion that took too long
-for a request (``ml.erase``).
+It also deletes the face pictures no face refers to (what was left of a deletion that took too long
+for a request, ``ml.erase``) and what ``ml.people.tidy`` names, and has faces grouped again where
+that was not wanted when its time came.
 
 A run that finds nothing to do does not count as work, so a worker that may sleep does.
 """
@@ -16,7 +17,7 @@ from functools import partial
 from openphotos.jobs.embed import FOR_THE_API
 from openphotos.jobs.registry import JobContext, register
 from openphotos.jobs.stages import STAGE_ML_BACKFILL
-from openphotos.ml import erase, features, files, manifest, progress
+from openphotos.ml import erase, features, files, manifest, people, progress
 from openphotos.storage.ciphertext_cache import evict_files
 from openphotos.storage.factory import StorageNotConfigured
 
@@ -38,6 +39,7 @@ async def ml_backfill(ctx: JobContext) -> None:
             )
         except StorageNotConfigured:
             return
+        await people.tidy(db)
         if gone:
             ctx.did_work()
             ctx.log.info("face pictures deleted", extra={"objects": gone})
@@ -55,6 +57,9 @@ async def ml_backfill(ctx: JobContext) -> None:
         if feature is features.SEARCH and row is not None and row["items_timed"]:
             await _for_the_api(ctx)
         if not left:
+            if feature is features.PEOPLE and (again := await features.regroup(db)):
+                ctx.did_work()
+                ctx.log.info("groupings queued", extra={"count": again})
             if row is not None and row["state"] != progress.IDLE and not live:
                 await progress.set_state(db, feature, progress.IDLE)
             continue

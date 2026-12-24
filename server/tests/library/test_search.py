@@ -312,8 +312,9 @@ async def test_a_batch_that_fails_is_read_again(
 
 async def test_photos_like_this_one(on: FastAPI, api: httpx.AsyncClient, who: Who) -> None:
     alice = who.library()
-    red, same, pink = [await photo(on, alice, c) for c in ("red", "red", "pink")]
-    blue = await photo(on, alice, "blue")
+    red = await photo(on, alice, "red")
+    await index(on)  # the oldest vector: those of one batch are made in any order
+    same, pink, blue = [await photo(on, alice, c) for c in ("red", "pink", "blue")]
     await index(on)
     found = await ask(api, similarTo=str(red))
     on.state.vector_index = VectorIndex(max_bytes=3 * 2 * 3)  # no room for the first one

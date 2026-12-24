@@ -295,7 +295,8 @@ async def search(
     limits = model.settings["similar" if similar_to is not None else "text"]
     # Without a filter the best ones are checked afterwards, which saves a statement. With one that
     # could leave none of them, so the photos it leaves are asked for first.
-    first = replace(flt, include_raw_pairs=False) != Filter()
+    # ``people_here`` alone leaves nothing out: it says what a filter by people would mean.
+    first = replace(flt, include_raw_pairs=False, people_here=True) != Filter()
     while True:
         ranked: list[tuple[uuid.UUID, float]] = []
         if query is not None:

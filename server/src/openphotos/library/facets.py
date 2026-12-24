@@ -20,6 +20,9 @@ location the viewer may not know (another person's file in a shared album,
 ``filters.location_visible``) count under ``none``, with those that have no location, and nowhere
 else. Personal places are circles, counted by a statement of their own when the viewer has any.
 
+People are counted by a join of ``r`` with the viewer's own faces; if there are any, one more
+statement reads who they are.
+
 The albums facet is a membership join of its own (an item is in an album through itself or its
 RAW+JPEG partner), over the other facets' conditions.
 """
@@ -52,6 +55,8 @@ from openphotos.db.models import (
     AlbumAsset,
     Asset,
     Camera,
+    Face,
+    Person,
     PersonalPlace,
     PlaceName,
     User,
@@ -59,6 +64,7 @@ from openphotos.db.models import (
 from openphotos.library import filters
 from openphotos.library.filters import Filter
 from openphotos.library.listing import seq_of
+from openphotos.library.people import people as listed_people
 from openphotos.library.places import (
     PlaceInfo,
     PlaceNode,
@@ -68,6 +74,7 @@ from openphotos.library.places import (
     personal_counts,
     personal_places,
 )
+from openphotos.ml import features
 from openphotos.places.gazetteer import Gazetteer
 from openphotos.sharing.access import visible_album_ids
 
@@ -147,6 +154,13 @@ class UserCount(ApiModel):
     count: int
 
 
+class PersonCount(ApiModel):
+    id: uuid.UUID
+    name: str | None  # null: a group nobody has named
+    count: int
+    cover_face_id: uuid.UUID | None
+
+
 class DateFacet(ApiModel):
     years: list[YearCount]  # newest year first, months newest first
 
@@ -164,6 +178,8 @@ class FacetCounts(ApiModel):
     favorite: int
     album: list[AlbumCount]
     uploaded_by: list[UserCount]
+    # The viewer's own, without hidden ones; empty in somebody else's album, or when it is off.
+    people: list[PersonCount]
 
 
 @dataclass
@@ -207,6 +223,7 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             filters.orientation_test("panorama").label("panorama"),
             and_(Asset.favorite.is_(True), Asset.library_id == viewer).label("fav"),
             Asset.uploaded_by.label("uploader"),
+            *([Asset.id.label("id")] if flt.people_here else []),
         )
         .where(filters.scope_condition(viewer, flt), *filters.base_conditions(flt))
         .cte("r")
@@ -318,6 +335,22 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             uploader.c.n,
         ).join_from(uploader, User, User.id == uploader.c.uploader)
     )
+    if flt.people_here:
+        branches.append(
+            select(literal("people"), cast(Person.id, Text), nothing, func.count(c.id.distinct()))
+            .select_from(Face)
+            .join(r, r.c.id == Face.asset_id)
+            .join(Person, Person.id == Face.person_id)
+            .where(
+                c.miss.in_((0, BIT["people"])),
+                Face.library_id == viewer,
+                Face.forgotten_at.is_(None),
+                Person.library_id == viewer,
+                Person.hidden.is_(False),
+                features.switched_on(features.PEOPLE, viewer),
+            )
+            .group_by(Person.id)
+        )
     # What the answer needs besides counts, all as of the same moment.
     branches.append(
         select(
@@ -433,6 +466,7 @@ async def facet_counts(
     lenses: dict[str, int] = defaultdict(int)
     uploaders: dict[uuid.UUID, int] = {}
     names: dict[uuid.UUID, str] = {}
+    people: dict[uuid.UUID, int] = {}
     placed: dict[int, Stats] = {}
     place_names: dict[int, str] = {}
     for facet, a, b, n in (await db.execute(_statement(viewer_library, flt))).tuples():
@@ -450,6 +484,8 @@ async def facet_counts(
         elif facet == "uploadedBy":
             uploaders[uuid.UUID(a)] = count
             names[uuid.UUID(a)] = b
+        elif facet == "people":
+            people[uuid.UUID(a)] = count
         elif facet == "placeName":
             place_names[int(a)] = b
         elif facet == "placeId":
@@ -498,6 +534,10 @@ async def facet_counts(
         unnamed=flat.get(("place", "unnamed"), 0),
     )
 
+    # A selected person that no item has now still appears, unless they are hidden.
+    here = bool(flt.people) and flt.people_here
+    known = await listed_people(db, viewer_library, hidden=False) if people or here else []
+
     def flag(facet: str, values: tuple[str, ...]) -> list[CountedValue]:
         return [CountedValue(value=v, count=flat.get((facet, v), 0)) for v in values]
 
@@ -529,6 +569,11 @@ async def facet_counts(
         uploaded_by=[
             UserCount(id=u, name=names.get(u, ""), count=n)
             for u, n in sorted(uploaders.items(), key=lambda kv: (-kv[1], names.get(kv[0], "")))
+        ],
+        people=[
+            PersonCount(id=p.id, name=p.name, count=n, cover_face_id=p.cover_face_id)
+            for p in known
+            if p.shown and ((n := people.get(p.id, 0)) or p.id in flt.people)
         ],
     )
     return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=flat["seq", None])

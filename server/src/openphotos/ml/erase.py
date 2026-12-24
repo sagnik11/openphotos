@@ -47,8 +47,9 @@ _ROWS = {
 WITH v AS (DELETE FROM asset_vectors WHERE {_MINE} RETURNING 1)
 SELECT 0 AS faces, 0 AS people, 0 AS pictures, (SELECT count(*) FROM v) AS vectors"""  # noqa: S608
     ).bindparams(_LIBRARY),
-    # Deleting the faces takes their vectors and the "not this person" rows along. The counts of
-    # vectors and pictures are those from when the statement began.
+    # Deleting the faces takes their vectors and the "not this person" rows along, and deleting the
+    # people "not the same person" and the merges. The counts of vectors and pictures are those from
+    # when the statement began.
     "people": text(
         f"""
 WITH f AS (DELETE FROM faces WHERE {_MINE} RETURNING 1)

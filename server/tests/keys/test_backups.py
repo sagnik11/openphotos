@@ -494,6 +494,7 @@ def test_vectors_stay_out_of_backups() -> None:
     assert left_out == [
         "--exclude-table-data=*.asset_vectors",
         "--exclude-table-data=*.face_vectors",
+        "--exclude-table-data=*.people_merges",
     ]
 
 

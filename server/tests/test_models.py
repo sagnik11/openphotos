@@ -51,6 +51,8 @@ def test_expected_tables_exist() -> None:
         "faces",
         "face_vectors",
         "face_not_person",
+        "people_apart",
+        "people_merges",
     }
 
 

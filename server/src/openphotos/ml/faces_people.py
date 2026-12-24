@@ -33,14 +33,15 @@ MAX_FACES_FOR_LOOKS = 2000
 
 @dataclass(frozen=True)
 class Rules:
-    """Similarities are cosines. The numbers are starting points, to be measured."""
+    """Similarities are cosines. The numbers were chosen from ``tests/ml/test_real_faces.py``, and
+    those that are used are in ``manifest.json``."""
 
     assign: float = 0.55  # to a person's look, for a face to be given to them
     assign_poor: float = 0.65  # the same for a face of poor quality
     margin: float = 0.05  # by which the next person must be less alike
     link: float = 0.50  # on average, inside a new group and inside one look of a person
     suggest: float = 0.42  # "Is this ...?"
-    same: float = 0.55  # "The same person?"
+    same: float = 0.50  # "The same person?"
     good: float = 0.30  # quality from which a face shapes people and groups
     min_group: int = 3
 

@@ -208,6 +208,7 @@ def load_handlers() -> dict[str, StageSpec]:
         bring_back,
         builtin,
         embed,
+        faces,
         keys,
         location,
         metadata,
