@@ -113,7 +113,7 @@ async def _faces(ctx: JobContext) -> None:
                 asset_id=asset_id,
                 person_id=person,
                 assigned_by="auto",
-                box=[0, 0, 0.5, 1],
+                box=[0.0, 0.0, 0.5, 1.0],
                 score=0.9,
                 quality=0.8,
                 crop_object_id=crop,

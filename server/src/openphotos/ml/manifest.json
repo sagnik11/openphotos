@@ -18,7 +18,7 @@
       "tokenizer": {
         "url": "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json",
         "size": 2398744,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "sha256": "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08",
         "licence": "Apache-2.0"
       }
     },

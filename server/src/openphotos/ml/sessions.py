@@ -40,14 +40,15 @@ class Session:
     """One ONNX model in memory."""
 
     def __init__(self, inner: Any) -> None:
-        self._inner = inner
+        #: The ``onnxruntime.InferenceSession`` itself, for code that runs in a thread of its own.
+        self.raw = inner
         self.inputs: list[str] = [i.name for i in inner.get_inputs()]
         self.outputs: list[str] = [o.name for o in inner.get_outputs()]
 
     async def run(
         self, inputs: "Mapping[str, Array]", outputs: list[str] | None = None
     ) -> "list[Array]":
-        return await asyncio.to_thread(self._inner.run, outputs, dict(inputs))
+        return await asyncio.to_thread(self.raw.run, outputs, dict(inputs))
 
 
 def _open_onnx(data: bytes) -> Session:

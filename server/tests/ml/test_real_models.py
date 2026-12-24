@@ -1,5 +1,6 @@
 """The pinned model files themselves. Only in the CI job "ML models": this downloads 250 MB."""
 
+import hashlib
 import os
 
 import numpy as np
@@ -40,7 +41,12 @@ async def test_a_pinned_file_is_what_it_says_and_runs(feature: str, name: str) -
     file = manifest.pinned()[feature].files[name]
 
     async def obtain(file: ModelFile) -> bytes:
-        return await files.fetch(file)
+        data = await files.fetch(file)
+        if name == "tokenizer":
+            # Its page publishes no SHA-256, unlike those of the others, but this: git's own id.
+            blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False)
+            assert blob.hexdigest() == "b6feda4c1249e1ddccc9405e39ebe1ca4c1e091d"
+        return data
 
     sessions = Sessions()
     if name == "tokenizer":
