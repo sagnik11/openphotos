@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockServer } from '../test/server'
-import { changeServer, refreshMl } from './api'
+import { changeServer, refreshMl, useMlProgress } from './api'
 import { mlState, searchWorks } from './state'
 import type { MlAnswer, MlFeature } from './types'
 
@@ -43,5 +44,78 @@ describe('the state of smart search', () => {
     server.routes['GET /api/ml'] = { body: answer({ on: false, state: 'off' }) }
     await changeServer({ search: false })
     expect(mlState.get().answer?.search.state).toBe('off')
+  })
+})
+
+describe('the progress on screen', () => {
+  let visible: DocumentVisibilityState = 'visible'
+  const look = (now: DocumentVisibilityState) => {
+    visible = now
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+  beforeEach(() => {
+    visible = 'visible'
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible)
+  })
+  afterEach(() => void vi.useRealTimers())
+
+  async function known(over: Partial<MlFeature> = {}) {
+    const server = mockServer({ 'GET /api/ml': { body: answer(over) } })
+    await refreshMl()
+    server.calls.length = 0
+    return server
+  }
+
+  it('finds out that the server has begun, slowly, and then keeps up with it', async () => {
+    const server = await known()
+    renderHook(() => useMlProgress(5_000, 25_000))
+    await later(24_000)
+    expect(server.calls).toHaveLength(0)
+    server.routes['GET /api/ml'] = { body: answer({ state: 'indexing', done: 3, total: 23 }) }
+    await later(1_000)
+    expect(server.calls).toHaveLength(1)
+    expect(mlState.get().answer?.search).toMatchObject({ done: 3, total: 23 })
+    await later(10_000)
+    expect(server.calls).toHaveLength(3)
+  })
+
+  it('asks at once when the uploads are through and when the tab is looked at again', async () => {
+    const server = await known()
+    const { rerender, unmount } = renderHook(({ uploading }) => useMlProgress(5_000, 25_000, uploading), { initialProps: { uploading: false } })
+    rerender({ uploading: true })
+    await later(0)
+    expect(server.calls).toHaveLength(0)
+    rerender({ uploading: false })
+    await later(0)
+    expect(server.calls).toHaveLength(1)
+    look('hidden')
+    await later(120_000)
+    expect(server.calls).toHaveLength(1)
+    look('visible')
+    await later(0)
+    expect(server.calls).toHaveLength(2)
+    unmount()
+    look('visible')
+    await later(120_000)
+    expect(server.calls).toHaveLength(2)
+  })
+
+  it('asks for nothing more on a page that did not say so, nor before the first answer', async () => {
+    const server = await known()
+    const { rerender, unmount } = renderHook(({ uploading }) => useMlProgress(5_000, null, uploading), { initialProps: { uploading: true } })
+    rerender({ uploading: false })
+    look('visible')
+    await later(120_000)
+    expect(server.calls).toHaveLength(0)
+    unmount()
+    mlState.forget()
+    const account = renderHook(({ uploading }) => useMlProgress(5_000, 25_000, uploading), { initialProps: { uploading: true } })
+    account.rerender({ uploading: false })
+    look('visible')
+    await later(120_000)
+    expect(server.calls).toHaveLength(0)
   })
 })

@@ -208,7 +208,7 @@ function SessionsSection() {
   )
 }
 
-export function AccountPage() {
+export function AccountPage({ uploading = false }: { uploading?: boolean }) {
   const { t } = useTranslation()
   const user = useUser()
   const { signOut } = useAuth()
@@ -238,7 +238,7 @@ export function AccountPage() {
       <SessionsSection />
       <StorageSection />
       <Suspense fallback={null}>
-        <MlSection />
+        <MlSection uploading={uploading} />
       </Suspense>
       <AppearanceSection />
       <InstallSection />

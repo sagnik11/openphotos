@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from librarykit import Who, bucket, keys_of, run_stage
 from sqlalchemy import delete, func, select, update
 
+from openphotos.crypto.vectors import key_version
 from openphotos.db.models import (
     AlbumShare,
     Asset,
@@ -33,7 +34,9 @@ from openphotos.db.models import (
 from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.registry import NotWanted, load_handlers
-from openphotos.ml import faces_embed, files, manifest
+from openphotos.keys import lifecycle
+from openphotos.keys.sql import SqlKeyRepository
+from openphotos.ml import faces_embed, files, looking, manifest
 from openphotos.ml import people as grouping
 from openphotos.ml.manifest import ModelFile
 from openphotos.ml.sessions import SESSIONS
@@ -204,6 +207,48 @@ async def test_the_picture_of_a_face_is_encrypted_and_private(
     async with on.state.sessionmaker() as db:
         sealed = (await db.scalars(select(FaceVector.vector_enc))).all()
     assert len(sealed) == 2 and all(len(v) > 256 for v in sealed)
+
+
+async def test_a_new_library_key_during_a_job_is_used_at_once(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From looking to storing takes a while. What is stored then has the key of then, and what was
+    stored before can still be read."""
+    old = await kit.photos(on, who.library(), [["ann"], ["ann"]])
+    rgb, versions = looking.rgb, list[int]()
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        async with on.state.sessionmaker() as db:
+            repo = SqlKeyRepository(db)
+            versions.append(
+                await lifecycle.rotate_library_key(
+                    on.state.keyring, repo, who.library(), actor_id=None
+                )
+            )
+        return await rgb(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(looking, "rgb", slow)
+        new = await kit.photo(on, who.library(), "ann", day=2)
+        await kit.backfill(on)
+        assert await run_stage(on, "faces") == 1
+    assert versions == [2]
+    async with on.state.sessionmaker() as db:
+        rows = await db.execute(
+            select(Face.asset_id, FaceVector.vector_enc, StoredObject.library_key_version)
+            .join(FaceVector, FaceVector.face_id == Face.id)
+            .join(StoredObject, StoredObject.id == Face.crop_object_id)
+        )
+        used = {asset: (key_version(sealed), crop) for asset, sealed, crop in rows}
+    assert used == {old[0]: (1, 1), old[1]: (1, 1), new: (2, 2)}
+
+    # Vectors of both keys are compared, and pictures of both are shown.
+    await run_stage(on, "people-group")
+    assert [p["count"] for p in await people(api)] == [3]
+    for asset in (old[0], new):
+        face = (await faces_in(api, asset))[0]["id"]
+        answer = await api.get(f"/api/faces/{face}/picture")
+        assert (answer.status_code, answer.content[8:12]) == (200, b"WEBP")
 
 
 async def test_a_photo_that_is_looked_at_again_keeps_its_faces_and_corrections(

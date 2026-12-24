@@ -256,6 +256,27 @@ test.describe('the Account section', () => {
     expect(ml.sent.map((s) => s.body)).toEqual([{ continue: true }, { paused: true }])
   })
 
+  test('begins to move by itself when the uploads are through', async ({ page }) => {
+    const { ml } = await start(page)
+    let through = () => {}
+    const held = new Promise<void>((resolve) => (through = resolve))
+    await page.route('**/api/uploads', async (route) => {
+      if (route.request().method() === 'POST') await held
+      return route.fallback()
+    })
+    await page.goto('/')
+    await describable(page)
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'new.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(1000, 7) })
+    await page.getByRole('link', { name: 'Account' }).first().click()
+    await expect(section(page)).toContainText('12 of 12 photos')
+    Object.assign(ml.search, { state: 'indexing', total: 13 })
+    through()
+    // Well before the 25 s after which the page asks without a reason.
+    await expect(section(page)).toContainText('12 of 13 photos', { timeout: 12_000 })
+    Object.assign(ml.search, { state: 'idle', done: 13 })
+    await expect(section(page)).toContainText('13 of 13 photos')
+  })
+
   test('turns search off and on, and says what was deleted', async ({ page }) => {
     const { ml } = await start(page, { people: { available: true } })
     ml.deleted = { faces: 0, people: 0, pictures: 0, vectors: 12 }
