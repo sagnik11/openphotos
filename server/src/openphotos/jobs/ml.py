@@ -14,9 +14,10 @@ A run that finds nothing to do does not count as work, so a worker that may slee
 
 from functools import partial
 
+from openphotos.jobs.embed import FOR_THE_API
 from openphotos.jobs.registry import JobContext, register
 from openphotos.jobs.stages import STAGE_ML_BACKFILL
-from openphotos.ml import erase, features, people, progress
+from openphotos.ml import erase, features, files, manifest, people, progress
 from openphotos.storage.ciphertext_cache import evict_files
 from openphotos.storage.factory import StorageNotConfigured
 
@@ -53,6 +54,8 @@ async def ml_backfill(ctx: JobContext) -> None:
             continue
         left, live = now.left[feature.name], now.live[feature.name]
         row = now.progress.get(feature.name)
+        if feature is features.SEARCH and row is not None and row["items_timed"]:
+            await _for_the_api(ctx)
         if not left:
             if feature is features.PEOPLE and (again := await features.regroup(db)):
                 ctx.did_work()
@@ -74,3 +77,14 @@ async def ml_backfill(ctx: JobContext) -> None:
         if queued:
             ctx.did_work()
             ctx.log.info("photos queued", extra={"feature": feature.name, "count": queued})
+
+
+async def _for_the_api(ctx: JobContext) -> None:
+    """The ``embed`` jobs put the part for the texts into the bucket. If it is lost later, by a move
+    to another bucket perhaps, nobody would, for there are no jobs any more."""
+    wanted = manifest.model(features.SEARCH.name).files
+    try:
+        found = [wanted[n] for n in FOR_THE_API if n in wanted]
+        await files.keep(await ctx.object_store(), found, look_again=True)
+    except (files.ModelUnavailable, StorageNotConfigured) as exc:
+        ctx.log.warning("the search model is not in the bucket: %s", exc)

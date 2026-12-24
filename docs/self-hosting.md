@@ -673,6 +673,10 @@ first.
 
 You can switch both off, or delete what they have stored, in the app. To never have them at all, put
 `OPENPHOTOS_SMART_SEARCH=off` or `OPENPHOTOS_FACES=off` in `.env` and run `docker compose up -d`.
+A search needs about 350 MB of memory in the `api` for a few minutes, and 1.5 KB for each photo. The
+default limit of 1 GB is enough for some ten thousand photos; for many more, raise
+`OPENPHOTOS_API_MEMORY`.
+
 Grouping people stores a numeric description of each face. That is biometric data, and in some
 places you need the consent of the people in your photos.
 

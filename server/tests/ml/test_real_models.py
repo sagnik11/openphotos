@@ -1,7 +1,10 @@
 """The pinned model files themselves. Only in the CI job "ML models": this downloads 250 MB."""
 
+import asyncio
 import hashlib
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -61,3 +64,75 @@ async def test_a_pinned_file_is_what_it_says_and_runs(feature: str, name: str) -
         out = await session.run(given, list(outputs))
         assert [o.shape[-1] for o in out] == list(outputs.values())
         assert all(np.isfinite(o).all() for o in out)
+
+
+WORKER = """
+import asyncio, sys
+from pathlib import Path
+
+import numpy as np
+
+import openphotos.worker
+from openphotos.media.sandbox import Picture
+from openphotos.ml import manifest, siglip
+from openphotos.ml.faces_embed import embed, look_at
+from openphotos.ml.sessions import Sessions
+
+
+async def obtain(file):
+    return (Path(sys.argv[1]) / file.sha256).read_bytes()
+
+
+def memory():
+    lines = Path("/proc/self/status").read_text().splitlines()
+    return {x[:5]: int(x.split()[1]) // 1024 for x in lines if x.startswith(("VmRSS", "VmHWM"))}
+
+
+async def main():
+    before, sessions, models = memory()["VmRSS"], Sessions(), manifest.pinned()
+    search, people = models["search"].files, models["people"].files
+    grain = np.random.default_rng(1)
+    after = []
+    for _ in range(12):  # one job after the other, as the worker does it; both models stay
+        async with sessions.onnx(search["image"], obtain) as image:
+            small = Picture(224, 224, grain.bytes(224 * 224 * 3))
+            for _ in range(3):
+                await image.run({image.inputs[0]: siglip.pixel_values([small])})
+        async with (
+            sessions.onnx(people["detect"], obtain) as detector,
+            sessions.onnx(people["embed"], obtain) as recogniser,
+        ):
+            frames = [grain.integers(0, 256, (2048, 2048, 3), np.uint8) for _ in range(3)]
+
+            def looks():
+                for frame in frames:
+                    look_at(detector.raw, recogniser.raw, frame)
+                    for _ in range(20):
+                        embed(recogniser.raw, frame[:112, :112])
+
+            await asyncio.to_thread(looks)
+        after.append(memory()["VmRSS"])
+    print(before, after[0], after[5], after[-1], memory()["VmHWM"])
+
+
+asyncio.run(main())
+"""
+
+
+async def test_what_both_features_take_of_the_memory_of_the_worker(tmp_path: Path) -> None:
+    """The largest there is: three frames of 2048 x 2048 with 20 faces in each, again and again."""
+    pinned = manifest.pinned()
+    for file in (pinned["search"].files["image"], *pinned["people"].files.values()):
+        (tmp_path / file.sha256).write_bytes(await files.fetch(file))
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", WORKER, str(tmp_path), stdout=asyncio.subprocess.PIPE
+    )
+    out, _ = await child.communicate()
+    assert child.returncode == 0
+    before, first, middle, last, most = map(int, out.split())
+    print(
+        f"the worker: {before} MiB, with both models {first} MiB after the first photo, "
+        f"{middle} MiB after six, {last} MiB after twelve, at most {most} MiB"
+    )
+    assert most - before < 1024
+    assert last - middle < 64  # it does not grow with the photos

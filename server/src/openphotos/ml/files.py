@@ -10,6 +10,7 @@ import hashlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 from openphotos.ml.manifest import ModelFile
 from openphotos.storage.errors import NotFound
@@ -90,6 +91,20 @@ async def present(store: ObjectStore, files: list[ModelFile]) -> bool:
     """Whether all are in the bucket with the right size (their content is checked on loading)."""
     found = await asyncio.gather(*(store.head(f.key) for f in files))
     return all(o is not None and o.size == f.size for f, o in zip(files, found, strict=True))
+
+
+_kept: "WeakKeyDictionary[ObjectStore, set[str]]" = WeakKeyDictionary()
+
+
+async def keep(store: ObjectStore, files: list[ModelFile], *, look_again: bool = False) -> None:
+    """For the worker: puts into the bucket what is not there yet. It looks once in the life of the
+    process, or every time with ``look_again``."""
+    kept = _kept.setdefault(store, set())
+    for file in files:
+        if look_again or file.sha256 not in kept:
+            if not await present(store, [file]):
+                await obtain(store, file, source=fetch)
+            kept.add(file.sha256)
 
 
 async def obtain(
