@@ -61,7 +61,7 @@ Migration 0028 creates all of it.
 
 | Stage | What | When |
 |---|---|---|
-| `embed` | The preview (or three frames of a video) to vectors | `PRIORITY_ML` after a new upload's thumbnail; `PRIORITY_BACKFILL` for what is there already |
+| `embed` | The 400 px thumbnail (or three frames of a video) to vectors. The model looks at 224 x 224 pixels, so the preview would add nothing | `PRIORITY_ML` after a new upload's thumbnail; `PRIORITY_BACKFILL` for what is there already |
 | `faces` | Find, measure quality, align, compare, assign, store the crop | the same |
 | `people-group` | Groups the faces nobody has been given (pool only) | after a batch of `faces` has settled, one at a time per library |
 | `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
@@ -134,9 +134,13 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`,
 
 * Exact matches of the name or album come first, then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest.
 * It covers what the caller's Photos page and shared albums show, by the same access rules and filters as the listing. A photo that is not shared never appears, not even as a count.
-* `ready: false` with name matches only, while the model is not there yet; the client says so and still shows them.
+* `ready: false` while the model is not there yet (then only names are matched) or not all vectors are in memory yet; the client says so, still shows what there is, and may ask again after some seconds.
+* `indexed` and `total` count what the search covers: the caller's library, or the albums in the filter.
+* `filter` is the whole shared filter of the listing, with `favorite` and the short form `albumId`.
+* Photos of a shared album are found with `albumIds` or `albumId` in the filter, as in the listing. Other people's rows say `mine: false` and `ownerName` there. Without it, only the caller's own library is searched. `similarTo` may be any photo the caller can see.
+* 404 with the code `search_off`: the feature is off, by the operator or the owner. 404 `not_found`: the album or the `similarTo` photo is not there for the caller. 422: not exactly one of `text` (1 to 200 characters) and `similarTo`, or a `limit` over 500. 429 `rate_limited` with `Retry-After`: more than 60 in a minute.
 * The text is in the body only, and is neither logged nor stored.
-* Rate limited per user.
+* The client asks on Enter or after a pause of 0.9 seconds and keeps complete answers for 5 minutes. It tries again after a 429, three times at most. A 404 hides smart search only.
 
 ### 7.3 People
 
