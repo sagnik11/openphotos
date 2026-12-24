@@ -37,6 +37,6 @@ class FacetsOut(ApiModel):
 async def facets(body: FilterBody, lib: Lib, db: Db, gazetteer: Places) -> FacetsOut:
     """Counts for every facet value, each against the filter minus that facet (AND across
     facets, OR within one). Includes the year and month histogram for the scrubber."""
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter())
+    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter(), people=lib.people)
     result = await facet_counts(db, lib.library_id, lib.user_id, flt, gazetteer)
     return FacetsOut(total=result.total, facets=result.counts, sync_token=str(result.sync_token))

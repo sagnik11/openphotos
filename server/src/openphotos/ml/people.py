@@ -16,16 +16,19 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from sqlalchemy import ARRAY, Boolean, bindparam, text
+from sqlalchemy import ARRAY, bindparam, select, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.crypto.errors import AuthError, FormatError
+from openphotos.db.models import PeopleApart
 from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.stages import STAGE_PEOPLE_GROUP
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.ml import vectors
+from openphotos.library.people import Listed
+from openphotos.library.people import people as listed_people
+from openphotos.ml import manifest, vectors
 from openphotos.ml.features import LISTED
 from openphotos.ml.manifest import Model
 
@@ -48,7 +51,9 @@ def rules_of(model: Model) -> "tuple[DetectRules, Rules]":
     from openphotos.ml.faces_detect import DetectRules
     from openphotos.ml.faces_people import Rules
 
-    return DetectRules(**model.settings.get("detect", {})), Rules(**model.settings.get("people", {}))
+    return DetectRules(**model.settings.get("detect", {})), Rules(
+        **model.settings.get("people", {})
+    )
 
 
 async def in_thread(work: Callable[[Callable[[], None]], T]) -> T:
@@ -109,25 +114,24 @@ _NOT_PEOPLE = text(
 ).bindparams(bindparam("library", type_=UUID(as_uuid=True)))
 
 
-async def load(
-    db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, model: Model
-) -> Loaded:
+async def load(db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, model: Model) -> Loaded:
     """All faces that may shape a person: of photos that Photos shows, and with a vector of the
     current model."""
     rows: list[Any] = []
     parts: list[Any] = []
-    after = 0
+    after = seen = 0
     while True:
         params = {"library": library_id, "model": model.model, "after": after, "limit": BATCH}
         batch = (await db.execute(_FACES, params)).all()
         if batch:
             after = batch[-1].seq
-            opened = await _open(db, keyring, library_id, model, batch)
-            parts.append(opened[0])
-            rows += opened[1]
+            matrix, opened = await _open(db, keyring, library_id, model, batch)
+            parts.append(matrix)
+            rows += opened
+            seen += len(batch)
         if len(batch) < BATCH:
             break
-    return await _loaded(db, library_id, model, parts, rows)
+    return await _loaded(db, library_id, model, parts, rows, seen)
 
 
 async def load_best(
@@ -142,7 +146,7 @@ async def load_best(
     params = {"library": library_id, "model": model.model, "people": list(people), "good": good}
     batch = (await db.execute(_BEST_FACES, params)).all()
     matrix, rows = await _open(db, keyring, library_id, model, batch)
-    return await _loaded(db, library_id, model, [matrix], rows)
+    return await _loaded(db, library_id, model, [matrix], rows, len(batch))
 
 
 async def _open(
@@ -156,18 +160,17 @@ async def _open(
     def opening() -> tuple[Any, list[Any]]:
         import numpy as np
 
-        kind, found, kept = vectors.VectorKind.FACE, bytearray(), list[Any]()
-        for seq, sealed, *row in rows:
+        found, kept = bytearray(), list[Any]()
+        for row in rows:
             try:
-                data = sealer.open(sealed, kind=kind, row_id=row[0], model=model.model)
+                data = sealer.open(
+                    row.vector_enc, kind=vectors.VectorKind.FACE, row_id=row.id, model=model.model
+                )
             except (AuthError, FormatError):
-                data = b""
+                continue
             if len(data) == 2 * model.dim:
                 found += data
-                kept.append(row)
-            else:
-                kept.append(None)
-                del seq
+                kept.append((row.id, row.person_id, row.asset_id, row.frame, row.quality))
         matrix = np.frombuffer(bytes(found), dtype="<f2").reshape(-1, model.dim)
         return matrix.astype(np.float32), kept
 
@@ -175,13 +178,17 @@ async def _open(
 
 
 async def _loaded(
-    db: AsyncSession, library_id: uuid.UUID, model: Model, parts: list[Any], rows: list[Any]
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    model: Model,
+    parts: list[Any],
+    kept: list[Any],
+    seen: int,
 ) -> Loaded:
     import numpy as np
 
     from openphotos.ml.faces_people import Faces
 
-    kept = [row for row in rows if row is not None]
     at = {row[0]: i for i, row in enumerate(kept)}
     not_people: dict[int, set[uuid.UUID]] = {}
     for face, person in (await db.execute(_NOT_PEOPLE, {"library": library_id})).tuples():
@@ -199,7 +206,7 @@ async def _loaded(
             people=[row[1] for row in kept],
             not_people=not_people,
         ),
-        unreadable=len(rows) - len(kept),
+        unreadable=seen - len(kept),
     )
 
 
@@ -249,6 +256,8 @@ WITH made AS (
     FROM unnest(:faces, :people) AS g(face, person)
     WHERE f.id = g.face AND f.library_id = :library AND f.person_id IS NULL
       AND f.assigned_by IS NULL AND f.forgotten_at IS NULL
+      AND (g.person = ANY(:new) OR EXISTS (
+          SELECT 1 FROM people p WHERE p.id = g.person AND p.library_id = :library))
       AND NOT EXISTS (SELECT 1 FROM face_not_person n
                       WHERE n.face_id = g.face AND n.person_id = g.person)
     RETURNING 1
@@ -300,24 +309,102 @@ async def vectors_missing(
     return bool(await db.scalar(_VECTORS_MISSING, params))
 
 
+# --- Suggestions -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IsThis:
+    """Is this face that person?"""
+
+    face_id: uuid.UUID
+    asset_id: uuid.UUID
+    person: Listed
+
+
+@dataclass(frozen=True)
+class SamePerson:
+    a: Listed
+    b: Listed
+
+
+MOST_PEOPLE = 500  # that are compared
+SAME_FIRST = 20  # of the suggestions, if there are others too
+
+
+async def suggestions(
+    db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, limit: int
+) -> list[IsThis | SamePerson]:
+    """What the grouping was not sure about: people who may be one, and faces that may be somebody
+    who has a name. Never what the user has said no to. The transaction ends before comparing."""
+    known = {
+        p.id: p
+        for p in (await listed_people(db, library_id, hidden=False))[:MOST_PEOPLE]
+        if p.shown
+    }
+    if not known:
+        return []
+    model = manifest.model("people")
+    _, rules = rules_of(model)
+    rows = await db.execute(
+        select(PeopleApart.person_a, PeopleApart.person_b).where(
+            PeopleApart.library_id == library_id
+        )
+    )
+    apart = {frozenset(pair) for pair in rows.tuples()}
+    loaded = await load_best(db, keyring, library_id, model, list(known), rules.good)
+    await db.rollback()
+
+    def compare(check: Callable[[], None]) -> tuple[list[Any], list[Any]]:
+        index = learn(loaded.faces, rules, check)
+        if not len(index):
+            return [], []
+        return (
+            index.suggest_same(4 * limit, apart, check),
+            index.suggest_faces(loaded.faces, 4 * limit, check),
+        )
+
+    pairs, faces = await in_thread(compare)
+    # Two names are two people: the user has said so.
+    same = [
+        SamePerson(*sorted((known[a], known[b]), key=lambda p: (p.name is None, -p.count)))
+        for a, b in pairs
+        if known[a].name is None or known[b].name is None
+    ]
+    who = [
+        IsThis(loaded.ids[row], loaded.assets[row], known[person])
+        for row, person in faces
+        if known[person].name is not None
+    ]
+    return [*same[:SAME_FIRST], *who, *same[SAME_FIRST:]][:limit]
+
+
 # --- Queueing --------------------------------------------------------------------------------
 
+# One row for a library, used again and again. One that runs is left alone: what is new may come
+# too late for it.
 _QUEUE = text(
     """
 WITH waiting AS (
-    UPDATE jobs SET run_after = LEAST(created_at + :at_most, CAST(:now AS timestamptz) + :settle),
-                    updated_at = :now
-    WHERE library_id = :library AND stage = :stage AND status = 'queued'
+    UPDATE jobs SET
+        status = 'queued', priority = :priority, model_version = :version, max_attempts = :attempts,
+        attempts = 0, error = NULL, locked_by = NULL, lease_expires_at = NULL,
+        created_at = CASE WHEN status = 'queued' THEN created_at ELSE :now END,
+        run_after = CASE WHEN status = 'queued'
+            THEN LEAST(created_at + :at_most, CAST(:now AS timestamptz) + :settle)
+            ELSE CAST(:now AS timestamptz) + :settle END,
+        updated_at = :now
+    WHERE id = (SELECT id FROM jobs WHERE library_id = :library AND stage = :stage
+                    AND status <> 'running'
+                ORDER BY status = 'queued' DESC, updated_at DESC LIMIT 1)
+      AND status <> 'running'
     RETURNING 1
 )
 INSERT INTO jobs (id, library_id, stage, status, priority, model_version, max_attempts, run_after,
                   created_at, updated_at)
 SELECT gen_random_uuid(), :library, :stage, 'queued', :priority, :version, :attempts,
        CAST(:now AS timestamptz) + :settle, :now, :now
-WHERE :enabled AND NOT EXISTS (SELECT 1 FROM waiting)"""
-).bindparams(
-    bindparam("library", type_=UUID(as_uuid=True)), bindparam("enabled", type_=Boolean())
-)
+WHERE NOT EXISTS (SELECT 1 FROM waiting)"""
+).bindparams(bindparam("library", type_=UUID(as_uuid=True)))
 
 
 async def queue_grouping(db: AsyncSession, library_id: uuid.UUID) -> None:
@@ -335,7 +422,6 @@ async def queue_grouping(db: AsyncSession, library_id: uuid.UUID) -> None:
         "now": queue.utcnow(),
         "settle": SETTLE,
         "at_most": AT_MOST,
-        "enabled": True,
     }
     await db.execute(_QUEUE, params)
 

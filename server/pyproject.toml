@@ -68,7 +68,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 
 [tool.pyright]
 include = ["src", "tests", "migrations"]
-extraPaths = ["src", "tests/media", "tests/auth", "tests/ml"]
+extraPaths = ["src", "tests/media", "tests/auth", "tests/ml", "tests/library"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
 pythonPlatform = "Linux"  # the server runs on Linux; Windows only for development
@@ -76,5 +76,5 @@ pythonPlatform = "Linux"  # the server runs on Linux; Windows only for developme
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Their builders (media files; a server on a bucket in memory; tiny models) are used elsewhere too.
-pythonpath = ["tests/media", "tests/auth", "tests/ml"]
+pythonpath = ["tests/media", "tests/auth", "tests/ml", "tests/library"]
 addopts = "-ra"

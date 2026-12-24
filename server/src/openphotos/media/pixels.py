@@ -1,7 +1,8 @@
 """The bare pixels of a picture, for the models that look at it (``openphotos.ml``), and small
 pictures made of pixels.
 
-Runs in the decoder child (``openphotos.media.sandbox.pixels`` and ``.webps``), which imports libvips.
+Runs in the decoder child (``openphotos.media.sandbox.pixels`` and ``.webps``), which imports
+libvips.
 """
 
 from typing import Any

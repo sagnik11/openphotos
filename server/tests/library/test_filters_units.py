@@ -259,6 +259,8 @@ EVERYTHING = Filter(
     file_types=("image/jpeg",),
     orientations=("landscape", "portrait", "square", "panorama"),
     uploaded_by=(uuid7(),),
+    people=(uuid7(), uuid7()),
+    people_all=True,
 )
 
 

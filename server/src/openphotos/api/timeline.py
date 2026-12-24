@@ -85,7 +85,7 @@ async def timeline_index(
     if_none_match: Annotated[str | None, Header()] = None,
     accept_encoding: Annotated[str | None, Header()] = None,
 ) -> Response:
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter())
+    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter(), people=lib.people)
     if body.sort == ALBUM_SORT and flt.album_id is None:
         raise api_error(422, "album_sort_needs_album", "Album order needs exactly one album.")
     rows = None

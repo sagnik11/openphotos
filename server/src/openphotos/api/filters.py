@@ -8,8 +8,10 @@ server/README.md, "Filters and facets".
 
 import re
 import uuid
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 
+from fastapi import HTTPException
 from pydantic import (
     BeforeValidator,
     ConfigDict,
@@ -20,12 +22,16 @@ from pydantic import (
     model_validator,
 )
 from pydantic_core import PydanticCustomError
+from sqlalchemy import Numeric, cast, func, select
+from sqlalchemy import Text as Text_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error
 from openphotos.api.schemas import RequestModel
+from openphotos.db.models import Face
 from openphotos.library.filters import MEDIA_KINDS, BBox, Filter, MediaKind, Orientation
 from openphotos.library.places import parse_place_id, resolve_circles
+from openphotos.ml import features
 from openphotos.sharing.access import album_access
 
 MAX_VALUES = 100  # per list
@@ -103,6 +109,9 @@ class FilterFields(RequestModel):
     file_types: list[MimeType] = Field(default_factory=list, max_length=MAX_VALUES)
     orientations: list[Orientation] = Field(default_factory=list, max_length=4)
     uploaded_by: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_VALUES)
+    # People of the caller's own library: any of them, or all of them in one photo.
+    person_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_VALUES)
+    people_match: Literal["any", "all"] = "any"
     # Earlier names (OP-034), still accepted: one album, one of photo or video.
     album_id: uuid.UUID | None = None
     kind: Literal["photo", "video"] | None = None
@@ -160,6 +169,8 @@ class FilterFields(RequestModel):
             file_types=tuple(dict.fromkeys(self.file_types)),
             orientations=tuple(dict.fromkeys(self.orientations)),
             uploaded_by=tuple(dict.fromkeys(self.uploaded_by)),
+            people=tuple(dict.fromkeys(self.person_ids)),
+            people_all=self.people_match == "all",
         )
 
 
@@ -196,18 +207,59 @@ class FilterParams(FilterFields):
 
 async def check_albums(
     db: AsyncSession, user_id: uuid.UUID, library_id: uuid.UUID, flt: Filter
-) -> None:
+) -> bool:
     """404 for an album the user neither owns nor has an active share of (the same answer as for
-    one that does not exist)."""
+    one that does not exist). Returns whether all of them are the user's own."""
+    own = True
     for album_id in flt.albums:
-        if await album_access(db, user_id, library_id, album_id) is None:
+        access = await album_access(db, user_id, library_id, album_id)
+        if access is None:
             raise api_error(404, "not_found", "No such album.")
+        own = own and access.is_owner
+    return own
+
+
+def people_not_here() -> HTTPException:
+    return api_error(
+        422, "people_not_here", "People are for your own photos, not for somebody else's album."
+    )
 
 
 async def prepare_filter(
-    db: AsyncSession, user_id: uuid.UUID, library_id: uuid.UUID, flt: Filter
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    library_id: uuid.UUID,
+    flt: Filter,
+    *,
+    people: bool = True,
 ) -> Filter:
-    """What every route does between the request and the query: checks the albums, and looks up
-    where the viewer's personal places are."""
-    await check_albums(db, user_id, library_id, flt)
+    """What every route does between the request and the query: checks the albums, looks up where
+    the viewer's personal places are, and what is known about the people. ``people``: the operator
+    has not switched them off."""
+    own = await check_albums(db, user_id, library_id, flt)
+    if flt.people and not own:
+        raise people_not_here()
+    flt = replace(flt, people_here=people and own)
+    if flt.people and flt.people_here:
+        state = await _people_state(db, library_id, flt.people)
+        flt = replace(flt, people_state=state, people_here=state is not None)
     return await resolve_circles(db, library_id, flt)
+
+
+async def _people_state(
+    db: AsyncSession, library_id: uuid.UUID, people: tuple[uuid.UUID, ...]
+) -> str | None:
+    """Changes when one of them is found in another photo, or in one less. None: switched off."""
+    pair = cast(Face.person_id, Text_) + cast(Face.asset_id, Text_)
+    photos = (
+        select(func.count(), func.sum(cast(func.hashtextextended(pair, 0), Numeric)).label("sum"))
+        .where(
+            Face.library_id == library_id,
+            Face.person_id.in_(people),
+            Face.forgotten_at.is_(None),
+        )
+        .subquery()
+    )
+    on = features.switched_on(features.PEOPLE, library_id)
+    row = (await db.execute(select(on, photos))).one()
+    return f"{row[1]}:{row[2]}" if row[0] else None

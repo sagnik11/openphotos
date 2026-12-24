@@ -32,6 +32,7 @@ from openphotos.api import (
     maps,
     me,
     ml,
+    people,
     places,
     shares,
     smart_albums,
@@ -182,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(smart_albums.router, prefix="/api")
     app.include_router(ml.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
+    app.include_router(people.router, prefix="/api")  # before /api/assets/{id}/{variant}
     app.include_router(assets.router, prefix="/api")
     return app
 

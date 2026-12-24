@@ -40,7 +40,7 @@ from openphotos.api.filters import FilterBody, FilterParams, prepare_filter
 from openphotos.api.keys import StorageState, require_keys_ready, storage_state
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.api.uploads import UserId
-from openphotos.auth.deps import CurrentPrincipal, Db, reads_only
+from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, reads_only
 from openphotos.auth.library import library_of
 from openphotos.db.models import Album, Asset, AssetVideo, Job
 from openphotos.jobs import queue
@@ -59,6 +59,7 @@ from openphotos.library.listing import (
 )
 from openphotos.library.pairs import album_scope, display_ids, with_partners
 from openphotos.library.rows import AssetRow, load_rows
+from openphotos.ml.features import PEOPLE
 from openphotos.sharing.access import AlbumAccess, album_access
 from openphotos.sharing.cleaning import enqueue_album_check
 from openphotos.sharing.views import album_view
@@ -77,13 +78,16 @@ LOCK_TIMEOUT = "10s"  # a processing job holds the asset row while it decodes
 class LibraryRef:
     user_id: uuid.UUID
     library_id: uuid.UUID
+    people: bool = True  # False: the operator has switched them off (``OPENPHOTOS_FACES``)
 
 
-async def current_library(user_id: UserId, principal: CurrentPrincipal, db: Db) -> LibraryRef:
+async def current_library(
+    user_id: UserId, principal: CurrentPrincipal, db: Db, settings: AppSettings
+) -> LibraryRef:
     library_id = principal.library_id or await library_of(db, user_id)
     if library_id is None:  # current_user_id has just made sure it exists
         raise api_error(404, "not_found", "No library.")
-    return LibraryRef(user_id, library_id)
+    return LibraryRef(user_id, library_id, people=PEOPLE.allowed(settings))
 
 
 Lib = Annotated[LibraryRef, Depends(current_library)]
@@ -140,7 +144,7 @@ Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
 async def _page(
     db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None, sort: str
 ):
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, flt)
+    flt = await prepare_filter(db, lib.user_id, lib.library_id, flt, people=lib.people)
     try:
         page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor, sort=sort)
     except BadCursor:

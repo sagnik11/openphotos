@@ -20,11 +20,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ARRAY, Integer, Text, bindparam, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import ARRAY, ColumnElement, Integer, Text, bindparam, exists, literal, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.config import Settings
+from openphotos.db.models import Setting
 from openphotos.jobs import queue
 from openphotos.jobs.stages import (
     STAGE_EMBED,
@@ -89,9 +90,9 @@ def available(settings: Settings) -> list[Feature]:
 # ``a`` is a row of ``assets``. The f-strings hold these constants only, never a caller's input.
 
 # A photo that Photos shows (``library.pairs``), whose picture is ready.
-_LISTED = """a.trashed_at IS NULL AND NOT (a.is_raw AND a.paired_with IS NOT NULL AND EXISTS (
+LISTED = """a.trashed_at IS NULL AND NOT (a.is_raw AND a.paired_with IS NOT NULL AND EXISTS (
     SELECT 1 FROM assets p WHERE p.id = a.paired_with AND p.trashed_at IS NULL))"""
-_COUNTS = f"{_LISTED} AND a.preview_status = 'ready'"
+_COUNTS = f"{LISTED} AND a.preview_status = 'ready'"
 
 _MISSING = {
     SEARCH.name: """NOT EXISTS (
@@ -236,6 +237,15 @@ async def wanted(db: AsyncSession, feature: Feature, library_id: uuid.UUID) -> b
     return bool(await db.scalar(text(sql), {"feature": feature.name, "library": str(library_id)}))
 
 
+def switched_on(feature: Feature, library_id: uuid.UUID) -> ColumnElement[bool]:
+    """The owner's switch and the library's, for a statement that shows what the feature has made.
+    A paused feature is still on."""
+    return ~exists().where(
+        Setting.key.in_([feature.setting, feature.library_setting(library_id)]),
+        Setting.value == literal(False, JSONB),
+    )
+
+
 # --- queueing --------------------------------------------------------------------------------
 
 _QUEUE_NEW = text(
@@ -246,7 +256,7 @@ SELECT gen_random_uuid(), a.library_id, a.id, w.stage, 'queued', :priority, w.ve
        :now, :now, :now
 FROM assets a CROSS JOIN unnest(:features, :stages, :versions, :attempts)
     AS w(feature, stage, version, attempts)
-WHERE a.id = :asset AND {_LISTED}
+WHERE a.id = :asset AND {LISTED}
   AND ({_WANTED.format(feature="w.feature", library="a.library_id")})
 ON CONFLICT (asset_id, stage) WHERE asset_id IS NOT NULL DO NOTHING
 """  # noqa: S608
@@ -324,6 +334,29 @@ RETURNING id"""  # noqa: S608
         },
     )
     return len((await db.execute(statement, params)).all())
+
+
+async def regroup(db: AsyncSession) -> int:
+    """Queue the groupings that did not happen because people was off or paused, and those of an
+    older version. Returns how many."""
+    from openphotos.jobs.registry import load_handlers
+
+    spec = load_handlers().get(STAGE_PEOPLE_GROUP)
+    if spec is None:
+        return 0
+    found = await db.execute(
+        text(
+            f"""
+UPDATE jobs a SET status = 'queued', attempts = 0, error = NULL, run_after = :now,
+                  model_version = :version, updated_at = :now
+WHERE a.stage = :stage AND {_library_on(PEOPLE.name)}
+  AND (a.status = 'cancelled'
+       OR (a.status IN ('succeeded', 'dead') AND a.model_version IS DISTINCT FROM :version))
+RETURNING a.id"""  # noqa: S608
+        ),
+        {"stage": STAGE_PEOPLE_GROUP, "version": spec.version, "now": queue.utcnow()},
+    )
+    return len(found.all())
 
 
 async def cancel_queued(

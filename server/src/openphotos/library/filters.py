@@ -36,7 +36,16 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
-from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, Library, Place
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    AlbumShare,
+    Asset,
+    Camera,
+    Face,
+    Library,
+    Place,
+)
 from openphotos.db.session import SCAN_SETTINGS, SCANS_READY
 from openphotos.library.pairs import displayed
 from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
@@ -74,6 +83,7 @@ FACETS = (
     "favorite",
     "album",
     "uploadedBy",
+    "people",
 )
 
 # Shapes, in integer percent, so the predicates stay integer arithmetic on the dimension columns.
@@ -138,6 +148,15 @@ class Filter:
     file_types: tuple[str, ...] = ()  # stored MIME types, lowercase
     orientations: tuple[str, ...] = ()
     uploaded_by: tuple[uuid.UUID, ...] = ()
+    # Ids of people of the viewer's own library, any of them or all together in one photo.
+    people: tuple[uuid.UUID, ...] = ()
+    people_all: bool = False
+    # Filled in by ``api.filters.prepare_filter``. False: people is switched off, or the scope has
+    # somebody else's album in it, where nothing about people is shown.
+    people_here: bool = True
+    # Which photos the people are in, as a number: who is in a photo changes without a change in
+    # the library's sequence.
+    people_state: str | None = None
 
     @property
     def album_id(self) -> uuid.UUID | None:
@@ -171,6 +190,8 @@ class Filter:
                 sorted(self.file_types),
                 sorted(self.orientations),
                 sorted(str(u) for u in self.uploaded_by),
+                sorted(str(p) for p in self.people),
+                [self.people_all, self.people_here, self.people_state],
             ],
             separators=(",", ":"),
         )
@@ -364,6 +385,24 @@ def _camera_in(column: InstrumentedAttribute[str], values: tuple[str, ...]) -> C
     return Asset.camera_id.in_(select(Camera.id).where(column.in_(list(values))))
 
 
+def people_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool]:
+    """The people are in the photo. Faces and people are always the viewer's own: a face in
+    somebody else's photo is never in ``faces`` with this library."""
+    ids = sorted(set(flt.people))
+    if not flt.people_here:
+        return false()
+    photos = select(Face.asset_id).where(
+        Face.library_id == viewer_library,
+        Face.person_id.in_(ids),
+        Face.forgotten_at.is_(None),
+    )
+    if flt.people_all and len(ids) > 1:
+        photos = photos.group_by(Face.asset_id).having(
+            func.count(Face.person_id.distinct()) == len(ids)
+        )
+    return and_(Asset.library_id == viewer_library, Asset.id.in_(photos))
+
+
 def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, ColumnElement[bool]]:
     """One condition per facet that has a selection (OR within the facet). The album facet is
     the scope, not a condition: see ``scope_condition``."""
@@ -393,6 +432,8 @@ def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, Column
         out["favorite"] = and_(Asset.favorite.is_(True), Asset.library_id == viewer_library)
     if flt.uploaded_by:
         out["uploadedBy"] = Asset.uploaded_by.in_(sorted(set(flt.uploaded_by)))
+    if flt.people:
+        out["people"] = people_condition(viewer_library, flt)
     return out
 
 
