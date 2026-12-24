@@ -1,0 +1,118 @@
+{
+  "ml": {
+    "search": {
+      "hint": "Names match as you type. Press Enter to look at what is in the photos.",
+      "failed": "Only names were searched: the server could not be reached.",
+      "notReady": "The server is getting ready to look at photos. So far only names match.",
+      "paused": "Looking at your photos is paused at {done, number} of {total, number}. The others are found by name only.",
+      "unfinished": "Still looking at your photos: {done, number} of {total, number}.",
+      "order": "Best matches first.",
+      "like": "Photos that look like {name}, the closest first.",
+      "again": "Search again"
+    },
+    "notice": {
+      "titleBoth": "Search by what is in your photos, and people",
+      "titleSearch": "Search by what is in your photos",
+      "titlePeople": "People in your photos",
+      "both": "Your server now looks at your photos to find them by description (“dog on a beach”) and to group them by the people in them. This runs on your own server; no photo is sent to anybody.",
+      "search": "Your server now looks at your photos to find them by description (“dog on a beach”). This runs on your own server; no photo is sent to anybody.",
+      "people": "Your server now looks at your photos to group them by the people in them. This runs on your own server; no photo is sent to anybody.",
+      "biometric": "People stores a numeric description of each face. That is biometric data, and in some places you need the consent of the people in your photos. The feature is experimental and makes mistakes.",
+      "off": {
+        "people": "You can turn people off for your photos, and delete what it stored, at any time in Account.",
+        "alsoSearch": "You can do the same with search, for the whole server.",
+        "alsoSearchMember": "The owner of this server can do the same with search.",
+        "search": "You can turn it off for the whole server, and delete what it stored, at any time in Account.",
+        "searchMember": "The owner of this server can turn it off, and delete what it stored, at any time."
+      },
+      "stopPeople": "Turn people off",
+      "keepBoth": "OK, keep both",
+      "keep": "OK"
+    },
+    "account": {
+      "title": "Smart search and people",
+      "lead": "Your server looks at your photos to find them by description and to group them by the people in them. No photo is sent to anybody.",
+      "experimental": "Experimental",
+      "search": "Search by description",
+      "searchHint": "Finds photos by what is in them, for everybody on this server.",
+      "searchHintMember": "Finds photos by what is in them. The owner of this server can turn it off.",
+      "peopleServer": "People, for everybody on this server",
+      "peopleServerHint": "Groups photos by the faces in them. Everybody sees only the people in their own photos.",
+      "peopleMine": "People in my photos",
+      "peopleMineHint": "Stores a numeric description of each face, which is biometric data. Only you see the people in your photos.",
+      "searchOffByOwner": "Search by description is turned off on this server.",
+      "peopleOffByOwner": "People is turned off on this server.",
+      "state": {
+        "waiting": "Waiting to start",
+        "preparing": "Getting ready",
+        "indexing": "Looking at your photos",
+        "idle": "Up to date",
+        "paused": "Paused",
+        "needs_ok": "Waiting for your OK",
+        "needsOwner": "Waiting for the owner of this server",
+        "failed": "Stopped after a problem"
+      },
+      "progress": "{done, number} of {total, number} photos",
+      "progressLabel": "Photos looked at",
+      "failedCount": "{count, plural, one {# photo could not be looked at.} other {# photos could not be looked at.}}",
+      "timeLeft": "{minutes, plural, one {About a minute left.} other {About # minutes left.}}",
+      "cost": "Cost so far: {cost}.",
+      "costLess": "Cost so far: less than {cost}.",
+      "costLeft": "About {cost} for the rest of the photos on this server.",
+      "ask": "Looking at the rest of the photos on this server would cost about {cost}. The server waits for your OK.",
+      "askUnknown": "Looking at the rest of the photos on this server would cost more than usual. The server waits for your OK.",
+      "continue": "Continue",
+      "turnOff": "Turn off",
+      "pause": "Pause",
+      "resume": "Resume",
+      "pauseHint": "Pausing stops the work for everybody. Photos looked at so far can still be found.",
+      "deleteTitle": "Delete what is stored",
+      "deleteHint": "This never deletes a photo.",
+      "deleteSearch": "Delete search data",
+      "deletePeopleMine": "Delete people in my photos",
+      "deletePeopleAll": "Delete people for everybody",
+      "failed": "The server did not say how far it is."
+    },
+    "stop": {
+      "title": {
+        "search": "Turn off search by description?",
+        "mine": "Turn off people in your photos?",
+        "everybody": "Turn off people for everybody?"
+      },
+      "deleteTitle": {
+        "search": "Delete search data?",
+        "mine": "Delete people in your photos?",
+        "everybody": "Delete people for everybody?"
+      },
+      "body": {
+        "search": "Photos are then found by name only, for everybody on this server. Deleting removes the numeric description of every photo. No photo is deleted.",
+        "mine": "Deleting removes the faces, the people, their names and the small face pictures found in your photos. No photo is deleted.",
+        "everybody": "Deleting removes the faces, the people, their names and the small face pictures of everybody on this server. No photo is deleted."
+      },
+      "alsoOff": "This also turns it off, so that nothing is stored anew.",
+      "kept": "If you keep the data, the work stops, and what is stored stays on the server, unused and shown nowhere.",
+      "again": "If you turn it on again after deleting, the server looks at every photo anew.",
+      "backupsTitle": "What deleting cannot reach",
+      "backups": {
+        "own": "The daily and weekly backups keep names and where the faces are, but never the numeric descriptions, until newer backups replace them.",
+        "versions": "A storage bucket with versioning keeps deleted face pictures until its own rules remove them.",
+        "outside": "Backups made outside OpenPhotos are up to whoever runs this server."
+      },
+      "delete": "Turn off and delete",
+      "deleteOnly": "Delete",
+      "keep": "Turn off, keep the data",
+      "turningOff": "Turning off",
+      "doneTitle": "Turned off and deleted",
+      "deleted": "The server deleted:",
+      "nothing": "There was nothing stored to delete.",
+      "count": {
+        "people": "{count, plural, one {# person} other {# people}}",
+        "faces": "{count, plural, one {# face} other {# faces}}",
+        "pictures": "{count, plural, one {# face picture} other {# face pictures}}",
+        "vectors": "{count, plural, one {# numeric description of a face} other {# numeric descriptions of faces}}",
+        "photoVectors": "{count, plural, one {the numeric description of # photo} other {the numeric descriptions of # photos}}"
+      },
+      "close": "Done"
+    }
+  }
+}

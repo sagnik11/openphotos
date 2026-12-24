@@ -28,6 +28,8 @@ type Props = {
   failed: boolean
   headingId: string
   onClose: () => void
+  /** Before the facts. */
+  lead?: ReactNode
   /**
    * The capture date's action: "Edit date" (date correction, OP-042) for the user's own photos, shown under the
    * date and its source.
@@ -54,7 +56,7 @@ function Row({ label, children, className }: { label: string; children: ReactNod
  * the asset detail (`GET /api/assets/{id}`), falling back to the listing row; a field the file did not record is
  * left out rather than shown empty.
  */
-export function InfoPanel({ photo, detail, failed, headingId, onClose, dateAction, locationAction }: Props) {
+export function InfoPanel({ photo, detail, failed, headingId, onClose, lead, dateAction, locationAction }: Props) {
   const { t } = useTranslation()
   const { pathname } = useLocation()
   const media = photo.server
@@ -85,6 +87,7 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, dateActio
           <Icon name="close" />
         </Button>
       </div>
+      {lead}
       <dl className="info-list">
         <Row label={t('viewer.info.file')}>
           <span className="info-file">{fileName}</span>

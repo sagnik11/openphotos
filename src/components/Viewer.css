@@ -106,6 +106,22 @@
   color: var(--color-danger);
 }
 
+/* "More like this": in the bar on wide screens, in the info panel on the others. */
+.info-similar {
+  display: none;
+}
+
+@media (max-width: 59.99rem) {
+  .lightbox-actions .lightbox-similar {
+    display: none;
+  }
+
+  .info-similar {
+    display: inline-flex;
+    margin-block: var(--space-1);
+  }
+}
+
 .lightbox-close {
   min-width: var(--target-min);
   min-height: var(--target-min);

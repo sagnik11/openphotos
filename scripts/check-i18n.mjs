@@ -1,5 +1,5 @@
 // Checks the message catalogue against the code that uses it. Fails when:
-//   - a key passed to t() in src/ is missing from src/i18n/locales/en.json,
+//   - a key passed to t() in src/ is missing from src/i18n/locales/en.json and its parts (en.<part>.json),
 //   - a key in en.json is not used anywhere in src/ (dead strings),
 //   - an English message contains the phrase "end-to-end" (a wording rule from OP-008).
 // A dynamic key such as t(`nav.${id}`) counts as using every key that starts with its literal prefix,
@@ -9,10 +9,13 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const catalogueFile = join(root, 'src', 'i18n', 'locales', 'en.json');
+const catalogueDir = join(root, 'src', 'i18n', 'locales');
 const srcDir = join(root, 'src');
 
-const catalogue = JSON.parse(readFileSync(catalogueFile, 'utf8'));
+// en.json, and the parts of it that load with a screen of their own (en.<part>.json).
+const catalogues = readdirSync(catalogueDir)
+  .filter((name) => /^en(\.[a-z]+)?\.json$/.test(name))
+  .map((name) => JSON.parse(readFileSync(join(catalogueDir, name), 'utf8')));
 
 /** Flattens nested objects into dotted keys, e.g. { nav: { photos: 'Photos' } } -> 'nav.photos'. */
 function flatten(node, prefix = '', out = new Map()) {
@@ -24,7 +27,7 @@ function flatten(node, prefix = '', out = new Map()) {
   return out;
 }
 
-const messages = flatten(catalogue);
+const messages = new Map(catalogues.flatMap((catalogue) => [...flatten(catalogue)]));
 
 /** Source files that ship to users: components, pages, hooks and modules, excluding tests and the catalogue. */
 function sourceFiles(dir, out = []) {

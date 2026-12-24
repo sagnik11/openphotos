@@ -31,7 +31,23 @@
   },
   "search": {
     "label": "Search photos",
-    "placeholder": "Search by name or album"
+    "placeholder": "Search by name or album",
+    "placeholderDescribe": "Search, like “dog on a beach”",
+    "best": "Best matches",
+    "weaker": "Weaker matches",
+    "selectGroup": "Select all",
+    "looking": "Looking through your photos…",
+    "failed": "The photos could not be searched. Check your connection and try again.",
+    "nothing": {
+      "title": "Nothing found",
+      "body": "No photos match “{query}”. Try other words, or fewer."
+    },
+    "like": {
+      "title": "More like this",
+      "back": "← All photos",
+      "none": "No other photos look like this one",
+      "off": "Finding similar photos is turned off on this server"
+    }
   },
   "shortcut": {
     "mac": "⌘ K",
@@ -259,6 +275,7 @@
     "updating": "Updating…"
   },
   "viewer": {
+    "moreLikeThis": "More like this",
     "previous": "Previous photo",
     "next": "Next photo",
     "close": "Close photo",

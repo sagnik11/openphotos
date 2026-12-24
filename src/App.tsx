@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { RouteBoundary } from './components/ErrorBoundary'
 import { NotFound } from './components/NotFound'
 import { OfflineNotice } from './components/OfflineNotice'
@@ -24,6 +24,8 @@ import { AuthProvider } from './auth/AuthProvider'
 import { useAuth, type Bootstrap } from './auth/session'
 import { Splash } from './pages/auth/StatusPages'
 import { MigrationPrompt } from './migrate/MigrationPrompt'
+import { LateMl } from './ml/LateMl'
+import { searchWorks, useMl } from './ml/state'
 import { createLibraryApi } from './store/api'
 import { useLibraryStore } from './store/useLibrary'
 import type { Photo, View } from './types'
@@ -115,6 +117,9 @@ function AuthedApp() {
 
 const noSubscribe = () => () => {}
 
+/** The pages with a list the search text applies to. From the others, Enter goes to Photos. */
+const SEARCHED = /^\/($|favorites|map|places\/.|(albums|shared)\/.)/
+
 function Shell() {
   const { t } = useTranslation()
   const [params, setParams] = useSearchParams()
@@ -170,15 +175,28 @@ function Shell() {
         const next = new URLSearchParams(p)
         if (q) next.set('q', q)
         else next.delete('q')
+        // Text takes the place of the photo that others were compared with.
+        next.delete('like')
         return next
       },
       { replace: true },
     )
 
+  // Enter in the search box: the text as it was then.
+  const [entered, setEntered] = useState<string | null>(null)
+  const describes = searchWorks(useMl())
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const search = (text: string) => {
+    setEntered(text)
+    if (describes && text.trim() && !SEARCHED.test(pathname)) void navigate({ pathname: '/', search: `?${new URLSearchParams({ q: text })}` })
+  }
+
   const ctx: LibraryContext = {
     store,
     version,
     query,
+    entered: entered === query,
     setToast,
     banner:
       store.mode === 'server' && migrationDeps ? (
@@ -243,6 +261,8 @@ function Shell() {
           inputRef={inputRef}
           searchRef={searchRef}
           onQueryChange={setQuery}
+          onSearch={search}
+          describes={describes}
           onFiles={importFiles}
           uploads={serverUploads ? { onInputs: uploads.addFiles } : undefined}
         />
@@ -295,6 +315,7 @@ function Shell() {
         </Routes>
       </main>
       <TabBar shared={store.canShare} map={store.mode === 'server'} />
+      {serverUploads && <LateMl />}
       {toast && <Toast message={toast.message} action={toast.action} onDismiss={dismissToast} />}
       {uploads.engine && uploads.actions && (
         <>

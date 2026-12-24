@@ -14,7 +14,7 @@ Keep pull requests small, explain the user-facing outcome, and attach before/aft
 
 ## Adding strings and translations
 
-All user-visible text lives in one catalogue, `src/i18n/locales/en.json`, and is rendered through `react-i18next` with ICU message syntax. Do not put English text directly in a component.
+All user-visible text lives in one catalogue, `src/i18n/locales/en.json`, and is rendered through `react-i18next` with ICU message syntax. Do not put English text directly in a component. Words that only a screen loaded later needs can live in a part of their own, `en.<part>.json`, which that screen adds when it loads (see `src/i18n/ml.ts`), so they do not slow the first screen.
 
 **Adding a string**
 

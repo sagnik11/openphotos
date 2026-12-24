@@ -106,9 +106,10 @@ This is encryption at rest with server-held keys. It protects your files from th
 | **Video**: probe, poster frame and a 720p H.264 proxy for smooth playback. Originals stay untouched | Available |
 | Decoders run in a sandboxed subprocess with time and memory limits | Available |
 | Failed items show why, with a **Retry** button | Available |
-| Automatic tags and natural-language search ("beach at sunset") | Planned |
+| Looking at what is in photos, on your own server, for the search by description. On by default; the owner sees progress and cost, can pause it, turn it off and delete what it stored | Available |
+| Automatic tags | Planned |
 | Text recognition (OCR) for screenshots and documents | Planned |
-| Face grouping (experimental, off by default) | Planned |
+| Face grouping (experimental, on by default). Everyone can turn it off for their own photos and delete what it stored; the owner for the whole server | Planned |
 
 ## 6. Browsing and viewing
 
@@ -121,6 +122,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Keyboard shortcuts for browsing, selecting and acting on photos, listed by `?`; single-key ones can be turned off | Available |
 | Jump to a date from the keyboard | Available |
 | Search by file name or album with `/` or Ctrl+K | Available |
+| **Search by description** ("dog on a beach"): best matches first, weaker ones apart, with the filters | Available |
+| **More like this** in the viewer: photos that look like the open one | Available |
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |
 | Justified timeline with day, month and year groups and a date scrubber | Available |

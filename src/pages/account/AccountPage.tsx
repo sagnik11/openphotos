@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { authClient, callAuth } from '../../auth/client'
@@ -18,6 +18,8 @@ import { StorageSection } from './StorageSection'
 import { PasskeysSection } from './PasskeysSection'
 import { describeAgent, formatDate } from './format'
 import { Panel, ReauthPrompt } from './shared'
+
+const MlSection = lazy(() => import('../../ml/MlSection').then((m) => ({ default: m.MlSection })))
 
 function ProfileSection() {
   const { t } = useTranslation()
@@ -235,6 +237,9 @@ export function AccountPage() {
       <PasskeysSection />
       <SessionsSection />
       <StorageSection />
+      <Suspense fallback={null}>
+        <MlSection />
+      </Suspense>
       <AppearanceSection />
       <InstallSection />
       <KeyboardSection />
