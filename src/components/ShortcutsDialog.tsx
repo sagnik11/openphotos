@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { COMMAND_IDS, COMMANDS, isCharacterKey, isMacPlatform, SCOPES, setSingleKeys, type Combo, type CommandId } from '../keys/shortcuts'
 import { useSingleKeys } from '../keys/useShortcuts'
+import { usePeopleShown } from '../ml/state'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
 import { Dialog } from '../ui/Dialog'
@@ -53,13 +54,14 @@ export function ShortcutsDialog({ server, onClose }: { server: boolean; onClose:
   const { t } = useTranslation()
   const title = useId()
   const single = useSingleKeys()
+  const people = usePeopleShown()
   return (
     <Dialog open onClose={onClose} labelledBy={title} className="shortcuts">
       <h2 id={title}>{t('keys.title')}</h2>
       <Toggle checked={single} onChange={setSingleKeys} label={t('keys.single')} />
       <p className="field-hint">{t('keys.singleHint')}</p>
       <div className="shortcuts__list" tabIndex={0} role="region" aria-label={t('keys.list')}>
-        {SCOPES.map((scope) => (
+        {SCOPES.filter((scope) => scope !== 'people' || (server && people)).map((scope) => (
           <section key={scope}>
             <h3>{t(`keys.scope.${scope}`)}</h3>
             <dl>

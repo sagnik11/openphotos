@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '../components/Icon'
 import { formatNumber } from '../i18n/format'
@@ -50,6 +50,8 @@ type Props = {
   onZoomedChange?: (zoomed: boolean) => void
   onSwipe?: (direction: SwipeDirection) => void
   controls?: Ref<ZoomControls>
+  /** Lies over the picture and moves and grows with it; what is in it is placed in parts of the picture (0% to 100%). */
+  overlay?: ReactNode
 }
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -102,11 +104,12 @@ export default function ZoomStage(props: Props) {
   return <Stage key={attempt} {...props} onRetry={() => setAttempt((n) => n + 1)} />
 }
 
-function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomedChange, onSwipe, controls, onRetry }: Props & { onRetry: () => void }) {
+function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomedChange, onSwipe, controls, overlay, onRetry }: Props & { onRetry: () => void }) {
   const { t } = useTranslation()
   const boxRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
   const loaderRef = useRef<TileLoader<TileImage> | null>(null)
   const [failed, setFailed] = useState(0)
   const [natural, setNatural] = useState<Size | null>(null)
@@ -122,6 +125,8 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
     () => (knownWidth ? { width: knownWidth, height: knownHeight } : natural),
     [knownWidth, knownHeight, natural],
   )
+
+  const sized = image !== null
 
   const st = useRef<State>({
     view: null,
@@ -276,6 +281,13 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
     img.style.width = `${image.width * limits.fit}px`
     img.style.height = `${image.height * limits.fit}px`
     img.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale / limits.fit})`
+    const over = overlayRef.current
+    if (over) {
+      // By its size, not a scale: lines and words in it keep theirs.
+      over.style.width = `${image.width * view.scale}px`
+      over.style.height = `${image.height * view.scale}px`
+      over.style.transform = `translate(${view.x}px, ${view.y}px)`
+    }
     const nowZoomed = isZoomed(view, limits)
     if (nowZoomed !== s.zoomed) {
       s.zoomed = nowZoomed
@@ -397,6 +409,12 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
     return () => window.removeEventListener('resize', layout)
   }, [layout])
 
+  // An overlay that comes later is put in its place at once.
+  const overlaid = !!overlay
+  useLayoutEffect(() => {
+    if (overlaid) render()
+  }, [overlaid, sized, render])
+
   // The loader lives as long as the stage (one photo); everything in flight is aborted when it goes.
   useEffect(() => {
     const s = st.current
@@ -440,6 +458,8 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
 
     function onPointerDown(e: PointerEvent) {
       if (e.pointerType === 'mouse' && e.button !== 0) return
+      // A link over the picture gets its own click.
+      if (e.target instanceof Element && e.target.closest('.zoom-overlay a')) return
       if (!s.view || !s.image) return
       s.lastPointerType = e.pointerType
       stopMotion()
@@ -590,7 +610,6 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
       </div>
     )
   }
-  const sized = image !== null
   const percentText = percent === null ? '' : formatNumber(percent / 100, { style: 'percent', maximumFractionDigits: 0 })
   return (
     <>
@@ -622,6 +641,11 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
           }}
         />
         <canvas ref={canvasRef} className="zoom-tiles" aria-hidden="true" hidden />
+        {overlay && sized && (
+          <div ref={overlayRef} className="zoom-overlay">
+            {overlay}
+          </div>
+        )}
       </div>
       {!natural ? (
         <StageNote key="picture" text={t('viewer.loading')} />

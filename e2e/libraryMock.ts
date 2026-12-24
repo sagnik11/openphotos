@@ -59,6 +59,8 @@ export type Album = { id: string; name: string; members: Set<string>; coverAsset
 
 export type Mock = {
   rows: Row[]
+  /** The People facet, on a server that groups them (peopleMock.ts); the rows then have the ids in `people`. */
+  peopleFacet?: (scope: Row[], q: FilterBody) => unknown[]
   /** Ids asked for through `POST /api/assets/rows` (the timeline's tiles near the viewport), per request. */
   rowRequests: string[][]
   /** The rows of an album someone else shared with this user (the sharing mock sets it); their items are foreign. */
@@ -117,10 +119,12 @@ export type FilterBody = {
   fileTypes?: string[]
   orientations?: string[]
   uploadedBy?: string[]
+  personIds?: string[]
+  peopleMatch?: 'any' | 'all'
   sort?: string
 }
 
-const FACET_FIELDS = ['favorite', 'albumId', 'albumIds', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy']
+const FACET_FIELDS = ['favorite', 'albumId', 'albumIds', 'q', 'years', 'months', 'takenFrom', 'takenTo', 'onThisDay', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'hasLocation', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'personIds', 'peopleMatch']
 const SORT_KEYS = ['taken-desc', 'taken-asc', 'uploaded-desc', 'uploaded-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc']
 
 /** The server's 422 codes for what the client must never send. */
@@ -153,7 +157,7 @@ function kindsOf(r: Row): string[] {
   return out
 }
 
-type Facet = 'date' | 'kind' | 'cameraMake' | 'cameraModel' | 'lens' | 'location' | 'place' | 'fileType' | 'orientation' | 'favorite' | 'uploadedBy'
+type Facet = 'date' | 'kind' | 'cameraMake' | 'cameraModel' | 'lens' | 'location' | 'place' | 'fileType' | 'orientation' | 'favorite' | 'uploadedBy' | 'people'
 
 /** Whether a row passes the filter, leaving out the selection of one facet (for its counts). */
 export function matchesFilter(r: Row, q: FilterBody, skip?: Facet): boolean {
@@ -176,6 +180,10 @@ export function matchesFilter(r: Row, q: FilterBody, skip?: Facet): boolean {
   if (skip !== 'orientation' && q.orientations?.length && !orientationOf(r).some((o) => q.orientations!.includes(o))) return false
   const by = r.uploadedBy as { id: string } | undefined
   if (skip !== 'uploadedBy' && q.uploadedBy?.length && !(by && q.uploadedBy.includes(by.id))) return false
+  if (skip !== 'people' && q.personIds?.length) {
+    const who = (r.people ?? []) as string[]
+    if (!(q.peopleMatch === 'all' ? q.personIds.every((p) => who.includes(p)) : q.personIds.some((p) => who.includes(p)))) return false
+  }
   return true
 }
 
@@ -417,7 +425,7 @@ export async function mockLibrary(page: Page, rows: Row[], options: MockOptions 
         m.facetRequests.push(q)
         const counted = facetsOf(scope, q, m.seq)
         const album = m.albums.map((a) => ({ id: a.id, name: a.name, own: true, count: m.rows.filter((r) => a.members.has(r.id) && matchesFilter(r, q)).length }))
-        return json(route, 200, { ...counted, facets: { ...counted.facets, album } })
+        return json(route, 200, { ...counted, facets: { ...counted.facets, album, ...(m.peopleFacet && !shared && { people: m.peopleFacet(scope, q) }) } })
       }
       const matching = scope.filter((r) => matchesFilter(r, q))
       const inOrder = q.sort === 'album' ? albumOrder(m, m.albums.find((a) => a.id === q.albumId)!) : null

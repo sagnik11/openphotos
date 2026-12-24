@@ -1,0 +1,394 @@
+/* People: the pages, the dialogs, the filter and the viewer's row and boxes. Loaded with the first of them. Tokens only. */
+.face-picture {
+  width: 6.5rem;
+  height: 6.5rem;
+  display: grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  color: var(--color-muted);
+  background: var(--color-paper-3);
+}
+
+.face-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.face-picture--small {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.face-picture--large {
+  width: 8rem;
+  height: 8rem;
+}
+
+.people-badge {
+  vertical-align: middle;
+  letter-spacing: normal;
+  line-height: var(--line-height-body);
+}
+
+.people-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-block-end: var(--space-5);
+  border-block-end: 1px solid var(--color-rule);
+}
+
+.people-tabs a {
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  padding-inline: var(--space-3);
+  border-block-end: 3px solid transparent;
+  color: var(--color-muted);
+  text-decoration: none;
+}
+
+.people-tabs a[aria-current='page'] {
+  border-block-end-color: var(--color-focus);
+  color: var(--color-ink);
+  font-weight: var(--font-weight-bold);
+}
+
+.people-tools {
+  min-height: var(--target-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-4);
+}
+
+.people-tools--sticky {
+  position: sticky;
+  z-index: var(--z-selection);
+  inset-block-start: var(--topbar-height);
+  padding-block: var(--space-2);
+  background: var(--color-paper);
+}
+
+.people-tools .btn[aria-disabled='true'] {
+  opacity: 0.55;
+}
+
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: var(--space-5) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.people-grid > li {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+}
+
+.person-card {
+  position: relative;
+  width: 100%;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  text-align: center;
+  text-decoration: none;
+}
+
+label.person-card {
+  cursor: pointer;
+}
+
+.person-card input {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline-end: var(--space-2);
+  width: 1.35rem;
+  height: 1.35rem;
+  accent-color: var(--color-ink);
+}
+
+.people-grid > .is-selected .person-card {
+  background: var(--color-paper-3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .person-card:hover {
+    background: var(--color-paper-2);
+  }
+}
+
+.person-card:has(input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+}
+
+.person-card__name {
+  max-width: 100%;
+  margin-block-start: var(--space-1);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.person-card__count,
+.person-line__count {
+  color: var(--color-muted);
+  font-size: var(--text-md);
+}
+
+/* One person */
+.person-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-5);
+  margin-block: var(--space-4) var(--space-5);
+}
+
+.person-header__text {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.person-header h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.person-header__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  margin-block: var(--space-1) var(--space-3);
+  color: var(--color-muted);
+}
+
+/* Faces to review */
+.faces-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.face-tile {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--color-paper-3);
+  cursor: pointer;
+}
+
+.face-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.face-tile input {
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: var(--space-1);
+  width: 1.35rem;
+  height: 1.35rem;
+  margin: 0;
+  accent-color: var(--color-ink);
+}
+
+.face-tile:has(input:checked) {
+  outline: 3px solid var(--color-focus);
+  outline-offset: -3px;
+}
+
+.face-tile:has(input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+}
+
+.people-more {
+  display: grid;
+  justify-items: center;
+  margin-block-start: var(--space-5);
+}
+
+/* Dialogs */
+.person-pair {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-4);
+  margin-block: var(--space-4);
+}
+
+.person-offers {
+  min-height: 5.5rem;
+}
+
+.person-offers ul,
+.person-pick {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.person-pick {
+  height: min(40dvh, 20rem);
+  overflow-y: auto;
+}
+
+.person-line {
+  width: 100%;
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.person-line__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .person-line:hover {
+    background: var(--color-paper-2);
+  }
+}
+
+.person-choices {
+  max-height: 40dvh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 0;
+}
+
+.person-choices legend {
+  margin-block-end: var(--space-1);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* Suggestions */
+.suggestion {
+  max-width: 30rem;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.suggestion__question {
+  min-height: 3.2em;
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.suggestion__answers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.suggestion .field-hint {
+  margin-block-start: var(--space-3);
+}
+
+/* The filter */
+.people-facet {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.people-facet .segmented__option {
+  flex: 1 1 auto;
+}
+
+/* The viewer */
+.photo-people {
+  margin-block: var(--space-2) var(--space-3);
+  padding-block-end: var(--space-3);
+  border-block-end: 1px solid var(--color-rule);
+}
+
+.photo-people h4 {
+  margin: 0 0 var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.photo-people ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.face-chip {
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.face-box {
+  position: absolute;
+  border: 2px solid var(--stage-ink);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--stage);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.face-box:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.face-box__name {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  left: 50%;
+  max-width: 12rem;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  color: var(--stage-ink);
+  background: var(--stage-chip);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}

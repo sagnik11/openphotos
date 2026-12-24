@@ -4,6 +4,7 @@ import { Link, NavLink } from 'react-router'
 import { useAuth } from '../auth/session'
 import { endPhotoDrag, photoDrag, type PhotoDrag } from '../dnd/photoDrag'
 import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
+import { usePeopleShown } from '../ml/state'
 import { navItems } from '../nav'
 import { useUsage } from '../storage/useUsage'
 import { formatBytes } from '../upload/format'
@@ -27,6 +28,7 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
   const mapSearch = useMapSearch()
   const { t } = useTranslation()
   const { state } = useAuth()
+  const people = usePeopleShown()
   const usage = useUsage({ late: true })
   const role = state.status === 'signed-in' ? state.user.role : null
   return (
@@ -89,6 +91,12 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
           <NavLink to="/places" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="place" />
             <span>{t('nav.places')}</span>
+          </NavLink>
+        )}
+        {mode === 'server' && people && (
+          <NavLink to="/people" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="people" />
+            <span>{t('nav.people')}</span>
           </NavLink>
         )}
         {shared && (
