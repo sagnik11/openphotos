@@ -20,6 +20,7 @@ INSTANCE_LEVEL = {
     "db_backups",
     "download_links",
     "places",
+    "ml_progress",
 }
 
 
@@ -45,6 +46,11 @@ def test_expected_tables_exist() -> None:
         "personal_places",
         "similar_reviews",
         "smart_albums",
+        "asset_vectors",
+        "people",
+        "faces",
+        "face_vectors",
+        "face_not_person",
     }
 
 

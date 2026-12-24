@@ -663,6 +663,19 @@ and are still served); `OPENPHOTOS_TILES_MIN_LONG_EDGE` (4096) raises the size t
 is the simplest way to save space. Trashed photos lose their pyramid with the rest of their files
 when they are purged.
 
+### Smart search and people
+
+The `worker` looks at your photos to find them by what they show, and to group them by the people
+in them. Both are on by default and run on your server only: no photo leaves it. The one outside
+request is the download of the model files (about 250 MB in all) from huggingface.co, once, by the
+worker; they are checked and then kept in your bucket. Uploads, thumbnails and videos always go
+first.
+
+You can switch both off, or delete what they have stored, in the app. To never have them at all, put
+`OPENPHOTOS_SMART_SEARCH=off` or `OPENPHOTOS_FACES=off` in `.env` and run `docker compose up -d`.
+Grouping people stores a numeric description of each face. That is biometric data, and in some
+places you need the consent of the people in your photos.
+
 ## 16. Behind Cloudflare (VPS)
 
 This section is for running the Compose stack on your own host while using Cloudflare for DNS,

@@ -56,6 +56,9 @@ export interface Env {
   OPENPHOTOS_TILES_SECONDS_PER_MP?: string;
   OPENPHOTOS_TILES_BACKFILL_BATCH?: string;
   OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES?: string;
+  /** Smart search and people, api and worker: "on" (default) or "off" (then nothing of it exists). */
+  OPENPHOTOS_SMART_SEARCH?: string;
+  OPENPHOTOS_FACES?: string;
 
   // --- secrets ---
   /** The recovery kit from `openphotos keys init`. api and worker only, never auth. */
@@ -127,6 +130,9 @@ const TILES: readonly (keyof Env)[] = [
   'OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES',
 ];
 
+/** The api answers for them and the worker computes for them: both, or they disagree. */
+const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES'];
+
 /** When the worker sleeps and is woken (server/, "Sleeping when idle"): only the worker decides. */
 const SLEEP: readonly (keyof Env)[] = ['OPENPHOTOS_WORKER_IDLE_MINUTES', 'OPENPHOTOS_WORKER_WAKE_MINUTES'];
 
@@ -175,7 +181,8 @@ export function apiEnv(env: Env): ContainerEnv {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
     ...sleepMode(env),
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', ...MASTER_KEYS, ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH]),
+    ...workerPrice(env),
+    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', ...MASTER_KEYS, ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH, ...ML]),
   };
 }
 
@@ -204,6 +211,12 @@ export function workerInstance(env: Env): WorkerInstance {
   return 'standard-4';
 }
 
+/**
+ * What the worker container costs per second (server/, ml/prices.json), so that the server can say
+ * what indexing costs and ask before it gets expensive. Not a setting: it follows the instance type.
+ */
+const workerPrice = (env: Env): ContainerEnv => ({ OPENPHOTOS_WORKER_PRICE: `cloudflare/${workerInstance(env)}` });
+
 /** compose.yml service `worker`. */
 export function workerEnv(env: Env): ContainerEnv {
   return {
@@ -216,6 +229,7 @@ export function workerEnv(env: Env): ContainerEnv {
     OPENPHOTOS_SCRATCH_DIR: '/var/lib/openphotos/scratch',
     OPENPHOTOS_WORKER_HEALTH_PORT: String(WORKER_HEALTH_PORT),
     ...sleepMode(env),
-    ...pick(env, [...DATABASE, ...MASTER_KEYS, 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES, ...SLEEP]),
+    ...workerPrice(env),
+    ...pick(env, [...DATABASE, ...MASTER_KEYS, 'OPENPHOTOS_WORKER_MAX_CONCURRENCY', ...SHARING_AND_MAIL, ...TRASH, ...TILES, ...ML, ...SLEEP]),
   };
 }

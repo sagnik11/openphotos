@@ -54,6 +54,7 @@ from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Asset, AssetVideo, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.scratch import (
     capacity,
@@ -75,6 +76,7 @@ from openphotos.media import ffmpeg as ff
 from openphotos.media.containers import container_of
 from openphotos.media.derive import to_signed64
 from openphotos.media.sandbox import SandboxError, SandboxLimits, decode
+from openphotos.ml import features
 from openphotos.storage.types import ByteRange
 from openphotos.uploads.media import NO_DECODER
 
@@ -604,6 +606,9 @@ async def _process(
         asset.dominant_color = derived.color
         asset.preview_status = PREVIEW_STATUS_READY
         asset.preview_error = None
+        await features.queue_new(
+            session, settings, asset.id, priority=max(queue.PRIORITY_ML, ctx.job.priority)
+        )
         await session.commit()
     except BaseException:
         await session.rollback()

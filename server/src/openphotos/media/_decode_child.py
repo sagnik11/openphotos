@@ -20,7 +20,8 @@ first, LibRaw second, see ``openphotos.media.raw``); ``embedded`` is a JPEG the 
 a RAW with ranged reads, decoded with the RAW's orientation and size in ``hint``.
 
 With ``"task": "tiles"`` (OP-039) the child makes a deep-zoom pyramid instead
-(``openphotos.media.tiles``, parameters in ``"tiles"``) and the parts are the tiles.
+(``openphotos.media.tiles``, parameters in ``"tiles"``) and the parts are the tiles. With
+``"task": "pixels"`` it only decodes, to ``width`` x ``height`` (``openphotos.media.pixels``).
 
 Response on the saved stdout: one JSON line, then the binary parts
 whose lengths the line lists (``parts``), in order.
@@ -134,7 +135,7 @@ def main(argv: list[str]) -> int:
     try:
         import pyvips  # noqa: F401
 
-        from openphotos.media import derive, raw, tiles  # noqa: F401  (tiles: zipfile)
+        from openphotos.media import derive, pixels, raw, tiles  # noqa: F401  (tiles: zipfile)
 
         if mode == "raw":
             import rawpy  # noqa: F401  (loads LibRaw before the audit hook closes dlopen)
@@ -146,6 +147,8 @@ def main(argv: list[str]) -> int:
     max_pixels = int(request["max_pixels"])
     if request.get("task") == "tiles":
         return _tiles(out, network, mode, source, data, request)
+    if request.get("task") == "pixels":
+        return _pixels(out, network, source, request)
     want_preview = bool(request.get("want_preview", True))
     try:
         if mode == "raw":
@@ -181,6 +184,28 @@ def main(argv: list[str]) -> int:
         "sized": [{"name": t.name, "size": t.size} for t in result.sized],
     }
     _respond(out, header, [result.thumb, result.preview or b"", *(t.data for t in result.sized)])
+    return 0
+
+
+def _pixels(out: Any, network: str, source: "bytes | str", request: dict[str, Any]) -> int:
+    """The ``pixels`` task: one part, the RGB rows (``openphotos.media.pixels``)."""
+    from openphotos.media import derive, pixels
+
+    try:
+        width, height, rows = pixels.pixels(
+            source,
+            width=int(request["width"]),
+            height=int(request["height"]),
+            squash=bool(request["squash"]),
+            max_pixels=int(request["max_pixels"]),
+        )
+    except derive.DeriveError as exc:
+        _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
+        return 0
+    except MemoryError:
+        _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
+        return 0
+    _respond(out, {"ok": True, "network": network, "width": width, "height": height}, [rows])
     return 0
 
 

@@ -15,7 +15,11 @@ and touch ``ctx.session`` (one pooled connection until the end) only for the wri
 Many jobs run at once. The parts that need a core or much memory take turns: ``ctx.decoder()``
 around a decoder child or ffmpeg, ``ctx.buffer(size)`` around an original held in memory
 (``openphotos.jobs.limits``). A stage that uses the decoder says so with ``decodes=True``: such
-stages are claimed strictly by priority, so deep-zoom tiles wait for the last thumbnail.
+stages are claimed strictly by priority, so deep-zoom tiles wait for the last thumbnail. A stage
+that nobody waits for says ``quiet=True`` (smart search, faces): of all quiet stages together one
+job runs at a time, and none starts while an upload, a picture, a video or a backup waits.
+
+Raise ``NotWanted`` when the feature was switched off meanwhile: the job ends ``cancelled``.
 
 ``version`` is recorded on every job that succeeds. Bump it when the handler's output changes
 (a new model, a parser fix) and call ``openphotos.jobs.queue.rerun_stale`` to re-queue the
@@ -49,6 +53,11 @@ DEFAULT_LEASE = timedelta(minutes=10)
 
 class PermanentError(Exception):
     """The job can never succeed (corrupt input, unsupported format): do not retry."""
+
+
+class NotWanted(Exception):  # noqa: N818 - not an error: nobody wants the result any more
+    """What the job is for was switched off or paused since it was queued: it ends ``cancelled``,
+    and whoever wants it again queues it with ``force``."""
 
 
 @dataclass
@@ -157,6 +166,7 @@ class StageSpec:
     lease: timedelta  # crash-recovery lease, extended by heartbeats while the job runs
     max_attempts: int
     decodes: bool = False  # it takes a decoder slot
+    quiet: bool = False  # one at a time with the other quiet stages, and only when nobody waits
 
 
 REGISTRY: dict[str, StageSpec] = {}
@@ -171,6 +181,7 @@ def register(
     lease: timedelta = DEFAULT_LEASE,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     decodes: bool = False,
+    quiet: bool = False,
     registry: dict[str, StageSpec] | None = None,
 ) -> Callable[[Handler], Handler]:
     if not STAGE_RE.match(stage):
@@ -183,7 +194,7 @@ def register(
         if stage in target:
             raise ValueError(f"stage {stage!r} already has a handler")
         target[stage] = StageSpec(
-            stage, handler, version, concurrency, timeout, lease, max_attempts, decodes
+            stage, handler, version, concurrency, timeout, lease, max_attempts, decodes, quiet
         )
         return handler
 
@@ -199,6 +210,7 @@ def load_handlers() -> dict[str, StageSpec]:
         keys,
         location,
         metadata,
+        ml,
         places,
         thumbs,
         tiles,

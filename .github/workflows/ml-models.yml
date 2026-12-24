@@ -1,0 +1,34 @@
+name: ML models
+
+# The real model files of smart search and people, from the addresses pinned in
+# server/src/openphotos/ml/manifest.json: size, SHA-256, and that they run. The normal tests use tiny
+# made-up models and download nothing. The files stay on the runner and are not kept.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "server/src/openphotos/ml/**"
+      - "server/tests/ml/**"
+      - ".github/workflows/ml-models.yml"
+permissions:
+  contents: read
+jobs:
+  real-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest -q -rA tests/ml/test_real_models.py
+        env:
+          OPENPHOTOS_TEST_REAL_MODELS: "1"

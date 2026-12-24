@@ -12,9 +12,16 @@ from sqlalchemy import text
 
 from openphotos.config import Settings
 from openphotos.jobs import queue
-from openphotos.jobs.registry import JobContext, PermanentError, StageSpec, register
+from openphotos.jobs.registry import (
+    JobContext,
+    NotWanted,
+    PermanentError,
+    StageSpec,
+    register,
+)
 from openphotos.jobs.runner import Worker, listen_dsn
 from openphotos.keys.keyring import Keyring
+from openphotos.ml.files import ModelUnavailable
 
 pytestmark = pytest.mark.anyio
 
@@ -434,3 +441,75 @@ async def test_new_files_go_again_when_completing_fails(
         await wait_until(settled)
     assert seen == ["rolled back"]
     assert (await row(sessionmaker, job.id))["status"] == "running"  # until its lease ends
+
+
+async def test_quiet_stages_run_one_at_a_time_and_after_the_uploads(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    now_running: set[str] = set()
+    ran: list[str] = []
+
+    async def handler(ctx: JobContext) -> None:
+        assert not now_running & {"embed", "faces"}
+        if ctx.job.stage != "thumb":
+            assert not now_running
+        now_running.add(ctx.job.stage)
+        await asyncio.sleep(0.05)
+        now_running.discard(ctx.job.stage)
+        ran.append(ctx.job.stage)
+
+    register("thumb", version="1", concurrency=1, registry=registry)(handler)
+    for stage in ("embed", "faces"):
+        register(stage, version="1", concurrency=3, quiet=True, registry=registry)(handler)
+        for _ in range(3):
+            await enqueue(sessionmaker, library_id, stage=stage, priority=1)
+    for _ in range(3):
+        await enqueue(sessionmaker, library_id, stage="thumb", priority=10)
+    async with running(make_worker()):
+
+        async def all_ran() -> bool:
+            return len(ran) == 9
+
+        await wait_until(all_ran)
+    assert ran[:3] == ["thumb"] * 3
+
+
+async def test_a_job_nobody_wants_any_more_is_cancelled(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    undone: list[bool] = []
+
+    @register("noop", version="1", registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        async def undo() -> None:
+            undone.append(True)
+
+        ctx.on_rollback(undo)
+        raise NotWanted
+
+    (job_id,) = await _jobs(sessionmaker, library_id, 1)
+    async with running(make_worker()):
+        await wait_until(status_is(sessionmaker, job_id, "cancelled"))
+    current = await row(sessionmaker, job_id)
+    assert current["error"] is None and current["locked_by"] is None
+    assert undone == [True]
+
+
+async def test_a_job_without_its_model_waits_and_keeps_its_attempts(
+    sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
+) -> None:
+    @register("noop", version="1", registry=registry)
+    async def handler(ctx: JobContext) -> None:
+        raise ModelUnavailable("the source of the model answered 503")
+
+    (job_id,) = await _jobs(sessionmaker, library_id, 1)
+    async with running(make_worker()):
+
+        async def put_back() -> bool:
+            return bool((await row(sessionmaker, job_id))["error"])
+
+        await wait_until(put_back)
+    current = await row(sessionmaker, job_id)
+    assert (current["status"], current["attempts"]) == ("queued", 0)
+    assert current["error"].startswith("waiting (model_unavailable)")
+    assert current["run_after"] > queue.utcnow() + timedelta(minutes=9)

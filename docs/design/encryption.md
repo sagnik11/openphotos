@@ -30,7 +30,7 @@ Conventions: integers are unsigned big-endian. `‖` is concatenation. UUIDs are
 ### 1.2 Non-goals
 
 1. **End-to-end encryption.** The server holds every key and decrypts in memory for ML, thumbnails, transcoding and serving. Anyone who controls the server can read everything. A true end-to-end mode is a possible later design ([09 Q21](../product-plan/09-risks-and-open-questions.md#22-open)). The format reserves room for it (a version byte and a key-kind byte) but builds nothing for it now.
-2. **Protecting the database.** Postgres holds file names, dates, GPS coordinates, tags, people names, image embeddings and face vectors in plaintext, because filters, search and pgvector need them ([section 4.2](#42-what-stays-plaintext-and-why)). Protecting them is the operator's job (disk encryption), not this design's.
+2. **Protecting the database.** Postgres holds file names, dates, GPS coordinates, tags and people names in plaintext, because filters and search need them ([section 4.2](#42-what-stays-plaintext-and-why)). (Vectors of pictures and faces are sealed: [section 2.6](#26-vectors-of-pictures-and-faces).) Protecting them is the operator's job (disk encryption), not this design's.
 3. **Hiding sizes, counts and access patterns from the provider.** Ciphertext length reveals plaintext length to within a few bytes. No padding in v1 ([open question 7](#101-open-questions-for-the-reviewer)).
 4. **Availability against the bucket holder.** Anyone with write access to the bucket can delete objects. The design detects this; it cannot prevent it.
 5. **Protection from a compromised server host or a malicious operator.** Out of scope by construction.
@@ -185,6 +185,33 @@ Every field that identifies an object or a key is authenticated in at least one 
 
 The chunk index and the final flag are bound through the nonce rather than repeated in the chunk AAD. GCM's tag depends on the nonce, so a chunk decrypted at the wrong index or with the wrong flag fails exactly as one with the wrong AAD would. This is how the STREAM construction (Hoang, Reyhanitabar, Rogaway and Vizár, CRYPTO 2015), Tink and age bind position.
 
+### 2.6 Vectors of pictures and faces
+
+Smart search and people ([search-and-people.md](./search-and-people.md)) store a vector for each picture and each face. A vector of a face is biometric data, and one of a picture can be partly turned back into a rough image, so none is ever in plaintext in the database, a log, an export or an API answer. The server opens them only in memory, to compare them. That is why pgvector is not used.
+
+```
+K_vectors = HKDF-SHA256(LK, salt = empty, info = "OpenPhotos/v1/vector-key"), 32 bytes
+sealed    = 0x01 ‖ v (u32) ‖ nonce (12, random) ‖ AES-256-GCM(K_vectors, nonce, vector, AAD)
+AAD       = "OpenPhotos/v1/vector" ‖ 0x01 ‖ v (u32) ‖ library id (16) ‖ kind (1) ‖ row id (16)
+            ‖ part (1) ‖ len(model) (u16) ‖ model (UTF-8)
+```
+
+| Field | Value |
+|---|---|
+| LK, `v` | The library key and its version. The key derived from it is used for vectors and nothing else |
+| kind, row id | `0x01`: a picture, asset id. `0x02`: a face, face id |
+| part | Which frame of a video (0 to 2), else 0 |
+| model | The name in `ml/manifest.json`, so vectors of two models are never mixed up |
+| vector | Normalised, float16, little endian. The format above does not depend on it |
+
+Integers are big-endian, like everywhere here. Columns: `asset_vectors.vector_enc` and `face_vectors.vector_enc`, 33 bytes longer than the vector. A value that was moved to another photo, face, library, part or model does not open.
+
+* **Nonces.** One key seals a few million vectors at most, far below the limit of 2³² for random 96-bit nonces.
+* **Master-key rotation** only wraps the library keys anew: nothing changes here.
+* **Library-key rotation.** New vectors use the new version, and old ones still open while the old key is kept. Before a version is retired ([5.6](#56-library-key-rotation-lazy-re-encryption), step 4) the vectors sealed under it are deleted; the backfill makes them again.
+* **Backups** hold the structure of the two tables and no rows. After a restore the vectors are made again.
+* **Test vectors:** `vectors` in [`vectors.json`](./encryption-vectors/vectors.json).
+
 ---
 
 ## 3. Object format (OPHE v1)
@@ -336,6 +363,7 @@ The price of not using Tink is that our framing code has to be right. The mitiga
 | Database backups (`pg_dump -Fc`) | Bucket `backups/<backup id>` | OPHE, role 0x40, KEK = system key, owner id = instance id |
 | Library keys and the system key | Postgres and bucket `keys/` | Wrapped under `K_wrap` ([section 2.2](#22-library-keys-lk-and-the-system-key-sk)) |
 | Bucket credentials | `storage_config.credentials_enc` | Sealed under `K_secrets` ([section 2.4](#24-instance-secrets)) |
+| Vectors of pictures and faces | Postgres, `asset_vectors` and `face_vectors` | Sealed under a key derived from the library key ([section 2.6](#26-vectors-of-pictures-and-faces)). Not in backups |
 | Server thumbnail cache | Local disk | Stores ciphertext exactly as fetched from the bucket; decrypted per request |
 
 No object metadata is sent to the provider: no `x-amz-meta-*` or `x-goog-meta-*` headers, `Content-Type: application/octet-stream`, and no plaintext checksum headers. Upload integrity checksums (`Content-MD5`, `x-amz-checksum-*`), if an adapter sends them, are computed over the ciphertext.
@@ -347,13 +375,13 @@ No object metadata is sent to the provider: no `x-amz-meta-*` or `x-goog-meta-*`
 | File names, dates, GPS, place names, captions, tags, people names, album names | Postgres | Filters, facets, sorting and search run in SQL |
 | Raw ExifTool JSON (`asset_metadata.raw`) | Postgres | Lets fields be re-derived without bucket reads. **Requirement:** ExifTool MUST NOT be run with binary extraction (`-b`) for this column, so embedded preview images and thumbnails never land in Postgres. |
 | `phash`, `dominant_color`, `thumbhash` | Postgres | Near-duplicate search and placeholders. Low resolution, but derived from content. |
-| Image embeddings | Postgres (pgvector) | HNSW indexing needs plaintext vectors. Embeddings from image-text models can be partly inverted into rough images: treat them as sensitive. |
-| Face vectors | Postgres (pgvector) | Clustering and matching need them. They are biometric templates. |
+| Where faces are (`faces.box`, scores, which person) | Postgres | Grouping and the API read them. The vectors and the face pictures are sealed |
 | Content SHA-256 | Postgres | Exact-duplicate detection ([section 6](#6-deduplication-and-hashing)) |
 | Map tiles (PMTiles) | Bucket `tiles/` | Public OpenStreetMap data. Range reads reveal roughly which regions are viewed; operators who mind keep tiles on local disk ([07](../product-plan/07-map-and-places.md#42-where-the-tiles-come-from)). |
 | `meta/instance.json` | Bucket | Instance id, format version, creation date and MKID. Nothing personal. |
 | `keys/*.json` envelopes | Bucket | The wrapped key inside is encrypted; the surrounding JSON is not. |
-| Model files, tile cache | Local disk | Not personal data |
+| Model files | Bucket `models/<sha256>` | Public files of smart search and people, checked against a pinned size and SHA-256 at every load. Not personal data |
+| Tile cache | Local disk | Not personal data |
 
 Column-level encryption of the Postgres data is not planned. It would break filtering and search, and its key would sit on the same host as the database ([03 section 5.6](../product-plan/03-architecture.md#56-the-postgres-volume)).
 
@@ -478,7 +506,7 @@ Without a backup, names, albums, tags and hand edits are lost, and nobody can te
 1. Create LK v+1, wrap it, insert it as `active`, set `libraries.key_version = v+1`, mark v as `retiring`, and write the `keys/` envelope. From that moment new objects use v+1.
 2. A `rekey` background job walks `stored_objects WHERE library_id = L AND library_key_version < v+1`, in id order, in batches. For each object it reads the ciphertext, decrypts and verifies the whole object, encrypts under a new object id and a new DEK, and writes the new object. Then, in one transaction, it inserts the new `stored_objects` row and deletes the old one. The old bucket object is deleted after a 24-hour grace period, so in-flight range reads and cache entries drain.
 3. **Routine rotation** runs the job at the lowest priority with a daily byte budget, which is what makes it lazy: old objects are re-encrypted over days or weeks. **Compromise re-keying** runs the same job at high priority. In both cases the UI shows the bytes to read and write and an egress estimate before starting ([03 section 4.6](../product-plan/03-architecture.md#46-cost-and-egress)). The job can be paused and resumes after restarts.
-4. When no object references v, mark v `retired`, null its wrapped key in Postgres and delete its `keys/` envelope. Retired versions are never reused.
+4. When no object references v, delete the vectors sealed under it (they are made again, [2.6](#26-vectors-of-pictures-and-faces)), mark v `retired`, null its wrapped key in Postgres and delete its `keys/` envelope. Retired versions are never reused.
 
 Media URLs name the asset and role, not the object id, and the decrypted bytes do not change, so browser caches stay valid across re-encryption.
 
@@ -711,11 +739,11 @@ An integration test in CI (MinIO) and in the scheduled provider runs:
 3. **Dump the bucket** (list everything and download every object, with its metadata headers).
 4. Assert:
    - Every object under `o/`, `d/` and `backups/` starts with `OPHE`, parses, has an object id equal to its key name, and decrypts with the instance keys.
-   - No object outside `tiles/` contains any canary marker, file name, plaintext SHA-256 (hex or raw), test key or kit string, or the credential strings.
-   - No object outside `tiles/` contains magic numbers of plaintext formats at any offset where they would be meaningful: `FF D8 FF` at offset 0, `ftyp` at offset 4, `Exif\0\0`, `PGDMP`, `RIFF…WEBP`, `\x89PNG`.
+   - No object outside `tiles/` and `models/` contains any canary marker, file name, plaintext SHA-256 (hex or raw), test key or kit string, or the credential strings.
+   - No object outside `tiles/` and `models/` contains magic numbers of plaintext formats at any offset where they would be meaningful: `FF D8 FF` at offset 0, `ftyp` at offset 4, `Exif\0\0`, `PGDMP`, `RIFF…WEBP`, `\x89PNG`.
    - The bytes after each header pass a simple randomness check (byte-frequency chi-square), which catches an accidental plaintext or null-key path.
    - No object has user metadata headers; `Content-Type` is `application/octet-stream`.
-   - Object names match `^(o|d)/[0-9a-f]{2}/<uuid>$`, `^backups/<uuid>$`, `^keys/…\.json$`, `^tiles/…`, or `meta/instance.json`, and nothing else.
+   - Object names match `^(o|d)/[0-9a-f]{2}/<uuid>$`, `^backups/<uuid>$`, `^keys/…\.json$`, `^tiles/…`, `^models/[0-9a-f]{64}$`, or `meta/instance.json`, and nothing else.
 5. The same test greps a plaintext `pg_dump` of the test database for MK, the kit string and unwrapped key bytes, and finds none.
 
 ---

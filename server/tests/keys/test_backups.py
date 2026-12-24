@@ -186,7 +186,8 @@ async def test_pg_dump_gets_no_secrets_on_its_command_line(inst: Instance) -> No
     record = inst.record("dump")
     argv = record["argv"]
     assert isinstance(argv, list)
-    assert argv == ["--format=custom", "--no-password"]
+    assert argv[:2] == ["--format=custom", "--no-password"]
+    assert all(a.startswith("--exclude-table-data=") for a in argv[2:])
     assert "s3cret-db-password" not in " ".join(argv)
     assert record["pgpassword"] == "s3cret-db-password"  # from the URL, not the inherited one
     assert record["pgdatabase"] == "openphotos"
@@ -486,6 +487,14 @@ def test_the_tools_match_the_version_of_the_server(tmp_path: Path) -> None:
     with pytest.raises(PgUnusable) as caught:
         PgTools.for_server(missing, Server(17, "public"))
     assert caught.value.code == "pg_tools_missing"
+
+
+def test_vectors_stay_out_of_backups() -> None:
+    left_out = [a for a in PgTools().dump_command() if a.startswith("--exclude")]
+    assert left_out == [
+        "--exclude-table-data=*.asset_vectors",
+        "--exclude-table-data=*.face_vectors",
+    ]
 
 
 def test_only_our_schema_is_dumped_and_restored() -> None:

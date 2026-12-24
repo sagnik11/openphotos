@@ -410,7 +410,11 @@ async def test_stats_counts_ages_and_dead_letters(sessionmaker: SM, library_id: 
 
 
 async def claim_due(
-    sm: SM, *wanted: queue.Wanted, batch: int = 20, decode_free: int = 20
+    sm: SM,
+    *wanted: queue.Wanted,
+    batch: int = 20,
+    decode_free: int = 20,
+    ahead: tuple[str, ...] = (),
 ) -> list[queue.ClaimedJob]:
     return await call(
         sm,
@@ -419,6 +423,7 @@ async def claim_due(
         wanted=wanted,
         batch=batch,
         decode_free=decode_free,
+        ahead=ahead,
         now=T0,
     )
 
@@ -496,3 +501,21 @@ async def test_claim_due_from_several_workers_never_shares_a_job(
     )
     ids = [job.id for jobs in claims for job in jobs]
     assert len(ids) == len(set(ids)) and len(ids) >= 20
+
+
+async def test_claim_due_takes_one_quiet_job_and_only_when_nobody_waits(
+    sessionmaker: SM, library_id: uuid.UUID
+) -> None:
+    for _ in range(3):
+        for stage in ("embed", "faces"):
+            await enqueue(sessionmaker, library_id, stage=stage, priority=30, now=T0)
+    quiet = [wanted(s, 1, quiet=True, idle=True) for s in ("embed", "faces")]
+    upload = await enqueue(sessionmaker, library_id, stage="thumb", priority=10, now=T0)
+    # Also when this worker has no place for the thumbnail.
+    assert await claim_due(sessionmaker, *quiet, ahead=("thumb",)) == []
+    jobs = await claim_due(sessionmaker, *quiet, wanted("thumb"), ahead=("thumb",))
+    assert [j.id for j in jobs] == [upload.id]
+    # It runs now and nothing waits. One for later does not count.
+    later = T0 + timedelta(minutes=1)
+    await enqueue(sessionmaker, library_id, stage="thumb", run_after=later, now=T0)
+    assert len(await claim_due(sessionmaker, *quiet, ahead=("thumb",))) == 1

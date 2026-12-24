@@ -145,6 +145,11 @@ describe('container specs', () => {
     expect(WORKER_SPEC.instance(sized('standard-2'))).toBe('standard-2');
     expect(workerEnv(sized('standard-2'))).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '1' });
     expect(workerEnv(sized('standard-3'))).toMatchObject({ OPENPHOTOS_WORKER_MAX_CONCURRENCY: '2' });
+    // Both can say what indexing costs, by the instance type.
+    for (const build of [apiEnv, workerEnv]) {
+      expect(build(sized('standard-3'))).toMatchObject({ OPENPHOTOS_WORKER_PRICE: 'cloudflare/standard-3' });
+      expect(build(settings)).toMatchObject({ OPENPHOTOS_WORKER_PRICE: 'cloudflare/standard-4' });
+    }
     // Unknown or empty: the default. basic is too small for RAW decoding and is not offered.
     expect(WORKER_SPEC.instance(sized('basic'))).toBe('standard-4');
     expect(WORKER_SPEC.instance(sized(''))).toBe('standard-4');

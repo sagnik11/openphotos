@@ -70,6 +70,7 @@ from openphotos.jobs.stages import STAGE_PREVIEW, STAGE_THUMB
 from openphotos.media import rawscan
 from openphotos.media.derive import DERIVE_VERSION, Derived, to_signed64
 from openphotos.media.sandbox import SandboxError, SandboxLimits, SandboxResult, decode
+from openphotos.ml import features
 from openphotos.storage.types import ByteRange
 
 PREVIEW_STATUS_READY = "ready"
@@ -459,6 +460,10 @@ async def _queue_next(ctx: JobContext, asset: Asset, derived: Derived) -> None:
         kind=asset.kind,
         width=derived.width,
         height=derived.height,
+    )
+    # A rerun of the whole library stays behind new uploads with these as well.
+    await features.queue_new(
+        ctx.session, ctx.settings, asset.id, priority=max(queue.PRIORITY_ML, ctx.job.priority)
     )
 
 

@@ -61,12 +61,20 @@ from openphotos.db.session import autocommit_session, engine_of, with_system_roo
 from openphotos.jobs import periodic, queue
 from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once
 from openphotos.jobs.queue import ClaimedJob
-from openphotos.jobs.registry import REGISTRY, JobContext, PermanentError, StageSpec
+from openphotos.jobs.registry import (
+    REGISTRY,
+    JobContext,
+    NotWanted,
+    PermanentError,
+    StageSpec,
+)
 from openphotos.jobs.scratch import ScratchBusy
+from openphotos.jobs.stages import STAGE_VIDEO, STAGES_AHEAD
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring, is_key_state_error
 from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.ml.files import ModelUnavailable
 from openphotos.storage.factory import StorageNotConfigured
 
 if TYPE_CHECKING:
@@ -84,6 +92,7 @@ STAY_FOR = timedelta(minutes=5)
 # recently: with a very short interval it would never get to sleep.
 LAST_CALL = timedelta(minutes=10)
 SCRATCH_BUSY_DELAY = timedelta(minutes=1)
+MODEL_UNAVAILABLE_DELAY = timedelta(minutes=10)
 
 
 @dataclass(frozen=True)
@@ -116,8 +125,8 @@ def _causes(exc: BaseException) -> Iterator[BaseException]:
 
 def waiting_reason(exc: BaseException, keyring: Keyring) -> str | None:
     """``queue.REASON_*`` when ``exc`` (or what caused it) is not the job's fault: the keys are
-    not ready, no bucket is connected yet, or running jobs hold the scratch space. None for a
-    failure of the job itself."""
+    not ready, no bucket is connected yet, running jobs hold the scratch space, or a model cannot
+    be fetched. None for a failure of the job itself."""
     for cause in _causes(exc):
         if isinstance(cause, KeyLifecycleError):
             if is_key_state_error(cause, keyring.status):
@@ -127,6 +136,8 @@ def waiting_reason(exc: BaseException, keyring: Keyring) -> str | None:
             return queue.REASON_STORAGE_NOT_CONFIGURED
         if isinstance(cause, ScratchBusy):
             return queue.REASON_SCRATCH_BUSY
+        if isinstance(cause, ModelUnavailable):
+            return queue.REASON_MODEL_UNAVAILABLE
     return None
 
 
@@ -398,6 +409,9 @@ class Worker:
 
     async def _claim_cycle(self) -> None:
         free = self._cap - len(self._inflight)
+        # Quiet stages wait for the others, but not for a transcode, which can take hours.
+        loud = any(self._running.get(s) for s in STAGES_AHEAD - {STAGE_VIDEO})
+        quiet = any(self._running.get(s.stage) for s in self._registry.values() if s.quiet)
         wanted = [
             queue.Wanted(
                 stage=spec.stage,
@@ -405,10 +419,12 @@ class Worker:
                 lease=spec.lease,
                 idle=not self._running.get(spec.stage),
                 decodes=spec.decodes,
+                quiet=spec.quiet,
             )
             for spec in self._registry.values()
             # With a single slot, a transcode that runs holds up every thumbnail claimed now.
             if not (spec.decodes and self._limits.decoders.blocked)
+            and not (spec.quiet and (loud or quiet))
         ]
         wanted = [w for w in wanted if w.free > 0]
         if not wanted:
@@ -422,6 +438,7 @@ class Worker:
                 wanted=wanted,
                 batch=free,
                 decode_free=max(0, places - decoding),
+                ahead=STAGES_AHEAD & self._registry.keys(),
                 now=self._clock(),
             )
         for job in jobs:
@@ -507,7 +524,8 @@ class Worker:
         completing: asyncio.Event,
         jlog: logging.LoggerAdapter[logging.Logger],
     ) -> str:
-        """Run the handler; returns ``succeeded``, ``retry``, ``waiting``, ``dead`` or ``lost``.
+        """Run the handler; returns ``succeeded``, ``cancelled``, ``retry``, ``waiting``, ``dead``
+        or ``lost``.
         ``completing`` is set once the job's row says that it is done (not committed yet)."""
         error: str
         retryable = True
@@ -530,6 +548,12 @@ class Worker:
                 await session.rollback()
                 await ctx.settle(committed=False)
                 raise
+            except NotWanted:
+                await session.rollback()
+                await ctx.settle(committed=False)
+                await queue.cancel(session, job.id, worker_id=job.worker_id, now=self._clock())
+                await session.commit()
+                return "cancelled"
             except PermanentError as exc:
                 await session.rollback()
                 error, retryable = f"{exc}", False
@@ -572,11 +596,10 @@ class Worker:
                     job.worker_id,
                     waiting,
                     error,
-                    delay=(
-                        SCRATCH_BUSY_DELAY
-                        if waiting == queue.REASON_SCRATCH_BUSY
-                        else self._defer_delay
-                    ),
+                    delay={
+                        queue.REASON_SCRATCH_BUSY: SCRATCH_BUSY_DELAY,
+                        queue.REASON_MODEL_UNAVAILABLE: MODEL_UNAVAILABLE_DELAY,
+                    }.get(waiting, self._defer_delay),
                     now=self._clock(),
                 )
                 await db.commit()

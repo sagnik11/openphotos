@@ -68,6 +68,8 @@ L_MK_ID = b"OpenPhotos/v1/master/key-id"
 L_KEK_WRAP = b"OpenPhotos/v1/kek-wrap"
 L_SECRET = b"OpenPhotos/v1/secret"
 L_KIT = b"OpenPhotos/v1/recovery-kit"
+L_VECTOR_KEY = b"OpenPhotos/v1/vector-key"
+L_VECTOR = b"OpenPhotos/v1/vector"
 KIT_PREFIX = "OPK1"
 WRAPPED_KEY_VERSION = 0x01
 SECRET_BLOB_VERSION = 0x01
@@ -146,6 +148,27 @@ def open_secret(mks: MasterKeys, blob: bytes, *, instance_id: bytes, name: str) 
 
 
 # --- Recovery kit (section 6.2) ------------------------------------------------------------
+
+
+def _vector_aad(prefix: bytes, library_id: bytes, kind: int, row_id: bytes, part: int, model: str) -> bytes:
+    m = model.encode()
+    return L_VECTOR + prefix + library_id + bytes([kind]) + row_id + bytes([part]) + struct.pack(">H", len(m)) + m
+
+
+def seal_vector(lk: bytes, nonce: bytes, vector: bytes, *, library_id: bytes, version: int, kind: int,
+                row_id: bytes, part: int, model: str) -> bytes:
+    prefix = b"\x01" + struct.pack(">I", version)
+    aad = _vector_aad(prefix, library_id, kind, row_id, part, model)
+    return prefix + nonce + AESGCM(hkdf(lk, L_VECTOR_KEY)).encrypt(nonce, vector, aad)
+
+
+def open_vector(lk: bytes, blob: bytes, *, library_id: bytes, version: int, kind: int, row_id: bytes, part: int,
+                model: str) -> bytes:
+    prefix = b"\x01" + struct.pack(">I", version)
+    if blob[:5] != prefix:
+        raise ValueError("bad version")
+    aad = _vector_aad(prefix, library_id, kind, row_id, part, model)
+    return AESGCM(hkdf(lk, L_VECTOR_KEY)).decrypt(blob[5:17], blob[17:], aad)
 
 
 def kit_encode(mk: bytes) -> str:
@@ -509,8 +532,40 @@ def generate() -> dict:
         "first_chunk": tail.first_chunk,
         "skip": tail.skip,
     }
+    v["vectors"] = vector_cases()
     v["negative"] = run_negative()
     return v
+
+
+VECTOR_CASES = [
+    # (name, library key, version, kind (1 asset, 2 face), row n, part, model, floats)
+    ("photo", "library_key_v1", 1, 1, 11, 0, "test-image-model", (1.0, 0.0, -0.5, 0.25)),
+    ("video-frame-2", "library_key_v2", 2, 1, 12, 2, "test-image-model", (0.0, -1.0)),
+    ("face", "library_key_v1", 1, 2, 13, 0, "test-face-model", (0.6, 0.8)),
+]
+
+
+def vector_cases() -> list[dict]:
+    out = []
+    for name, key, version, kind, n, part, model, floats in VECTOR_CASES:
+        plain = struct.pack(f"<{len(floats)}e", *floats)
+        nonce = wrap_nonce_for(n)
+        where = dict(library_id=FIXED["library_id"], version=version, kind=kind, row_id=obj_id(n), part=part,
+                     model=model)
+        sealed = seal_vector(FIXED[key], nonce, plain, **where)
+        assert open_vector(FIXED[key], sealed, **where) == plain
+        for moved in ({"row_id": obj_id(99)}, {"part": part + 1}, {"kind": 3 - kind}, {"model": model + "2"},
+                      {"library_id": FIXED["instance_id"]}):
+            try:
+                open_vector(FIXED[key], sealed, **{**where, **moved})
+            except InvalidTag:
+                continue
+            raise AssertionError(f"{name}: opened with another {moved}")
+        out.append({"name": name, "library_key": key, "version": version, "kind": kind,
+                    "row_id": str(uuid.UUID(bytes=obj_id(n))), "part": part, "model": model,
+                    "nonce": nonce.hex(), "subkey": hkdf(FIXED[key], L_VECTOR_KEY).hex(),
+                    "plaintext": plain.hex(), "sealed": sealed.hex()})
+    return out
 
 
 # --- Negative tests ------------------------------------------------------------------------
