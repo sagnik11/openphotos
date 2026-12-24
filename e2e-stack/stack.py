@@ -29,6 +29,7 @@ import shutil
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -210,13 +211,20 @@ def jobs(_: argparse.Namespace) -> int:
     """From the worker's log: a line for each job that ended, and what it says of the models."""
     _, stack = load()
     lines = ds.run(stack.compose("logs", "--no-color", "--no-log-prefix", "worker")).stdout
-    done = []
+    done, started = [], {}
     for line in lines.decode(errors="replace").splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if "duration_ms" in entry and "stage" in entry:
+        what, job = str(entry.get("msg", "")), entry.get("job_id")
+        if job and what == "job started":
+            started[job] = datetime.fromisoformat(entry["ts"])
+            continue
+        if job in started and what in ("job succeeded", "job retry", "job dead"):
+            # The worker's own duration_ms does not reach its log.
+            took = datetime.fromisoformat(entry["ts"]) - started.pop(job)
+            entry |= {"outcome": what[4:], "duration_ms": round(took.total_seconds() * 1000)}
             keep = ("ts", "stage", "asset_id", "outcome", "duration_ms")
         elif entry.get("logger") == "openphotos.ml":
             keep = ("ts", "msg", "bytes")

@@ -630,8 +630,9 @@ test('after a restart of the api and the worker everything still works', async (
 /** What the logs and the kernel say about time and memory so far. */
 function report(when: string) {
   const all = jobs()
-  for (const stage of ['thumbnails', 'video', 'embed', 'faces', 'people-group']) {
+  for (const stage of ['thumb', 'preview', 'video', 'embed', 'faces', 'people-group']) {
     const done = all.filter((j) => j.stage === stage && j.outcome === 'succeeded').map((j) => j.duration_ms!)
+    if (stage === 'embed') expect.soft(done.length, 'jobs of the search in the log').toBeGreaterThanOrEqual(uploaded.length)
     if (done.length === 0) continue
     // The first of each loads its model, and fetches it if nobody has yet.
     measured(`${when}: ${stage} jobs: the first ${done[0]} ms, then ${spread(done.slice(1))}`)
