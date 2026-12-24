@@ -167,7 +167,11 @@ def average_linkage(
     if len(vectors) < 2:
         return []
     # An order that depends on the vectors alone, so the order they came in changes nothing.
-    order = np.lexsort(vectors.T)
+    # This is ``np.lexsort(vectors.T)``, a column at a time: all at once takes seconds.
+    order = np.arange(len(vectors))
+    for column in vectors.T:
+        check()
+        order = order[np.argsort(column[order], kind="stable")]
     groups = _Groups(vectors[order], threshold, check)
     groups.search(groups.open)
     groups.choose(groups.open)

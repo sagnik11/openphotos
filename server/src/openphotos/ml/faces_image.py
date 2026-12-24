@@ -34,7 +34,8 @@ def shrink(picture: Pixels, factor: int) -> Floats:
     rows, columns = picture.shape[0] // factor, picture.shape[1] // factor
     squares = picture.reshape(rows, factor, columns, factor, 3)
     # Summed as whole numbers: no large array of floats.
-    return squares.sum(axis=(1, 3), dtype=np.uint32).astype(np.float32) / (factor * factor)
+    total = squares.sum(axis=(1, 3), dtype=np.uint32)
+    return np.asarray(total.astype(np.float32) / (factor * factor), dtype=np.float32)
 
 
 def _sample(source: NDArray[Any], x: Matrix, y: Matrix, *, repeat_edge: bool) -> Floats:
