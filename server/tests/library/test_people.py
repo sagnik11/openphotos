@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import peoplekit as kit
 import pytest
+import tinysearch
 from fastapi import FastAPI
 from librarykit import Who, bucket, keys_of, run_stage
 from sqlalchemy import delete, func, select, update
@@ -625,6 +626,65 @@ async def test_a_partner_learns_nothing(on: FastAPI, api: httpx.AsyncClient, who
             )
         ).tuples()
         assert all(face_library == library for face_library, library in rows)
+
+
+@pytest.fixture
+async def searching(on: FastAPI, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FastAPI]:
+    """Smart search beside people, each with its own model."""
+
+    async def fetch(file: ModelFile) -> bytes:
+        return tinysearch.BY_HASH.get(file.sha256, kit.TINY)
+
+    monkeypatch.setattr(files, "fetch", fetch)
+    on.state.settings.smart_search = "on"
+    with manifest.using({**kit.models(), "search": tinysearch.MODEL}):
+        yield on
+
+
+async def found(api: httpx.AsyncClient, filter_: dict[str, Any], **what: Any) -> set[str]:
+    answer = await ask(api, "POST", "/search", json={**what, "filter": filter_})
+    return {hit["asset"]["id"] for hit in answer["items"]}
+
+
+@pytest.mark.parametrize("level", ["operator", "owner", "me"])
+async def test_a_search_keeps_to_the_people_in_the_filter(
+    searching: FastAPI, api: httpx.AsyncClient, who: Who, level: str
+) -> None:
+    app, alice = searching, who.library()
+    named = str(await kit.photo(app, alice, "ben", file_name="red.jpg"))
+    shows = [["ann"], ["ann"], ["ann", "ben"], ["ben"]]  # Ann is a red square, Ben a green one
+    first, second, both, _ = [str(i) for i in await kit.photos(app, alice, shows)]
+    await run_stage(app, "embed")
+    ann = await person_in(api, uuid.UUID(first))
+    ben = await person_in(api, uuid.UUID(named))
+    assert ann and ben and ann != ben
+
+    red = {"text": "red"}
+    assert await found(api, {}, **red) == {named, first, second, both}
+    assert await found(api, {"personIds": [ann]}, **red) == {first, second, both}
+    assert await found(api, {"personIds": [ben]}, **red) == {named, both}
+    together = {"personIds": [ann, ben], "peopleMatch": "all"}
+    assert await found(api, together, **red) == {both}
+    assert await found(api, {"personIds": [ben]}, similarTo=first) == {both}
+
+    trip = await album(api, uuid.UUID(both))
+    await share(app, who, trip)
+    be(who, "bob")
+    theirs = {"albumIds": [trip]}
+    assert await found(api, theirs, **red) == {both}
+    refused = {"text": "red", "filter": {**theirs, "personIds": [ann]}}
+    answer = await ask(api, "POST", "/search", 422, json=refused)
+    assert answer["detail"]["code"] == "people_not_here"
+    assert await found(api, {"personIds": [ann]}, **red) == set()
+    be(who, "alice")
+
+    if level == "operator":
+        app.state.settings.faces = "off"
+    else:
+        await ask(api, "PUT", path_of(level), json={"people": False})
+    assert await found(api, {"personIds": [ann]}, **red) == set()
+    assert await found(api, {"personIds": [ben]}, similarTo=first) == set()
+    assert await found(api, {}, **red) == {named, first, second, both}  # search itself goes on
 
 
 # --- Off, and gone ------------------------------------------------------------------------------

@@ -158,7 +158,7 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`,
 * It covers what the caller's Photos page and shared albums show, by the same access rules and filters as the listing. A photo that is not shared never appears, not even as a count.
 * `ready: false` while the model is not there yet (then only names are matched) or not all vectors are in memory yet; the client says so, still shows what there is, and may ask again after some seconds. Of a library too large for the api's memory (more than about 170 000 photos) the newest are compared, and `ready` is still true.
 * `indexed` and `total` count what the search covers: the caller's library, or the albums in the filter.
-* `filter` is the whole shared filter of the listing, with `favorite` and the short form `albumId`.
+* `filter` is the whole shared filter of the listing, with `favorite` and the short form `albumId`. `personIds` and `peopleMatch` mean what they mean there: nothing is found by them when people is switched off, and 422 `people_not_here` with somebody else's album.
 * Photos of a shared album are found with `albumIds` or `albumId` in the filter, as in the listing. Other people's rows say `mine: false` and `ownerName` there. Without it, only the caller's own library is searched. `similarTo` may be any photo the caller can see.
 * 404 with the code `search_off`: the feature is off, by the operator or the owner. 404 `not_found`: the album or the `similarTo` photo is not there for the caller. 422: not exactly one of `text` (1 to 200 characters) and `similarTo`, or a `limit` over 500. 429 `rate_limited` with `Retry-After`: more than 60 in a minute.
 * The text is in the body only, and is neither logged nor stored.

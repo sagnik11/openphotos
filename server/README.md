@@ -3350,6 +3350,11 @@ gets it: the api never asks the source.
 * `faces` reads the preview, asks the sandboxed decoder for its pixels, and encodes all face pictures of a
   photo in one more decoder process (`sandbox.webps`). Vectors, rows and pictures are written in one
   transaction; the new objects go again if it does not commit, and the old ones after it does.
+* Nothing is decoded twice for a photo: `embed` looks at the 400 px thumbnail, `faces` at the preview. Of a
+  video each of the two takes its own three frames.
+* The worker keeps the models of both features in memory while there is work, and never runs two of these jobs
+  at once. The CI job "ML models" measures this with the largest pictures there are, prints the numbers, and
+  fails if it takes more than 1 GiB or grows from photo to photo.
 * `people-group` has one job row for a library, which each `faces` job pushes back a little. It loads the
   vectors 5000 at a time (about 600 bytes for a face in memory), compares in a thread, and writes with one
   statement that only touches faces that still have nobody. A grouping that was not wanted when its time came
