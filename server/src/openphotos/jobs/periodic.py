@@ -24,6 +24,8 @@ Stages (OP-031):
   and repairs them (``openphotos.jobs.keys``). It goes before backfill work.
 * ``backup``: every 30 minutes, once per server: backs the database up if the last
   backup is about a day old (``openphotos.jobs.backup``). It goes before backfill work.
+* ``ml-backfill``: every 10 minutes, once per server, unless both smart search and faces are
+  off: queues the photos they have not looked at yet, a batch at a time (``openphotos.jobs.ml``).
 
 Only stages the calling worker has a handler for are armed.
 
@@ -49,6 +51,7 @@ from openphotos.jobs.stages import (
     STAGE_BACKUP,
     STAGE_KEY_COPIES,
     STAGE_LOCATION_CHECK,
+    STAGE_ML_BACKFILL,
     STAGE_ORPHAN_SWEEP,
     STAGE_PLACE_BACKFILL,
     STAGE_TILES_BACKFILL,
@@ -90,6 +93,8 @@ def periodic_stages(settings: Settings) -> list[Periodic]:
                 per_library=True,
             )
         )
+    if settings.smart_search == "on" or settings.faces == "on":
+        stages.append(Periodic(STAGE_ML_BACKFILL, timedelta(minutes=10), per_library=False))
     if settings.orphan_sweep_interval_hours > 0:
         stages.append(
             Periodic(

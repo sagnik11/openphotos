@@ -22,7 +22,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 `POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
 
-**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items and estimates the rest. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". Below that it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
 
 ## 3. Models
 
@@ -45,11 +45,11 @@ Migration 0028 creates all of it.
 | Table | Columns that matter | In backups |
 |---|---|---|
 | `asset_vectors` | `asset_id`, `library_id`, `model`, `part` (0 to 2: frames of a video), `vector_enc`, `seq` | Structure only |
-| `people` | `id`, `library_id`, `name` (null: unnamed), `hidden`, `cover_face_id`, times | Yes |
+| `people` | `id`, `library_id`, `name` (null: unnamed; unique in a library, whatever the case of its letters), `hidden`, `cover_face_id`, times | Yes |
 | `faces` | `id`, `library_id`, `asset_id`, `person_id`, `assigned_by` (`auto`, `user`), `box` (0 to 1, on the upright picture), `frame`, `score`, `quality`, `crop_object_id`, `forgotten_at` | Yes |
 | `face_vectors` | `face_id`, `library_id`, `model`, `vector_enc`, `seq` | Structure only |
-| `face_not_person` | `face_id`, `person_id` ("not this person") | Yes |
-| `ml_progress` | per feature: state, items timed, seconds used, cost so far, last error | Yes |
+| `face_not_person` | `face_id`, `person_id`, `library_id` ("not this person") | Yes |
+| `ml_progress` | per feature: `state` (`preparing`, `indexing`, `idle`, `needs_ok`, `failed`), items timed, seconds and processor seconds used, cost so far, what the owner has allowed, last error | Yes |
 
 * **Vectors are biometric or can be partly turned back into a picture: never in plaintext** in the database, a log, an error, an export or an API answer. They are float16, normalised, sealed with AES-256-GCM under a key derived from the library's key for this purpose alone, bound to the row (library, asset or face, model, part). The format goes into [encryption.md](./encryption.md) with test vectors.
 * Face pictures (160 px WebP) are `facecrop` objects, encrypted like every other object, registered in `stored_objects`, so purge, orphan sweep and recovery treat them properly.
@@ -109,7 +109,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 }
 ```
 
-`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library; cost and the server's `on` are given to the owner only (`null` for others).
+`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
 
 | Route | Body | Who |
 |---|---|---|

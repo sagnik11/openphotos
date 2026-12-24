@@ -984,6 +984,9 @@ def write_env(work: Path) -> tuple[Path, dict[str, str]]:
         # Not on every address: some GitHub runners have a listener of their own on 127.0.0.2:443
         # ("outbound-proxy"), and binding 0.0.0.0:443 then fails with "address already in use".
         "OPENPHOTOS_PUBLISH_HTTPS": "127.0.0.1:443",
+        # They would download the models. tests/ml and the CI job "ML models" are for that.
+        "OPENPHOTOS_SMART_SEARCH": "off",
+        "OPENPHOTOS_FACES": "off",
         "S3_KEY": "smoke" + secrets.token_hex(8),
         "S3_SECRET": secrets.token_urlsafe(32),
     }

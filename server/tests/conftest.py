@@ -11,6 +11,9 @@ from openphotos.backups.pg import PgTools, PgUnusable
 from openphotos.config import Settings
 from pgkit import Databases
 
+# Off unless a test wants them: nothing then looks for photos to index, or for a model to fetch.
+os.environ["OPENPHOTOS_SMART_SEARCH"] = os.environ["OPENPHOTOS_FACES"] = "off"
+
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
 

@@ -1,0 +1,111 @@
+"""The frame around one ``embed`` or ``faces`` job::
+
+    @register(STAGE_FACES, version="1", quiet=True, timeout=300)
+    async def faces(ctx: JobContext) -> None:
+        async with work.item(ctx, PEOPLE) as item:
+            ...  # read what is needed with ctx.reader(); if it is done already: item.skip(); return
+            async with item.onnx("detect") as session:
+                out = await session.run({"input": picture})
+            ...  # write with ctx.session
+
+It ends the job (``NotWanted``) when the feature was switched off or paused since it was queued,
+fetches the models, measures the time, and writes the progress together with the job's result: two
+statements more than the work itself.
+"""
+
+import contextlib
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from sqlalchemy import text
+
+from openphotos.db.session import autocommit_session, engine_of
+from openphotos.jobs import queue
+from openphotos.jobs.registry import JobContext, NotWanted
+from openphotos.ml import features, files, manifest, progress
+from openphotos.ml.features import Feature
+from openphotos.ml.sessions import SESSIONS, Session, Sessions
+
+RETRY_MODEL_SECONDS = 600
+
+
+class Item:
+    def __init__(self, ctx: JobContext, feature: Feature, sessions: Sessions) -> None:
+        self._ctx = ctx
+        self._feature = feature
+        self._sessions = sessions
+        self.model = manifest.model(feature.name)
+        self.preparing = (0.0, 0.0)  # seconds, processor seconds
+        self.skipped = False
+
+    def skip(self) -> None:
+        """The work was done already, or the photo is gone: its time says nothing about others."""
+        self.skipped = True
+
+    async def _obtain(self, file: manifest.ModelFile) -> bytes:
+        async def fetching() -> None:
+            async with autocommit_session(engine_of(self._ctx.session)) as db:
+                await progress.set_state(db, self._feature, progress.PREPARING)
+
+        store = await self._ctx.object_store()
+        return await files.obtain(store, file, source=files.fetch, fetching=fetching)
+
+    @contextlib.asynccontextmanager
+    async def _timed(
+        self, loading: contextlib.AbstractAsyncContextManager[Any]
+    ) -> AsyncIterator[Any]:
+        started = time.monotonic(), time.process_time()
+        async with loading as loaded:
+            self.preparing = (
+                self.preparing[0] + time.monotonic() - started[0],
+                self.preparing[1] + time.process_time() - started[1],
+            )
+            yield loaded
+
+    def onnx(self, name: str) -> contextlib.AbstractAsyncContextManager[Session]:
+        """The model file ``name`` of the manifest, ready to run."""
+        return self._timed(self._sessions.onnx(self.model.files[name], self._obtain))
+
+
+@contextlib.asynccontextmanager
+async def item(
+    ctx: JobContext, feature: Feature, *, sessions: Sessions = SESSIONS
+) -> AsyncIterator[Item]:
+    async with ctx.reader() as db:
+        if not feature.allowed(ctx.settings) or not await features.wanted(
+            db, feature, ctx.job.library_id
+        ):
+            raise NotWanted
+    this = Item(ctx, feature, sessions)
+    started = time.monotonic(), time.process_time()
+    try:
+        yield this
+    except files.ModelUnavailable as exc:
+        await _no_model(ctx, feature, exc)
+        raise
+    seconds, cpu = time.monotonic() - started[0], time.process_time() - started[1]
+    if await progress.record(
+        ctx.session,
+        ctx.settings,
+        feature,
+        seconds=max(0.0, seconds - this.preparing[0]),
+        cpu_seconds=max(0.0, cpu - this.preparing[1]),
+        preparing=this.preparing,
+        timed=not this.skipped,
+    ):
+        await features.arm_backfill(ctx.session)
+
+
+async def _no_model(ctx: JobContext, feature: Feature, exc: files.ModelUnavailable) -> None:
+    """Say so, and have the other jobs wait as long as this one: each would ask the source again."""
+    async with autocommit_session(engine_of(ctx.session)) as db:
+        await progress.set_state(db, feature, progress.FAILED, error=str(exc))
+        await db.execute(
+            text(
+                "UPDATE jobs SET run_after = GREATEST(run_after, "
+                "CAST(:now AS timestamptz) + make_interval(secs => :wait)) "
+                "WHERE stage = :stage AND status = 'queued'"
+            ),
+            {"stage": feature.stage, "wait": RETRY_MODEL_SECONDS, "now": queue.utcnow()},
+        )

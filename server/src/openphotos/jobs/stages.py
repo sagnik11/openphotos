@@ -27,6 +27,12 @@ STAGE_TILES_BACKFILL = "tiles-backfill"
 # Photos in shared albums (OP-063, ``openphotos.jobs.location``): how to send them without their
 # location. Per library, no payload.
 STAGE_LOCATION_CHECK = "location-check"
+# Smart search and people (``openphotos.ml``). ``embed`` and ``faces`` belong to an asset and have
+# no payload; ``people-group`` is per library; ``ml-backfill`` is periodic and instance wide.
+STAGE_EMBED = "embed"
+STAGE_FACES = "faces"
+STAGE_PEOPLE_GROUP = "people-group"
+STAGE_ML_BACKFILL = "ml-backfill"
 STAGE_UPLOAD_VERIFY = "upload-verify"  # payload: {"uploadId": str}
 STAGE_UPLOAD_CLEANUP = "upload-cleanup"  # payload: {"uploadId": str}
 
@@ -46,3 +52,17 @@ STAGE_KEY_COPIES = "key-copies"
 
 # The daily database backup (``openphotos.jobs.backup``). Instance wide, no payload.
 STAGE_BACKUP = "backup"
+
+# What people wait for, or what must not be late: while a job of these is due, no ``quiet`` stage
+# starts one.
+STAGES_AHEAD = frozenset(
+    {
+        STAGE_METADATA,
+        STAGE_PLACE,
+        STAGE_THUMB,
+        STAGE_PREVIEW,
+        STAGE_VIDEO,
+        STAGE_UPLOAD_VERIFY,
+        STAGE_BACKUP,
+    }
+)

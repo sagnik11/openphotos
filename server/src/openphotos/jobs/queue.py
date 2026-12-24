@@ -29,7 +29,7 @@ Semantics, in short:
 
 import re
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -66,6 +66,7 @@ DEFER_DELAY = timedelta(seconds=10)
 REASON_KEYS_NOT_READY = "keys_not_ready"
 REASON_STORAGE_NOT_CONFIGURED = "storage_not_configured"
 REASON_SCRATCH_BUSY = "scratch_busy"  # other jobs have claimed the scratch space for now
+REASON_MODEL_UNAVAILABLE = "model_unavailable"  # smart search, faces: could not fetch the model
 
 # The error text (``<exception class>: <message>``) that such failures recorded before the worker
 # deferred them, when they used up the attempts and went dead. The messages are the ones
@@ -371,15 +372,22 @@ class Wanted:
     lease: timedelta
     idle: bool = False  # it runs none of this stage
     decodes: bool = False  # these stages share ``decode_free`` places
+    quiet: bool = False  # these start one at a time, and only when nothing of ``ahead`` waits
 
 
 _CLAIM_DUE = text(
     """
 WITH wanted AS (
-    SELECT * FROM unnest(:stages, :free, :leases, :idle, :decodes)
-        AS w(stage, free, lease, idle, decodes)
+    SELECT * FROM unnest(:stages, :free, :leases, :idle, :decodes, :quiet)
+        AS w(stage, free, lease, idle, decodes, quiet)
+    WHERE NOT w.quiet OR NOT EXISTS (
+        SELECT 1 FROM jobs a
+        WHERE a.status = 'queued' AND a.run_after <= :now AND a.stage = ANY(:ahead)
+    )
 ), due AS (
-    SELECT c.*, w.lease, w.idle, w.decodes,
+    SELECT c.*, w.lease, w.idle, w.decodes, w.quiet,
+           row_number() OVER (PARTITION BY w.quiet
+                              ORDER BY c.priority, c.run_after, c.id) AS in_quiet,
            row_number() OVER (PARTITION BY w.stage
                               ORDER BY c.priority, c.run_after, c.id) AS in_stage,
            row_number() OVER (PARTITION BY w.decodes
@@ -393,8 +401,8 @@ WITH wanted AS (
     ) c
 ), picked AS MATERIALIZED (
     SELECT id, lease FROM due
-    WHERE NOT decodes OR in_group <= :decode_free
-    ORDER BY (idle AND in_stage = 1 AND NOT decodes) DESC, priority, run_after, id
+    WHERE (NOT decodes OR in_group <= :decode_free) AND (NOT quiet OR in_quiet = 1)
+    ORDER BY (idle AND in_stage = 1 AND NOT decodes AND NOT quiet) DESC, priority, run_after, id
     LIMIT :batch
 )
 UPDATE jobs SET status = 'running', attempts = jobs.attempts + 1, locked_by = :worker,
@@ -410,6 +418,8 @@ RETURNING jobs.id, jobs.library_id, jobs.asset_id, jobs.stage, jobs.payload, job
     bindparam("leases", type_=ARRAY(Double)),
     bindparam("idle", type_=ARRAY(Boolean)),
     bindparam("decodes", type_=ARRAY(Boolean)),
+    bindparam("quiet", type_=ARRAY(Boolean)),
+    bindparam("ahead", type_=ARRAY(Text)),
     bindparam("now", type_=DateTime(timezone=True)),
 )
 
@@ -421,6 +431,7 @@ async def claim_due(
     wanted: Iterable[Wanted],
     batch: int,
     decode_free: int,
+    ahead: Collection[str] = (),
     now: datetime | None = None,
 ) -> list[ClaimedJob]:
     """Atomically take up to ``batch`` due jobs of several stages, the most urgent first.
@@ -429,6 +440,8 @@ async def claim_due(
       stage never keeps another from running at all.
     * The stages that decode pictures or video share ``decode_free`` places, strictly by priority:
       deep-zoom tiles are taken only when fewer thumbnails wait than there are places.
+    * Of the ``quiet`` stages together at most one job is taken, and none while a due job of a
+      stage in ``ahead`` waits.
 
     Commit right after, to publish the leases (or run it in an autocommit session).
     """
@@ -444,6 +457,8 @@ async def claim_due(
                 "leases": [w.lease.total_seconds() for w in rows],
                 "idle": [w.idle for w in rows],
                 "decodes": [w.decodes for w in rows],
+                "quiet": [w.quiet for w in rows],
+                "ahead": sorted(ahead),
                 "decode_free": decode_free,
                 "batch": batch,
                 "worker": worker_id,
@@ -647,14 +662,22 @@ RETURNING status, stage
     )
 
 
-async def cancel(db: AsyncSession, job_id: uuid.UUID, *, now: datetime | None = None) -> bool:
-    """Cancel a queued or running job. A running handler learns at its next heartbeat."""
+async def cancel(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    *,
+    worker_id: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Cancel a queued or running job. A running handler learns at its next heartbeat.
+    ``worker_id``: only if that worker holds it."""
     result = await db.execute(
         text(
             "UPDATE jobs SET status = 'cancelled', locked_by = NULL, lease_expires_at = NULL, "
-            "updated_at = :now WHERE id = :id AND status IN ('queued', 'running')"
+            "updated_at = :now WHERE id = :id AND status IN ('queued', 'running') "
+            "AND (CAST(:worker AS text) IS NULL OR locked_by = :worker)"
         ),
-        {"id": job_id, "now": now or utcnow()},
+        {"id": job_id, "worker": worker_id, "now": now or utcnow()},
     )
     return _rows(result) > 0
 

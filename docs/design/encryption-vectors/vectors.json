@@ -145,6 +145,47 @@
     "first_chunk": 2,
     "skip": 990
   },
+  "vectors": [
+    {
+      "name": "photo",
+      "library_key": "library_key_v1",
+      "version": 1,
+      "kind": 1,
+      "row_id": "01940000-0000-7000-8000-00000000000b",
+      "part": 0,
+      "model": "test-image-model",
+      "nonce": "f429ed4af44a5001efc64d80",
+      "subkey": "226e7cb177aaa681aa64439e1949fddd56a66a455ba792a5cadded808189b781",
+      "plaintext": "003c000000b80034",
+      "sealed": "0100000001f429ed4af44a5001efc64d80055385206ee62a54d22f1d11f15c95d3a000b4520f16e79a"
+    },
+    {
+      "name": "video-frame-2",
+      "library_key": "library_key_v2",
+      "version": 2,
+      "kind": 1,
+      "row_id": "01940000-0000-7000-8000-00000000000c",
+      "part": 2,
+      "model": "test-image-model",
+      "nonce": "94e9f56d19729e20ba39f760",
+      "subkey": "189b528eacf33f05b2e6458d7d97ad07972a2716b95e86451d25927f6608cb4a",
+      "plaintext": "000000bc",
+      "sealed": "010000000294e9f56d19729e20ba39f7607d95836331a7c2dad2758d0882d53e3184a695e2"
+    },
+    {
+      "name": "face",
+      "library_key": "library_key_v1",
+      "version": 1,
+      "kind": 2,
+      "row_id": "01940000-0000-7000-8000-00000000000d",
+      "part": 0,
+      "model": "test-face-model",
+      "nonce": "66b281da93cca708ef2e60b7",
+      "subkey": "226e7cb177aaa681aa64439e1949fddd56a66a455ba792a5cadded808189b781",
+      "plaintext": "cd38663a",
+      "sealed": "010000000166b281da93cca708ef2e60b70992f14087c32ff3ddbb41202a493a5c46109a1d"
+    }
+  ],
   "negative": [
     {
       "case": "bit flip in fixed header (role byte)",

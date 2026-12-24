@@ -34,7 +34,10 @@ from openphotos.api.keygate import run_key_checks
 from openphotos.backups import service as backups
 from openphotos.backups.pg import PgTools
 from openphotos.config import Settings
+from openphotos.crypto import Expect, Role, decrypt_object
+from openphotos.db.models import AssetVector, StoredObject
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.ml import vectors
 from openphotos.storage import runtime
 from openphotos.storage.connection import Credentials, StorageSettings
 from openphotos.storage.factory import StorageConfigError
@@ -219,8 +222,9 @@ def anyio_backend() -> str:
 @pytest.fixture
 async def bucket() -> Bucket:
     made = Bucket()
-    for key, data in json.loads((HERE / "bucket.json").read_text())["objects"].items():
-        await made.put(key, base64.b64decode(data))
+    for file in ("bucket.json", "bucket-0028.json"):
+        for key, data in json.loads((HERE / file).read_text())["objects"].items():
+            await made.put(key, base64.b64decode(data))
     return made
 
 
@@ -342,6 +346,35 @@ async def check_library(site: Kept, start: str) -> None:
         (smart,) = await site.get("/api/smart-albums")
         assert (smart["name"], smart["missingAlbums"]) == ("Best of the trip", [])
         assert await site.index(**smart["filter"], sort=smart["sort"]) == [BEACH]
+    if start >= "0028":
+        await check_vectors(site)
+
+
+async def check_vectors(site: Kept) -> None:
+    """The sealed vectors that are there still open, and so does the face picture."""
+    state = site.apps[0].state
+    async with state.sessionmaker() as db:
+        rows = (await db.scalars(sa.select(AssetVector).order_by(AssetVector.seq))).all()
+        if rows:  # not after a restore
+            sealer = await vectors.sealer(
+                state.keyring, SqlKeyRepository(db), rows[0].library_id, [rows[0].vector_enc]
+            )
+            opened = [
+                sealer.open(
+                    row.vector_enc,
+                    kind=vectors.VectorKind.ASSET,
+                    row_id=row.asset_id,
+                    model=row.model,
+                    part=row.part,
+                )
+                for row in rows
+            ]
+            assert opened == [struct.pack("<2e", *v) for v in ((0.6, 0.8), (1, 0), (0, 1))]
+        crop = (await db.scalars(sa.select(StoredObject).filter_by(role="facecrop"))).one()
+        kek = await state.keyring.library_kek(SqlKeyRepository(db), crop.library_id)
+    data = b"".join([chunk async for chunk in await site.bucket.get(crop.key)])
+    expect = Expect.for_kek(kek, role=Role.FACECROP, object_id=crop.id)
+    assert decrypt_object(data, kek, expect) == b"face in beach.jpg"
 
 
 async def check_sharing(site: Kept, start: str) -> None:
@@ -404,7 +437,11 @@ async def test_an_upgrade_keeps_the_library(
     assert [r.getMessage() for r in caplog.records if r.name.startswith("openphotos")] == []
 
 
-@pytest.mark.parametrize("start", [v for v in ("0015", "0027") if v != HEAD])
+#: Backups have these without their rows: they are made again from the photos.
+REMADE = ("asset_vectors", "face_vectors")
+
+
+@pytest.mark.parametrize("start", ["0015", "0027", "0028"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,
@@ -444,6 +481,8 @@ async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     after = rows_of(target)
     # The backup noted itself in the settings, and so did the restore.
     del before["settings"]
+    for table in REMADE:
+        assert after[table] == [] and bool(before.pop(table, [])) is (start >= "0028")
     assert_nothing_lost(before, after)
     await check_app(target, bucket, kit, connected, start)
 
