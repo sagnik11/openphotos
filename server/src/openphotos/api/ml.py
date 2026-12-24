@@ -48,7 +48,7 @@ class FeatureOut(ApiModel):
     on: bool | None = Field(None, description="The server's switch. Null for all but the owner")
     state: State = "off"
     done: int = Field(0, description="Photos of the caller's library that were looked at")
-    total: int = 0
+    total: int = Field(0, description="Also those that still wait for their preview")
     failed: int = 0
     cost_so_far_usd: float | None = Field(None, description="Owner only; null: price not known")
     cost_estimate_usd: float | None = Field(
@@ -95,7 +95,9 @@ class ErasedOut(ApiModel):
     faces: int
     people: int
     pictures: int
-    vectors: int
+    vectors: int = Field(
+        description="Of faces. For search: the photos and videos (a video has up to three)"
+    )
 
 
 def _state(feature: Feature, now: Overview, library_id: uuid.UUID) -> State:

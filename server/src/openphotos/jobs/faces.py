@@ -17,13 +17,13 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import bindparam, delete, insert, select, text, update
+from sqlalchemy import bindparam, delete, exists, insert, select, text, update
 from sqlalchemy.dialects.postgresql import UUID
 
 from openphotos.crypto.keks import Kek
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Face, FaceVector, StoredObject
+from openphotos.db.models import Face, FaceNotPerson, FaceVector, StoredObject
 from openphotos.ids import uuid7
 from openphotos.jobs.registry import JobContext, NotWanted, PermanentError, register
 from openphotos.jobs.stages import STAGE_FACES, STAGE_PEOPLE_GROUP
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 STILL = ("preview2048", "thumb_m", "thumb256")
 SIDE = 2048
 SAME_FACE = 0.5  # intersection over union from which it is the face that was there before
-FORGOTTEN = 0.4  # the same for one that is not a face
+DECIDED = 0.4  # the same for one the user has said something about
 AT_ONCE = 8  # objects written at the same time
 MIB = 1024 * 1024
 
@@ -55,7 +55,9 @@ class Known:
     id: uuid.UUID
     frame: int
     box: Box
-    by_user: bool  # a user gave it to somebody
+    # The user has said who it is or is not, or has removed who it was. The row must stay: what was
+    # said would be lost with it.
+    decided: bool
     forgotten: bool
     crop_id: uuid.UUID | None
 
@@ -95,7 +97,7 @@ async def faces(ctx: JobContext) -> None:
                     for frame, picture in enumerate(pictures)
                     for face in look_at(detector.raw, recogniser.raw, picture, detecting)
                 ]
-                found = match(once_each(found, grouping), known)
+                found = settle(found, known, grouping)
                 return found + again(recogniser.raw, pictures, found, known)
 
             found = await asyncio.to_thread(looks)
@@ -117,10 +119,10 @@ async def _known(db: Any, asset_id: uuid.UUID) -> list[Known]:
             Face.id,
             Face.frame,
             Face.box,
-            Face.person_id,
             Face.assigned_by,
             Face.forgotten_at,
             Face.crop_object_id,
+            exists().where(FaceNotPerson.face_id == Face.id).label("refused"),
         ).where(Face.asset_id == asset_id)
     )
     return [
@@ -128,7 +130,7 @@ async def _known(db: Any, asset_id: uuid.UUID) -> list[Known]:
             id=row.id,
             frame=row.frame,
             box=tuple(row.box),
-            by_user=row.person_id is not None and row.assigned_by == "user",
+            decided=row.assigned_by == "user" or row.refused,
             forgotten=row.forgotten_at is not None,
             crop_id=row.crop_object_id,
         )
@@ -150,9 +152,20 @@ def overlap(a: Box, b: Box) -> float:
 
 
 def once_each(found: list[Spotted], rules: "Rules") -> list[Spotted]:
-    """Somebody who is in several frames of a video, once: where they are seen best."""
+    """Somebody who is in several frames of a video, once: where they were the last time, else where
+    they are seen best."""
+
+    def rank(one: Spotted) -> tuple[bool, bool, bool, float]:
+        old = one.known
+        return (
+            old is None or not old.forgotten,
+            old is None or not old.decided,
+            old is None,
+            -one.face.quality,
+        )
+
     kept: list[Spotted] = []
-    for one in sorted(found, key=lambda seen: -seen.face.quality):
+    for one in sorted(found, key=rank):
         if not any(
             one.frame != other.frame and float(one.face.vector @ other.face.vector) >= rules.link
             for other in kept
@@ -162,8 +175,7 @@ def once_each(found: list[Spotted], rules: "Rules") -> list[Spotted]:
 
 
 def match(found: list[Spotted], known: list[Known]) -> list[Spotted]:
-    """Finds each face among those of the last time, and leaves out what a user said is none."""
-    out: list[Spotted] = []
+    """Finds each face among those of the last time."""
     pairs = sorted(
         (
             (overlap(one.face.box, old.box), i, old)
@@ -176,21 +188,24 @@ def match(found: list[Spotted], known: list[Known]) -> list[Spotted]:
     of: dict[int, Known] = {}
     taken: set[uuid.UUID] = set()
     for alike, i, old in pairs:
-        if i in of or old.id in taken or alike < (FORGOTTEN if old.forgotten else SAME_FACE):
+        enough = DECIDED if old.forgotten or old.decided else SAME_FACE
+        if i in of or old.id in taken or alike < enough:
             continue
         of[i] = old
         taken.add(old.id)
-    for i, one in enumerate(found):
-        old = of.get(i)
-        if old is None or not old.forgotten:
-            out.append(replace(one, known=old))
-    return out
+    return [replace(one, known=of.get(i)) for i, one in enumerate(found)]
+
+
+def settle(found: list[Spotted], known: list[Known], rules: "Rules") -> list[Spotted]:
+    """The faces to store. What a user said is no face is left out, in the other frames too."""
+    once = once_each(match(found, known), rules)
+    return [one for one in once if one.known is None or not one.known.forgotten]
 
 
 def again(
     recogniser: Any, pictures: "list[Pixels]", found: list[Spotted], known: list[Known]
 ) -> list[Spotted]:
-    """The faces a user gave to somebody that were not found this time: with another model perhaps.
+    """The faces a user has decided about that were not found this time: with another model perhaps.
     They stay where they are. Their quality is 0, so they say nothing about what the person looks
     like."""
     import numpy as np
@@ -201,7 +216,7 @@ def again(
     there = {one.known.id for one in found if one.known is not None}
     out: list[Spotted] = []
     for old in known:
-        if not old.by_user or old.forgotten or old.id in there:
+        if not old.decided or old.forgotten or old.id in there:
             continue
         picture = pictures[min(old.frame, len(pictures) - 1)]
         size = np.array([picture.shape[1], picture.shape[0]] * 2) * np.array(old.box)
@@ -221,12 +236,19 @@ def again(
 _STILL_THERE = text(
     """
 SELECT a.id, f.id AS face, f.forgotten_at IS NOT NULL AS forgotten,
-       f.person_id IS NOT NULL AND f.assigned_by = 'user' AS by_user
+       f.assigned_by = 'user' AS by_user
 FROM (SELECT id FROM assets WHERE id = :asset AND trashed_at IS NULL
           AND purge_requested_at IS NULL FOR KEY SHARE) a
     LEFT JOIN (SELECT id, asset_id, forgotten_at, person_id, assigned_by FROM faces
                WHERE asset_id = :asset FOR UPDATE) f ON f.asset_id = a.id"""
 ).bindparams(bindparam("asset", type_=UUID(as_uuid=True)))
+
+
+class DecidedMeanwhile(Exception):  # noqa: N818 - not a failure: the next attempt sees it
+    """The user has said something about a face that this job did not find."""
+
+    def __init__(self) -> None:
+        super().__init__("a face was corrected while the photo was looked at; looking again")
 
 
 async def _store(
@@ -256,12 +278,14 @@ async def _store(
     gone = [
         old.id
         for old in known
-        if old.id in now
-        and old.id not in kept
-        and not now[old.id].forgotten
-        # Given to somebody since this job began, and not found: it stays, and is looked at again.
-        and not now[old.id].by_user
+        if old.id in now and old.id not in kept and not old.decided and not now[old.id].forgotten
     ]
+    if gone and (
+        any(now[face].by_user for face in gone)
+        # Asked only now that the faces are locked: nothing more can be said about them.
+        or await db.scalar(select(exists().where(FaceNotPerson.face_id.in_(gone))))
+    ):
+        raise DecidedMeanwhile
     old_crops = [old.crop_id for old in known if old.crop_id and (old.id in kept or old.id in gone)]
     wanted_crops = {crop.id for _, crop in stored}
     db.add_all(crop for crop in crops if crop.id in wanted_crops)
@@ -391,7 +415,9 @@ async def people_group(ctx: JobContext) -> None:
     if loaded.unreadable:
         ctx.log.warning("face vectors that do not open", extra={"count": loaded.unreadable})
     decision = await people.in_thread(lambda check: people.decide(loaded.faces, rules, check))
-    given = await people.keep(ctx.session, library_id, loaded.ids, decision)
+    given = await people.keep(
+        ctx.session, library_id, loaded.ids, decision, smallest=rules.min_group
+    )
     ctx.log.info(
         "faces grouped",
         extra={"faces": len(loaded.ids), "given": given, "groups": len(decision.groups)},

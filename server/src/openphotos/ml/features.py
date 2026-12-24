@@ -41,6 +41,8 @@ from openphotos.jobs.stages import (
     STAGE_FACES,
     STAGE_ML_BACKFILL,
     STAGE_PEOPLE_GROUP,
+    STAGE_THUMB,
+    STAGE_VIDEO,
 )
 from openphotos.jobs.wake import request_wake
 from openphotos.ml import manifest
@@ -102,6 +104,10 @@ def available(settings: Settings) -> list[Feature]:
 LISTED = """a.trashed_at IS NULL AND NOT (a.is_raw AND a.paired_with IS NOT NULL AND EXISTS (
     SELECT 1 FROM assets p WHERE p.id = a.paired_with AND p.trashed_at IS NULL))"""
 _COUNTS = f"{LISTED} AND a.preview_status = 'ready'"
+# Just uploaded: its picture is still to be made. Without such a job it has failed for good.
+_COMING = f"""{LISTED} AND a.preview_status IS NULL AND EXISTS (
+    SELECT 1 FROM jobs c WHERE c.asset_id = a.id AND c.stage IN ('{STAGE_THUMB}', '{STAGE_VIDEO}')
+        AND c.status IN ('queued', 'running'))"""  # noqa: S608
 
 _MISSING = {
     SEARCH.name: """NOT EXISTS (
@@ -147,8 +153,8 @@ def _run(sql: str, params: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
 class Counts:
     """Photos of one library."""
 
-    total: int
-    missing: int  # ``failed`` ones among them
+    total: int  # with those that still wait for their preview
+    missing: int  # these too, and the ``failed`` ones
     failed: int
 
 
@@ -201,7 +207,7 @@ async def overview(
                 f"(SELECT jsonb_build_array(count(*), count(*) FILTER (WHERE m), "  # noqa: S608
                 f"count(*) FILTER (WHERE m AND {dead})) "
                 f"FROM (SELECT a.id, {missing} AS m FROM assets a "
-                f"WHERE a.library_id = :library AND {_COUNTS}) a) AS mine_{f.name}"
+                f"WHERE a.library_id = :library AND ({_COUNTS} OR {_COMING})) a) AS mine_{f.name}"
             )
         if server:
             columns.append(

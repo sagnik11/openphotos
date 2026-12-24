@@ -76,7 +76,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 **Grouping rules**
 
 * Only `people-group` gives a face to somebody, so everything is compared in one place, with few statements, and no job keeps vectors in memory for the next. A new photo of a known person is recognised about a minute later.
-* A photo that is looked at again keeps its faces: one in the same place (half of the two boxes in common) has the same id, person and corrections. A face the user has given to somebody stays even if it is not found again.
+* A photo that is looked at again keeps its faces: one in the same place (half of the two boxes in common) has the same id, person and corrections. A face the user has said something about (who it is, who it is not, or that its person was removed) stays even if it is not found again, and so does what was said. If the user says it while the photo is being looked at, the job begins again.
 * While people who are there have no vectors of the current model (after a restore, or with a new model), nothing is grouped: everybody would be made a second time.
 * A new face goes to a person when it is similar enough to that person's good faces and clearly closer to them than to the next person, and no `face_not_person` row forbids it. Else it joins the pool.
 * A new person needs 3 good faces in different pictures. A group without a name is shown from 3 photos on.
@@ -131,7 +131,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 }
 ```
 
-`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
+`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library, with the photos that still wait for their preview in `total` (not those whose preview has failed for good), so the state right after an upload is `waiting` and not `idle`; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
 
 | Route | Body | Who |
 |---|---|---|
@@ -141,7 +141,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 | `POST /api/ml/search/delete` | | owner: all search data of the server |
 | `POST /api/ml/people/delete` | `{ "scope": "me" \| "server" }` | own library; `server`: owner |
 
-The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`, and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
+The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` (for search, `vectors` is the number of photos and videos that had any: a video has up to three), and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
 
 ### 7.2 Search
 
@@ -154,7 +154,19 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`,
 
 → `{ "items": [ { "asset": <the row of /api/assets/query>, "match": "name" | "strong" | "weak" } ], "indexed": 180, "total": 262, "ready": true }`
 
-* Exact matches of the name or album come first, then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest.
+* Exact matches of the name or album come first, then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest. When nothing is `strong`, the first 12 weak ones are returned.
+* How a text is compared (`ml/search.py`, `less`): its vector is the mean of three phrases ("a photo of {}", "{}", "this is a photo of {}"), without a "photo of" that the text itself begins with. From each score 1.5 times the mean score of the whole library is taken off (the mean counts from -0.02 to 0.03; with an album in the filter, the mean and the number are those of the photos in it, so that a partner learns nothing about the others): letters without a meaning are a little like every picture, words are not. The thresholds, 0.035 and 0.06, are for 150 photos and change by 0.006 times ln(n / 150), but do not fall below those for 55 photos, because the best of many chance matches is better than the best of a few.
+* Measured with random parts of 1 375 (the first three lines) and 3 962 public-domain pictures of NASA, 60 words that some of them show (by their captions) and 40 texts without a meaning:
+
+  | Photos | Texts without a meaning that find something | Words with a right photo among the first 12 |
+  |---|---|---|
+  | 30 | 7 % | 68 % |
+  | 150 | 12 % | 85 % |
+  | 500 | 10 % | 89 % |
+  | 1 500 | 10 % | 93 % |
+  | 3 962 | 10 % | 93 % |
+
+  A word for something that is in no photo mostly finds a few weak ones: that cannot be told from a photo that shows it badly. The captions are not exact, so the last column compares rules; it does not say how good the search is. The 8 bit models stay: with full precision the order is hardly better (mean average precision 0.45 instead of 0.44), for a text part of 221 or 441 MB instead of 111. It is better for a few words of other languages ("hund", "xmas").
 * It covers what the caller's Photos page and shared albums show, by the same access rules and filters as the listing. A photo that is not shared never appears, not even as a count.
 * `ready: false` while the model is not there yet (then only names are matched) or not all vectors are in memory yet; the client says so, still shows what there is, and may ask again after some seconds. Of a library too large for the api's memory (more than about 170 000 photos) the newest are compared, and `ready` is still true.
 * `indexed` and `total` count what the search covers: the caller's library, or the albums in the filter.
@@ -174,7 +186,7 @@ All of it covers the caller's own library only. A person: `{ "id", "name": strin
 | `GET /api/people/{id}` | The person with `firstTakenAt` and `lastTakenAt` (like the `sortKey` of a photo, or `null`) |
 | `PATCH /api/people/{id}` | `{ name?, hidden?, coverFaceId? }`. → the person. `null` takes a name away, or leaves the picture to the server. A name that exists already, whatever the case of its letters, answers 409 with `detail: { code: "name_taken", message, personId }`, and the client offers to merge |
 | `POST /api/people/merge` | `{ targetId, sourceIds }` → `{ undoId }`, valid for a minute. A target without a name takes that of the first source with one. What was said about the sources, and smart albums that name them, now mean the target |
-| `POST /api/people/merge/undo` | `{ undoId }`. The people are back with their ids; what was changed since the merge stays. 404 after a minute |
+| `POST /api/people/merge/undo` | `{ undoId }`. The people are back with their ids; what was said since the merge stays, also where the merge had said the same. 404 after a minute |
 | `DELETE /api/people/{id}` | Forgets the group; its faces have nobody and do not form a group again (section 5). Photos stay |
 | `GET /api/people/{id}/faces?cursor=` | `{ items: [{ id, assetId, quality, assignedBy }], nextCursor }`, the newest photos first |
 | `GET /api/people/suggestions` | `{ items: [{ kind: "face", face: { id, assetId }, person } \| { kind: "same", a, b }] }`, at most 50; `person`, `a` and `b` are whole persons. Computed at each request. A face is only asked about for somebody who has a name, and two people who both have one are not asked about |

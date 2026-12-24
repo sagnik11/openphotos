@@ -573,7 +573,7 @@ async def facet_counts(
         people=[
             PersonCount(id=p.id, name=p.name, count=n, cover_face_id=p.cover_face_id)
             for p in known
-            if p.shown and ((n := people.get(p.id, 0)) or p.id in flt.people)
+            if ((n := people.get(p.id, 0)) and p.shown) or p.id in flt.people
         ],
     )
     return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=flat["seq", None])

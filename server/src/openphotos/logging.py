@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,6 +38,14 @@ class JsonFormatter(logging.Formatter):
             if key not in _RESERVED:
                 payload[key] = value
         return json.dumps(payload, default=str)
+
+
+class ContextLogger(logging.LoggerAdapter[logging.Logger]):
+    """Adds its own fields to those of a line. (``LoggerAdapter`` drops the line's.)"""
+
+    def process(self, msg: Any, kwargs: MutableMapping[str, Any]) -> tuple[Any, Any]:
+        kwargs["extra"] = {**(kwargs.get("extra") or {}), **(self.extra or {})}
+        return msg, kwargs
 
 
 def configure_logging(level: str = "INFO", fmt: str = "json") -> None:

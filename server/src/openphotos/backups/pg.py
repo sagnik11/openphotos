@@ -252,5 +252,9 @@ async def stop(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+    # ``wait`` returns when the pipes have ended, too. asyncio stops reading a pipe whose buffer is
+    # full, so what is in there has to go, or it would wait for ever.
+    with contextlib.suppress(RuntimeError):  # somebody else is reading it already
+        await drain(proc.stdout)
     with contextlib.suppress(ProcessLookupError):
         await proc.wait()
