@@ -318,7 +318,12 @@ test('says when people is off, still working, or has found nobody', async ({ pag
   const { ml, people } = await start(page, { on: false, state: 'off' })
   await page.goto('/people')
   await expect(page.getByRole('heading', { name: 'People is turned off' })).toBeVisible()
+  await expect(page.getByText('You can turn it on in Account.')).toBeVisible()
   await expect(page.getByRole('link', { name: 'Go to Account' })).toBeVisible()
+  // Somebody who is not the owner cannot.
+  ml.people.on = null
+  await page.reload()
+  await expect(page.getByText('The owner of this server has turned it off.')).toBeVisible()
   expect(people.sent).toEqual([])
 
   people.people = []

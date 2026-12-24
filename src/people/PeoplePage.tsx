@@ -70,7 +70,7 @@ export function PeopleGate({ children }: { children: ReactNode }) {
   const { people } = answer
   if (people.on === false || !people.onForMe || people.state === 'off') {
     return (
-      <Empty title={t('people.off.title')} body={people.onForMe && people.on !== true ? t('people.off.bodyServer') : t('people.off.body')}>
+      <Empty title={t('people.off.title')} body={people.on === null && people.onForMe ? t('people.off.bodyServer') : t('people.off.body')}>
         <Link className="btn btn--secondary" to="/account">
           {t('people.off.account')}
         </Link>
