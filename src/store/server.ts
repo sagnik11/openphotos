@@ -32,6 +32,7 @@ import { ResultsLoader } from '../ml/results'
 import type { SearchAnswer } from '../ml/types'
 import { TimelineIndexLoader, type IndexAnswer, type TimelineEventsConnector, type TimelineFilter } from '../timeline/indexLoader'
 import type { EarlyAnswers } from './early'
+import { onPeopleChanged } from '../ml/state'
 import type { AlbumSummary, Photo } from '../types'
 import { clearDetailCache } from '../viewer/assetDetail'
 import { FIRST_ROWS, PAGE_SIZE, type AlbumRow, type AssetRow, type Changes, type LibraryApi, type LibrarySummary, type PageQuery } from './api'
@@ -304,6 +305,7 @@ export class ServerLibraryStore implements LibraryStore {
 
   dispose() {
     this.disposed = true
+    this.leavePeople()
     this.closeEvents?.()
     this.closeEvents = null
     this.stopPolling()
@@ -315,6 +317,11 @@ export class ServerLibraryStore implements LibraryStore {
     }
     for (const loader of this.timelines.values()) loader.dispose()
   }
+
+  /** Lists filtered by people: a merge, or a face that was somebody else, changes them without a change to a photo. */
+  private readonly leavePeople = onPeopleChanged(() => {
+    for (const loader of this.timelines.values()) if (loader.filter.personIds?.length) void loader.load().catch(() => {})
+  })
 
   // --- timeline -----------------------------------------------------------------------------------------------
 

@@ -29,6 +29,8 @@ describe('the saved filter', () => {
     orientations: ['portrait'],
     uploadedBy: [GONE],
     albums: [GONE],
+    personIds: [GONE, '018f0000-0000-7000-8000-000000000002'],
+    peopleMatch: 'all',
     sort: 'size-desc',
   }
 

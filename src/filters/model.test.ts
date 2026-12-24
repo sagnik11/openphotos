@@ -40,6 +40,8 @@ const full: FilterState = {
   orientations: ['portrait', 'panorama'],
   uploadedBy: ['018f0000-0000-7000-8000-0000000000a2'],
   albums: ['0194a000-0000-7000-8000-000000000001'],
+  personIds: ['018f0000-0000-7000-8000-0000000000c1', '018f0000-0000-7000-8000-0000000000c2'],
+  peopleMatch: 'all',
   sort: 'size-desc',
 }
 
@@ -146,6 +148,8 @@ describe('the server filter', () => {
       cameraMakes: ['Canon'],
       cameraModels: ['EOS R5', 'Model, with a comma'],
       lenses: ['', 'RF24-70mm F2.8'],
+      personIds: ['018f0000-0000-7000-8000-0000000000c1', '018f0000-0000-7000-8000-0000000000c2'],
+      peopleMatch: 'all',
       placeIds: ['018f0000-0000-7000-8000-0000000000b1', '1271157', 'none'],
       hasLocation: false,
       fileTypes: ['image/heic', 'image/x-canon-cr2'],
@@ -181,12 +185,26 @@ describe('the server filter', () => {
   })
 })
 
+describe('people', () => {
+  const one = '018f0000-0000-7000-8000-0000000000c1'
+
+  it('asks for all of them together only when there is more than one', () => {
+    expect(toServerFilter({ ...EMPTY_FILTERS, personIds: [one], peopleMatch: 'all' })).toEqual({ personIds: [one] })
+    expect(toServerFilter({ ...EMPTY_FILTERS, personIds: full.personIds })).toEqual({ personIds: full.personIds })
+  })
+
+  it('takes ids from the address and nothing else', () => {
+    expect(parse(`person=${one}`)).toMatchObject({ state: { personIds: [one], peopleMatch: 'any' }, invalid: false })
+    expect(parse('person=Mina')).toMatchObject({ state: { personIds: [] }, invalid: true })
+  })
+})
+
 describe('the filter model', () => {
   it('counts what is chosen per facet and in all', () => {
     expect(facetCount(full, 'date')).toBe(2 + 2 + 1 + 1)
     expect(facetCount(full, 'camera')).toBe(3)
     expect(facetCount(full, 'location')).toBe(1)
-    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1 + 1)
+    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1 + 1 + 2)
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0)
   })
 

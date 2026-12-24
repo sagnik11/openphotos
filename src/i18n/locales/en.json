@@ -8,6 +8,7 @@
     "albums": "Albums",
     "map": "Map",
     "places": "Places",
+    "people": "People",
     "account": "Account",
     "users": "Users",
     "storage": "Storage",
@@ -192,6 +193,7 @@
     "noValues": "Nothing to choose from yet.",
     "loadingValues": "Loading the choices…",
     "countsFailed": "The choices didn’t load.",
+    "unnamedPerson": "Unnamed",
     "unknownPerson": "Unknown person",
     "invalidLink": "Some filters in this link were not recognized.",
     "hiddenSelected": "{count, plural, one {# selected item is hidden by the filters.} other {# selected items are hidden by the filters.}}",
@@ -222,6 +224,7 @@
       "location": "Location",
       "orientation": "Orientation",
       "fileType": "File type",
+      "people": "People",
       "uploadedBy": "Added by",
       "album": "Album"
     },
@@ -1907,7 +1910,8 @@
       "grid": "Timeline and bento",
       "list": "List view (selection keys are the same as in the timeline)",
       "viewer": "Viewer",
-      "filters": "Filter bar and popovers"
+      "filters": "Filter bar and popovers",
+      "people": "People"
     },
     "name": {
       "mod": "Ctrl",
@@ -1984,6 +1988,11 @@
       "filterOpen": "Open a filter",
       "filterToggle": "Tick or untick a value",
       "filterClose": "Close a filter",
+      "personRename": "Name the person",
+      "personMerge": "Merge the selected people",
+      "personYes": "Suggestions: yes",
+      "personNo": "Suggestions: no",
+      "personSkip": "Suggestions: skip",
       "removeChip": "In an empty search box: remove the last filter"
     }
   }

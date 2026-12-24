@@ -129,13 +129,16 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Justified timeline with day, month and year groups and a date scrubber | Available |
 | Filter bar with live counts: date (years, months, a range, On this day), type, camera, lens, place, location (has or has not), orientation, file type, and who added it in shared albums | Available |
 | Sort by date taken, date uploaded, name or size. Filters and sort are in the address, so a view can be bookmarked or reloaded | Available |
-| Filter by people and tags | Planned |
+| **People** (experimental): photos grouped by the people in them, on your own server. Name, merge, hide or remove a person, answer suggestions, and correct wrong faces. On by default; can be turned off and deleted | Available |
+| Who is in a photo, in the viewer, with boxes around the faces | Available |
+| Filter by people: any of them, or all together, also in smart albums | Available |
+| Filter by tags | Planned |
 | List view with sortable, resizable columns, and a bento grid of mixed tile sizes. Selection, filters, the viewer and live updates work the same in every view | Available |
 | Deep zoom for very large DSLR images, and an info panel | Available |
 | Map of your photos, with clusters, the photos in view beside it and self-hosted map tiles | Available |
 | Place names for your photos (country, region, city), worked out on your server, with a list of places, a page for each with visits and nearby places, names of your own and personal places such as home | Available |
 | Setting, changing or removing the location of one or many photos: by place name, on the map, by coordinates, or the same as a photo taken around the same time. Photos without a location are listed by day, with a suggestion for each day. The original file is never changed | Available |
-| Graph view connecting photos by date, place and people | Planned, once there are places or people to connect |
+| Graph view connecting photos by date, place and people | Planned |
 
 ## 7. Organising
 

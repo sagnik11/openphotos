@@ -3,6 +3,8 @@ import { COMMAND_IDS, type CommandId } from '../src/keys/shortcuts'
 import { expectNoSeriousViolations } from './a11y'
 import { idOf, loaded, makeRow, mockLibrary, type Row } from './libraryMock'
 import { mockMap } from './mapMock'
+import { mockMl } from './mlMock'
+import { mockPeople, personId } from './peopleMock'
 import { mockPlaces } from './placesMock'
 
 // Every action of the keyboard tables (OP-040, 04-browse-sort-filter.md section 9), done with the keyboard alone:
@@ -21,6 +23,7 @@ const COVERS = {
   viewer: ['viewerStep', 'viewerEnds', 'viewerClose', 'viewerFavorite', 'viewerAddToAlbum', 'viewerTrash', 'viewerInfo', 'viewerSetLocation', 'viewerShare', 'viewerDownload', 'zoomIn', 'zoomOut', 'zoomFit', 'zoomActual', 'pan', 'fullscreen'],
   video: ['playPause', 'mute', 'seek'],
   filters: ['filterMove', 'filterOpen', 'filterToggle', 'filterClose', 'removeChip'],
+  people: ['personRename', 'personMerge', 'personYes', 'personNo', 'personSkip'],
 } satisfies Record<string, CommandId[]>
 
 test('the tests below cover every shortcut', () => {
@@ -145,7 +148,7 @@ test('global: search, the filter bar, regions, going places, views, grouping, a 
   // help: the list is drawn from the same source as the handlers.
   await press(page, '?')
   const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
-  await expect(help.locator('[data-command]')).toHaveCount(COMMAND_IDS.length)
+  await expect(help.locator('[data-command]')).toHaveCount(COMMAND_IDS.length - COVERS.people.length) // this server has no people
   await expectNoSeriousViolations(page)
   await press(page, 'Escape')
   await expect(help).toHaveCount(0)
@@ -553,6 +556,47 @@ test('filters: move along the bar, open, tick, close, and remove the last chip',
   await expect(page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'Map' })).toHaveAttribute('href', '/map?type=photo')
   await press(page, '/', 'Backspace')
   await expect.poll(() => new URL(page.url()).searchParams.get('type')).toBeNull()
+})
+
+test('people: naming, merging and answering suggestions', async ({ page }) => {
+  const mock = await mockLibrary(page, library(12))
+  await mockMl(page, mock, { people: { available: true } })
+  const people = await mockPeople(page, mock, [[1, 2, 3], [4, 5, 6], [7, 8, 9]], ['Mina', null, null])
+  await page.goto('/people')
+  const dialog = page.getByRole('dialog')
+  await tabTo(page, page.getByRole('button', { name: 'Add name' }).first())
+  await press(page, 'F2')
+  await expect(dialog.getByRole('textbox', { name: 'Name' })).toBeFocused()
+  await page.keyboard.type('Otto')
+  await press(page, 'Enter')
+  await expect(dialog).toHaveCount(0)
+  // The button is gone, and focus is on the person it named.
+  await expect(page.getByRole('link', { name: /^Otto/ })).toBeFocused()
+
+  await tabTo(page, page.getByRole('button', { name: 'Select' }), 'Shift+Tab')
+  await press(page, 'Enter')
+  await expect(page.getByRole('checkbox', { name: /^Mina/ })).toBeFocused()
+  await press(page, 'Space')
+  await tabTo(page, page.getByRole('checkbox', { name: /^Otto/ }))
+  await press(page, 'Space', 'm')
+  await tabTo(page, dialog.getByRole('button', { name: 'Merge' }))
+  await press(page, 'Enter')
+  await expect(page.getByRole('link', { name: /^Mina/ })).toContainText('6 photos')
+  await expect(page.getByRole('link', { name: /^Mina/ })).toBeFocused()
+
+  await press(page, '?')
+  await expect(dialog.locator('[data-command]')).toHaveCount(COMMAND_IDS.length)
+  await press(page, 'Escape')
+
+  const same = (a: number, b: number) => ({ kind: 'same' as const, a: { ...people.person(1), id: personId(a) }, b: { ...people.person(3), id: personId(b) } })
+  people.suggestions = [same(1, 3), same(1, 4), same(1, 5)]
+  await page.goto('/people?tab=suggestions')
+  for (const [key, left] of [['ArrowRight', '2 questions left'], ['y', 'The last question'], ['n', 'No questions left']] as const) {
+    await page.waitForTimeout(450) // two presses in a hurry are one answer
+    await press(page, key)
+    await expect(page.getByText(left)).toBeVisible()
+  }
+  await expect.poll(() => people.sent.slice(-2).map((s) => (s.body as { answer: string }).answer)).toEqual(['yes', 'no'])
 })
 
 test('single-key shortcuts can be turned off, and the choice is kept', async ({ page }) => {

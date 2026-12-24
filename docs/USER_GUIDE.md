@@ -150,6 +150,20 @@ Your server looks at your photos, so you can find them by what is in them. This 
 - Smart albums and the map match names only.
 - To turn it off, or to delete what it stored, see [Smart search and people](#smart-search-and-people).
 
+### People
+
+Your server groups your photos by the people in them. This is on by default and experimental: it makes mistakes, and you can put them right. Only you see your people and their names; somebody you share an album with never does.
+
+- **Open People** from the sidebar. On a phone it is a button on the **Albums** page. A person appears once they are in three photos or more; until you name them they are "Unnamed".
+- **Name a person** with **Add name**, or on their page. If you already have somebody by that name, you are asked whether they are the same person. Children often end up in several groups as they grow: merge them.
+- **Merge:** click **Select**, choose two or more people and click **Merge** (or press `m`). **Undo** is offered for a short while.
+- **Suggestions** asks one question at a time, such as "Is this Mina?". Answer with the buttons, or with `y`, `n` and the right arrow to skip.
+- **A person's page** has all their photos, with the usual views and filters. **Hide** takes them out of the lists and filters (you find them under **Hidden**). **Remove** forgets the name and the group; the photos stay.
+- **Review faces**, on a person's page, shows the faces that were found. Select the wrong ones and **Move to…** somebody else, or say **Not this person** or **Not a face**. **Use as picture** chooses the picture of the person.
+- **In the viewer**, the info panel (press `i`) lists who is in the photo. **Show faces** draws a box around each face; click one to open the person.
+- **Filter by people:** the **People** filter shows photos with **Any of** the people you choose, or only those with them **All together**. A smart album can keep it. The map does not have this filter.
+- To turn it off, or to delete what it stored, see [Smart search and people](#smart-search-and-people).
+
 ## 6. Selecting photos
 
 | To | Do this |

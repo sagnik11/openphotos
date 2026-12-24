@@ -14,8 +14,28 @@ const UNKNOWN: MlState = { status: 'unknown', answer: null }
 let state: MlState = UNKNOWN
 const listeners = new Set<() => void>()
 
+/**
+ * Whether people were there the last time, so that their place in the navigation and the filters is there from the
+ * start and nothing moves when the server has answered. Only that they were, nothing about them.
+ */
+const PEOPLE_KEY = 'openphotos.people'
+
+function seenPeople(): boolean {
+  try {
+    return localStorage.getItem(PEOPLE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 function set(next: MlState) {
   state = next
+  try {
+    if (peopleWork(next)) localStorage.setItem(PEOPLE_KEY, '1')
+    else if (next.status !== 'failed') localStorage.removeItem(PEOPLE_KEY)
+  } catch {
+    // Storage blocked: they appear once the server has answered.
+  }
   for (const listener of [...listeners]) listener()
 }
 
@@ -34,6 +54,24 @@ export const mlState = {
 }
 
 export const useMl = (): MlState => useSyncExternalStore(mlState.subscribe, mlState.get)
+
+/** People are shown to this user. */
+export const peopleWork = ({ answer }: MlState): boolean =>
+  !!answer?.people.available && answer.people.on !== false && answer.people.onForMe && answer.people.state !== 'off'
+
+/** Whether to show the way to people: what the server says, and until it does, what it said the last time. */
+export const usePeopleShown = (): boolean => {
+  const ml = useMl()
+  return ml.answer || ml.status === 'absent' ? peopleWork(ml) : seenPeople()
+}
+
+const peopleListeners = new Set<() => void>()
+/** Something about people was changed here: who is in a photo, or a list filtered by people, may be another now. */
+export const onPeopleChanged = (listener: () => void) => {
+  peopleListeners.add(listener)
+  return () => void peopleListeners.delete(listener)
+}
+export const peopleChanged = () => peopleListeners.forEach((listener) => listener())
 
 /** Photos can be found by description. */
 export const searchWorks = ({ answer }: MlState): boolean => !!answer?.search.available && answer.search.on !== false && answer.search.state !== 'off'

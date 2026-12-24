@@ -31,7 +31,7 @@ import { useViewerParam } from '../hooks/useViewerParam'
 import { spotName } from '../locations/api'
 import { DayLocation } from '../locations/DayLocation'
 import { NO_RESULTS, ResultsLoader } from '../ml/results'
-import { searchWorks, useMl } from '../ml/state'
+import { peopleWork, searchWorks, useMl, usePeopleShown } from '../ml/state'
 import { useSearch, type SearchAsk } from '../ml/useSearch'
 import { useDaySuggestions } from '../locations/useDaySuggestions'
 import { useFacets } from '../filters/facets'
@@ -82,8 +82,11 @@ export type LibraryContext = {
   storage?: StorageProblem | null
 }
 
-/** The photos of one place (OP-046): the page is `PlacePage`, which brings its header; the place is part of every filter. */
-export type PlaceScope = { id: string; title: string; header: ReactNode }
+/**
+ * The photos of one place (OP-046), or of one `person`: the page is `PlacePage` or `PersonPage`, which brings its
+ * header; the place or the person is part of every filter.
+ */
+export type PlaceScope = { id: string; title: string; header: ReactNode; person?: boolean }
 
 /** A smart album (OP-066): its page puts the filter in the URL, and brings the buttons under the heading. */
 export type SmartScope = {
@@ -100,6 +103,7 @@ type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | 'jump' | 'sm
 
 const NO_PHOTOS: Photo[] = []
 const PLACE_FACETS = ['place', 'location'] as const
+const PERSON_FACETS = ['people'] as const
 
 /** The id in `?like=`: the photo that others are compared with. */
 const PHOTO_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -121,7 +125,13 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
 
   // The filter bar's fields and the order live in the URL (OP-037); the search text is `query` (the same `q`).
   const filters = useFilters()
-  const placeId = place?.id ?? null
+  const placeId = place && !place.person ? place.id : null
+  const personId = place?.person ? place.id : null
+  // People are the user's own business: not a filter in somebody else's album, nor on a server without them (until it
+  // has said so, a link with people in it is taken at its word).
+  const ml = useMl()
+  const people = usePeopleShown() && view !== 'shared'
+  const byPeople = view !== 'shared' && personId === null && (!(ml.answer || ml.status === 'absent') || peopleWork(ml))
   // What the page itself decides. "Album order" and the Album filter: an album's own page has the order and not the
   // filter. On a place's page the place is not the user's to choose, and every photo has a location.
   const urlState = filters.state
@@ -131,10 +141,11 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
       sort: album === null && urlState.sort === 'album' ? DEFAULT_SORT : urlState.sort,
       albums: album === null ? urlState.albums : [],
       ...(placeId !== null && { places: [], location: null }),
+      ...(!byPeople && { personIds: [], peopleMatch: 'any' as const }),
     }),
-    [urlState, album, placeId],
+    [urlState, album, placeId, byPeople],
   )
-  const serverFilterKey = JSON.stringify({ ...toServerFilter(filterState), ...(placeId !== null && { placeIds: [placeId] }) })
+  const serverFilterKey = JSON.stringify({ ...toServerFilter(filterState), ...(placeId !== null && { placeIds: [placeId] }), ...(personId !== null && { personIds: [personId] }) })
   const sort = filterState.sort
   const listQuery = useMemo<LibraryQuery>(
     () => ({ view, album, query, filter: JSON.parse(serverFilterKey) as LibraryQuery['filter'], sort }),
@@ -148,7 +159,6 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   const names = albumList ? null : store.timeline(listQuery)
   // Where the server can look at what is in the photos, the search text describes them too (a smart album's text is
   // part of its saved filter, which knows names only), and Photos can show the ones that look like another (`like`).
-  const ml = useMl()
   const [params] = useSearchParams()
   const liked = params.get('like')
   const like = view === 'photos' && !place && !smart && !query && names && liked && PHOTO_ID.test(liked) ? liked : null
@@ -228,7 +238,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   // what is loaded; another view or album starts a new one. A filter or a search keeps it: what the filter hides stays
   // selected (and counted as hidden) and comes back when the filter is removed.
   const order = useMemo(() => (timelineOn ? () => snapshot.order() : visible.map((p) => p.id)), [timelineOn, snapshot, visible])
-  const selection = useSelection(order, `${view}\u0000${album ?? placeId ?? smart?.id ?? ''}`)
+  const selection = useSelection(order, `${view}\u0000${album ?? place?.id ?? smart?.id ?? ''}`)
 
   // Live counts for the filter bar, for the same filter as the timeline (without the order).
   const facetBody = useMemo(
@@ -499,7 +509,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
 
   // The map of the same photos: the library's or the album's own route, with the filters (there is none of Favorites).
   const showMap =
-    view === 'favorites' || ranked
+    // It does not know people either.
+    view === 'favorites' || ranked || personId !== null || filterState.personIds.length > 0
       ? undefined
       : () => {
           const pathname = album === null ? '/map' : `${view === 'shared' ? '/shared' : '/albums'}/${encodeURIComponent(album)}/map`
@@ -608,9 +619,9 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
     } else if (empty && place && !query) {
       body = (
         <div className="empty">
-          <Icon name="place" />
-          <h2>{t('places.noPhotos.title')}</h2>
-          <p>{t('places.noPhotos.body')}</p>
+          <Icon name={place.person ? 'people' : 'place'} />
+          <h2>{place.person ? t('people.none.photos') : t('places.noPhotos.title')}</h2>
+          {!place.person && <p>{t('places.noPhotos.body')}</p>}
         </div>
       )
     } else if (empty) {
@@ -749,6 +760,13 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
             <Icon name="plus" />
             {t('albums.new')}
           </Button>
+          {/* On small screens this is the way to People: the bar at the bottom has no room for one more. */}
+          {people && (
+            <Link className="btn btn--secondary albums-people" to="/people">
+              <Icon name="people" />
+              {t('nav.people')}
+            </Link>
+          )}
         </div>
       )}
       {store.canEditAlbums && albumInfo && (
@@ -832,7 +850,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
           count={timeline.layout && !timeline.pending && !looked.pending ? snapshot.count : null}
           pending={timeline.pending || looked.pending}
           ranked={ranked}
-          hide={place && PLACE_FACETS}
+          hide={place && (place.person ? PERSON_FACETS : PLACE_FACETS)}
+          people={people}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
           onSave={server && album === null && !place && !ranked && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
           views={
