@@ -437,11 +437,12 @@ async def test_an_upgrade_keeps_the_library(
     assert [r.getMessage() for r in caplog.records if r.name.startswith("openphotos")] == []
 
 
-#: Backups have these without their rows: they are made again from the photos.
-REMADE = ("asset_vectors", "face_vectors")
+#: Backups have these without their rows, since these versions: vectors are made again from the
+#: photos, and a merge can be undone for a minute only.
+REMADE = {"asset_vectors": "0028", "face_vectors": "0028", "people_merges": "0029"}
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028"])
+@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,
@@ -481,8 +482,8 @@ async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     after = rows_of(target)
     # The backup noted itself in the settings, and so did the restore.
     del before["settings"]
-    for table in REMADE:
-        assert after[table] == [] and bool(before.pop(table, [])) is (start >= "0028")
+    for table, since in REMADE.items():
+        assert after[table] == [] and bool(before.pop(table, [])) is (start >= since)
     assert_nothing_lost(before, after)
     await check_app(target, bucket, kit, connected, start)
 

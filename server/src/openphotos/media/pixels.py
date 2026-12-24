@@ -1,6 +1,7 @@
-"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``).
+"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``), and small
+pictures made of pixels.
 
-Runs in the decoder child (``openphotos.media.sandbox.pixels``), which imports libvips.
+Runs in the decoder child (``openphotos.media.sandbox.pixels`` and ``.webps``), which imports libvips.
 """
 
 from typing import Any
@@ -53,3 +54,24 @@ def pixels(
         return image.width, image.height, image.write_to_memory()
     except vips.Error as exc:
         raise _classify(exc, fmt) from None
+
+
+WEBP_QUALITY = 80
+
+
+def webps(rgb: bytes, *, width: int, height: int, count: int) -> list[bytes]:
+    """``count`` pictures of the same size, one after the other in ``rgb``, each as a WebP."""
+    size = width * height * 3
+    if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE) or len(rgb) != size * count:
+        raise DeriveError("unsupported", "pixels that do not fit the size")
+    vips = _vips()
+    configure()
+    out: list[bytes] = []
+    try:
+        for start in range(0, len(rgb), size):
+            image = vips.Image.new_from_memory(rgb[start : start + size], width, height, 3, "uchar")
+            image = image.copy(interpretation="srgb")
+            out.append(image.webpsave_buffer(Q=WEBP_QUALITY, strip=True))
+    except vips.Error as exc:
+        raise DeriveError("internal", f"webp: {exc}"[:300]) from None
+    return out

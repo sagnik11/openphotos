@@ -21,7 +21,8 @@ a RAW with ranged reads, decoded with the RAW's orientation and size in ``hint``
 
 With ``"task": "tiles"`` (OP-039) the child makes a deep-zoom pyramid instead
 (``openphotos.media.tiles``, parameters in ``"tiles"``) and the parts are the tiles. With
-``"task": "pixels"`` it only decodes, to ``width`` x ``height`` (``openphotos.media.pixels``).
+``"task": "pixels"`` it only decodes, to ``width`` x ``height`` (``openphotos.media.pixels``), and
+with ``"task": "webps"`` it encodes ``count`` pictures of that size, whose pixels it is sent.
 
 Response on the saved stdout: one JSON line, then the binary parts
 whose lengths the line lists (``parts``), in order.
@@ -149,6 +150,8 @@ def main(argv: list[str]) -> int:
         return _tiles(out, network, mode, source, data, request)
     if request.get("task") == "pixels":
         return _pixels(out, network, source, request)
+    if request.get("task") == "webps":
+        return _webps(out, network, data, request)
     want_preview = bool(request.get("want_preview", True))
     try:
         if mode == "raw":
@@ -206,6 +209,27 @@ def _pixels(out: Any, network: str, source: "bytes | str", request: dict[str, An
         _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
         return 0
     _respond(out, {"ok": True, "network": network, "width": width, "height": height}, [rows])
+    return 0
+
+
+def _webps(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int:
+    """The ``webps`` task: a part for each picture (``openphotos.media.pixels``)."""
+    from openphotos.media import derive, pixels
+
+    try:
+        parts = pixels.webps(
+            data,
+            width=int(request["width"]),
+            height=int(request["height"]),
+            count=int(request["count"]),
+        )
+    except derive.DeriveError as exc:
+        _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
+        return 0
+    except MemoryError:
+        _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
+        return 0
+    _respond(out, {"ok": True, "network": network}, parts)
     return 0
 
 
