@@ -1,0 +1,178 @@
+# Smart search and people: the design being built
+
+This is the contract between the server and the client for smart search (OP-048, OP-052) and people (OP-053 to OP-057). Where it differs from the product plan ([05](../product-plan/05-classification-and-search.md), [06](../product-plan/06-faces-and-people.md)), this file and [11-decisions](../product-plan/11-decisions.md) win. Costs and model licences: [smart-search-costs](../product-plan/smart-search-costs.md).
+
+## 1. Decisions
+
+1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
+2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
+3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
+4. **Not in this version:** automatic tags, turning a sentence into filters, GPU support, drawing a box around a missed face, matching people between libraries (never).
+5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
+
+## 2. Switches
+
+| Level | Where | Default | Effect of off |
+|---|---|---|---|
+| Server, by the operator | `OPENPHOTOS_SMART_SEARCH`, `OPENPHOTOS_FACES` = `on` or `off` | `on` | The feature is absent: its routes answer 404, no job is queued, no model is fetched |
+| Server, by the owner | Admin settings, table `settings` | on (no row means on) | Work stops, the feature is hidden for everybody; stored data stays until deleted |
+| One library, by its user (people only) | Account settings | on (no row means on) | The same, for that library |
+
+Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, keep the data".
+
+`POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
+
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items and estimates the rest. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". Below that it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+
+## 3. Models
+
+| Use | Model | Licence |
+|---|---|---|
+| Search | SigLIP base patch16-224, int8 ONNX, image and text parts, and its tokenizer | Apache-2.0 |
+| Finding faces | YuNet (OpenCV Zoo) | MIT |
+| Comparing faces | SFace (OpenCV Zoo) | Apache-2.0 |
+
+* `server/src/openphotos/ml/manifest.json` pins for each file: source URL at a fixed revision, size, SHA-256, licence. A file whose size or hash differs is refused.
+* The worker fetches a file once, checks it and stores it in the library bucket under `models/<sha256>`. Later it is read from there and **checked again** before use. The files are public, so they are not encrypted. The orphan sweep must leave `models/` alone.
+* They are fetched only when there is something to index, and never by the api on a request path other than the text part for a search.
+* Runtime: `onnxruntime` (CPU) and `tokenizers`. Imported only inside `openphotos.ml`, lazily, so a process that does not use them starts as fast as before. Sessions are dropped after some idle time.
+* What is publicly known about the training data goes into `THIRD_PARTY_NOTICES.md`.
+
+## 4. Data
+
+Migration 0028 creates all of it.
+
+| Table | Columns that matter | In backups |
+|---|---|---|
+| `asset_vectors` | `asset_id`, `library_id`, `model`, `part` (0 to 2: frames of a video), `vector_enc`, `seq` | Structure only |
+| `people` | `id`, `library_id`, `name` (null: unnamed), `hidden`, `cover_face_id`, times | Yes |
+| `faces` | `id`, `library_id`, `asset_id`, `person_id`, `assigned_by` (`auto`, `user`), `box` (0 to 1, on the upright picture), `frame`, `score`, `quality`, `crop_object_id`, `forgotten_at` | Yes |
+| `face_vectors` | `face_id`, `library_id`, `model`, `vector_enc`, `seq` | Structure only |
+| `face_not_person` | `face_id`, `person_id` ("not this person") | Yes |
+| `ml_progress` | per feature: state, items timed, seconds used, cost so far, last error | Yes |
+
+* **Vectors are biometric or can be partly turned back into a picture: never in plaintext** in the database, a log, an error, an export or an API answer. They are float16, normalised, sealed with AES-256-GCM under a key derived from the library's key for this purpose alone, bound to the row (library, asset or face, model, part). The format goes into [encryption.md](./encryption.md) with test vectors.
+* Face pictures (160 px WebP) are `facecrop` objects, encrypted like every other object, registered in `stored_objects`, so purge, orphan sweep and recovery treat them properly.
+* Names people type are readable by the database, like album names.
+* A purged photo takes its vectors, faces and face pictures with it. A photo in the Trash counts nowhere.
+* After a restore the vectors are missing: they are made again, and `faces` keeps the names and corrections.
+
+## 5. Work
+
+| Stage | What | When |
+|---|---|---|
+| `embed` | The preview (or three frames of a video) to vectors | `PRIORITY_ML` after a new upload's thumbnail; `PRIORITY_BACKFILL` for what is there already |
+| `faces` | Find, measure quality, align, compare, assign, store the crop | the same |
+| `people-group` | Groups the faces nobody has been given (pool only) | after a batch of `faces` has settled, one at a time per library |
+| `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
+
+* One item at a time, and only while no upload, thumbnail, preview, video or backup job waits. A new upload waits a second at most.
+* Work already done is not repeated: a job looks for its rows first. A new model version replaces the old rows.
+* The worker that sleeps when idle still sleeps: periodic checks that find nothing are not "work".
+* Few statements per job: the database can be 235 ms away.
+
+**Grouping rules**
+
+* A new face goes to a person when it is similar enough to that person's good faces and clearly closer to them than to the next person, and no `face_not_person` row forbids it. Else it joins the pool.
+* Groups of fewer than 3 faces are not shown.
+* What a user decided (`assigned_by = user`, a merge, a "not this person") is never changed by the system.
+* Libraries are never compared with each other.
+* No age, gender, ethnicity, emotion or any other attribute is derived, ever.
+
+## 6. The notice
+
+Shown once to each signed-in user, for as long as they have not answered, and after a material change of the text (`noticeVersion`). It does not block the app. Text of the first version:
+
+> **Search by what is in your photos, and people**
+> Your server now looks at your photos to find them by description ("dog on a beach") and to group them by the people in them. This runs on your own server; no photo is sent to anybody.
+> People stores a numeric description of each face. That is biometric data, and in some places you need the consent of the people in your photos. The feature is experimental and makes mistakes.
+> You can turn people off for your photos, and delete what it stored, at any time in Account. {owner: You can do the same with search, for the whole server. | others: The owner of this server can do the same with search.}
+> [ Turn people off ]  [ OK, keep both ]
+
+For a user who is not the owner the button turns people off for their own library. It offers the deletion.
+
+## 7. API
+
+JSON in camelCase as everywhere. Every route needs a session and ready keys. "Not yours" is 404.
+
+### 7.1 State and switches
+
+`GET /api/ml` →
+
+```json
+{
+  "search": { "available": true, "on": true, "state": "indexing", "done": 180, "total": 262, "failed": 0,
+              "costSoFarUsd": 0.01, "costEstimateUsd": 0.02, "secondsLeft": 240 },
+  "people": { "available": true, "on": true, "onForMe": true, "state": "idle", "done": 262, "total": 262, "failed": 0,
+              "costSoFarUsd": 0.01, "costEstimateUsd": null, "secondsLeft": null },
+  "notice": { "version": 1, "answered": false }
+}
+```
+
+`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library; cost and the server's `on` are given to the owner only (`null` for others).
+
+| Route | Body | Who |
+|---|---|---|
+| `PUT /api/ml/server` | `{ "search"?: bool, "people"?: bool, "paused"?: bool, "continue"?: true }` | owner |
+| `PUT /api/ml/me` | `{ "people": bool }` | everybody, own library |
+| `POST /api/ml/notice` | `{ "version": 1 }` | everybody |
+| `POST /api/ml/search/delete` | | owner: all search data of the server |
+| `POST /api/ml/people/delete` | `{ "scope": "me" \| "server" }` | own library; `server`: owner |
+
+The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`, and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
+
+### 7.2 Search
+
+`POST /api/search`
+
+```json
+{ "text": "dog on a beach", "filter": { "years": [2026] }, "limit": 200 }
+{ "similarTo": "<asset id>", "filter": {}, "limit": 100 }
+```
+
+→ `{ "items": [ { "asset": <the row of /api/assets/query>, "match": "name" | "strong" | "weak" } ], "indexed": 180, "total": 262, "ready": true }`
+
+* Exact matches of the name or album come first, then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest.
+* It covers what the caller's Photos page and shared albums show, by the same access rules and filters as the listing. A photo that is not shared never appears, not even as a count.
+* `ready: false` with name matches only, while the model is not there yet; the client says so and still shows them.
+* The text is in the body only, and is neither logged nor stored.
+* Rate limited per user.
+
+### 7.3 People
+
+All of it covers the caller's own library only. A person: `{ "id", "name": string | null, "count", "coverFaceId", "hidden" }`.
+
+| Route | What |
+|---|---|
+| `GET /api/people?hidden=false` | Named first, then by count. Unnamed groups of 3 faces or more |
+| `GET /api/people/{id}` | One person, with first and last date |
+| `PATCH /api/people/{id}` | `{ name?, hidden?, coverFaceId? }`. A name that exists already answers 409 `name_taken` with `personId`, and the client offers to merge |
+| `POST /api/people/merge` | `{ targetId, sourceIds }` → `{ undoId }`, valid for a minute |
+| `POST /api/people/merge/undo` | `{ undoId }` |
+| `DELETE /api/people/{id}` | Forgets the group; its faces go to the pool and do not form the same group again. Photos stay |
+| `GET /api/people/{id}/faces?cursor=` | `{ items: [{ id, assetId, quality, assignedBy }], nextCursor }` |
+| `GET /api/people/suggestions` | `{ items: [{ kind: "face", face, person } \| { kind: "same", a, b }] }`, at most 50 |
+| `POST /api/people/suggestions` | `{ kind, faceId?, personId?, a?, b?, answer: "yes" \| "no" }` |
+| `POST /api/faces/move` | `{ faceIds, personId }`, or `{ faceIds, newPerson: name \| null }`, or `{ faceIds, personId: null }` for "not this person" |
+| `DELETE /api/faces/{id}` | "Not a face": removes vector and picture, and it is not found again |
+| `GET /api/faces/{id}/picture` | The face picture, private cache headers like thumbnails |
+| `GET /api/assets/{id}/faces` | `{ items: [{ id, box: [x, y, w, h], person }] }`. In somebody else's shared photo: always empty |
+
+The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default, or `all`), in listing, timeline index, facets, search and smart albums; the facets gain `people`. They are ignored by nobody and refused (422 `people_not_here`) inside somebody else's album. Hidden people are in no facet.
+
+## 8. Client
+
+* **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search`. Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."
+* **Viewer:** "More like this", and a People row with a chip per face; "Show faces" draws the boxes.
+* **People** in the navigation: `/people` (People, Suggestions, Hidden), `/people/:id`. With "Experimental" beside the title.
+* **Filters:** a People facet with "Any of" and "All together".
+* **Account:** the two switches with progress, and the delete buttons. The owner also sees cost, pause and "Continue".
+* All of it hidden when `available` is false, light and dark theme, phone sizes, keyboard and screen reader as in [ui-primitives](./ui-primitives.md).
+
+## 9. How it is tested
+
+* Tests in the normal run use tiny made-up ONNX models and made-up vectors: **no download**, on or off.
+* One CI job, on changes under `ml/` and by hand, fetches the pinned files and checks the real models on a few public-domain pictures that are fetched there and never committed.
+* Off means off: with a switch off from the start there are no rows, no objects, no jobs and no download. Turned off later with "keep the data", work stops and the data stays, unused and shown nowhere.
+* Two libraries with the same faces never share a person, and a partner never gets a name, a face or an unshared photo from any route.
+* After "delete" there are no rows and no objects left.

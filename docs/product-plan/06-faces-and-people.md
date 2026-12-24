@@ -2,6 +2,8 @@
 
 Back to [index](./README.md). Previous: [05 Classification and search](./05-classification-and-search.md). Next: [07 Map and places](./07-map-and-places.md).
 
+**Changed on 2026-12-24** ([Q22](./11-decisions.md)): on by default with a notice instead of the opt-in of section 5, and no pgvector. What is being built is in [search-and-people](../design/search-and-people.md)
+
 This is the spec for the owner's request for "face identification": detect faces, group them into people, let the user name them, and browse by person. Per [11 Q4](./11-decisions.md) it ships as an **experimental opt-in**: off by default, behind a plain warning, deletable in one action, and with no legal review gating its release. All processing runs on the self-hosted server. Built in Phase 6 ([08](./08-roadmap.md)).
 
 ## 1. Scope and position

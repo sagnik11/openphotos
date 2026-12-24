@@ -23,7 +23,7 @@ These are estimates: no model has been run on Cloudflare yet. The first step of 
 3. **Tags: later.** They cost almost nothing to compute, but need a tested label list and a review screen.
 4. **People: wait.** The cost is not the obstacle. Face data is biometric, your partner and everyone else in the photos is affected, and it is not clear which photos the only suitably licensed face model was trained on. Decide after using smart search for a while.
 
-**To decide:** (a) build the small smart search? (b) agree to skip pgvector? (c) leave people for later?
+**Decided on 2026-12-24** ([Q22](./11-decisions.md)): build both, on by default, without pgvector. Where this paper says "off until you turn it on", [search-and-people](../design/search-and-people.md) now applies.
 
 ## 1. How sure each number is
 
