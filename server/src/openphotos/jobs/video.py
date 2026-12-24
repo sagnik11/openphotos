@@ -488,6 +488,13 @@ async def video(ctx: JobContext) -> None:
         )
 
 
+async def _queue_next(ctx: JobContext, asset_id: uuid.UUID) -> None:
+    """Smart search and people look at the proxy when there is one, so they come after it."""
+    await features.queue_new(
+        ctx.session, ctx.settings, asset_id, priority=max(queue.PRIORITY_ML, ctx.job.priority)
+    )
+
+
 async def _process(
     ctx: JobContext,
     store: EncryptedStore,
@@ -606,9 +613,8 @@ async def _process(
         asset.dominant_color = derived.color
         asset.preview_status = PREVIEW_STATUS_READY
         asset.preview_error = None
-        await features.queue_new(
-            session, settings, asset.id, priority=max(queue.PRIORITY_ML, ctx.job.priority)
-        )
+        if not pending:
+            await _queue_next(ctx, asset.id)
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -626,6 +632,7 @@ async def _process(
         if exc.code == "unavailable":
             raise RuntimeError(exc.message) from None
         await _set_status(ctx, asset, "failed", exc.code)
+        await _queue_next(ctx, asset.id)
         await session.commit()
         ctx.log.warning("proxy failed", extra={"code": exc.code, "stderr": exc.stderr[-300:]})
         raise PermanentError(f"{exc.code}: {exc.message}"[:500]) from None
@@ -636,6 +643,7 @@ async def _process(
         asset = await _lock(ctx, asset.id)
         old_keys = await _replace(ctx, asset, ["video720"], [row])
         await _set_status(ctx, asset, "ready", None)
+        await _queue_next(ctx, asset.id)
         await session.commit()
     except BaseException:
         await session.rollback()

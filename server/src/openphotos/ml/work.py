@@ -15,7 +15,7 @@ statements more than the work itself.
 
 import contextlib
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from typing import Any
 
 from sqlalchemy import text
@@ -28,6 +28,12 @@ from openphotos.ml.features import Feature
 from openphotos.ml.sessions import SESSIONS, Session, Sessions
 
 RETRY_MODEL_SECONDS = 600
+
+
+@contextlib.asynccontextmanager
+async def _after(first: Awaitable[None]) -> AsyncIterator[None]:
+    await first
+    yield
 
 
 class Item:
@@ -66,6 +72,12 @@ class Item:
     def onnx(self, name: str) -> contextlib.AbstractAsyncContextManager[Session]:
         """The model file ``name`` of the manifest, ready to run."""
         return self._timed(self._sessions.onnx(self.model.files[name], self._obtain))
+
+    async def keep(self, *names: str) -> None:
+        """Have these files of the model in the bucket too, for the api."""
+        store = await self._ctx.object_store()
+        async with self._timed(_after(files.keep(store, [self.model.files[n] for n in names]))):
+            pass
 
 
 @contextlib.asynccontextmanager
