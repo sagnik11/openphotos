@@ -82,8 +82,8 @@ const TEXTS: Array<[text: string, right: string[]]> = [
 ]
 /** NASA does not say what is worn here, so its place among the spacesuits is no mistake. */
 const UNSAID = 'IMG_0402.jpg'
-/** By NASA's description TREE shows one, and the search does not find it: said in the log, not held against the server. */
-const MISSED = ['christmas tree', 'a photo of a christmas tree', 'a man next to a christmas tree', 'holiday decorations']
+/** A tree in the background of TREE, by NASA's description. Two words have to do. */
+const SHORT = ['christmas tree', 'a photo of a christmas tree', 'a man next to a christmas tree']
 
 type Session = { context: BrowserContext; page: Page }
 let own: Session
@@ -230,9 +230,11 @@ test('the owner uploads, and sees how far the server is until it is done', async
   await expect(page.getByText(/^Uploads finished/).first()).toBeVisible({ timeout: 2 * 60_000 })
   await expect(page.getByText('Uploads finished with errors')).toHaveCount(0)
 
-  // Account, without loading the page anew: what it says has to move by itself. Only once the server counts every photo:
-  // opened earlier, the page can stay at “Up to date” for good (KNOWN MISMATCH below).
-  await expect.poll(async () => (await ml(page)).search.total, { timeout: 2 * 60_000 }).toBe(uploaded.length)
+  // Every photo counts from the start, also those that wait for their preview: nothing is up to date yet.
+  const begun = (await ml(page)).search
+  expect(begun.total).toBe(uploaded.length)
+  expect(begun.state).not.toBe('idle')
+  // Account, right away and without loading the page anew: what it says has to move by itself.
   await page.getByRole('link', { name: 'Account' }).first().click()
   const line = account(page).locator('.ml-status p').first()
   const lines: string[] = []
@@ -304,11 +306,14 @@ test('search by description: the right picture comes first', async () => {
     expect(answer).toMatchObject({ ready: true, indexed: uploaded.length, total: uploaded.length })
   }
   measured(`a search with everything in memory: ${spread(times)}`)
-  for (const text of MISSED) {
+  for (const text of SHORT) {
     const { answer } = await search(page, { text })
-    const place = answer.items.findIndex((i) => i.asset.fileName === TREE)
-    console.log(`KNOWN GAP “${text}”: ${place < 0 ? 'the picture with the tree is not found' : `the picture with the tree is number ${place + 1}, ${answer.items[place]!.match}`}, of ${answer.items.length}`)
+    console.log(`“${text}”: ${answer.items.map((i) => `${i.asset.fileName} ${i.match}`).join(', ') || 'nothing'}`)
+    expect.soft(answer.items[0]?.asset.fileName, `first for “${text}”`).toBe(TREE)
   }
+  // Both dogs before any cat.
+  const dogs = (await search(page, { text: 'dog' })).answer.items.map((i) => i.asset.fileName)
+  expect.soft(dogs.slice(0, 2).sort(), `first for “dog”, of ${dogs.join(', ')}`).toEqual(['IMG_0104.jpg', 'IMG_0105.jpg'])
   for (const text of ['birthday cake', 'swimming pool', 'football match']) {
     const { answer } = await search(page, { text })
     expect.soft(answer.items.filter((i) => i.match !== 'weak'), `nothing here shows “${text}”`).toEqual([])
@@ -697,13 +702,9 @@ test('after a restart of the api and the worker everything still works', async (
   await page.locator('input[type=file]').first().setInputFiles(later.map(file))
   await expect(page.getByText(/^Uploads finished/).first()).toBeVisible({ timeout: 60_000 })
   await looked(page, mine.size + later.length)
-  // The app asks again only while the last answer said that the server works; from “idle” it never does by itself.
-  // Said in the log, not held against the app: three times the 5 s after which it would have asked.
-  await tab.bringToFront()
-  await tab.waitForTimeout(15_000)
-  console.log(`KNOWN MISMATCH Account, opened before the upload, says “${(await line.textContent())?.trim()}”; the server has ${mine.size + later.length} of ${mine.size + later.length}`)
+  // It asks every 25 s although there was nothing to do, and shows what came from another tab.
+  await expect(line).toHaveText(new RegExp(`Up to date.*${mine.size + later.length} of ${mine.size + later.length} photos`), { timeout: 45_000 })
   await tab.close()
-  await page.bringToFront()
   mine = byName(await listAssets(page))
   expect((await look(page, 'horse'))[0]).toBe('IMG_0601.png')
   if (before) {
@@ -765,7 +766,6 @@ test('people turned off and deleted: nothing is left', async () => {
 test('search turned off and deleted: nothing is left, and names are still found', async () => {
   test.setTimeout(6 * 60_000)
   const { page } = own
-  const rows = count('asset_vectors')
   const photos = sql<{ n: number }>('SELECT count(DISTINCT asset_id) AS n FROM asset_vectors')[0]!.n
   await page.goto('/account')
   await account(page).getByRole('button', { name: 'Delete search data' }).click()
@@ -773,8 +773,7 @@ test('search turned off and deleted: nothing is left, and names are still found'
   const done = page.getByRole('dialog', { name: 'Turned off and deleted' })
   await expect(done).toContainText(/the numeric descriptions of \d+ photos/)
   const said = Number(/descriptions of (\d+) photos/.exec((await done.textContent())!)![1])
-  console.log(`${said === photos ? '' : 'KNOWN MISMATCH '}the app says that the descriptions of ${said} photos were deleted; it were ${photos} photos and videos, ${rows} vectors`)
-  expect([photos, rows]).toContain(said)
+  expect(said, 'a video counts once, although it has three vectors').toBe(photos)
   await done.getByRole('button', { name: 'Done' }).click()
   await expect(account(page).getByRole('switch', { name: 'Search by description' })).not.toBeChecked()
   expect(count('asset_vectors')).toBe(0)
