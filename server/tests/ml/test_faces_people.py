@@ -153,6 +153,13 @@ def test_only_the_pool_is_grouped(seed: int):
     assert all(len(group) >= 3 for group in groups)
 
 
+def test_a_group_has_one_face_of_a_picture():
+    vectors, _ = crowd(np.random.default_rng(16), 1, 8, alike=0.8)
+    (group,) = new_groups(faces(vectors, pictures=[0, 0, 1, 1, 2, 3, 4, 5]))
+    assert len(group) == 6 and len({[0, 0, 1, 1, 2, 3, 4, 5][row] for row in group}) == 6
+    assert new_groups(faces(vectors, pictures=[0, 0, 0, 0, 1, 1, 1, 1])) == []
+
+
 def test_two_faces_are_no_group():
     vectors, who = crowd(np.random.default_rng(7), 2, 3)
     few = np.concatenate([np.flatnonzero(who == 0), np.flatnonzero(who == 1)[:2]])
@@ -274,8 +281,9 @@ def test_a_face_like_two_people_goes_to_neither():
             index.set_person(name, vector[None], np.ones(1, dtype=np.float32))
         assert index.assign(faces(face)) == expected
         assert index.suggest_faces(faces(face), 5) == [(0, "a")]
-        # Not the one, then the other: nobody else is near.
-        assert index.assign(faces(face, not_people={0: ["a"]})) == {0: "b"}
+        # Not the one: that makes it no more like the other, who is only suggested.
+        refused = faces(face, not_people={0: ["a"]})
+        assert index.assign(refused) == {} and index.suggest_faces(refused, 5) == [(0, "b")]
         with warnings.catch_warnings(action="error"):
             assert index.assign(faces(face, not_people={0: ["a", "b"]})) == {}
 
@@ -322,6 +330,17 @@ def test_a_person_has_several_looks_and_can_be_forgotten():
     index.remove_person("a")
     index.remove_person("a")
     assert index.assign(faces(vectors[30:])) == {}
+
+
+def test_a_person_is_learned_the_same_from_any_order():
+    # Six faces that are like none of the others: more than there are looks.
+    corners = np.eye(6, 128, dtype=np.float32)
+    answers = []
+    for order in (np.arange(6), np.arange(6)[::-1]):
+        index = PeopleIndex(LIBRARY)
+        index.set_person("a", corners[order], np.ones(6, dtype=np.float32))
+        answers.append(index.assign(faces(corners)))
+    assert answers[0] == answers[1] and len(answers[0]) == 5
 
 
 def test_two_groups_of_one_person_are_suggested_once_asked():

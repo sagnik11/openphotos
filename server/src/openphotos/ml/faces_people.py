@@ -101,7 +101,8 @@ class PeopleIndex:
         """Learns a person from all their faces, in any order. Poor ones do not count; a person
         with no other face is never recognised by the system."""
         self.remove_person(person)
-        best_first = np.argsort(-quality, kind="stable")[:MAX_FACES_FOR_LOOKS]
+        # Equal qualities by their vectors, so that the order they came in changes nothing.
+        best_first = np.lexsort(np.vstack([vectors.T, -quality]))[:MAX_FACES_FOR_LOOKS]
         good = best_first[quality[best_first] >= self.rules.good]
         if not len(good):
             return
@@ -163,15 +164,17 @@ class PeopleIndex:
             check()
             rows = pool[start : start + step]
             alike = np.maximum.reduceat(faces.vectors[rows] @ looks.T, starts, axis=1)
+            everybody = alike.copy()
             for i, row in enumerate(rows):
                 refused = [column[p] for p in faces.not_people.get(int(row), ()) if p in column]
                 alike[i, refused] = -np.inf
             each = np.arange(len(rows))
             best = alike.argmax(axis=1)
             value = alike[each, best]
-            alike[each, best] = -np.inf
-            with np.errstate(invalid="ignore"):  # it is nobody of all of them
-                lead = value - alike.max(axis=1)
+            # A person it is not still counts here: that says nothing for the next one.
+            everybody[each, best] = -np.inf
+            with np.errstate(invalid="ignore"):  # it is none of them
+                lead = value - everybody.max(axis=1)
             for i, row in enumerate(rows):
                 # Most like somebody who is in the same picture already: a likeness, or a mirror.
                 # It is not given to the next person either.
@@ -234,7 +237,8 @@ def new_groups(
     faces: Faces, rules: Rules | None = None, check: Callable[[], None] = lambda: None
 ) -> list[list[int]]:
     """Groups the pool: rows that are one new person each, the largest group first. Faces of poor
-    quality, and those that are ``left_alone``, stay in the pool."""
+    quality, and those that are ``left_alone``, stay in the pool. So do all but one of a group's
+    faces in the same picture, the one most like the group: they are somebody who looks alike."""
     rules = rules or Rules()
     alone = set(faces.left_alone)
     rows = np.array(
@@ -248,4 +252,13 @@ def new_groups(
     if len(rows) < rules.min_group:
         return []
     groups = average_linkage(faces.vectors[rows], rules.link, check)
-    return [[int(i) for i in rows[group]] for group in groups if len(group) >= rules.min_group]
+    found: list[list[int]] = []
+    for group in groups:
+        members = rows[group]
+        alike = faces.vectors[members] @ faces.vectors[members].mean(axis=0)
+        once: dict[Hashable, int] = {}
+        for row in members[np.argsort(-alike, kind="stable")]:
+            once.setdefault(faces.pictures[int(row)], int(row))
+        if len(once) >= rules.min_group:
+            found.append(sorted(once.values()))
+    return sorted(found, key=lambda group: (-len(group), group[0]))

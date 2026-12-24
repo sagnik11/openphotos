@@ -17,6 +17,9 @@ Pixels = NDArray[np.uint8]
 Floats = NDArray[np.float32]
 Matrix = NDArray[np.float64]
 
+# Far more than a real face needs. Landmarks that make no sense must not cost memory.
+MAX_SHRINK = 64
+
 
 def check_picture(picture: Pixels) -> None:
     if picture.dtype != np.uint8 or picture.ndim != 3 or picture.shape[2] != 3:
@@ -26,7 +29,8 @@ def check_picture(picture: Pixels) -> None:
 
 
 def shrink(picture: Pixels, factor: int) -> Floats:
-    """Averages squares of ``factor`` pixels; the last row and column are repeated to fill one."""
+    """Averages squares of ``factor`` pixels; the last row and column are repeated to fill one.
+    ``factor`` is at most ``MAX_SHRINK``."""
     height, width = picture.shape[:2]
     below, beside = -height % factor, -width % factor
     if below or beside:
@@ -73,7 +77,7 @@ def warp(
     y = to_source[1, 0] * across + to_source[1, 1] * down + to_source[1, 2]
     source: NDArray[Any] = picture
     determinant = to_source[0, 0] * to_source[1, 1] - to_source[0, 1] * to_source[1, 0]
-    factor = int(math.sqrt(abs(determinant)))
+    factor = min(int(math.sqrt(abs(determinant))), MAX_SHRINK)
     if factor >= 2:
         # Only the part that is needed.
         margin = 2 * factor

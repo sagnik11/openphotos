@@ -182,6 +182,13 @@ def test_landmarks_in_one_place_or_not_numbers_are_refused():
     assert align(picture, np.full((5, 2), np.nan)) is None
 
 
+def test_landmarks_far_apart_cost_no_memory():
+    aligned = align(np.full((100, 100, 3), 255, dtype=np.uint8), TEMPLATE * 100_000)
+    assert aligned is not None and aligned.shape == (112, 112, 3)
+    white = np.full((3000, 3000, 3), 255, dtype=np.uint8)
+    assert resize(white, 1, 1).tolist() == [[[255, 255, 255]]]
+
+
 # --- the detector -----------------------------------------------------------------------------
 
 
