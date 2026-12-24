@@ -82,6 +82,8 @@ const TEXTS: Array<[text: string, right: string[]]> = [
 ]
 /** NASA does not say what is worn here, so its place among the spacesuits is no mistake. */
 const UNSAID = 'IMG_0402.jpg'
+/** What “dog” found. */
+let dogs: string[] = []
 /** A tree in the background of TREE, by NASA's description. Two words have to do. */
 const SHORT = ['christmas tree', 'a photo of a christmas tree', 'a man next to a christmas tree']
 
@@ -311,9 +313,8 @@ test('search by description: the right picture comes first', async () => {
     console.log(`“${text}”: ${answer.items.map((i) => `${i.asset.fileName} ${i.match}`).join(', ') || 'nothing'}`)
     expect.soft(answer.items[0]?.asset.fileName, `first for “${text}”`).toBe(TREE)
   }
-  // Both dogs before any cat.
-  const dogs = (await search(page, { text: 'dog' })).answer.items.map((i) => i.asset.fileName)
-  expect.soft(dogs.slice(0, 2).sort(), `first for “dog”, of ${dogs.join(', ')}`).toEqual(['IMG_0104.jpg', 'IMG_0105.jpg'])
+  // Held against the search at the very end, so that the rest of the story is tried all the same.
+  dogs = (await search(page, { text: 'dog' })).answer.items.map((i) => i.asset.fileName)
   for (const text of ['birthday cake', 'swimming pool', 'football match']) {
     const { answer } = await search(page, { text })
     expect.soft(answer.items.filter((i) => i.match !== 'weak'), `nothing here shows “${text}”`).toEqual([])
@@ -802,4 +803,8 @@ test('search turned off and deleted: nothing is left, and names are still found'
 test('the thresholds tell these people apart', () => {
   test.skip(!PEOPLE)
   expect(untuned).toEqual([])
+})
+
+test('“dog” shows both dogs before any cat', () => {
+  expect(dogs.slice(0, 2).sort(), `first for “dog”, of ${dogs.join(', ')}`).toEqual(['IMG_0104.jpg', 'IMG_0105.jpg'])
 })
