@@ -76,6 +76,11 @@ the most memory the worker and the api used, and how long the first search after
 that of all processes of the container without the file cache, sampled four times a second (`stack.py watch`).
 CI: `.github/workflows/e2e-search.yml` (pull requests touching the two features, nightly).
 
+Known limit of the search model: "dog" finds one of the two dogs first, as a strong match, but a cat may come before the
+other dog among the weaker matches. In the CI job "ML models" the dogs score 0.066 and 0.041 and the cat 0.052, where 0.06
+is strong. Other phrases and the model in full precision did not change it. So the test asks for a dog in the first place,
+both dogs in the answer, and no cat among the strong matches.
+
 The pictures are fetched when the test runs and checked by SHA-256 (`search/pictures.json`); none is in this repository.
 `IMG_0150` to `IMG_0152` are drawn from them in the test: a part of the cat, two people at known places, and a portrait
 stored lying down. The file names say nothing, so that a match is one by what the picture shows. NASA's pictures are
