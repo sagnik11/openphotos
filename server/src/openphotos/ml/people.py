@@ -246,7 +246,16 @@ def decide(faces: "Faces", rules: "Rules", check: Callable[[], None]) -> Decisio
     return Decision(given, new_groups(replace(faces, people=people), rules, check))
 
 
-# Only what is still nobody's: the user may have been faster.
+# Only what is still nobody's: the user may have been faster. Locked in a statement of its own, so
+# that the next one sees everything that was said about them until then.
+_FREE = text(
+    """
+SELECT id FROM faces
+WHERE id = ANY(:faces) AND library_id = :library AND person_id IS NULL AND assigned_by IS NULL
+  AND forgotten_at IS NULL
+ORDER BY id FOR UPDATE"""
+).bindparams(bindparam("library", type_=UUID(as_uuid=True)), bindparam("faces", type_=UUIDS))
+
 _KEEP = text(
     """
 WITH made AS (
@@ -270,12 +279,25 @@ SELECT count(*) FROM given"""
 
 
 async def keep(
-    db: AsyncSession, library_id: uuid.UUID, ids: Sequence[uuid.UUID], decision: Decision
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    ids: Sequence[uuid.UUID],
+    decision: Decision,
+    *,
+    smallest: int,
 ) -> int:
-    """Returns how many faces were given to somebody."""
-    new = [uuid7() for _ in decision.groups]
-    pairs = [(ids[row], person) for row, person in decision.given.items()]
-    pairs += [(ids[row], new[i]) for i, rows in enumerate(decision.groups) for row in rows]
+    """Returns how many faces were given to somebody. A new group that has fewer than ``smallest``
+    faces left is none."""
+    rows = [*decision.given, *(row for group in decision.groups for row in group)]
+    if not rows:
+        return 0
+    asked = {"library": library_id, "faces": [ids[row] for row in rows]}
+    free = set(await db.scalars(_FREE, asked))
+    groups = [[ids[row] for row in group if ids[row] in free] for group in decision.groups]
+    groups = [group for group in groups if len(group) >= smallest]
+    new = [uuid7() for _ in groups]
+    pairs = [(ids[row], who) for row, who in decision.given.items() if ids[row] in free]
+    pairs += [(face, new[i]) for i, group in enumerate(groups) for face in group]
     if not pairs:
         return 0
     params = {
@@ -432,7 +454,9 @@ WITH old AS (
     DELETE FROM people_merges WHERE created_at < now() - interval '1 minute'
 )
 DELETE FROM people p WHERE p.name IS NULL AND p.created_at < now() - interval '1 hour'
-    AND NOT EXISTS (SELECT 1 FROM faces f WHERE f.person_id = p.id)"""
+    AND NOT EXISTS (SELECT 1 FROM faces f WHERE f.person_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM people_merges m
+                    WHERE m.target_id = p.id AND m.created_at >= now() - interval '1 minute')"""
 )
 
 

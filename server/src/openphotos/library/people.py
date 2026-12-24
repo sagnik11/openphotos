@@ -153,7 +153,7 @@ async def faces_of(
         .limit(limit)
     )
     found = rows.all()
-    if not found and after is None:
+    if not found:
         known = await db.scalar(
             select(Person.id).where(Person.id == person_id, Person.library_id == library_id)
         )
@@ -206,22 +206,20 @@ async def change(
 
 async def remove(db: AsyncSession, library_id: uuid.UUID, person_id: uuid.UUID) -> None:
     """Forgets the group. Its faces have nobody from now on, unless the user says so."""
+    await _locked(db, library_id, [person_id])
     await db.execute(
         update(Face)
         .where(Face.library_id == library_id, Face.person_id == person_id)
         .values(person_id=None, assigned_by="user")
         .execution_options(synchronize_session=False)
     )
-    gone = await db.scalar(
-        delete(Person)
-        .where(Person.id == person_id, Person.library_id == library_id)
-        .returning(Person.id)
-    )
-    if gone is None:
-        raise Missing
+    await db.execute(delete(Person).where(Person.id == person_id))
 
 
 # --- Faces -----------------------------------------------------------------------------------
+
+# Everywhere here people are locked before faces, and both before a merge that can be undone. So
+# requests about the same people wait for each other, and never each for the other.
 
 
 async def _mine(
@@ -244,7 +242,6 @@ async def give(
     db: AsyncSession, library_id: uuid.UUID, face_ids: Sequence[uuid.UUID], person_id: uuid.UUID
 ) -> None:
     """The user says who it is."""
-    await _mine(db, library_id, face_ids)
     known = await db.scalar(
         select(Person.id)
         .where(Person.id == person_id, Person.library_id == library_id)
@@ -252,7 +249,10 @@ async def give(
     )
     if known is None:
         raise Missing
+    await _mine(db, library_id, face_ids)
     await _give(db, face_ids, person_id)
+    params = {"library": library_id, "person": person_id, "faces": list(face_ids)}
+    await db.execute(_GIVEN_SINCE, params)
 
 
 async def _give(db: AsyncSession, face_ids: Sequence[uuid.UUID], person_id: uuid.UUID) -> None:
@@ -272,7 +272,6 @@ async def _give(db: AsyncSession, face_ids: Sequence[uuid.UUID], person_id: uuid
 async def give_to_new(
     db: AsyncSession, library_id: uuid.UUID, face_ids: Sequence[uuid.UUID], name: str | None
 ) -> uuid.UUID:
-    await _mine(db, library_id, face_ids)
     try:
         person_id = (
             await db.execute(
@@ -283,6 +282,7 @@ async def give_to_new(
         if name is None:
             raise
         raise NameTaken(await _name_holder(db, library_id, name)) from None
+    await _mine(db, library_id, face_ids)
     await _give(db, face_ids, person_id)
     return person_id
 
@@ -295,6 +295,18 @@ async def not_theirs(
 ) -> None:
     """These faces are not ``person_id`` (default: the person they have). They may be anybody else,
     so the grouping looks at them again."""
+    whose = select(Face.person_id).where(Face.id.in_(face_ids), Face.library_id == library_id)
+    known = await db.scalars(
+        select(Person.id)
+        .where(
+            Person.library_id == library_id,
+            Person.id.in_(whose) if person_id is None else Person.id == person_id,
+        )
+        .order_by(Person.id)
+        .with_for_update(key_share=True, read=True)
+    )
+    if not known.all() and person_id is not None:
+        raise Missing
     now = await _mine(db, library_id, face_ids)
     refused = [
         {"face_id": face, "person_id": who, "library_id": library_id}
@@ -303,13 +315,15 @@ async def not_theirs(
     ]
     if not refused:
         return
-    if person_id is not None:
-        known = await db.scalar(
-            select(Person.id).where(Person.id == person_id, Person.library_id == library_id)
-        )
-        if known is None:
-            raise Missing
     await db.execute(upsert(FaceNotPerson).values(refused).on_conflict_do_nothing())
+    await db.execute(
+        _REFUSED_SINCE,
+        {
+            "library": library_id,
+            "faces": [row["face_id"] for row in refused],
+            "people": [row["person_id"] for row in refused],
+        },
+    )
     theirs = [row["face_id"] for row in refused if now[row["face_id"]] == row["person_id"]]
     if theirs:
         await db.execute(
@@ -341,6 +355,47 @@ async def keep_apart(db: AsyncSession, library_id: uuid.UUID, a: uuid.UUID, b: u
     """They are not the same person."""
     await _locked(db, library_id, [a, b])
     await _apart(db, library_id, [(a, b)])
+    await db.execute(_APART_SINCE, {"library": library_id, "a": a, "b": b})
+
+
+# What the user says within the minute after a merge is no longer the merge's to undo, even where it
+# changes nothing because the merge has said the same.
+_GIVEN_SINCE = text(
+    """
+UPDATE people_merges m SET before = m.before || jsonb_build_object(
+    'faces', (SELECT coalesce(jsonb_agg(x), CAST('[]' AS jsonb))
+              FROM jsonb_array_elements(m.before -> 'faces') x
+              WHERE NOT CAST(x ->> 0 AS uuid) = ANY(:faces)),
+    'refused', (SELECT coalesce(jsonb_agg(x), CAST('[]' AS jsonb))
+                FROM jsonb_array_elements(m.before -> 'refused') x
+                WHERE NOT (CAST(x ->> 0 AS uuid) = ANY(:faces)
+                           AND CAST(x ->> 1 AS uuid) = m.target_id)))
+WHERE m.library_id = :library AND m.target_id = :person"""
+).bindparams(
+    bindparam("library", type_=UUID(as_uuid=True)),
+    bindparam("person", type_=UUID(as_uuid=True)),
+    bindparam("faces", type_=UUIDS),
+)
+_REFUSED_SINCE = text(
+    """
+UPDATE people_merges m SET before = m.before || jsonb_build_object(
+    'refusedNow', (SELECT coalesce(jsonb_agg(x), CAST('[]' AS jsonb))
+                   FROM jsonb_array_elements_text(m.before -> 'refusedNow') x
+                   WHERE NOT EXISTS (SELECT 1 FROM unnest(:faces, :people) AS s(face, person)
+                                     WHERE s.face = CAST(x AS uuid) AND s.person = m.target_id)))
+WHERE m.library_id = :library AND m.target_id = ANY(:people)"""
+).bindparams(
+    bindparam("library", type_=UUID(as_uuid=True)),
+    bindparam("faces", type_=UUIDS),
+    bindparam("people", type_=UUIDS),
+)
+_APART_SINCE = text(
+    """
+UPDATE people_merges m SET before = m.before || jsonb_build_object(
+    'apartNow', (m.before -> 'apartNow')
+                - CASE WHEN m.target_id = :a THEN CAST(:b AS text) ELSE CAST(:a AS text) END)
+WHERE m.library_id = :library AND m.target_id IN (:a, :b)"""
+).bindparams(*(bindparam(name, type_=UUID(as_uuid=True)) for name in ("library", "a", "b")))
 
 
 def _ordered(a: uuid.UUID, b: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
@@ -411,8 +466,9 @@ SELECT
     (SELECT jsonb_agg(jsonb_build_array(person_a, person_b)) FROM people_apart
      WHERE library_id = :library
        AND (person_a = ANY(:everybody) OR person_b = ANY(:everybody))) AS apart,
-    (SELECT jsonb_agg(jsonb_build_array(id, filter)) FROM smart_albums
-     WHERE library_id = :library AND filter ? 'personIds') AS albums"""
+    (SELECT jsonb_agg(jsonb_build_array(id, filter)) FROM (
+        SELECT id, filter FROM smart_albums
+        WHERE library_id = :library AND filter ? 'personIds' ORDER BY id FOR UPDATE) s) AS albums"""
 ).bindparams(
     bindparam("library", type_=UUID(as_uuid=True)),
     bindparam("sources", type_=UUIDS),
@@ -526,17 +582,15 @@ def _too_late():  # noqa: ANN202
 async def undo(db: AsyncSession, library_id: uuid.UUID, merge_id: uuid.UUID) -> None:
     """The people of a merge are back, with their ids and with those faces that are still where the
     merge has put them. What the user has changed since stays."""
-    found = (
-        await db.execute(
-            select(PeopleMerge.target_id, PeopleMerge.before)
-            .where(PeopleMerge.id == merge_id, PeopleMerge.library_id == library_id, ~_too_late())
-            .with_for_update()
-        )
-    ).one_or_none()
-    if found is None:
+    where = PeopleMerge.id == merge_id, PeopleMerge.library_id == library_id, ~_too_late()
+    target = await db.scalar(
+        select(Person.id)
+        .where(Person.id.in_(select(PeopleMerge.target_id).where(*where)))
+        .with_for_update()
+    )
+    was = await db.scalar(select(PeopleMerge.before).where(*where).with_for_update())
+    if target is None or was is None:
         raise Missing
-    target, was = found.target_id, found.before
-    await _locked(db, library_id, [target])
     if was["took"] is not None:
         await db.execute(
             update(Person)

@@ -76,7 +76,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 **Grouping rules**
 
 * Only `people-group` gives a face to somebody, so everything is compared in one place, with few statements, and no job keeps vectors in memory for the next. A new photo of a known person is recognised about a minute later.
-* A photo that is looked at again keeps its faces: one in the same place (half of the two boxes in common) has the same id, person and corrections. A face the user has given to somebody stays even if it is not found again.
+* A photo that is looked at again keeps its faces: one in the same place (half of the two boxes in common) has the same id, person and corrections. A face the user has said something about (who it is, who it is not, or that its person was removed) stays even if it is not found again, and so does what was said. If the user says it while the photo is being looked at, the job begins again.
 * While people who are there have no vectors of the current model (after a restore, or with a new model), nothing is grouped: everybody would be made a second time.
 * A new face goes to a person when it is similar enough to that person's good faces and clearly closer to them than to the next person, and no `face_not_person` row forbids it. Else it joins the pool.
 * A new person needs 3 good faces in different pictures. A group without a name is shown from 3 photos on.
@@ -174,7 +174,7 @@ All of it covers the caller's own library only. A person: `{ "id", "name": strin
 | `GET /api/people/{id}` | The person with `firstTakenAt` and `lastTakenAt` (like the `sortKey` of a photo, or `null`) |
 | `PATCH /api/people/{id}` | `{ name?, hidden?, coverFaceId? }`. → the person. `null` takes a name away, or leaves the picture to the server. A name that exists already, whatever the case of its letters, answers 409 with `detail: { code: "name_taken", message, personId }`, and the client offers to merge |
 | `POST /api/people/merge` | `{ targetId, sourceIds }` → `{ undoId }`, valid for a minute. A target without a name takes that of the first source with one. What was said about the sources, and smart albums that name them, now mean the target |
-| `POST /api/people/merge/undo` | `{ undoId }`. The people are back with their ids; what was changed since the merge stays. 404 after a minute |
+| `POST /api/people/merge/undo` | `{ undoId }`. The people are back with their ids; what was said since the merge stays, also where the merge had said the same. 404 after a minute |
 | `DELETE /api/people/{id}` | Forgets the group; its faces have nobody and do not form a group again (section 5). Photos stay |
 | `GET /api/people/{id}/faces?cursor=` | `{ items: [{ id, assetId, quality, assignedBy }], nextCursor }`, the newest photos first |
 | `GET /api/people/suggestions` | `{ items: [{ kind: "face", face: { id, assetId }, person } \| { kind: "same", a, b }] }`, at most 50; `person`, `a` and `b` are whole persons. Computed at each request. A face is only asked about for somebody who has a name, and two people who both have one are not asked about |
