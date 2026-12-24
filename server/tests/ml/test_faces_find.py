@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from tinyonnx import model, node
 
 from openphotos.ml.faces_detect import (
     STRIDES,
@@ -28,6 +29,7 @@ from openphotos.ml.faces_embed import (
     measure_quality,
 )
 from openphotos.ml.faces_image import cut, inverse, resize, shrink, similarity, warp
+from openphotos.ml.sessions import _open_onnx
 
 # The landmarks of a face in a box of 1 x 1.
 IN_BOX = np.array([[0.3, 0.4], [0.7, 0.4], [0.5, 0.6], [0.35, 0.8], [0.65, 0.8]])
@@ -377,3 +379,31 @@ def test_look_at_gives_all_that_is_stored():
     assert "vector" not in repr(face) and "picture" not in repr(face)
     nothing = FakeSession([], ["fc1"], lambda batch: [np.zeros((1, 128))])
     assert look_at(red_box_detector([1, 3, 640, 640]), nothing, picture) == []
+
+
+def test_look_at_with_onnxruntime():
+    """Models of the real shape, that always answer the same: two faces, and the red of the first
+    128 pixels."""
+    out = heads(640, 640, [(100, 100, 100, 120, 0.9), (300, 200, 60, 70, 0.95)])
+    detector = model(
+        [node("Identity", [f"c_{name}"], [name]) for name in out],
+        inputs={"input": (1, 3, 640, 640)},
+        outputs={name: value.shape for name, value in out.items()},
+        constants={f"c_{name}": value for name, value in out.items()},
+    )
+    recogniser = model(
+        [
+            node("Flatten", ["data"], ["flat"], axis=1),
+            node("Gather", ["flat", "i"], ["fc1"], axis=1),
+        ],
+        inputs={"data": (1, 3, 112, 112)},
+        outputs={"fc1": (1, 128)},
+        constants={"i": np.arange(128)},
+    )
+    picture = np.full((640, 640, 3), RED, dtype=np.uint8)
+    sessions = _open_onnx(detector).raw, _open_onnx(recogniser).raw
+    # The second pass gives the same numbers again, for a picture 2.5 times smaller.
+    found = look_at(*sessions, picture)
+    boxes = [tuple(round(v * 640) for v in face.box) for face in found]
+    assert (100, 100, 100, 120) in boxes and (300, 200, 60, 70) in boxes
+    assert found[0].vector == pytest.approx(np.full(128, 128**-0.5))
