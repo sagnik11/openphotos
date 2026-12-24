@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.crypto.keks import Kek
 from openphotos.crypto.ophe import Expect, Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, StoredObject
+from openphotos.db.models import Asset, Library, StoredObject
 from openphotos.jobs.registry import JobContext, PermanentError
 from openphotos.jobs.scratch import capacity, job_directory, write_stream
 from openphotos.keys.sql import SqlKeyRepository
@@ -38,6 +38,7 @@ class Look:
     mime: str
     files: dict[str, StoredObject]
     keks: dict[int, Kek]
+    key_version: int  # the library's active one
 
     async def read(self, ctx: JobContext, role: str):  # noqa: ANN201
         """The decrypted file, as a stream."""
@@ -62,7 +63,8 @@ async def load(ctx: JobContext, db: AsyncSession, asset_id: uuid.UUID) -> Look |
     is gone, or in the trash."""
     rows = (
         await db.execute(
-            select(Asset.library_id, Asset.kind, Asset.mime, StoredObject)
+            select(Asset.library_id, Asset.kind, Asset.mime, Library.key_version, StoredObject)
+            .join(Library, Library.id == Asset.library_id)
             .outerjoin(StoredObject, StoredObject.asset_id == Asset.id)
             .where(Asset.id == asset_id, Asset.trashed_at.is_(None))
             .order_by(StoredObject.created_at)
@@ -70,14 +72,14 @@ async def load(ctx: JobContext, db: AsyncSession, asset_id: uuid.UUID) -> Look |
     ).all()
     if not rows:
         return None
-    library_id, kind, mime = rows[0][:3]
+    library_id, kind, mime, active = rows[0][:4]
     files = {file.role: file for *_, file in rows if file is not None}
     repo = SqlKeyRepository(db)
     keks = {
         v: await ctx.keyring.library_kek(repo, library_id, v)
         for v in sorted({f.library_key_version for f in files.values()})
     }
-    return Look(asset_id, library_id, kind, mime, files, keks)
+    return Look(asset_id, library_id, kind, mime, files, keks, active)
 
 
 async def still(ctx: JobContext, look: Look, roles: Sequence[str]) -> bytes:

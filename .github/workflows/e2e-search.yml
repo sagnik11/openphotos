@@ -51,7 +51,7 @@ jobs:
       - name: Browser test
         timeout-minutes: 18
         env:
-          E2E_PEOPLE: "off" # "on" as soon as the server can group faces
+          E2E_PEOPLE: "on"
         run: npx playwright test -c e2e-stack/search
       - name: Compose logs
         if: failure()

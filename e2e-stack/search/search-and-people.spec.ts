@@ -313,6 +313,34 @@ test('“More like this” shows the same cat first', async () => {
 /** The only person in the picture, where it is known who that is. */
 const whose = new Map([...pictures.filter((p) => p.who.length === 1).map((p) => [p.name, p.who[0]!] as const), [TURNED, 'meir'] as const])
 
+/** How well the faces are told apart: collected here and held against the thresholds at the very end, so that what the app does with groups is tried all the same. */
+const untuned: string[] = []
+const tuned = (fine: boolean, what: string) => {
+  if (fine) return
+  untuned.push(what)
+  console.log(`THRESHOLDS ${what}`)
+}
+
+/** Waits until the faces of all photos are found and grouped: that comes 45 s after the last photo. */
+async function grouped(page: Page, total: number) {
+  await looked(page, total, 'people')
+  await expect
+    .poll(() => sql("SELECT status, error, count(*) AS n FROM jobs WHERE stage = 'people-group' GROUP BY 1, 2").map((j) => (j as { status: string }).status), { timeout: 3 * 60_000, intervals: [2_000] })
+    .toEqual(['succeeded'])
+}
+
+/** Every face, for the log: where, how good, and in whose group. */
+function printFaces(library: Map<string, string>, found: Array<{ person: Person; who: Set<string> }>) {
+  const rows = sql<{ name: string; id: string; person: string | null; quality: number; box: number[]; by: string | null }>(
+    'SELECT a.file_name AS name, a.id, f.person_id AS person, f.quality, f.box, f.assigned_by AS by FROM faces f JOIN assets a ON a.id = f.asset_id ORDER BY 1, f.quality DESC',
+  ).filter((row) => [...library.values()].includes(row.id))
+  for (const row of rows) {
+    const group = found.find((g) => g.person.id === row.person)
+    const where = row.person === null ? 'nobody' : group ? `group of ${[...group.who].join(' and ') || 'unknown'}` : 'a small group'
+    console.log(`face in ${row.name}: quality ${Number(row.quality).toFixed(2)}, box ${row.box.map((n) => Number(n).toFixed(2)).join(' ')}, ${where}`)
+  }
+}
+
 /** For each group: the people it is known to hold. More than one is a mix. */
 async function groups(page: Page, ids = mine) {
   const out: Array<{ person: Person; who: Set<string>; photos: string[] }> = []
@@ -333,12 +361,17 @@ test('People: groups that hold one person each, and a name for one of them', asy
   test.skip(!PEOPLE)
   test.setTimeout(8 * 60_000)
   const { page } = own
-  await looked(page, uploaded.length, 'people')
-  await expect.poll(async () => (await people(page)).length, { timeout: 2 * 60_000, intervals: [2_000] }).toBeGreaterThanOrEqual(3)
+  await grouped(page, uploaded.length)
   const found = await groups(page)
+  printFaces(mine, found)
   for (const { person, who, photos } of found) console.log(`group of ${person.count}: ${[...who].join(' and ') || 'unknown'}: ${photos.join(', ')}`)
-  for (const { who, photos } of found) expect(who.size, `one person in ${photos.join(', ')}`).toBeLessThanOrEqual(1)
-  for (const person of ['glover', 'meir', 'koch']) expect.soft(found.filter((g) => g.who.has(person)).length, `groups of ${person}`).toBe(1)
+  for (const { who, photos } of found) tuned(who.size <= 1, `${[...who].join(' and ')} are in one group: ${photos.join(', ')}`)
+  for (const person of ['glover', 'meir', 'koch']) {
+    const theirs = found.filter((g) => g.who.has(person))
+    tuned(theirs.length === 1, `${person} has ${theirs.length} groups`)
+    const missing = [...whose].filter(([name, who]) => who === person && mine.has(name) && !theirs.some((g) => g.photos.includes(name))).map(([name]) => name)
+    tuned(missing.length === 0, `${person} is not in a group with ${missing.join(', ')}`)
+  }
 
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Library', exact: true }).getByRole('link', { name: 'People' }).click()
@@ -514,8 +547,8 @@ test('the partner has people of their own, and learns nothing of the owner’s',
   const owners = await people(page)
   const known = await groupOf(page, 'glover')
   const [face] = await facesOf(page, known.person.id)
-  await looked(their, partnersUploads.length, 'people')
-  await expect.poll(async () => (await people(their)).length, { timeout: 2 * 60_000, intervals: [2_000] }).toBeGreaterThan(0)
+  await grouped(their, partnersUploads.length)
+  printFaces(partners, await groups(their, partners))
   // Three photos of somebody who has a group in the owner's library too: another person here, without a name.
   const meir = await groupOf(their, 'meir', partners)
   expect(owners.map((p) => p.id)).not.toContain(meir.person.id)
@@ -635,9 +668,10 @@ test('after a restart of the api and the worker everything still works', async (
   mine = byName(await listAssets(page))
   expect((await look(page, 'horse'))[0]).toBe('IMG_0601.png')
   if (before) {
-    await looked(page, mine.size, 'people')
+    await grouped(page, mine.size)
     expect((await groupOf(page, 'meir')).person.id).toBe(before.person.id)
-    await expect.poll(async () => (await facesOf(page, before.person.id)).map((f) => nameOf(f.assetId)), 'a new photo of somebody known').toContain('IMG_0305.jpg')
+    const now = (await facesOf(page, before.person.id)).map((f) => nameOf(f.assetId))
+    tuned(now.includes('IMG_0305.jpg'), `a new photo of somebody known, IMG_0305.jpg, is not in her group: ${now.join(', ')}`)
   }
 })
 
@@ -679,7 +713,7 @@ test('people turned off and deleted: nothing is left', async () => {
   await expect(done).toContainText(`${had.faces} faces`)
   await done.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('link', { name: 'People' })).toHaveCount(0)
-  for (const table of ['people', 'faces', 'face_vectors', 'face_not_person', "stored_objects WHERE role = 'facecrop'"]) {
+  for (const table of ['people', 'faces', 'face_vectors', 'face_not_person', 'people_apart', 'people_merges', "stored_objects WHERE role = 'facecrop'"]) {
     await expect.poll(() => count(table), { message: table, timeout: 60_000 }).toBe(0)
   }
   await expect.poll(() => inBucket(crops), { timeout: 60_000 }).toEqual([])
@@ -725,4 +759,9 @@ test('search turned off and deleted: nothing is left, and names are still found'
   await page.goto('/')
   expect([CAT, CROP]).toContain((await look(page, 'a cat'))[0])
   report('at the end')
+})
+
+test('the thresholds tell these people apart', () => {
+  test.skip(!PEOPLE)
+  expect(untuned).toEqual([])
 })

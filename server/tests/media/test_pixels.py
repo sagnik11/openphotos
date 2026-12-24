@@ -4,7 +4,7 @@ import imagekit as ik
 import pytest
 import pyvips
 
-from openphotos.media.sandbox import SandboxError, SandboxLimits, pixels
+from openphotos.media.sandbox import SandboxError, SandboxLimits, pixels, webps
 
 pytestmark = pytest.mark.anyio
 
@@ -68,3 +68,20 @@ async def test_what_cannot_be_opened_says_why(
 async def test_a_size_out_of_range_is_refused() -> None:
     with pytest.raises(SandboxError):
         await pixels(_picture(8, 8, (0, 0, 0)), SandboxLimits(), width=4096, height=8)
+
+
+async def test_pixels_become_small_pictures() -> None:
+    red, blue = bytes([200, 0, 0]) * 64, bytes([0, 0, 200]) * 64
+    made = await webps([red, blue], SandboxLimits(), width=8, height=8)
+    assert len(made) == 2
+    for data, colour in zip(made, ((200, 0, 0), (0, 0, 200)), strict=True):
+        back = await pixels(data, SandboxLimits(), width=8, height=8)
+        assert (back.width, back.height) == (8, 8)
+        assert ik.close(tuple(back.rgb[:3]), colour)
+    assert await webps([], SandboxLimits(), width=8, height=8) == []
+
+
+async def test_pixels_of_another_size_are_refused() -> None:
+    with pytest.raises(SandboxError) as caught:
+        await webps([b"\0" * 100], SandboxLimits(), width=8, height=8)
+    assert caught.value.code == "unsupported"

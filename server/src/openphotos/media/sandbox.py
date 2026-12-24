@@ -304,20 +304,77 @@ async def pixels(
     """The pixels of an encoded picture, upright, for a model to look at. It is made to fit inside
     ``width`` x ``height`` (at most 2048), or with ``squash`` to have exactly that size. Raises
     ``SandboxError`` like ``decode``."""
+    header, parts = await _ask(
+        {
+            "task": "pixels",
+            "max_pixels": limits.max_pixels,
+            "width": width,
+            "height": height,
+            "squash": squash,
+        },
+        data,
+        limits,
+        command,
+    )
+    try:
+        got = int(header["width"]), int(header["height"])  # type: ignore[call-overload]
+        (rgb,) = parts
+    except (KeyError, TypeError, ValueError):
+        raise SandboxError("output", "the decoder's response is incomplete") from None
+    fits = got == (width, height) if squash else 0 < got[0] <= width and 0 < got[1] <= height
+    if not fits or len(rgb) != got[0] * got[1] * 3:
+        raise SandboxError("output", "the decoder's picture has another size")
+    return Picture(*got, rgb)
+
+
+MAX_WEBP_BYTES = 1024 * 1024
+
+
+async def webps(
+    pictures: Sequence[bytes],
+    limits: SandboxLimits,
+    *,
+    width: int,
+    height: int,
+    command: Sequence[str] | None = None,
+) -> list[bytes]:
+    """Small pictures, all ``width`` x ``height`` and given as RGB rows, each as a WebP. One child
+    makes them all. Raises ``SandboxError`` like ``decode``."""
+    if not pictures:
+        return []
+    _, parts = await _ask(
+        {
+            "task": "webps",
+            "max_pixels": limits.max_pixels,
+            "width": width,
+            "height": height,
+            "count": len(pictures),
+        },
+        b"".join(pictures),
+        limits,
+        command,
+    )
+    if len(parts) != len(pictures) or not all(
+        len(p) <= MAX_WEBP_BYTES and p[:4] == b"RIFF" and p[8:12] == b"WEBP" for p in parts
+    ):
+        raise SandboxError("output", "the decoder made other pictures")
+    return parts
+
+
+async def _ask(
+    request: Mapping[str, object],
+    data: bytes | bytearray,
+    limits: SandboxLimits,
+    command: Sequence[str] | None,
+) -> tuple[dict[str, object], list[bytes]]:
+    """One of the small tasks: its response, or ``SandboxError``."""
     argv = (
         [*CHILD_COMMAND, str(limits.memory_bytes), str(limits.cpu_seconds)]
         if command is None
         else list(command)
     )
-    line = {
-        "task": "pixels",
-        "max_pixels": limits.max_pixels,
-        "width": width,
-        "height": height,
-        "squash": squash,
-    }
     returncode, stdout, stderr, overflow = await run_child(
-        argv, (json.dumps(line).encode() + b"\n", data), timeout=limits.timeout
+        argv, (json.dumps(request).encode() + b"\n", data), timeout=limits.timeout
     )
     if overflow:
         raise SandboxError("output", "the decoder's response was too large")
@@ -328,15 +385,7 @@ async def pixels(
         raise SandboxError(
             str(header.get("code", "internal")), str(header.get("message", "decoder failed"))
         )
-    try:
-        got = int(header["width"]), int(header["height"])  # type: ignore[call-overload]
-        (rgb,) = parts
-    except (KeyError, TypeError, ValueError):
-        raise SandboxError("output", "the decoder's response is incomplete") from None
-    fits = got == (width, height) if squash else 0 < got[0] <= width and 0 < got[1] <= height
-    if not fits or len(rgb) != got[0] * got[1] * 3:
-        raise SandboxError("output", "the decoder's picture has another size")
-    return Picture(*got, rgb)
+    return header, parts
 
 
 # --- Deep-zoom tiles (OP-039) ---------------------------------------------------------------

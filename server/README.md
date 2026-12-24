@@ -2041,7 +2041,8 @@ The variant is a URL name; one table (`VARIANTS` in `media/delivery.py`) maps it
 | `poster` | `poster` | `image/webp` | immutable at its version |
 | `video` | `video720` | `video/mp4` | `private, max-age=86400` at its version |
 
-`facecrop` is not served here (a crop belongs to a face, not an asset). Roles are looked up per asset, newest
+`facecrop` is not served here (a crop belongs to a face, not an asset): `GET /api/faces/{id}/picture`, with
+the same headers as a thumbnail. Roles are looked up per asset, newest
 row wins, so a regenerated derivative takes over. A variant that does not exist yet (a lazy preview, a video
 proxy not made, RAW or video before their stages exist) is 404, and so is an unknown variant. The detail
 lists only variants that exist.
@@ -2536,6 +2537,7 @@ comma) and `bbox` is `west,south,east,north`.
 | `favorite` | favorite | `true`: the viewer's own favorites. Never the owner's flags in a shared album |
 | `albumIds` | album | Albums the user owns or has a share of (404 `not_found` for any other). Scope, see below |
 | `uploadedBy` | uploadedBy | User ids; the uploader of an asset in a shared album is its contributor |
+| `personIds`, `peopleMatch` | people | Ids of `GET /api/people`, and `any` (default) of them or `all` in one photo. The viewer's own photos and people only: 422 `people_not_here` with an album of somebody else. Matches nothing when people is switched off ("Smart search and people") |
 | `q` | none | Substring of the file name, case-insensitive, up to 200 characters. Not a facet: no counts |
 | `includeRawPairs` | none | Also list the RAW of each RAW+JPEG pair |
 
@@ -2636,6 +2638,8 @@ exactly its count. The tests check this for 200 random filters, every value. Con
 * `place` is a tree, most photos first on each level. A country or region counts everything in it, so it can
   be more than its cities. `cities` of a country are those in no region (Singapore). `personal` lists all the
   viewer's personal places, 0 included. Selected places nobody is in appear with 0.
+* `people` lists the viewer's own people that have items, without hidden ones and without groups that have
+  no name and fewer than 3 photos; also a selected person nobody finds, with 0. Empty in somebody else's album.
 * `album` lists every album the user can see (own, and shared with them: `own` false), with the
   members that match the other facets, 0 included. An item is in an album through itself or its
   RAW+JPEG partner and a pair counts once.
@@ -2671,7 +2675,7 @@ Migration 0019 (all partial on live assets, all led by `library_id`): `ix_assets
 serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_assets_uploaded_by`,
 `ix_assets_gps` (latitude, longitude) for a selective facet, plus `ix_assets_paired_with` for the
 RAW+JPEG partner lookups. Migration 0021 adds `ix_assets_place`. Dates use `ix_assets_timeline`. There are
-no tag or people facets yet; they get their columns (GIN for the arrays) with the phases that add them.
+no tag facets yet. People are found through `faces` (`ix_faces_library_id_person_id`).
 
 No extension is needed (decision Q21: managed Postgres, no superuser): only plain btree, partial and
 expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
@@ -2685,8 +2689,8 @@ values and `miss`, a bitmask of the facets whose selection it does not satisfy),
 `UNION ALL` of one aggregate row for the flag counts and one `GROUP BY` per grouped facet, each
 reading the rows with `miss` 0 or only that facet's bit. The names of cameras, uploaders and places, the
 sync token and whether the viewer has personal places come with it, so the database is asked twice: for
-this and for the albums (more for a filter by album or personal place, and for each viewer with
-personal places). The cost is one pass over the viewer's
+this and for the albums (more for a filter by album, person or personal place, and for each viewer with
+people or personal places). The cost is one pass over the viewer's
 live rows, whatever the number of facets or selections; albums are one membership join. The
 bitmap-index fallback of 04-browse-sort-filter.md is not needed.
 
@@ -3334,6 +3338,29 @@ gets it: the api never asks the source.
 * The thresholds, and the phrase that a text is put into, are in the manifest's `settings`. The CI job
   "ML models" prints the scores they come from, for a few pictures that anybody may use.
 
+**People** (section 7.3 of the contract):
+
+| Module | What |
+|---|---|
+| `jobs/faces.py` | The `faces` and `people-group` stages |
+| `ml/people.py` | The faces of a library from the database into the engine and back, suggestions, and queueing the grouping |
+| `library/people.py` | Lists, and what a user decides: every write of a correction is here |
+| `api/people.py` | The routes |
+
+* `faces` reads the preview, asks the sandboxed decoder for its pixels, and encodes all face pictures of a
+  photo in one more decoder process (`sandbox.webps`). Vectors, rows and pictures are written in one
+  transaction; the new objects go again if it does not commit, and the old ones after it does.
+* `people-group` has one job row for a library, which each `faces` job pushes back a little. It loads the
+  vectors 5000 at a time (about 600 bytes for a face in memory), compares in a thread, and writes with one
+  statement that only touches faces that still have nobody. A grouping that was not wanted when its time came
+  is queued again by `ml-backfill`.
+* A request compares nothing, except for suggestions: from up to 40 faces of each person and the 4000 best
+  that have nobody.
+* Who is in a photo changes without a change in the library's sequence. So a filter with people carries a
+  number for the photos they are in (`api.filters.prepare_filter`), and the timeline's `ETag` includes it.
+* What nobody needs any more (`people_merges` after a minute, groups without a name and without a face) is
+  deleted by `ml-backfill`.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPENPHOTOS_SMART_SEARCH` | `on` | `off`: no routes, no jobs, no download |
@@ -3636,5 +3663,6 @@ that uses them, not at the top of a module every process loads.
   can join two people through a few faces that look like both.
 * The groups do not depend on the order of the faces. Giving faces to people one at a time does, a
   little, for close calls: a person's looks change with every face they get.
-* `Rules` and `DetectRules` hold every threshold. They are starting points until the real models
-  have been measured.
+* `Rules` and `DetectRules` hold every threshold; the values in use are in the manifest. They were
+  measured with the real models: `tests/ml/test_real_faces.py` runs in the CI job "ML models" only,
+  fetches public-domain portraits, prints the numbers and compares ours with OpenCV's.
