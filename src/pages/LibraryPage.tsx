@@ -48,6 +48,7 @@ import type { LibraryQuery, LibraryStore } from '../store/types'
 import { isoDay, type GroupMode } from '../timeline/groups'
 import { filterBody } from '../timeline/indexLoader'
 import { moveInOrder, stepAnchor, type MoveStep } from '../timeline/reorder'
+import { useProcessingBatch } from '../timeline/processing'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
 import type { Photo, View } from '../types'
 import { VisuallyHidden } from '../ui/VisuallyHidden'
@@ -249,6 +250,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
   const title = place ? place.title : smart ? smart.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
+  const processing = useProcessingBatch(timeline.snapshot, timeline.source)
   // "0 photos" is an answer: until there is one, the heading says it is waiting (or nothing, when loading failed).
   const meta = store.metaState()
   const countFailed = albumList ? meta === 'failed' : timelineOn ? timeline.status === 'error' && !timeline.layout : list.error && visible.length === 0
@@ -552,7 +554,6 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           onOpen={(id) => viewer.open(id)}
           onToggleFavorite={owned ? toggleFavorite : undefined}
           onRetry={owned ? (id) => void store.retry(id) : undefined}
-          toolbar={toolbar}
           list={listConfig}
           draggable={(store.canEditAlbums || canReorder) && finePointer()}
           onReorder={canReorder ? (ids, before) => void reorder(ids, before) : undefined}
@@ -752,7 +753,12 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           hide={place && PLACE_FACETS}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
           onSave={server && album === null && !place && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
-          views={<ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
+          views={
+            <>
+              {toolbar}
+              <ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />
+            </>
+          }
         />
       )}
       {!albumList && timelineOn && filtering && selection.hidden > 0 && (
@@ -761,6 +767,15 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       {inAlbumOrder && !canReorder && <p className="filter-bar__note">{t('albums.order.clearFilters')}</p>}
       {inAlbumOrder && <VisuallyHidden role="status">{moveSaid}</VisuallyHidden>}
       {placeDays && snapshot.count > 0 && <p className="filter-bar__note">{t('locations.day.hint')}</p>}
+      {!albumList && timelineOn && processing && (
+        <p className="processing-line">
+          <span className="spinner" aria-hidden="true" />
+          <span id="processing-text">
+            {processing.done > 0 ? t('library.processingSome', processing) : t('library.processingAll', { total: processing.total })}
+          </span>
+          {processing.done > 0 && <progress aria-labelledby="processing-text" value={processing.done} max={processing.total} />}
+        </p>
+      )}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
       {body}
       {photoActions.dialogs}

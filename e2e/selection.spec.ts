@@ -309,3 +309,46 @@ test.describe('phone 375px', () => {
     await expectNoSeriousViolations(page)
   })
 })
+
+test('on a phone the bar keeps Clear in sight, whatever else has to scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 })
+  await mockLibrary(page, [makeRow(1), makeRow(2)])
+  await page.goto('/')
+  await cell(page, 'IMG_0002').getByRole('checkbox').click()
+  const clear = bar(page).getByRole('button', { name: 'Clear selection' })
+  await expect(clear).toBeInViewport({ ratio: 1 })
+  // The library's own actions all fit on a narrow phone, down to the last one.
+  await page.setViewportSize({ width: 360, height: 760 })
+  await expect(bar(page).getByRole('button', { name: 'Export' })).toBeVisible()
+  for (const button of await bar(page).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 0.95 })
+  await clear.click()
+  await expect(clear).toHaveCount(0)
+})
+
+test('the bar shows its words only where they all fit, and is never cut off', async ({ page }) => {
+  const m = await mockLibrary(page, library(4))
+  m.albums.push({ id: 'al1', name: 'Goa', members: new Set([idOf(1), idOf(2)]) })
+  await page.goto('/albums/al1')
+  await cell(page, 'IMG_0002').getByRole('checkbox').click()
+  await expect(bar(page).getByRole('button', { name: 'Export' })).toBeVisible()
+  const shown = () =>
+    bar(page).evaluate((row) => {
+      const labels = [...row.querySelectorAll('.selection-bar__label')].map((el) => el.getBoundingClientRect().width > 1)
+      return { fits: row.scrollWidth <= row.clientWidth, words: labels.every(Boolean) ? 'all' : labels.some(Boolean) ? 'some' : 'none' }
+    })
+  for (const [width, words] of [[650, 'none'], [704, 'none'], [960, 'none'], [1000, 'none'], [1280, 'none'], [1920, 'all'], [720, 'none']] as const) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(shown, { message: `at ${width}px` }).toEqual({ fits: true, words })
+  }
+  // On a phone an album has more actions than fit: an icon cut in half at the edge says that there are more.
+  await page.setViewportSize({ width: 360, height: 800 })
+  const cut = () =>
+    bar(page).evaluate((row) => {
+      const edge = row.getBoundingClientRect().right
+      return [...row.querySelectorAll('.btn:not(.btn--icon) svg')].some((icon) => {
+        const box = icon.getBoundingClientRect()
+        return box.left < edge - 5 && box.right > edge + 5
+      })
+    })
+  await expect.poll(cut).toBe(true)
+})

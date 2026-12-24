@@ -15,10 +15,10 @@ export function StorageSection() {
       {usage && <StorageMeter part={usage.library} />}
       {!usage && !error && <Loading label={t('storage.loading')} />}
       {error && <p className="field-error" role="alert">{t('storage.loadFailed')}</p>}
-      <p>
+      <p className="panel-actions">
         <Link className="btn btn--secondary" to="/trash">
           {t('storage.openTrash')}
-        </Link>{' '}
+        </Link>
         <Link className="btn btn--secondary" to="/duplicates">
           {t('storage.reviewSimilar')}
         </Link>

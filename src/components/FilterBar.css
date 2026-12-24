@@ -6,28 +6,120 @@
   margin-block-end: var(--space-4);
 }
 
+/* Everything in the row follows the bar's own width, not the window's: the sidebar takes a varying part of that. */
 .filter-bar__row {
+  container: filter-bar / inline-size;
+}
+
+.filter-bar__controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  font-size: var(--text-base);
+}
+
+/* With a mouse the controls need not be finger-sized. */
+@media (hover: hover) and (pointer: fine) {
+  .filter-bar__controls,
+  .album-header {
+    --target-min: 36px;
+  }
 }
 
 .filter-bar__facets {
   display: none;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  flex: 1 1 auto;
+  gap: var(--space-1);
+  flex: 1 0 100%;
   min-width: 0;
 }
 
 .filter-bar__end {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--space-2);
-  margin-inline-start: auto;
+  display: contents;
+}
+
+/* The narrowest: Filters, View and Sort across the first row, the grouping across the second. */
+.filter-bar__controls .btn {
+  padding-inline: var(--space-3);
+}
+
+.filter-bar__controls > .btn,
+.filter-bar__end > .popover {
+  flex: 1 1 auto;
+}
+
+.filter-bar__end > .popover > .btn {
+  width: 100%;
+}
+
+.filter-bar__end > .segmented:not(.view-switcher) {
+  order: 1;
+  flex: 1 0 100%;
+}
+
+.filter-bar__end > .segmented:not(.view-switcher) > .segmented__option {
+  flex: 1;
+}
+
+/* The chosen order, where there is room for it: the menu itself always says it. */
+.filter-bar__sort-value {
+  display: none;
+}
+
+/* One row: Filters and the grouping on the left, view and sort on the right. */
+@container filter-bar (min-width: 31rem) {
+  .filter-bar__controls > .btn,
+  .filter-bar__end > .popover {
+    flex: none;
+  }
+
+  .filter-bar__end > .segmented:not(.view-switcher) {
+    order: 0;
+    flex: none;
+  }
+
+  .filter-bar__end > .view-menu {
+    margin-inline-start: auto;
+  }
+}
+
+@container filter-bar (min-width: 38rem) {
+  .filter-bar__end > .view-switcher.segmented {
+    display: inline-flex;
+    margin-inline-start: auto;
+  }
+
+  .filter-bar__end > .view-menu {
+    display: none;
+  }
+}
+
+@container filter-bar (min-width: 48rem) {
+  .filter-bar__sort-value {
+    display: inline;
+  }
+}
+
+/* Two rows: every facet, then the rest. With one facet more (who added it) that takes a wider bar. */
+@container filter-bar (min-width: 57rem) {
+  .filter-bar__controls:not(.has-many) > .filter-bar__facets {
+    display: flex;
+  }
+
+  .filter-bar__controls:not(.has-many) > .filter-bar__sheet-btn {
+    display: none;
+  }
+}
+
+@container filter-bar (min-width: 64rem) {
+  .filter-bar__facets {
+    display: flex;
+  }
+
+  .filter-bar__controls > .filter-bar__sheet-btn {
+    display: none;
+  }
 }
 
 .facet-trigger {
@@ -351,12 +443,3 @@
   padding-block-end: calc(var(--space-3) + env(safe-area-inset-bottom));
 }
 
-@media (min-width: 60rem) {
-  .filter-bar__facets {
-    display: flex;
-  }
-
-  .filter-bar__sheet-btn {
-    display: none;
-  }
-}

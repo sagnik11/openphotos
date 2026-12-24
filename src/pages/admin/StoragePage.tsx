@@ -124,7 +124,7 @@ export function StoragePage({ onChanged }: { onChanged?: () => void }) {
           <h1>{t('admin.storage.title')}</h1>
         </div>
         {config?.configured && (
-          <Button variant="primary" onClick={() => void recheck()} busy={check.pending} busyText={t('admin.storage.rechecking')}>
+          <Button onClick={() => void recheck()} busy={check.pending} busyText={t('admin.storage.rechecking')}>
             {t('admin.storage.recheck')}
           </Button>
         )}

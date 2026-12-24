@@ -1,20 +1,10 @@
 /* One button and a menu on phones; a segmented control from 40rem, with its labels from 80rem. */
+/* Which of the two shows is up to the bar they are in (FilterBar.css): the menu where the switcher has no room. */
 .view-switcher.segmented {
   display: none;
 }
 
-@media (min-width: 40rem) {
-  .view-switcher.segmented {
-    display: inline-flex;
-  }
-
-  /* Both classes: which of this file and Popover.css loads last depends on how the build splits them. */
-  .view-menu.popover {
-    display: none;
-  }
-}
-
-@media (max-width: 79.99rem) {
+@container filter-bar (max-width: 69.99rem) {
   .view-switcher .segmented__option span {
     position: absolute;
     width: 1px;

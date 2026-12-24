@@ -58,6 +58,10 @@
   margin-block: var(--space-2);
 }
 
+.upload-toolbar .btn {
+  padding-inline: var(--space-2);
+}
+
 .upload-list {
   margin: 0;
   padding: 0;
@@ -223,7 +227,7 @@
 }
 
 .upload-notice ul {
-  margin: 0;
+  margin: 0 0 var(--space-2);
   padding-inline-start: var(--space-4);
   overflow-wrap: anywhere;
 }

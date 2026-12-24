@@ -4,7 +4,8 @@
   min-height: 100dvh;
   display: grid;
   place-items: start center;
-  padding: var(--space-8) var(--space-4);
+  /* A little above the middle, and in the same place whatever the card's height. */
+  padding: clamp(var(--space-8), 12dvh, 8rem) var(--space-4) var(--space-8);
   background: var(--color-paper);
 }
 
@@ -58,15 +59,29 @@
 }
 
 .auth-alt {
-  margin-block-start: var(--space-6);
-  padding-block-start: var(--space-4);
-  border-block-start: 1px solid var(--color-rule);
-  text-align: center;
+  margin-block-start: var(--space-5);
 }
 
+/* "or", in the line between the two ways in. */
 .auth-alt p {
-  margin: 0 0 var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
   color: var(--color-muted);
+}
+
+.auth-alt p::before,
+.auth-alt p::after {
+  content: '';
+  flex: 1;
+  border-block-start: 1px solid var(--color-rule);
+}
+
+/* The narrow cards ask for one thing: its button is as wide as the fields. */
+.auth-card:not(.auth-card--wide) form > .btn--lg,
+.auth-alt .btn {
+  width: 100%;
 }
 
 .auth-actions {
@@ -379,6 +394,12 @@
   background: var(--color-paper-2);
 }
 
+.panel .btn {
+  max-width: 100%;
+  padding-block: var(--space-1);
+  white-space: normal;
+}
+
 .panel h2 {
   margin: 0 0 var(--space-3);
   font-size: var(--text-lg);
@@ -399,6 +420,56 @@
   min-height: 1.4em;
   margin: var(--space-2) 0 0;
   color: var(--color-muted);
+}
+
+/* Empty until there is something to say: it stays in the page, a live region, and takes no room. */
+.panel-status:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+.panel > :last-child,
+.panel > form > :last-child {
+  margin-block-end: 0;
+}
+
+/* Buttons beside each other, or below when there is no room. */
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-4) 0;
+}
+
+.panel a:not(.btn) {
+  color: var(--color-focus);
+}
+
+/* A switch as wide as its card at most. */
+.panel > .segmented {
+  max-width: 100%;
+}
+
+.panel > .segmented .segmented__option {
+  white-space: normal;
+}
+
+.panel > .segmented + .field-hint {
+  margin-block-start: var(--space-2);
+}
+
+.panel > .field-hint + .btn {
+  margin-block-start: var(--space-3);
+}
+
+@media (max-width: 39.99rem) {
+  .panel > .segmented .segmented__option {
+    padding-inline: var(--space-2);
+  }
+}
+
+.panel form > .field-hint {
+  margin-block-end: var(--space-4);
 }
 
 .row-list {
@@ -457,6 +528,10 @@
 .row-form--add .field {
   flex: 1 1 14rem;
   margin: 0;
+}
+
+.row-main .badge {
+  margin-inline-start: var(--space-1);
 }
 
 .badge {
