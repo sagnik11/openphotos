@@ -8,7 +8,9 @@
 * ``progress``: timing, cost and the pause above $1.00 (``prices``).
 * ``work``: the frame around one ``embed`` or ``faces`` job.
 * ``erase``: deleting everything a feature has stored.
+* ``faces_*``: finding, comparing and grouping faces: numbers only, no I/O.
 
 numpy, onnxruntime and tokenizers are imported inside functions, here and in what is built on this
-package, so a process that does not use them starts as fast as without them.
+package, so a process that does not use them starts as fast as without them. ``faces_*`` need numpy
+from their first line: import them inside functions too.
 """
