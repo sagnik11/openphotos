@@ -16,6 +16,7 @@ import { groupAtY, rowsIn, tilesOfRows } from '../timeline/viewport'
 import { LIST_TWO_LINE_WIDTH, TWO_LINE_HEADER } from '../timeline/useTimeline'
 import { cx } from '../ui/cx'
 import { Loading } from '../ui/Loading'
+import { onReturnFocus } from '../ui/returnFocus'
 import { gridTemplate, nextSort, RESIZE_STEP, visibleColumns, widthOf, clampWidth, type ColumnKey, type DataColumn } from './listColumns'
 import { ListHeader, ListRow, type ListConfig } from './ListView'
 import { Scrubber } from './Scrubber'
@@ -492,14 +493,16 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     laidOut.current = layout
     const last = lastFocus.current
     if (!last?.el || last.el.isConnected) return
-    const elsewhere = document.activeElement && document.activeElement !== document.body
+    // Focus in a dialog has not moved away: the photo stays owed until the dialog closes (`returnFocus`).
+    const inDialog = !!document.activeElement?.closest('dialog')
+    const elsewhere = !inDialog && document.activeElement && document.activeElement !== document.body
     if (elsewhere || (!relaid && !last.lost)) {
       last.el = null
       return
     }
     // The new rows may come a render or two after the layout: it stays owed until its tile is there.
     last.lost = true
-    if (!layout?.count || !snapshot.count) return
+    if (inDialog || !layout?.count || !snapshot.count) return
     // Gone from the list, or moved far off: the one now in its place.
     const at = last.movedAway ? -1 : snapshot.find(last.id)
     const id = snapshot.idAt(at >= 0 ? at : Math.min(last.index, snapshot.count - 1, layout.count - 1))
@@ -513,6 +516,29 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
     cell?.focus({ preventScroll: true })
     if (away) cell?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   })
+
+  // Focus was left on the page (a dialog closed, its opener gone): the photo now where the last focused one was, or,
+  // when that is not on screen, the first that is. A layout effect: the one asking may be an effect of the same update.
+  useLayoutEffect(() =>
+    onReturnFocus(() => {
+      const grid = root.current
+      if (!grid || !layout?.count || !snapshot.count) return false
+      const gridTop = grid.getBoundingClientRect().top
+      let cell: HTMLElement | null = null
+      const last = lastFocus.current
+      if (last) {
+        const at = last.movedAway ? -1 : snapshot.find(last.id)
+        const index = Math.min(at >= 0 ? at : last.index, snapshot.count - 1, layout.count - 1)
+        if (inView(layout, index, gridTop)) cell = cellOf(snapshot.idAt(index))
+      }
+      for (let i = 0; !cell && i < Math.min(layout.count, snapshot.count); i++) {
+        const top = gridTop + layout.rowTop[layout.tileRow[i]]
+        if (top >= topInset() && top < window.innerHeight) cell = cellOf(snapshot.idAt(i))
+      }
+      cell?.focus({ preventScroll: true })
+      return !!cell
+    }),
+  )
 
   /** What a drag or a move key on this item takes: the selection when the item is in it, else the item. */
   const takes = (id: string) => (selection.has(id) ? [...selection.ids] : [id])

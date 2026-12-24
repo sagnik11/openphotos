@@ -191,3 +191,88 @@ test('zone mode: pick a time zone from the list and keep the moment', async ({ p
   const call = m.requests.find((r) => r.path === '/api/assets/dates')
   expect(call?.body).toEqual({ assetIds: [expect.any(String)], mode: 'zone', timeZone: 'Asia/Tokyo', keep: 'instant' })
 })
+
+// A dialog whose action takes its opener away: focus goes to the photo now in that place, whichever comes first, the
+// new layout or the dialog closing. The button is clicked without taking focus, as Safari clicks it.
+for (const order of ['the photos move while the dialog is open', 'the photos move after the dialog closed'] as const) {
+  test(`after a date edit focus is on the photo now in that place: ${order}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const real = window.fetch.bind(window)
+      window.fetch = async (...args) => {
+        const response = await real(...args)
+        const gate = (window as unknown as { gate?: Promise<void> }).gate
+        if (gate && String(args[0] instanceof Request ? args[0].url : args[0]).includes('/api/assets/dates')) await gate
+        return response
+      }
+    })
+    await mockLibrary(page, dated(400))
+    let answerChanges!: () => void
+    const changes = new Promise<void>((resolve) => (answerChanges = resolve))
+    if (order === 'the photos move after the dialog closed') {
+      await page.route('**/api/changes**', async (route) => {
+        await changes
+        await route.fallback()
+      })
+    }
+    await page.goto('/')
+    await scrollDown(page)
+    await expect.poll(() => anchorNow(page)).toBeTruthy()
+    const before = (await anchorNow(page))!
+    const shown = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('[role="gridcell"][data-index]')]
+        .filter((el) => el.getBoundingClientRect().top > 0 && el.getBoundingClientRect().bottom < innerHeight)
+        .map((el) => ({ id: el.dataset.id!, index: Number(el.dataset.index) }))
+        .sort((x, y) => x.index - y.index),
+    )
+    const moved = shown.slice(-2)
+    for (const { id } of moved) await page.locator(`[role="gridcell"][data-id="${id}"]`).getByRole('checkbox').click()
+    const last = page.locator(`[role="gridcell"][data-id="${moved[0]!.id}"]`)
+    await last.focus()
+    await bar(page).getByRole('button', { name: 'Edit date' }).dispatchEvent('click')
+    const dialog = page.getByRole('dialog', { name: 'Edit date and time of 2 photos' })
+    await dialog.getByLabel('Date and time', { exact: true }).fill('2030-05-06T07:08:09')
+
+    const whileOpen = order === 'the photos move while the dialog is open'
+    if (whileOpen) {
+      await page.evaluate(() => {
+        const w = window as unknown as { gate: Promise<void>; openGate: () => void }
+        w.gate = new Promise((resolve) => (w.openGate = resolve))
+      })
+    }
+    await dialog.getByRole('button', { name: 'Change date' }).click()
+    if (whileOpen) {
+      // The server has made the change; this client learns of it as it would after a reconnect.
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await expect(page.locator(`[role="gridcell"][data-id="${moved[0]!.id}"]`)).toHaveCount(0)
+      await expect(dialog).toBeVisible()
+      await page.evaluate(() => (window as unknown as { openGate: () => void }).openGate())
+      await expect(dialog).toHaveCount(0)
+    } else {
+      await expect(dialog).toHaveCount(0)
+      answerChanges()
+      await expect(page.locator(`[role="gridcell"][data-id="${moved[0]!.id}"]`)).toHaveCount(0)
+    }
+
+    // The last focused photo moved away: the one now at its index has focus, and the page has not moved.
+    await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.index)).toBe(String(moved[0]!.index))
+    const after = (await anchorNow(page))!
+    expect(after.id).toBe(before.id)
+    expect(Math.abs(after.top - before.top)).toBeLessThan(3)
+  })
+}
+
+test('after a move to the trash focus is on the photo now in that place', async ({ page }) => {
+  await mockLibrary(page, dated(400))
+  await page.goto('/')
+  await scrollDown(page)
+  await expect.poll(() => anchorNow(page)).toBeTruthy()
+  const at = (await anchorNow(page))!.index + 2
+  const tile = page.locator(`[role="gridcell"][data-index="${at}"]`)
+  const id = (await tile.getAttribute('data-id'))!
+  await tile.getByRole('checkbox').click()
+  await tile.focus()
+  await bar(page).getByRole('button', { name: 'Move to Trash' }).dispatchEvent('click')
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash' }).click()
+  await expect(page.locator(`[role="gridcell"][data-id="${id}"]`)).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.index)).toBe(String(at))
+})

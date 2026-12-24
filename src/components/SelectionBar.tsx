@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
+import { returnFocus } from '../ui/returnFocus'
 import { Icon } from './Icon'
 
 export type BarAction = {
@@ -43,8 +44,7 @@ export function SelectionBar({ count, actions, onClear }: Props) {
   useEffect(() => {
     if (count > 0 || !used.current) return
     used.current = false
-    if (document.activeElement && document.activeElement !== document.body) return
-    document.querySelector<HTMLElement>('[role="grid"] [tabindex="0"]')?.focus({ preventScroll: true })
+    returnFocus()
   })
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {

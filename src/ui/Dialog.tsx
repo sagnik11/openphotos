@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { cx } from './cx'
+import { returnFocus } from './returnFocus'
 
 type Props = {
   open: boolean
@@ -53,6 +54,8 @@ export function Dialog({
       dialog.removeEventListener('cancel', sync)
       if (dialog.open) dialog.close()
       if (opener?.isConnected) opener.focus()
+      // The opener may be gone with what the dialog did. After the effects of this update, which may have their own say.
+      queueMicrotask(returnFocus)
     }
   }, [open])
 
