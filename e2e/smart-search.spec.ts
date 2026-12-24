@@ -163,6 +163,20 @@ test('a search that was turned off meanwhile leaves the names, and is not asked 
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
 })
 
+test('a photo that is gone has nothing like it, and search goes on', async ({ page }) => {
+  const { ml } = await start(page)
+  ml.failSearch = 'gone'
+  await page.goto(`/?like=${idOf(7)}`)
+  await expect(page.getByRole('heading', { name: 'No other photos look like this one' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+  await page.goto('/')
+  await describable(page)
+  await box(page).fill('beach')
+  await box(page).press('Enter')
+  await expect.poll(() => loaded(page)).toBe(4)
+  expect(ml.searches).toHaveLength(2)
+})
+
 test('a photo moved to the trash leaves the results, and Undo brings it back', async ({ page }) => {
   await start(page)
   await page.goto('/?q=snow')
