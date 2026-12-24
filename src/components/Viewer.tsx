@@ -8,6 +8,7 @@ import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
 import { Dialog } from '../ui/Dialog'
 import { SegmentedControl } from '../ui/SegmentedControl'
+import { peopleWork, useMl } from '../ml/state'
 import { mediaOf, useAssetDetail, type AssetDetail } from '../viewer/assetDetail'
 import { InfoPanel } from '../viewer/InfoPanel'
 import { togglePlay } from '../viewer/videoKeys'
@@ -17,6 +18,9 @@ import { Icon } from './Icon'
 
 // The zoom and deep-zoom code loads with the first viewer, not with the grid.
 const ZoomStage = lazy(() => import('../viewer/ZoomStage'))
+// Who is in the photo, where the server knows.
+const PhotoPeople = lazy(() => import('../people/PhotoPeople'))
+const FaceBoxes = lazy(() => import('../people/FaceBoxes'))
 
 type Props = {
   photo: Photo
@@ -181,6 +185,10 @@ export function Viewer({
   const canToggle = !!media?.pair && !!media.previewUrl && !!pairPreview && media.kind === 'photo'
   const showOther = canToggle && other.id === photo.id && other.on
   const shown = media && media.kind === 'photo' ? shownMedia(photo, media, detail, pairDetail, showOther) : null
+  // Who is in the user's own photos. Boxes only where they fit: over the photo itself, not the other file of a pair.
+  const people = peopleWork(useMl()) && media !== undefined && media.ownerName === null && !inTrash
+  const [showFaces, setShowFaces] = useState(false)
+  const boxes = people && showFaces && !showOther
   const viewing = shown?.isRaw ? viewingKey(manifestSource?.key === shown.key ? manifestSource.source : shown.previewSource) : null
   const rawBadge = media ? media.isRaw || !!media.pair?.isRaw : false
 
@@ -353,6 +361,13 @@ export function Viewer({
             tilesUrl={shown?.tilesUrl ?? null}
             onManifest={(m) => shown && setManifestSource({ key: shown.key, source: m.source })}
             onSwipe={onSwipe}
+            overlay={
+              boxes && (
+                <Suspense fallback={null}>
+                  <FaceBoxes assetId={photo.id} />
+                </Suspense>
+              )
+            }
           />
         </Suspense>
       )
@@ -515,12 +530,19 @@ export function Viewer({
               headingId={infoHeading}
               onClose={toggleInfo}
               lead={
-                onFindSimilar && (
-                  <Button className="info-similar" onClick={() => onFindSimilar(photo)}>
-                    <Icon name="similar" />
-                    {t('viewer.moreLikeThis')}
-                  </Button>
-                )
+                <>
+                  {onFindSimilar && (
+                    <Button className="info-similar" onClick={() => onFindSimilar(photo)}>
+                      <Icon name="similar" />
+                      {t('viewer.moreLikeThis')}
+                    </Button>
+                  )}
+                  {people && (
+                    <Suspense fallback={null}>
+                      <PhotoPeople assetId={photo.id} boxes={media.kind === 'photo' && !showOther ? { on: showFaces, onChange: setShowFaces } : undefined} />
+                    </Suspense>
+                  )}
+                </>
               }
               dateAction={
                 onEditDate && (

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { FacetsAnswer, FacetsState, ValueCount } from '../filters/facets'
 import { useHeldWhilePressed } from '../filters/useHeldWhilePressed'
@@ -34,6 +34,8 @@ import { FacetOption as Option } from './FacetOption'
 import { chipLabel, dayOfYearLabel } from './chipLabel'
 import { Icon } from './Icon'
 
+const PeopleFacet = lazy(() => import('../people/PeopleFacet'))
+
 type Props = {
   state: FilterState
   /** A new state (written to the URL as a new history entry). */
@@ -45,6 +47,8 @@ type Props = {
   pending?: boolean
   /** Offer "Added by" (an album shared with the user, where several people add photos). */
   uploaders: boolean
+  /** Offer People (a server that groups them, and not in somebody else's album). */
+  people?: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
   map?: boolean
   /** What a search found, best first: no sort. */
@@ -72,7 +76,7 @@ type Counts = { values: Data; failed: boolean; retry: () => void }
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, people = false, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -89,7 +93,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   // The counts decide where values are: they wait while something is being pressed.
   const counts = useHeldWhilePressed(facets, open !== null || sheet)
   const data: Counts = { values: counts.data?.facets ?? null, failed: counts.error, retry: facets.retry }
-  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
+  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'people' || people) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
 
@@ -128,7 +132,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   return (
     <div className={cx('filter-bar', facets.busy && 'is-busy')}>
       <div className="filter-bar__row">
-        <div className={cx('filter-bar__controls', shown.length > 9 && 'has-many')}>
+        <div className={cx('filter-bar__controls', shown.length > 9 && 'is-tight', shown.length > 10 && 'has-many')}>
           <div role="toolbar" aria-label={t('filters.toolbar')} className="filter-bar__facets" onKeyDown={onToolbarKeyDown}>
             {shown.map((facet, i) => (
               <FacetButton
@@ -235,6 +239,8 @@ function FacetButton({ facet, selected, open, onOpenChange, tabIndex, onFocus, c
   }, [open])
   return (
     <Popover
+      // The last one stands at the right edge.
+      align={facet === 'people' ? 'end' : 'start'}
       open={open}
       onOpenChange={onOpenChange}
       label={name}
@@ -420,6 +426,19 @@ function FacetValues({ facet, state, onChange, data, failed }: ContentProps) {
         />
       )
     }
+    case 'people':
+      return (
+        <Suspense fallback={<Waiting />}>
+          <PeopleFacet
+            selected={state.personIds}
+            match={state.peopleMatch}
+            onChange={(next) => onChange({ ...state, ...next })}
+            people={data?.people}
+            loaded={!!data}
+            waiting={empty}
+          />
+        </Suspense>
+      )
   }
 }
 

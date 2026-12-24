@@ -14,9 +14,9 @@ export type Combo = {
   after?: 'g' | 'v'
 }
 
-export type Scope = 'global' | 'grid' | 'list' | 'viewer' | 'filters'
+export type Scope = 'global' | 'grid' | 'list' | 'viewer' | 'filters' | 'people'
 
-export const SCOPES: readonly Scope[] = ['global', 'grid', 'list', 'viewer', 'filters']
+export const SCOPES: readonly Scope[] = ['global', 'grid', 'list', 'viewer', 'filters', 'people']
 
 export type Spec = {
   scope: Scope
@@ -110,6 +110,12 @@ export const COMMANDS = spec({
   filterOpen: { scope: 'filters', combos: [key('Enter'), key('ArrowDown')], server: true },
   filterToggle: { scope: 'filters', combos: [key(' ')], server: true },
   filterClose: { scope: 'filters', combos: [key('Escape')], server: true },
+  personRename: { scope: 'people', combos: [key('F2')], server: true },
+  personMerge: { scope: 'people', combos: [key('m')], server: true },
+  personYes: { scope: 'people', combos: [key('y')], server: true },
+  personNo: { scope: 'people', combos: [key('n')], server: true },
+  personSkip: { scope: 'people', combos: [key('ArrowRight')], server: true },
+
   removeChip: { scope: 'filters', combos: [key('Backspace')], server: true, inFields: true },
 })
 

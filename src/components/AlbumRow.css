@@ -60,6 +60,12 @@
   margin-block-end: var(--space-4);
 }
 
+@media (min-width: 60rem) {
+  .album-tools .albums-people {
+    display: none;
+  }
+}
+
 .album-dialog h2 {
   margin-block-start: 0;
 }

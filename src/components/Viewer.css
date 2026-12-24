@@ -232,6 +232,13 @@
   display: none;
 }
 
+.zoom-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
 .zoom-controls,
 .lightbox-raw {
   position: absolute;

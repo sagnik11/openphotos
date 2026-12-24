@@ -55,6 +55,10 @@ const MapPage = lazy(() => import('./map/MapPage').then((m) => ({ default: m.Map
 // Places (OP-046); their small maps load MapLibre on their own, when there is something to draw.
 const PlacesPage = lazy(() => import('./places/PlacesPage').then((m) => ({ default: m.PlacesPage })))
 const PlacePage = lazy(() => import('./places/PlacePage').then((m) => ({ default: m.PlacePage })))
+// People; their words and styles come with them.
+const PeoplePage = lazy(() => import('./people/PeoplePage').then((m) => ({ default: m.PeoplePage })))
+const PersonPage = lazy(() => import('./people/PersonPage').then((m) => ({ default: m.PersonPage })))
+const FacesPage = lazy(() => import('./people/FacesPage').then((m) => ({ default: m.FacesPage })))
 const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
@@ -118,7 +122,7 @@ function AuthedApp() {
 const noSubscribe = () => () => {}
 
 /** The pages with a list the search text applies to. From the others, Enter goes to Photos. */
-const SEARCHED = /^\/($|favorites|map|places\/.|(albums|shared)\/.)/
+const SEARCHED = /^\/($|favorites|map|places\/.|(albums|shared|people)\/.)/
 
 function Shell() {
   const { t } = useTranslation()
@@ -273,6 +277,9 @@ function Shell() {
           <Route path="/map" element={mapPage('photos')} />
           <Route path="/places" element={lazyPage(<PlacesPage {...ctx} />)} />
           <Route path="/places/:placeId" element={lazyPage(<PlacePage {...ctx} />)} />
+          <Route path="/people" element={lazyPage(<PeoplePage setToast={setToast} />)} />
+          <Route path="/people/:personId" element={lazyPage(<PersonPage {...ctx} />)} />
+          <Route path="/people/:personId/faces" element={lazyPage(<FacesPage setToast={setToast} />)} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/smart/:smartId" element={lazyPage(<SmartAlbumPage {...ctx} />)} />
           <Route path="/albums/:albumId" element={page('albums')} />

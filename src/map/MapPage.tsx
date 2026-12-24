@@ -159,7 +159,7 @@ function MapView({ view, store, query, setToast }: Props) {
   // On an album's map the scope is that album: an album filter would widen it.
   const onAlbum = useParams().albumId !== undefined && view !== 'photos'
   const filterState = useMemo(
-    () => ({ ...filters.state, places: filters.state.places.filter((p) => p !== 'none'), location: null, albums: onAlbum ? [] : filters.state.albums }),
+    () => ({ ...filters.state, places: filters.state.places.filter((p) => p !== 'none'), location: null, albums: onAlbum ? [] : filters.state.albums, personIds: [], peopleMatch: 'any' as const }),
     [filters.state, onAlbum],
   )
   const { scope, albumId } = useScope(view, query, JSON.stringify(toServerFilter(filterState)))

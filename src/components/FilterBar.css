@@ -101,6 +101,11 @@
   }
 }
 
+/* Ten facets still fit in one row, a little closer together. */
+.filter-bar__controls.is-tight .facet-trigger {
+  padding-inline: var(--space-2);
+}
+
 /* Two rows: every facet, then the rest. With one facet more (who added it) that takes a wider bar. */
 @container filter-bar (min-width: 57rem) {
   .filter-bar__controls:not(.has-many) > .filter-bar__facets {

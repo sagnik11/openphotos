@@ -114,5 +114,152 @@
       },
       "close": "Done"
     }
+  },
+  "people": {
+    "title": "People",
+    "loading": "Loading people",
+    "loadingOne": "Loading the person",
+    "failed": "People could not be loaded.",
+    "back": "← All people",
+    "unnamed": "Unnamed",
+    "unnamedPerson": "Unnamed person",
+    "hide": "Hide",
+    "show": "Show again",
+    "isHidden": "Hidden",
+    "notSaved": "That could not be saved. Try again.",
+    "working": "{state, select, paused {Looking at your photos is paused.} other {Still looking at your photos.}}",
+    "tabs": {
+      "label": "People pages",
+      "people": "People",
+      "suggestions": "Suggestions",
+      "hidden": "Hidden"
+    },
+    "absent": {
+      "title": "No people here",
+      "body": "This server does not group photos by the people in them."
+    },
+    "off": {
+      "title": "People is turned off",
+      "body": "You can turn it on in Account.",
+      "bodyServer": "The owner of this server has turned it off.",
+      "account": "Go to Account"
+    },
+    "none": {
+      "title": "Nobody found yet",
+      "body": "People appear here once somebody is in three photos or more.",
+      "working": "Still looking",
+      "workingBody": "People appear here as the server gets through your photos. You can leave this page.",
+      "hidden": "Nobody is hidden",
+      "photos": "No photos of this person",
+      "hiddenBody": "People you hide are listed here, so you can show them again."
+    },
+    "select": {
+      "toolbar": "Selected people",
+      "start": "Select",
+      "done": "Done",
+      "count": "{count, plural, =0 {Choose people} one {# selected} other {# selected}}"
+    },
+    "name": {
+      "add": "Add name",
+      "rename": "Rename",
+      "title": "Who is this?",
+      "renameTitle": "Rename {name}",
+      "label": "Name",
+      "hint": "Only you see it.",
+      "required": "Enter a name.",
+      "existing": "Somebody you named already?",
+      "saved": "Named {name}.",
+      "sameTitle": "Is this {name}, too?",
+      "sameBody": "You have named somebody {name} already. If this is the same person, the two become one.",
+      "other": "Another name",
+      "sameYes": "Yes, merge them"
+    },
+    "merge": {
+      "title": "{count, plural, other {Merge # people into one?}}",
+      "tip": "Children often end up in several groups as they grow. Merging brings them together under one name.",
+      "keep": "Keep the name and picture of",
+      "action": "Merge",
+      "busy": "Merging",
+      "with": "Merge with…",
+      "withTitle": "Merge {name} with",
+      "done": "Merged into {name}.",
+      "doneUnnamed": "Merged into one person.",
+      "undone": "They are apart again.",
+      "undoFailed": "The merge could not be undone. In Review faces you can move the faces back."
+    },
+    "pick": {
+      "find": "Find a person",
+      "none": "Nobody by that name",
+      "new": "A new person",
+      "newNamed": "New person “{name}”"
+    },
+    "remove": {
+      "action": "Remove",
+      "title": "Remove {name} from People?",
+      "titleUnnamed": "Remove this person from People?",
+      "body": "The name and the group are forgotten, and the same group does not form again. The photos stay. This cannot be undone; to only get somebody out of sight, hide them.",
+      "done": "Removed from People. The photos are still there."
+    },
+    "hidden": {
+      "one": "{name} is hidden.",
+      "many": "{count, plural, one {# person hidden.} other {# people hidden.}}"
+    },
+    "shown": {
+      "one": "{name} is shown again.",
+      "unnamed": "The person is shown again."
+    },
+    "gone": {
+      "title": "This person is not here",
+      "body": "They may have been merged with somebody else or removed."
+    },
+    "faces": {
+      "review": "Review faces",
+      "back": "← Back to the person",
+      "title": "Faces of {name}",
+      "titleUnnamed": "Faces of this person",
+      "lead": "Select the faces that are somebody else, and move them or take them out.",
+      "toolbar": "Selected faces",
+      "count": "{count, plural, =0 {Choose faces} one {# selected} other {# selected}}",
+      "select": "Face {number, number}",
+      "move": "Move to…",
+      "moveTitle": "{count, plural, one {Whose face is this?} other {Whose # faces are these?}}",
+      "moved": "{count, plural, one {# face moved to {name}.} other {# faces moved to {name}.}}",
+      "movedUnnamed": "{count, plural, one {# face moved.} other {# faces moved.}}",
+      "notThem": "Not this person",
+      "takenOut": "{count, plural, one {# face taken out.} other {# faces taken out.}}",
+      "notFace": "Not a face",
+      "notFaceTitle": "{count, plural, one {Is this not a face?} other {Are these # not faces?}}",
+      "notFaceBody": "What is stored about it is deleted, and it is not found again. The photo stays. This cannot be undone.",
+      "cover": "Use as picture",
+      "coverSet": "The picture is changed.",
+      "none": "No faces left",
+      "loading": "Loading faces",
+      "failed": "The faces could not be loaded.",
+      "more": "Show more"
+    },
+    "suggest": {
+      "loading": "Loading suggestions",
+      "failed": "The suggestions could not be loaded.",
+      "none": "No questions left",
+      "noneBody": "New ones come as the server finds more faces.",
+      "isIt": "Is this {name}?",
+      "sameAs": "Is this {name}, too?",
+      "same": "Are these the same person?",
+      "yes": "Yes",
+      "no": "No",
+      "skip": "Skip",
+      "left": "{count, plural, one {The last question} other {# questions left}}",
+      "notSaved": "An answer could not be saved, so the question is back."
+    },
+    "photo": {
+      "none": "Nobody found in this photo.",
+      "failed": "People could not be loaded.",
+      "show": "Show faces"
+    },
+    "facet": {
+      "match": "How to match people",
+      "any": "Any of",
+      "all": "All together"
+    }
   }
 }

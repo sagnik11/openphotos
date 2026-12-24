@@ -132,7 +132,7 @@ export async function fetchIndex(
   return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag'), keyKind }
 }
 
-const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'albumIds'] as const
+const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'albumIds', 'personIds'] as const
 
 /**
  * The filter as a request body: only the fields that are set (the server refuses unknown ones). The index takes the
@@ -153,6 +153,7 @@ export function filterBody(filter: TimelineFilter, { sort = true } = {}): Record
     const values = filter[field]
     if (values?.length) body[field] = values
   }
+  if (filter.personIds?.length && filter.peopleMatch === 'all') body.peopleMatch = 'all'
   if (sort && filter.sort && filter.sort !== 'taken-desc') body.sort = filter.sort
   return body
 }
@@ -402,6 +403,7 @@ export class TimelineIndexLoader {
       f.cameraModels?.length ||
       f.lenses?.length ||
       f.placeIds?.length ||
+      f.personIds?.length ||
       typeof f.hasLocation === 'boolean' ||
       f.orientations?.length ||
       f.uploadedBy?.length ||
