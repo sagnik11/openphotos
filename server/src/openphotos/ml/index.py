@@ -198,9 +198,9 @@ class VectorIndex:
             .tuples()
             .all()
         )
-        held.seqs.update(row[0] for row in rows)
         mine = [row for row in rows if row[3] == model.model]
         if not mine:
+            held.seqs.update(row[0] for row in rows)
             return
         sealer = await vectors.sealer(
             keyring,
@@ -212,14 +212,55 @@ class VectorIndex:
         block, broken = await asyncio.to_thread(_open, sealer, mine, model.dim)
         if broken:
             log.warning("vectors that cannot be opened", extra={"count": broken})
+        held.seqs.update(row[0] for row in rows)
         if block is not None:
             held.blocks = [*held.blocks, block]
 
     def forget(self, library_ids: Collection[uuid.UUID]) -> None:
         """These have no vectors any more."""
         for library_id in library_ids:
-            if library_id in self._held and not self._held[library_id].lock.locked():
-                del self._held[library_id]
+            self._held.pop(library_id, None)
+
+    def clear(self) -> None:
+        self._held.clear()
+
+    def holds(self, library_id: uuid.UUID) -> bool:
+        """Whether a refresh was completed, and nobody needed the room since."""
+        held = self._held.get(library_id)
+        return held is not None and held.stamp is not None
+
+    async def one(
+        self,
+        db: AsyncSession,
+        keyring: "Keyring",
+        library_id: uuid.UUID,
+        asset_id: uuid.UUID,
+        model: Model,
+    ) -> "NDArray[np.float32] | None":
+        """The same as ``of``, from the database."""
+        import numpy as np
+
+        rows = (
+            (
+                await db.execute(
+                    select(
+                        AssetVector.seq,
+                        AssetVector.asset_id,
+                        AssetVector.part,
+                        AssetVector.model,
+                        AssetVector.vector_enc,
+                    ).where(AssetVector.asset_id == asset_id, AssetVector.model == model.model)
+                )
+            )
+            .tuples()
+            .all()
+        )
+        if not rows:
+            return None
+        repo = SqlKeyRepository(db)
+        sealer = await vectors.sealer(keyring, repo, library_id, [row[4] for row in rows])
+        block, _ = _open(sealer, rows, model.dim)
+        return None if block is None else block.matrix.astype(np.float32)
 
     def of(self, library_id: uuid.UUID, asset_id: uuid.UUID) -> "NDArray[np.float32] | None":
         """The vectors of one asset, one row each."""

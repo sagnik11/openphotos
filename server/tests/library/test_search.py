@@ -2,6 +2,7 @@
 the ``embed`` job to ``POST /api/search``, for two users who share an album."""
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -252,6 +253,60 @@ async def test_while_the_model_loads_names_are_found_and_no_connection_is_held(
     go_on.set()
 
 
+async def test_photos_in_the_trash_take_no_place_from_the_others(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openphotos.ml.search.CANDIDATES", 2)
+    trashed = [await photo(on, who.library(), "red") for _ in range(2)]
+    pink = await photo(on, who.library(), "pink")
+    await index(on)
+    async with on.state.sessionmaker() as db:
+        gone = update(Asset).where(Asset.id.in_(trashed)).values(trashed_at=datetime.now(UTC))
+        await db.execute(gone)
+        await db.commit()
+    assert hits(await ask(api, "red")) == [(pink, "weak")]
+
+
+async def test_a_share_that_ends_during_a_search_ends_it_too(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = await photo(on, who.library("alice"), "red")
+    trip = await album(api, "Trip", shared)
+    await share(on, who, trip)
+    await index(on)
+
+    async def revoked(*args: Any) -> Any:
+        async with on.state.sessionmaker() as db:
+            await db.execute(delete(AlbumShare))
+            await db.commit()
+        return await embed_text(*args)
+
+    be(who, "bob")
+    assert hits(await ask(api, "red", filter={"albumId": trip})) == [(shared, "strong")]
+    monkeypatch.setattr("openphotos.ml.search.embed_text", revoked)
+    assert (await ask(api, "red", filter={"albumId": trip}))["items"] == []
+
+
+async def test_a_batch_that_fails_is_read_again(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    red = await photo(on, who.library(), "red")
+    await index(on)
+
+    failed: list[bool] = []
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        failed.append(True)
+        raise RuntimeError("no key")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("openphotos.ml.index.vectors.sealer", broken)
+        with contextlib.suppress(Exception):
+            await ask(api, "red")
+    assert failed
+    assert hits(await ask(api, "red")) == [(red, "strong")]
+
+
 # --- By photo -------------------------------------------------------------------------------------
 
 
@@ -261,6 +316,8 @@ async def test_photos_like_this_one(on: FastAPI, api: httpx.AsyncClient, who: Wh
     blue = await photo(on, alice, "blue")
     await index(on)
     found = await ask(api, similarTo=str(red))
+    on.state.vector_index = VectorIndex(max_bytes=3 * 2 * 3)  # no room for the first one
+    assert hits(await ask(api, similarTo=str(red))) == hits(found)
     assert hits(found) == [(same, "strong"), (pink, "weak")] and found["ready"]
     assert hits(await ask(api, similarTo=str(blue))) == []
     late = await photo(on, alice, "red")
@@ -352,12 +409,12 @@ async def test_deleted_search_data_is_found_no_more(
     await index(on)
     assert len(hits(await ask(api, "red"))) == 2
     assert (await api.post("/api/ml/search/delete")).status_code == 200
+    assert on.state.vector_index.bytes == 0
     await api.put("/api/ml/server", json={"search": True})
     found = await ask(api, "red")
     assert (found["items"], found["indexed"], found["ready"]) == ([], 0, False)
     found = await ask(api, similarTo=str(red))  # what was in memory is gone too
     assert (found["items"], found["ready"]) == ([], False)
-    assert on.state.vector_index.bytes == 0
 
 
 @pytest.mark.parametrize(
@@ -481,7 +538,6 @@ async def test_a_video_is_looked_at_in_three_places(
 async def test_a_lost_model_comes_back(on: FastAPI, who: Who) -> None:
     await photo(on, who.library(), "red")
     await index(on)
-    files._kept.clear()  # pyright: ignore[reportPrivateUsage]  # a new process
     await on.state.store.delete([tinysearch.PINNED["text"].key])
     await index(on)
     assert len(await bucket(on.state.store, "models/")) == 3

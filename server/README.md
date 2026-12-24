@@ -3320,7 +3320,7 @@ gets it: the api never asks the source.
   are and the sum of their `seq`. If these are what they were, the vectors in memory are current.
   Otherwise the `seq` of all rows are read and only the vectors that are new. The first search after a
   start reads them all, 2000 at a time.
-* A text is made into a vector while the database is asked. A request waits 6 seconds at most for the
+* A text is made into a vector while the database is asked. A request waits about 6 seconds at most for the
   model and the vectors. After that it answers with the name matches and `ready: false`; the loading
   goes on, and the next request finds more. No database connection is held while waiting for the model.
 * Opening the model, opening vectors and comparing run in threads.

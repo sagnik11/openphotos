@@ -79,6 +79,7 @@ async def _for_the_api(ctx: JobContext) -> None:
     to another bucket perhaps, nobody would, for there are no jobs any more."""
     wanted = manifest.model(features.SEARCH.name).files
     try:
-        await files.keep(await ctx.object_store(), [wanted[n] for n in FOR_THE_API if n in wanted])
+        found = [wanted[n] for n in FOR_THE_API if n in wanted]
+        await files.keep(await ctx.object_store(), found, look_again=True)
     except (files.ModelUnavailable, StorageNotConfigured) as exc:
         ctx.log.warning("the search model is not in the bucket: %s", exc)

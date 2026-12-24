@@ -292,7 +292,9 @@ async def _erase(
 @router.post("/search/delete", response_model=ErasedOut)
 async def delete_search(request: Request, owner: Owner, db: Db, settings: AppSettings) -> ErasedOut:
     _require(SEARCH, settings)
-    return await _erase(request, db, SEARCH, actor_id=owner.user.id, library_id=None)
+    erased = await _erase(request, db, SEARCH, actor_id=owner.user.id, library_id=None)
+    request.app.state.vector_index.clear()
+    return erased
 
 
 @router.post("/people/delete", response_model=ErasedOut)
