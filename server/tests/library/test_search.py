@@ -283,6 +283,25 @@ async def test_photos_in_the_trash_take_no_place_from_the_others(
     assert hits(await ask(api, "red")) == [(pink, "weak")]
 
 
+async def test_photos_that_are_not_shared_do_not_change_what_a_partner_finds(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "openphotos.ml.search.less", lambda scores, limits: 0.3 * float(scores.mean())
+    )
+    shared = await photo(on, who.library("alice"), "pink")
+    trip = await album(api, "Trip", shared)
+    await share(on, who, trip)
+    await index(on)
+    be(who, "bob")
+    before = hits(await ask(api, "red", filter={"albumId": trip}))
+    assert before == [(shared, "weak")]
+    for _ in range(5):
+        await photo(on, who.library("alice"), "red")
+    await index(on)
+    assert hits(await ask(api, "red", filter={"albumId": trip})) == before
+
+
 async def test_a_share_that_ends_during_a_search_ends_it_too(
     on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
 ) -> None:

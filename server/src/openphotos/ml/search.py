@@ -342,6 +342,8 @@ async def search(
                 among=among,
                 apart_from=similar_to,
                 less=None if similar_to is not None else lambda scores: less(scores, limits),
+                # In an album: nothing about the photos of others that are not in it.
+                less_from_all=not flt.albums,
             )
         hits: list[Hit] = []
         if ranked or text:

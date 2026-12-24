@@ -114,6 +114,19 @@ async def test_an_asset_counts_with_its_best_part_and_the_floor_holds() -> None:
     assert [i for i, _ in off] == [A, B] and off[0][1] == pytest.approx(1 - 0.2, abs=1e-3)
     assert not await index.nearest([A], query, floor=0.5, limit=10, among=[B], less=lambda _: 0.4)
 
+    # Those that the caller may not see count only when that is allowed.
+    seen: list[int] = []
+
+    def count(scores: Any) -> float:
+        seen.append(len(scores))
+        return 0.0
+
+    for among, everything in (([B], True), ([B], False), ([], False)):
+        await index.nearest(
+            [A], query, floor=0, limit=9, among=among, less=count, less_from_all=everything
+        )
+    assert seen == [4, 2]
+
     two = index.of(A, B)
     assert two is not None and two.shape == (2, 2)
     assert index.of(A, uuid.UUID(int=9)) is None and index.of(B, A) is None

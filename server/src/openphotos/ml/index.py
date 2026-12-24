@@ -285,10 +285,12 @@ class VectorIndex:
         among: Collection[uuid.UUID] | None = None,
         apart_from: uuid.UUID | None = None,
         less: "Callable[[NDArray[np.float32]], float] | None" = None,
+        less_from_all: bool = True,
     ) -> list[tuple[uuid.UUID, float]]:
         """The assets that are at least ``floor`` alike, best first. ``query`` has one vector in
         each row; an asset counts with its best pair. ``among``: only these assets. ``less`` gets
-        the scores of all vectors and says what to take off each."""
+        the scores of all vectors and says what to take off each. Without ``less_from_all`` it gets
+        those of ``among`` only: the others must not show in the answer in any way."""
         blocks = [b for i in library_ids if i in self._held for b in self._held[i].blocks]
         if not blocks:
             return []
@@ -301,6 +303,7 @@ class VectorIndex:
             None if among is None else set(among),
             apart_from,
             less,
+            less_from_all,
         )
 
 
@@ -366,6 +369,7 @@ def _nearest(
     among: set[uuid.UUID] | None,
     apart_from: uuid.UUID | None,
     less: "Callable[[NDArray[np.float32]], float] | None",
+    less_from_all: bool,
 ) -> list[tuple[uuid.UUID, float]]:
     import numpy as np
 
@@ -376,7 +380,12 @@ def _nearest(
             for start in range(0, len(block.ids), AT_ONCE)
         ]
         every.append(np.concatenate(parts).max(axis=1))
-    off = less(np.concatenate(every)) if less is not None else 0.0
+    off = 0.0
+    if less is not None:
+        counted = np.concatenate(every)
+        if among is not None and not less_from_all:
+            counted = counted[[one in among for block in blocks for one in block.ids]]
+        off = less(counted) if len(counted) else 0.0
     best: dict[uuid.UUID, float] = {}
     for block, scores in zip(blocks, every, strict=True):
         for i in np.flatnonzero(scores - off >= floor).tolist():
