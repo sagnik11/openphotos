@@ -59,7 +59,7 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `pycparser` (dependency of `cffi`) | BSD-3-Clause | https://github.com/eliben/pycparser |
 | `pyvips` (thumbnails, previews and perceptual hashes, OP-026; binds the libvips shared library, which the Docker image installs from Debian; see below and `docs/design/codecs.md`) | MIT | https://github.com/libvips/pyvips |
 | `rawpy` (RAW development and embedded-preview extraction, OP-027; the wheel bundles LibRaw, see below and `docs/design/codecs.md` section 7) | MIT | https://github.com/letmaik/rawpy |
-| `numpy` (dependency of `rawpy`; arrays only) | BSD-3-Clause (the wheel also bundles OpenBLAS and libgfortran under their own permissive licences; see its `LICENSES_bundled.txt`) | https://numpy.org/ |
+| `numpy` (arrays: pixels for `rawpy`, vectors and their comparison for people) | BSD-3-Clause (the wheel also bundles OpenBLAS and libgfortran under their own permissive licences; see its `LICENSES_bundled.txt`) | https://numpy.org/ |
 | `onnxruntime` (runs the models of smart search and people on the processor; brings `flatbuffers`, Apache-2.0, and `protobuf`, BSD-3-Clause; the wheel's own `ThirdPartyNotices.txt` lists what it bundles) | MIT | https://onnxruntime.ai/ |
 | `tokenizers` (splits a search text into tokens; its declared dependency `huggingface-hub`, for downloads, is not installed) | Apache-2.0 | https://github.com/huggingface/tokenizers |
 | `pyvips-binary` (Windows development only, in the `dev` group; wheel that bundles libvips 8.18 and its codecs; never installed in the image) | LGPL-3.0-or-later | https://github.com/kleisauke/pyvips-binary |

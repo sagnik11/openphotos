@@ -29,6 +29,7 @@ server/
     recovery/                  `openphotos recover`: the originals from the bucket and the kit alone (OP-065)
     jobs/                      Postgres job queue, handler registry, worker loop (OP-022), metadata stage
     media/                     pure-Python metadata parsers and capture-date resolution (OP-025)
+    ml/faces_*.py              finding, comparing and grouping faces: numbers only, no I/O (OP-053)
     uploads/                   resumable encrypted uploads: sessions, parts, dedupe, cleanup (OP-023)
     api/assets.py, media/delivery.py   decrypting media delivery: Range, ETag, caching (OP-029)
     api/library.py, library/   listing, sync feed, favorites, trash, albums (OP-030)
@@ -3585,3 +3586,25 @@ Register the `pmtiles` protocol, fetch `/api/maps/style.json` (pass `lang` for t
 `docs/design/security.md`, "Map tiles and the CSP"). No sprite is referenced.
 The web client's map (`src/map/`) finds its photos with `POST /api/assets/query` (`hasLocation` and `bbox`)
 and places them by the rows' `location`.
+
+## Faces: the engine
+
+`openphotos/ml/faces_*.py` turns a picture into faces and faces into people. It takes arrays and an
+onnxruntime session and knows no database, bucket or model file, so the tests need no download.
+The rules are in `docs/design/search-and-people.md`, section 5. Import these modules inside the job
+that uses them, not at the top of a module every process loads.
+
+| Module | What |
+|---|---|
+| `faces_detect.py` | YuNet: input, outputs, overlapping boxes, which faces are kept |
+| `faces_embed.py` | Alignment and SFace, quality, the face picture; `look_at` does it all for one picture |
+| `faces_link.py` | Average linkage in the memory of the vectors: no table of all pairs, no scikit-learn |
+| `faces_people.py` | `PeopleIndex` (gives a face to a person, suggestions) and `new_groups` (the pool) |
+
+* Two groups of faces are joined while the **mean** similarity of all pairs between them is high
+  enough. HDBSCAN, which the product plan named, and any rule that looks at the nearest face only,
+  can join two people through a few faces that look like both.
+* The groups do not depend on the order of the faces. Giving faces to people one at a time does, a
+  little, for close calls: a person's looks change with every face they get.
+* `Rules` and `DetectRules` hold every threshold. They are starting points until the real models
+  have been measured.
