@@ -10,6 +10,7 @@ on:
       - "server/src/openphotos/api/ml.py"
       - "server/src/openphotos/api/search.py"
       - "server/src/openphotos/api/people.py"
+      - "server/src/openphotos/library/people.py"
       - "server/src/openphotos/jobs/embed.py"
       - "server/src/openphotos/jobs/faces.py"
       - "server/src/openphotos/jobs/ml.py"

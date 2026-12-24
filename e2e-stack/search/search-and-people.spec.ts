@@ -208,7 +208,21 @@ test('a new server has both features on, and says so once', async ({ browser }) 
   await expect(notice(page)).toHaveCount(0)
 })
 
-test('the owner uploads, and sees how far the server is until it is done', async () => {
+/** How long the owner waits for the first picture of Photos, with nothing in the browser's cache. */
+async function firstLoad(browser: Browser): Promise<number> {
+  const context = await browser.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 }, storageState: await own.context.storageState() })
+  try {
+    const page = await context.newPage()
+    const started = Date.now()
+    await page.goto('/')
+    await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('.photo-card img')].some((i) => i.complete && i.naturalWidth > 0), undefined, { timeout: 60_000 })
+    return Date.now() - started
+  } finally {
+    await context.close()
+  }
+}
+
+test('the owner uploads, and sees how far the server is until it is done', async ({ browser }) => {
   test.setTimeout(10 * 60_000)
   const { page } = own
   const started = Date.now()
@@ -222,12 +236,20 @@ test('the owner uploads, and sees how far the server is until it is done', async
   await page.getByRole('link', { name: 'Account' }).first().click()
   const line = account(page).locator('.ml-status p').first()
   const lines: string[] = []
+  /** While the server works: every answer of `GET /api/ml`, in ms, and one load of Photos. */
+  const answers: number[] = []
+  let busyLoad: Promise<number> | undefined
   await expect
     .poll(
       async () => {
         const text = (await line.textContent({ timeout: 1_000 }).catch(() => null))?.trim()
         if (text && text !== lines.at(-1)) lines.push(text)
+        const asked = Date.now()
         const { search } = await ml(page)
+        if (search.state === 'indexing') {
+          answers.push(Date.now() - asked)
+          busyLoad ??= firstLoad(browser)
+        }
         return [search.state, search.done, search.failed]
       },
       { timeout: 6 * 60_000, intervals: [400] },
@@ -237,6 +259,17 @@ test('the owner uploads, and sees how far the server is until it is done', async
   console.log('the Account page said:', lines)
   expect.soft(lines.some((l) => /Getting ready|Looking at your photos/.test(l)), 'it said that it was working').toBe(true)
   await expect(line, 'and that it is done').toHaveText(new RegExp(`Up to date.*${uploaded.length} of ${uploaded.length} photos`), { timeout: 30_000 })
+
+  // Looking at photos may not hold up the app. The bounds are wide, for a slow machine: what they would catch is a wait
+  // for a photo that is being looked at, or for a model.
+  expect(busyLoad, 'Photos was opened while the server looked at photos').toBeDefined()
+  const busy = await busyLoad!
+  if (PEOPLE) await looked(page, uploaded.length, 'people')
+  const quiet = await firstLoad(browser)
+  measured(`the first picture of Photos, nothing cached: ${busy} ms while the server looks at photos, ${quiet} ms when it is done`)
+  measured(`GET /api/ml while the server looks at photos: ${spread(answers)}`)
+  expect.soft(busy, 'Photos while the server looks at photos').toBeLessThan(5_000)
+  expect.soft(Math.max(...answers), 'GET /api/ml while the server looks at photos').toBeLessThan(1_000)
 
   mine = byName(await listAssets(page))
   expect([...mine.keys()].sort()).toEqual([...uploaded].sort())
