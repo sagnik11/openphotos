@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, Navigate, useNavigate, useParams } from 'react-router'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { usePhotoActions } from '../actions/usePhotoActions'
 import { DeleteAlbum, LeaveAlbum, NewAlbum, RenameAlbum } from '../components/AlbumDialogs'
 import { AlbumRow } from '../components/AlbumRow'
@@ -30,6 +30,9 @@ import { useMapSearch, useQuerySearch } from '../hooks/useQuerySearch'
 import { useViewerParam } from '../hooks/useViewerParam'
 import { spotName } from '../locations/api'
 import { DayLocation } from '../locations/DayLocation'
+import { NO_RESULTS, ResultsLoader } from '../ml/results'
+import { searchWorks, useMl } from '../ml/state'
+import { useSearch, type SearchAsk } from '../ml/useSearch'
 import { useDaySuggestions } from '../locations/useDaySuggestions'
 import { useFacets } from '../filters/facets'
 import { picturesShown } from '../grid/firstPictures'
@@ -46,7 +49,7 @@ import { SaveSmartAlbum } from '../smart/SaveSmartAlbum'
 import { SmartAlbumList } from '../smart/SmartAlbumList'
 import type { LibraryQuery, LibraryStore } from '../store/types'
 import { isoDay, type GroupMode } from '../timeline/groups'
-import { filterBody } from '../timeline/indexLoader'
+import { filterBody, type TimelineFilter } from '../timeline/indexLoader'
 import { moveInOrder, stepAnchor, type MoveStep } from '../timeline/reorder'
 import { useProcessingBatch } from '../timeline/processing'
 import { useGroupMode, useTimeline } from '../timeline/useTimeline'
@@ -58,11 +61,16 @@ import { useDelayed } from '../ui/useDelayed'
 import { Menu, type MenuItem } from '../ui/Menu'
 import { SegmentedControl } from '../ui/SegmentedControl'
 
+// What the search by description has to say; its words come with it.
+const SearchNote = lazy(() => import('../ml/SearchNote').then((m) => ({ default: m.SearchNote })))
+
 export type LibraryContext = {
   store: LibraryStore
   /** The store's version: a new value re-renders the page with fresh reads. */
   version: number
   query: string
+  /** The text was entered (Enter), not only typed. */
+  entered?: boolean
   setToast: (toast: ToastInput) => void
   onAddPhotos: () => void
   onClearSearch: () => void
@@ -93,10 +101,13 @@ type AlbumDialog = 'new' | 'rename' | 'delete' | 'leave' | 'move' | 'jump' | 'sm
 const NO_PHOTOS: Photo[] = []
 const PLACE_FACETS = ['place', 'location'] as const
 
+/** The id in `?like=`: the photo that others are compared with. */
+const PHOTO_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 /** Dragging is for a mouse or pen: on touch a press selects, and the dialogs do the rest. */
 const finePointer = () => typeof matchMedia !== 'function' || !matchMedia('(pointer: coarse)').matches
 
-export function LibraryPage({ view, store, query, banner, albumUploads, storage, place, smart, ...actions }: Props) {
+export function LibraryPage({ view, store, query, entered = false, banner, albumUploads, storage, place, smart, ...actions }: Props) {
   const { setToast } = actions
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -134,23 +145,54 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
 
   // On a server, Photos, Favorites and albums are the justified timeline (OP-035): the whole filtered index at once,
   // rows and thumbnails only near the viewport. A server without the index (or the browser-only library) pages the grid.
-  const loader = albumList ? null : store.timeline(listQuery)
+  const names = albumList ? null : store.timeline(listQuery)
+  // Where the server can look at what is in the photos, the search text describes them too (a smart album's text is
+  // part of its saved filter, which knows names only), and Photos can show the ones that look like another (`like`).
+  const ml = useMl()
+  const [params] = useSearchParams()
+  const liked = params.get('like')
+  const like = view === 'photos' && !place && !smart && !query && names && liked && PHOTO_ID.test(liked) ? liked : null
+  const text = query.trim().replace(/\s+/g, ' ')
+  const canDescribe = names !== null && !smart && !!store.takeFound && searchWorks(ml)
+  const ask = useMemo<SearchAsk | null>(() => (!canDescribe ? null : like ? { similarTo: like } : text ? { text } : null), [canDescribe, like, text])
+  const scope = useMemo<TimelineFilter>(() => ({ ...listQuery.filter, favorite: view === 'favorites', albumId: album }), [listQuery, view, album])
+  const [openedWith] = useState(text)
+  const looked = useSearch(store, ask, scope, entered || text === openedWith)
+  const ranked = ask !== null || like !== null
+  const loader = looked.found ?? (like ? NO_RESULTS : names)
   // The user's photos without a location (OP-047): by day, unless they chose otherwise here.
   const unlocated = view === 'photos' && store.canEditDates && filterState.location === 'without'
   const [mode, setMode] = useGroupMode(unlocated ? 'unlocated' : view)
   // Name and size orders are one flat run of rows: day headers would split it at random.
-  const dateSort = isDateSort(sort)
+  const dateSort = isDateSort(sort) && !ranked
   // Timeline, list or bento (OP-038), from the URL or what this kind of page showed last. The list has no groups;
   // bento groups by month.
-  const [viewMode, setViewMode] = useViewMode(albumList ? 'albumList' : view)
+  const [chosenView, setViewMode] = useViewMode(albumList ? 'albumList' : view)
+  // What a search found is in the usual grid, in two groups. While it is being typed the names are listed as ever.
+  const inGroups = loader instanceof ResultsLoader
+  const viewMode = ranked ? 'timeline' : chosenView
   const [listPrefs, setListPrefs] = useListPrefs()
-  const groupMode = !dateSort || viewMode === 'list' ? 'flat' : viewMode === 'bento' ? 'month' : mode
+  const groupMode = inGroups ? 'day' : !dateSort || viewMode === 'list' ? 'flat' : viewMode === 'bento' ? 'month' : mode
   // Each day then offers the place its other photos were taken at. Days of an upload order say nothing about that.
   const placeDays = unlocated && viewMode === 'timeline' && groupMode === 'day' && sort.startsWith('taken')
   const daySuggestions = useDaySuggestions(store, placeDays)
   const timeline = useTimeline(loader, groupMode, undefined, viewMode === 'timeline' ? 'justified' : viewMode, listPrefs.compact, placeDays)
   const timelineOn = loader !== null && timeline.status !== 'unsupported'
   const snapshot = timeline.snapshot
+  const shownResults = timeline.source instanceof ResultsLoader ? timeline.source : null
+  const groups = useMemo(
+    () => (shownResults ? { name: (id: string) => (shownResults.weak.has(id) ? t('search.weaker') : t('search.best')), select: t('search.selectGroup') } : undefined),
+    [shownResults, t],
+  )
+  // Another search starts at its top, unless it is the one the page opened with.
+  const asked = ask && JSON.stringify(ask)
+  const lastAsked = useRef(asked)
+  useEffect(() => {
+    if (!asked) lastAsked.current = null
+    if (!asked || !inGroups || lastAsked.current === asked) return
+    lastAsked.current = asked
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+  }, [inGroups, asked])
   const isFavorite = useCallback(
     (id: string) => {
       const at = snapshot.positionOf(id)
@@ -192,9 +234,10 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
   const facetBody = useMemo(
     () =>
       timelineOn && loader
-        ? filterBody({ ...listQuery.filter, favorite: view === 'favorites', albumId: album, q: query || null }, { sort: false })
+        ? // The counts cannot follow a description: they are of all the photos the filters leave.
+          filterBody({ ...listQuery.filter, favorite: view === 'favorites', albumId: album, q: (!ranked && query) || null }, { sort: false })
         : null,
-    [timelineOn, loader, listQuery, view, album, query],
+    [timelineOn, loader, listQuery, view, album, query, ranked],
   )
   const facets = useFacets(facetBody)
   // No pictures to wait for: a list that failed or is empty, or the album cards.
@@ -247,14 +290,15 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
 
   const sharing = useSharePhoto(setToast)
 
-  const title = place ? place.title : smart ? smart.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
+  const title = like ? t('search.like.title') : place ? place.title : smart ? smart.title : album !== null ? (store.albumName(album) ?? t(view === 'shared' ? 'nav.shared' : 'nav.albums')) : t(`nav.${view}`)
   const count = albumList ? albums.length : timelineOn && timeline.layout ? snapshot.count : (list.total ?? visible.length)
   const server = store.mode === 'server'
   const processing = useProcessingBatch(timeline.snapshot, timeline.source)
   // "0 photos" is an answer: until there is one, the heading says it is waiting (or nothing, when loading failed).
   const meta = store.metaState()
   const countFailed = albumList ? meta === 'failed' : timelineOn ? timeline.status === 'error' && !timeline.layout : list.error && visible.length === 0
-  const counted = albumList ? meta === 'ready' : timelineOn ? !!timeline.layout && !timeline.pending : !list.loading && !countFailed
+  const nothingYet = timelineOn && looked.pending && snapshot.count === 0
+  const counted = nothingYet ? false : albumList ? meta === 'ready' : timelineOn ? !!timeline.layout && !timeline.pending : !list.loading && !countFailed
   const counting = useDelayed(!counted && !countFailed)
   // Renaming, the cover, deleting and sharing are the owner's; a contributor adds and removes their own photos.
   const editAlbums = store.canEditAlbums && owned
@@ -387,7 +431,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
     while (at < count - 1 && (down ? dayOf(snapshot.keys[at]!) > day : dayOf(snapshot.keys[at]!) < day)) at++
     setFocusRequest({ id: snapshot.idAt(at) })
   }
-  const views = !albumList && timelineOn
+  const views = !albumList && timelineOn && !ranked
   useShortcuts(
     {
       favorite: () => {
@@ -455,7 +499,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
 
   // The map of the same photos: the library's or the album's own route, with the filters (there is none of Favorites).
   const showMap =
-    view === 'favorites'
+    view === 'favorites' || ranked
       ? undefined
       : () => {
           const pathname = album === null ? '/map' : `${view === 'shared' ? '/shared' : '/albums'}/${encodeURIComponent(album)}/map`
@@ -505,6 +549,21 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       body = (
         <LoadFailed message={t('library.loadFailed')} onRetry={timeline.retry} />
       )
+    } else if (empty && (looked.pending || (text && !smart && server && ml.status === 'unknown'))) {
+      // Also while it is not known yet whether the text can describe a photo here.
+      body = <Loading shape="timeline" label={t('search.looking')} />
+    } else if (empty && looked.error) {
+      body = <LoadFailed message={t('search.failed')} onRetry={looked.again} />
+    } else if (empty && like && !canDescribe) {
+      body =
+        ml.status === 'unknown' ? (
+          <Loading shape="timeline" label={t('search.looking')} />
+        ) : (
+          <div className="empty" role="status">
+            <Icon name="similar" />
+            <h2>{t('search.like.off')}</h2>
+          </div>
+        )
     } else if (empty && smart && !smart.changed) {
       body = (
         <div className="empty" role="status">
@@ -520,6 +579,22 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           <h2>{t('filters.empty.title')}</h2>
           <p>{t('filters.empty.body')}</p>
           <Button onClick={() => setFilters(clearAll(filterState))}>{t('filters.clearAll')}</Button>
+        </div>
+      )
+    } else if (empty && like) {
+      body = (
+        <div className="empty" role="status">
+          <Icon name="similar" />
+          <h2>{t('search.like.none')}</h2>
+        </div>
+      )
+    } else if (empty && ranked) {
+      body = (
+        <div className="empty" role="status">
+          <Icon name="search" />
+          <h2>{t('search.nothing.title')}</h2>
+          <p>{t('search.nothing.body', { query })}</p>
+          <Button onClick={actions.onClearSearch}>{t('action.clearSearch')}</Button>
         </div>
       )
     } else if (empty && album !== null && (editAlbums || (server && !owned)) && !query) {
@@ -546,7 +621,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
       saysStorage = !timeline.layout?.count
       body = (
         <Timeline
-          data={timeline}
+          data={looked.found && looked.pending ? { ...timeline, pending: true } : timeline}
           label={title}
           store={store}
           selection={selection}
@@ -572,6 +647,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
                 )
               : undefined
           }
+          groups={groups}
           focusRequest={focusRequest}
         />
       )
@@ -645,6 +721,11 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           {album !== null && (
             <Link className="back-link" to={{ pathname: view === 'shared' ? '/shared' : '/albums', search }}>
               {view === 'shared' ? t('shared.back') : t('library.backToAlbums')}
+            </Link>
+          )}
+          {like && (
+            <Link className="back-link" to="/">
+              {t('search.like.back')}
             </Link>
           )}
           {smart && (
@@ -748,18 +829,27 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           albumFacet={album === null && server && (albums.length > 0 || shared.albums.length > 0 || filterState.albums.length > 0)}
           albumSort={album !== null && server}
           facets={facets}
-          count={timeline.layout && !timeline.pending ? snapshot.count : null}
-          pending={timeline.pending}
+          count={timeline.layout && !timeline.pending && !looked.pending ? snapshot.count : null}
+          pending={timeline.pending || looked.pending}
+          ranked={ranked}
           hide={place && PLACE_FACETS}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
-          onSave={server && album === null && !place && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
+          onSave={server && album === null && !place && !ranked && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
           views={
             <>
               {toolbar}
-              <ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />
+              {!ranked && <ViewSwitcher value={viewMode} onChange={setViewMode} onMap={showMap} mapHint={t('views.noMap')} />}
             </>
           }
         />
+      )}
+      {ask && timelineOn && (
+        // Its line is there from the first letter on, so what it says moves nothing.
+        <div className="search-note">
+          <Suspense fallback={null}>
+            <SearchNote search={looked} like={like ? store.photo(like) : undefined} />
+          </Suspense>
+        </div>
       )}
       {!albumList && timelineOn && filtering && selection.hidden > 0 && (
         <p className="filter-bar__note">{t('filters.hiddenSelected', { count: selection.hidden })}</p>
@@ -856,6 +946,7 @@ export function LibraryPage({ view, store, query, banner, albumUploads, storage,
           onEditDate={owned && !activeForeign && store.canEditDates ? (p) => photoActions.editDate([p.id]) : undefined}
           onSetLocation={owned && !activeForeign && store.canEditDates ? (p) => photoActions.setLocation([p.id]) : undefined}
           onAddToAlbum={editAlbums && !activeForeign ? (p) => photoActions.addToAlbum([p.id]) : undefined}
+          onFindSimilar={canDescribe && active.id !== like ? (p) => void navigate({ pathname: '/', search: `?like=${encodeURIComponent(p.id)}` }) : undefined}
           onSetCover={editAlbums && album !== null ? (p) => void photoActions.setCover(album, p.id) : undefined}
         />
       )}

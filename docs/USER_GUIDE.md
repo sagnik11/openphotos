@@ -109,7 +109,7 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 ## 5. Browsing and viewing
 
 - **Photos** shows your whole library, newest first. Thumbnails load as you scroll, so even very large libraries stay quick and light on data.
-- **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name.
+- **Search:** press `/` or Ctrl+K (⌘K on a Mac) and type part of a file name or an album name. If your server can look at what is in photos, describe what you are after ("dog on a beach") and press Enter, or just stop typing: see [Searching by description](#searching-by-description).
 - **Filter:** the buttons above your photos (**Date**, **Type**, **Camera**, **Lens**, **Place**, **Location**, **Orientation**, **File type**, **Album**, and **Added by** in shared albums) each list what you can choose, with how many photos each choice gives.
   - Choices in one filter widen it (Video or RAW); different filters narrow each other (Video, and 2024).
   - **Date** opens years and their months, a range from one day to another, and **On this day**.
@@ -138,6 +138,17 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - **Remove location** takes it away, and **Reset to original** brings back what the file says. Your files are never changed, so the originals you download keep the location the camera saved in them. People you share an album with never get that one for a photo you changed: where you include the location they see the one you set, and the files they download come without any.
   - Photos without a location: open **No location** in **Places**, or the link above the map. They are grouped by day. If your other photos of a day were all taken around one place, that day has a button such as **Use Palolem**, which sets it for all of them at once, with **Undo**. OpenPhotos never sets a location by itself.
 - **Live updates:** photos uploaded from your phone, or by people adding to a shared album, appear without reloading the page.
+
+### Searching by description
+
+Your server looks at your photos, so you can find them by what is in them. This is on by default. It runs on your own server, and no photo is sent to anybody.
+
+- **Type what you see**, such as "birthday cake" or "red car in the snow", and press Enter or wait a moment. While you type, file names match at once.
+- The results come best first. Under **Weaker matches** are photos that may fit less well. The filters still work; their counts are for all your photos, not for the results.
+- **More like this:** open a photo and click **More like this** (on a phone it is in the info panel) to see photos that look like it. The browser's Back button returns to the photo.
+- **After you upload**, or when the feature is new on your server, it needs time. A line above the results says how far it is: "Still looking at your photos: 180 of 262." The others are found by name until then.
+- Smart albums and the map match names only.
+- To turn it off, or to delete what it stored, see [Smart search and people](#smart-search-and-people).
 
 ## 6. Selecting photos
 
@@ -365,6 +376,7 @@ On **Account** you can:
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
+- See what your server does to find photos by description and to group people, and turn it off: see [Smart search and people](#smart-search-and-people).
 - Choose [light or dark](#light-and-dark).
 - **Export everything**: see [Exporting your library](#exporting-your-library).
 - **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
@@ -372,6 +384,19 @@ On **Account** you can:
 - Bring over photos from the old browser-only version, under **Photos on this device**, if this browser still has them.
 
 **For the owner: Keys.** **Account > Administration > Keys** shows which master key the server uses. Every six months it asks you to type two groups of your recovery kit, to be sure you still have it. There you can also **rotate the master key**: you get a new kit, and the old one stops working once you finish. Do that if a copy of the kit is missing or someone may have seen it. No photo is uploaded again. On Cloudflare you change the secret yourself, and the page says when: see [Replace the master key](./deploy-cloudflare.md#24-replace-the-master-key).
+
+### Smart search and people
+
+Both are on by default. The first time you open OpenPhotos with them, a notice says what they do. The people part is experimental: it stores a numeric description of each face, which is biometric data, and in some places you need the consent of the people in your photos.
+
+Under **Account > Smart search and people**:
+
+- **People in my photos** turns people on or off for your own photos. Everyone can do this for themselves.
+- **For the owner:** **Search by description** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**. If it then turns out to cost much more than it said, it asks once more.
+- **Turning a feature off** gives you two choices. **Turn off and delete** removes everything it stored and says how much that was. **Turn off, keep the data** stops the work; what is stored stays on the server, unused and shown nowhere.
+- **Delete what is stored** does the same later. No photo is ever deleted by this.
+
+Deleting people cannot reach everything: the daily and weekly backups keep names and where the faces are (never the numeric descriptions) until newer backups replace them; a storage bucket with versioning keeps deleted face pictures until its own rules remove them; and backups made outside OpenPhotos are up to whoever runs the server.
 
 ## 15. Troubleshooting
 
@@ -393,6 +418,7 @@ On **Account** you can:
 
 - **Encryption.** Your photos are encrypted in the bucket, so the storage provider cannot read them.
 - **The server can read them.** The server holds the keys, so whoever runs the server can technically access every library on it. Only use a server run by someone you trust.
+- **Looking at your photos.** To find photos by description and to group people, the server looks at the photos itself; no photo is sent to anybody. Both are on by default. How to turn them off and delete what they stored: [Smart search and people](#smart-search-and-people).
 - **No outside services.** The app makes no requests to outside services: no analytics, no ad trackers, no third-party fonts.
 - **Sharing.** Shared albums are visible only to signed-in people you shared them with. Once someone downloads a file, it is theirs; removing their access does not take it back.
 

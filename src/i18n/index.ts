@@ -2,6 +2,7 @@ import i18next from 'i18next'
 import ICU from 'i18next-icu'
 import { initReactI18next } from 'react-i18next'
 import en from './locales/en.json'
+import type enMl from './locales/en.ml.json'
 import { pseudoLocalize } from './pseudo'
 
 /**
@@ -17,11 +18,11 @@ export const LOCALE_STORAGE_KEY = 'openphotos.lng'
 
 const pseudoAvailable = import.meta.env.DEV || import.meta.env.MODE === 'test'
 
-// Typed keys: `t('nav.photos')` is checked against en.json by `npm run typecheck`.
+// Typed keys: `t('nav.photos')` is checked against en.json (and its part that loads later) by `npm run typecheck`.
 declare module 'i18next' {
   interface CustomTypeOptions {
     defaultNS: 'translation'
-    resources: { translation: typeof en }
+    resources: { translation: typeof en & typeof enMl }
   }
 }
 
@@ -55,6 +56,12 @@ document.documentElement.lang = i18next.resolvedLanguage ?? DEFAULT_LOCALE
 i18next.on('languageChanged', (lng) => {
   document.documentElement.lang = lng
 })
+
+/** Adds a part of the catalogue that loads with a screen of its own (`en.<part>.json`). */
+export function addMessages(messages: Parameters<typeof pseudoLocalize>[0]) {
+  i18next.addResourceBundle(DEFAULT_LOCALE, 'translation', messages, true)
+  if (pseudoAvailable) i18next.addResourceBundle(PSEUDO_LOCALE, 'translation', pseudoLocalize(messages), true)
+}
 
 export { i18next as i18n }
 export default i18next

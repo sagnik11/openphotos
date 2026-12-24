@@ -28,6 +28,8 @@
 import { isApiError } from '../api/http'
 import type { DateEdit } from '../dates/edit'
 import { MAX_IDS, type LocationEdit } from '../locations/api'
+import { ResultsLoader } from '../ml/results'
+import type { SearchAnswer } from '../ml/types'
 import { TimelineIndexLoader, type IndexAnswer, type TimelineEventsConnector, type TimelineFilter } from '../timeline/indexLoader'
 import type { EarlyAnswers } from './early'
 import type { AlbumSummary, Photo } from '../types'
@@ -345,14 +347,46 @@ export class ServerLibraryStore implements LibraryStore {
       syncDelayMs: this.syncDelayMs,
     })
     loader = made
-    this.timelines.set(key, loader)
+    this.keepTimeline(key, loader)
     if (!this.disposed) loader.start()
+    return loader
+  }
+
+  takeFound(key: string, filter: TimelineFilter, answer: SearchAnswer): ResultsLoader {
+    for (const { asset } of answer.items) {
+      this.put(asset)
+      this.missingRows.delete(asset.id)
+      this.fetchedRows.delete(asset.id)
+      this.fetchedRows.set(asset.id, true)
+    }
+    this.trimFetchedRows()
+    const found = new ResultsLoader(filter, answer)
+    this.keepTimeline(`search\u0000${key}`, found)
+    this.emit()
+    return found
+  }
+
+  foundBefore(key: string): ResultsLoader | undefined {
+    const found = this.timelines.get(`search\u0000${key}`)
+    if (!(found instanceof ResultsLoader)) return undefined
+    this.keepTimeline(`search\u0000${key}`, found)
+    return found
+  }
+
+  /** The lists of the last searches. */
+  private found(): ResultsLoader[] {
+    return [...this.timelines.values()].filter((loader) => loader instanceof ResultsLoader)
+  }
+
+  /** Puts a loader last in line, and lets go of the first when there are too many. */
+  private keepTimeline(key: string, loader: TimelineIndexLoader) {
+    this.timelines.delete(key)
+    this.timelines.set(key, loader)
     for (const [oldKey, old] of this.timelines) {
       if (this.timelines.size <= TIMELINE_LOADERS) break
       old.dispose()
       this.timelines.delete(oldKey)
     }
-    return loader
   }
 
   private albumTimelines(albumId: string): TimelineIndexLoader[] {
@@ -937,6 +971,7 @@ export class ServerLibraryStore implements LibraryStore {
       this.place(this.put(row))
     }
     for (const id of changes.removedAssets) this.drop(id)
+    if (changes.removedAssets.length) for (const found of this.found()) found.removeIds(changes.removedAssets)
     if (fresh) this.storageChanged()
     if (trash && trashStale) void this.loadPage(trash, true)
     if (changes.albums.length || changes.removedAlbums.length) {
@@ -1259,6 +1294,7 @@ export class ServerLibraryStore implements LibraryStore {
     }
     for (const id of ids) this.requested.delete(id)
     await this.sync()
+    for (const found of this.found()) found.bringBack(ids)
     void this.refreshMeta()
     this.storageChanged()
   }

@@ -64,7 +64,7 @@ describe('pseudo-locale (en-XA)', () => {
     )
     expect(untranslated(selection)).toEqual([])
     const { container: top } = render(
-      <TopBar query="" inputRef={{ current: null }} searchRef={{ current: null }} onQueryChange={() => {}} onFiles={() => {}} />,
+      <TopBar query="" inputRef={{ current: null }} searchRef={{ current: null }} onQueryChange={() => {}} onSearch={() => {}} describes={false} onFiles={() => {}} />,
     )
     expect(untranslated(top)).toEqual([])
     const { container: tabs } = render(

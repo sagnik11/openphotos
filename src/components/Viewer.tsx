@@ -54,6 +54,8 @@ type Props = {
   onAddToAlbum?: (photo: Photo) => void
   /** Inside an album: makes this photo its cover. */
   onSetCover?: (photo: Photo) => void
+  /** Photos can be found by what is in them: shows those that look like this one. */
+  onFindSimilar?: (photo: Photo) => void
   /** The Trash: the viewer is read-only and offers Restore and Delete forever instead of the usual actions. */
   inTrash?: { onRestore: (photo: Photo) => void; onDelete: (photo: Photo) => void }
 }
@@ -159,6 +161,7 @@ export function Viewer({
   trash = false,
   onAddToAlbum,
   onSetCover,
+  onFindSimilar,
   inTrash,
 }: Props) {
   const { t } = useTranslation()
@@ -439,6 +442,13 @@ export function Viewer({
                     <span className="lightbox-label">{t('albums.setCover')}</span>
                   </Button>
                 )}
+                {/* On small screens it is in the info panel: the bar has no room left. */}
+                {onFindSimilar && (
+                  <Button className="lightbox-similar" onClick={() => onFindSimilar(photo)}>
+                    <Icon name="similar" />
+                    <span className="lightbox-label">{t('viewer.moreLikeThis')}</span>
+                  </Button>
+                )}
                 <Button onClick={() => onShare(photo)}>
                   <Icon name="share" />
                   <span className="lightbox-label">{t('action.share')}</span>
@@ -504,6 +514,14 @@ export function Viewer({
               failed={failed || !media}
               headingId={infoHeading}
               onClose={toggleInfo}
+              lead={
+                onFindSimilar && (
+                  <Button className="info-similar" onClick={() => onFindSimilar(photo)}>
+                    <Icon name="similar" />
+                    {t('viewer.moreLikeThis')}
+                  </Button>
+                )
+              }
               dateAction={
                 onEditDate && (
                   <Button onClick={() => onEditDate(photo)}>
