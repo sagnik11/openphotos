@@ -40,7 +40,7 @@ jobs:
           cache: npm
       - name: Pictures
         timeout-minutes: 3
-        run: python3 e2e-stack/search/fetch_pictures.py --record
+        run: python3 e2e-stack/search/fetch_pictures.py
       - run: npm ci
       - name: Browser
         timeout-minutes: 3
@@ -57,7 +57,7 @@ jobs:
         if: failure()
         run: |
           python3 e2e-stack/stack.py logs
-          grep -vE "GET /api/health|healthz" e2e-stack/.stack/compose.log | grep -E "api-1|worker-1" | tail -n 120
+          grep -vE "GET /api/|healthz|thumb_[sm]" e2e-stack/.stack/compose.log | grep -E "api-1|worker-1" | tail -n 120
       - name: Upload the Playwright report, traces and compose logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
