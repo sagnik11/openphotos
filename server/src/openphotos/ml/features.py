@@ -20,8 +20,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ARRAY, ColumnElement, Integer, Text, bindparam, exists, literal, text
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import (
+    ARRAY,
+    ColumnElement,
+    Integer,
+    Text,
+    bindparam,
+    exists,
+    literal_column,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.config import Settings
@@ -242,7 +251,7 @@ def switched_on(feature: Feature, library_id: uuid.UUID) -> ColumnElement[bool]:
     A paused feature is still on."""
     return ~exists().where(
         Setting.key.in_([feature.setting, feature.library_setting(library_id)]),
-        Setting.value == literal(False, JSONB),
+        Setting.value == literal_column("'false'::jsonb"),
     )
 
 

@@ -40,7 +40,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 ## 4. Data
 
-Migration 0028 creates all of it.
+Migration 0028 creates all of it, except the two tables 0029 adds.
 
 | Table | Columns that matter | In backups |
 |---|---|---|
@@ -49,6 +49,8 @@ Migration 0028 creates all of it.
 | `faces` | `id`, `library_id`, `asset_id`, `person_id`, `assigned_by` (`auto`, `user`), `box` (0 to 1, on the upright picture), `frame`, `score`, `quality`, `crop_object_id`, `forgotten_at` | Yes |
 | `face_vectors` | `face_id`, `library_id`, `model`, `vector_enc`, `seq` | Structure only |
 | `face_not_person` | `face_id`, `person_id`, `library_id` ("not this person") | Yes |
+| `people_apart` (0029) | `person_a`, `person_b`, `library_id` ("not the same person"; the smaller id first) | Yes |
+| `people_merges` (0029) | `target_id`, `before` (ids, names and corrections as they were), `created_at`: for the undo. Deleted after its minute, at the next merge or by `ml-backfill` | Structure only |
 | `ml_progress` | per feature: `state` (`preparing`, `indexing`, `idle`, `needs_ok`, `failed`), items timed, seconds and processor seconds used, cost so far, what the owner has allowed, last error | Yes |
 
 * **Vectors are biometric or can be partly turned back into a picture: never in plaintext** in the database, a log, an error, an export or an API answer. They are float16, normalised, sealed with AES-256-GCM under a key derived from the library's key for this purpose alone, bound to the row (library, asset or face, model, part). The format goes into [encryption.md](./encryption.md) with test vectors.
@@ -62,8 +64,8 @@ Migration 0028 creates all of it.
 | Stage | What | When |
 |---|---|---|
 | `embed` | The preview (or three frames of a video) to vectors | `PRIORITY_ML` after a new upload's thumbnail; `PRIORITY_BACKFILL` for what is there already |
-| `faces` | Find, measure quality, align, compare, assign, store the crop | the same |
-| `people-group` | Groups the faces nobody has been given (pool only) | after a batch of `faces` has settled, one at a time per library |
+| `faces` | Find, measure quality, align, make the vector and the face picture. It looks at the 2048 px preview, or at three frames of a video; somebody who is in several frames is stored once | the same |
+| `people-group` | Gives the faces that have nobody to the people there are, then makes new people of those left (pool only) | 45 seconds after the last `faces` job of the library, 15 minutes after the first at the latest |
 | `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
 
 * One item at a time, and only while no upload, thumbnail, preview, video or backup job waits. A new upload waits a second at most.
@@ -73,11 +75,31 @@ Migration 0028 creates all of it.
 
 **Grouping rules**
 
+* Only `people-group` gives a face to somebody, so everything is compared in one place, with few statements, and no job keeps vectors in memory for the next. A new photo of a known person is recognised about a minute later.
+* A photo that is looked at again keeps its faces: one in the same place (half of the two boxes in common) has the same id, person and corrections. A face the user has given to somebody stays even if it is not found again.
+* While people who are there have no vectors of the current model (after a restore, or with a new model), nothing is grouped: everybody would be made a second time.
 * A new face goes to a person when it is similar enough to that person's good faces and clearly closer to them than to the next person, and no `face_not_person` row forbids it. Else it joins the pool.
-* Groups of fewer than 3 faces are not shown.
+* A new person needs 3 good faces in different pictures. A group without a name is shown from 3 photos on.
+* **Removing a person:** its faces have no person and `assigned_by = user`. The grouping leaves them alone for good, so the group does not come back. Each of them can still be given to somebody by hand, in the viewer. Photos added later are grouped as usual.
+* "Not this person" puts the face back into the pool, where it may become somebody else's.
 * What a user decided (`assigned_by = user`, a merge, a "not this person") is never changed by the system.
 * Libraries are never compared with each other.
 * No age, gender, ethnicity, emotion or any other attribute is derived, ever.
+
+**Thresholds** (in the manifest). They were chosen in CI from 263 public-domain NASA portraits, with 219 pairs of pictures of one person and 33,972 pairs of different people. OpenCV's own YuNet and SFace code runs beside ours there and gives the same faces and nearly the same vectors (middle similarity 0.983).
+
+| Similarity | Pairs of one person missed | Pairs of two people accepted |
+|---|---|---|
+| 0.363 (OpenCV's example) | 13.2 % | 102 |
+| 0.40 | 16.4 % | 24 |
+| 0.45 | 19.6 % | 3 |
+| 0.50 | 24.2 % | 0 |
+| 0.55 | 28.8 % | 0 |
+
+* A face goes to a person from 0.55 (0.65 for a poor one), if the next person is at least 0.05 further away. A new group needs a mean similarity of 0.50. Two different people never came above 0.485. So a person is rather split than mixed with another.
+* In that check 15 of the 16 people with three pictures or more got a group, no group had two people in it, and no face was given to the wrong person. What is missed is mostly faces that look aside.
+* "Is this ...?" is asked from 0.42, "The same person?" from 0.50.
+* **Not measured:** children, brothers and sisters, and old pictures. The portraits are of adults, mostly in good light. Expect more mistakes in a family's photos.
 
 ## 6. The notice
 
@@ -140,25 +162,25 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`,
 
 ### 7.3 People
 
-All of it covers the caller's own library only. A person: `{ "id", "name": string | null, "count", "coverFaceId", "hidden" }`.
+All of it covers the caller's own library only. A person: `{ "id", "name": string | null, "count", "coverFaceId", "hidden" }`. Ids are UUIDs. `count` is photos and videos, without the Trash. `coverFaceId` is the face the user chose, else the best one, or `null` when no picture is left. With people switched off at any level every route here answers 404; paused is not off.
 
 | Route | What |
 |---|---|
-| `GET /api/people?hidden=false` | Named first, then by count. Unnamed groups of 3 faces or more |
-| `GET /api/people/{id}` | One person, with first and last date |
-| `PATCH /api/people/{id}` | `{ name?, hidden?, coverFaceId? }`. A name that exists already answers 409 `name_taken` with `personId`, and the client offers to merge |
-| `POST /api/people/merge` | `{ targetId, sourceIds }` → `{ undoId }`, valid for a minute |
-| `POST /api/people/merge/undo` | `{ undoId }` |
-| `DELETE /api/people/{id}` | Forgets the group; its faces go to the pool and do not form the same group again. Photos stay |
-| `GET /api/people/{id}/faces?cursor=` | `{ items: [{ id, assetId, quality, assignedBy }], nextCursor }` |
-| `GET /api/people/suggestions` | `{ items: [{ kind: "face", face, person } \| { kind: "same", a, b }] }`, at most 50 |
-| `POST /api/people/suggestions` | `{ kind, faceId?, personId?, a?, b?, answer: "yes" \| "no" }` |
-| `POST /api/faces/move` | `{ faceIds, personId }`, or `{ faceIds, newPerson: name \| null }`, or `{ faceIds, personId: null }` for "not this person" |
+| `GET /api/people?hidden=false` | `{ items: [person] }`. Named first, then by count. Unnamed groups from 3 photos on. `hidden=true`: the hidden ones, all of them, and only those |
+| `GET /api/people/{id}` | The person with `firstTakenAt` and `lastTakenAt` (like the `sortKey` of a photo, or `null`) |
+| `PATCH /api/people/{id}` | `{ name?, hidden?, coverFaceId? }`. → the person. `null` takes a name away, or leaves the picture to the server. A name that exists already, whatever the case of its letters, answers 409 with `detail: { code: "name_taken", message, personId }`, and the client offers to merge |
+| `POST /api/people/merge` | `{ targetId, sourceIds }` → `{ undoId }`, valid for a minute. A target without a name takes that of the first source with one. What was said about the sources, and smart albums that name them, now mean the target |
+| `POST /api/people/merge/undo` | `{ undoId }`. The people are back with their ids; what was changed since the merge stays. 404 after a minute |
+| `DELETE /api/people/{id}` | Forgets the group; its faces have nobody and do not form a group again (section 5). Photos stay |
+| `GET /api/people/{id}/faces?cursor=` | `{ items: [{ id, assetId, quality, assignedBy }], nextCursor }`, the newest photos first |
+| `GET /api/people/suggestions` | `{ items: [{ kind: "face", face: { id, assetId }, person } \| { kind: "same", a, b }] }`, at most 50; `person`, `a` and `b` are whole persons. Computed at each request. A face is only asked about for somebody who has a name, and two people who both have one are not asked about |
+| `POST /api/people/suggestions` | `{ kind, faceId?, personId?, a?, b?, answer: "yes" \| "no" }`. "Yes" to `same` merges `b` into `a` and answers `{ undoId }`. "No" is remembered |
+| `POST /api/faces/move` | `{ faceIds, personId }`, or `{ faceIds, newPerson: name \| null }`, or `{ faceIds, personId: null }` for "not this person" → `{ personId }`. At most 500 faces; all or none |
 | `DELETE /api/faces/{id}` | "Not a face": removes vector and picture, and it is not found again |
 | `GET /api/faces/{id}/picture` | The face picture, private cache headers like thumbnails |
-| `GET /api/assets/{id}/faces` | `{ items: [{ id, box: [x, y, w, h], person }] }`. In somebody else's shared photo: always empty |
+| `GET /api/assets/{id}/faces` | `{ items: [{ id, box: [x, y, w, h], person: { id, name } \| null }] }`. The box is in parts (0 to 1) of the upright picture as it is shown. A face of a hidden person has `person: null`. In somebody else's shared photo: always empty |
 
-The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default, or `all`), in listing, timeline index, facets, search and smart albums; the facets gain `people`. They are ignored by nobody and refused (422 `people_not_here`) inside somebody else's album. Hidden people are in no facet.
+The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default, or `all`), in listing, timeline index, facets, search and smart albums; the facets gain `people`: a list of `{ id, name, count, coverFaceId }`. They are ignored by nobody and refused (422 `people_not_here`) inside somebody else's album, where the facet is empty. Hidden people are in no facet. With people switched off, `personIds` matches nothing.
 
 ## 8. Client
 

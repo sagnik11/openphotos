@@ -26,6 +26,7 @@ from openphotos.ml import files, manifest
 from openphotos.ml.faces_detect import detect
 from openphotos.ml.faces_embed import Face, look_at
 from openphotos.ml.faces_people import Faces, PeopleIndex, Rules, new_groups
+from openphotos.ml.people import rules_of
 from openphotos.ml.sessions import _open_onnx  # pyright: ignore[reportPrivateUsage]
 
 pytestmark = pytest.mark.skipif(
@@ -369,7 +370,8 @@ def test_people_are_not_mixed(looked: list[Looked]) -> None:
             outcome = dict(_assign(looked, rules, small=small))
             print(f"  small={small} assign {assign:.2f}: {outcome}")
 
+    _, used = rules_of(manifest.model("people"))
     for small in (False, True):
-        assert all(len(g) == 1 for g in _group(looked, Rules(), small=small))
-        outcome = _assign(looked, Rules(), small=small)
+        assert all(len(g) == 1 for g in _group(looked, used, small=small))
+        outcome = _assign(looked, used, small=small)
         assert outcome["wrong"] == outcome["stranger taken in"] == 0
