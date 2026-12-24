@@ -23,7 +23,6 @@ from sqlalchemy.dialects.postgresql import UUID
 from openphotos.crypto.keks import Kek
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.crypto.vectors import VectorSealer
 from openphotos.db.models import Face, FaceVector, StoredObject
 from openphotos.ids import uuid7
 from openphotos.jobs.registry import JobContext, NotWanted, PermanentError, register
@@ -79,11 +78,6 @@ async def faces(ctx: JobContext) -> None:
             if look is None:
                 # In the trash. Not "done": if it comes back somebody has to look at it.
                 raise NotWanted
-            repo = SqlKeyRepository(db)
-            kek = await ctx.keyring.library_kek(repo, look.library_id, look.key_version)
-            sealer = await vectors.sealer(
-                ctx.keyring, repo, look.library_id, version=look.key_version
-            )
             known = await _known(db, asset_id)
         if look.kind == "video":
             encoded = await looking.frames(ctx, look)
@@ -106,7 +100,7 @@ async def faces(ctx: JobContext) -> None:
 
             found = await asyncio.to_thread(looks)
         if found or known:
-            await _store(ctx, look, item.model, kek, sealer, found, known)
+            await _store(ctx, look, item.model, found, known)
         ctx.log.info("faces looked for", extra={"count": len(found)})
 
 
@@ -239,11 +233,14 @@ async def _store(
     ctx: JobContext,
     look: looking.Look,
     model: manifest.Model,
-    kek: Kek,
-    sealer: VectorSealer,
     found: list[Spotted],
     known: list[Known],
 ) -> None:
+    # The active key, asked for only now: it may have changed since ``look``.
+    async with ctx.reader() as reader:
+        repo = SqlKeyRepository(reader)
+        kek = await ctx.keyring.library_kek(repo, look.library_id)
+        sealer = await vectors.sealer(ctx.keyring, repo, look.library_id, version=kek.version)
     crops = await _put_crops(ctx, look, kek, [one.face.picture.tobytes() for one in found])
     db = ctx.session
     rows = (await db.execute(_STILL_THERE, {"asset": look.asset_id})).all()

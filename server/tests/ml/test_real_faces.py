@@ -13,7 +13,7 @@ import asyncio
 import os
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ from openphotos.ml import files, manifest
 from openphotos.ml.faces_detect import detect
 from openphotos.ml.faces_embed import Face, look_at
 from openphotos.ml.faces_people import Faces, PeopleIndex, Rules, new_groups
-from openphotos.ml.people import rules_of
+from openphotos.ml.people import decide, rules_of
 from openphotos.ml.sessions import _open_onnx  # pyright: ignore[reportPrivateUsage]
 
 pytestmark = pytest.mark.skipif(
@@ -375,3 +375,54 @@ def test_people_are_not_mixed(looked: list[Looked]) -> None:
         assert all(len(g) == 1 for g in _group(looked, used, small=small))
         outcome = _assign(looked, used, small=small)
         assert outcome["wrong"] == outcome["stranger taken in"] == 0
+
+
+# Two people of whom there are portraits, and two pictures that show one or both with somebody.
+ALONE = {
+    "NHQ202009150005": "Meir",
+    "jsc2018e083590_alt": "Meir",
+    "iss062e116102": "Meir",
+    "jsc2025e078605_alt": "Meir",
+    "iss074e0365172": "Meir",
+    "NHQ202009160004": "Koch",
+    "jsc2018e095073_alt": "Koch",
+}
+TOGETHER = ("iss061e006798", "iss059e021250")
+
+
+def test_pictures_of_two_people() -> None:
+    """Why a face in a picture of two people is given to somebody, or left alone."""
+    cv2: Any = pytest.importorskip("cv2")
+    pictures, models = asyncio.run(_fetch([*ALONE, *TOGETHER]))
+    detector, recogniser = _open_onnx(models["detect"]).raw, _open_onnx(models["embed"]).raw
+    detecting, rules = rules_of(manifest.model("people"))
+    rows: list[Row] = []
+    for nasa_id, data in pictures.items():
+        rgb = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)[:, :, ::-1]
+        found = look_at(detector, recogniser, np.ascontiguousarray(rgb), detecting)
+        some = found if nasa_id in TOGETHER else found[:1]
+        rows += [(ALONE.get(nasa_id, f"? {i}"), nasa_id, f) for i, f in enumerate(some)]
+    names = [f"{who} {picture} q{face.quality:.2f}" for who, picture, face in rows]
+    faces = _faces(rows)
+    alike = faces.vectors @ faces.vectors.T
+    print()
+    for i, (_, picture, _) in enumerate(rows):
+        if picture in TOGETHER:
+            others = " ".join(f"{names[j]}: {alike[i, j]:.3f};" for j in range(len(rows)) if j != i)
+            print(f"{names[i]} | {others}")
+
+    first = decide(faces, rules, lambda: None)
+    people: list[Any] = [None] * len(rows)
+    for number, group in enumerate(first.groups):
+        print(f"group {number}: {[names[row] for row in group]}")
+        assert len({rows[row][0] for row in group if rows[row][1] in ALONE}) <= 1
+        for row in group:
+            people[row] = number
+    index = PeopleIndex(LIBRARY, rules)
+    for number, group in enumerate(first.groups):
+        index.set_person(number, faces.vectors[group], faces.quality[group])
+    now = replace(faces, people=people)
+    for row, person, value, lead in index._choices(now, lambda: None):  # pyright: ignore[reportPrivateUsage]
+        print(f"left: {names[row]}: most like group {person}, {value:.3f}, ahead by {lead:.3f}")
+    given = decide(now, rules, lambda: None).given
+    print(f"the next grouping gives {[(names[row], person) for row, person in given.items()]}")

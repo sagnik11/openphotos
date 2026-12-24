@@ -3353,8 +3353,8 @@ gets it: the api never asks the source.
 * Nothing is decoded twice for a photo: `embed` looks at the 400 px thumbnail, `faces` at the preview. Of a
   video each of the two takes its own three frames.
 * The worker keeps the models of both features in memory while there is work, and never runs two of these jobs
-  at once. The CI job "ML models" measures this with the largest pictures there are, prints the numbers, and
-  fails if it takes more than 1 GiB or grows from photo to photo.
+  at once. Together they take about 560 MiB, with the largest pictures there are, and no more after many
+  photos than after a few. The CI job "ML models" measures this and fails above 1 GiB.
 * `people-group` has one job row for a library, which each `faces` job pushes back a little. It loads the
   vectors 5000 at a time (about 600 bytes for a face in memory), compares in a thread, and writes with one
   statement that only touches faces that still have nobody. A grouping that was not wanted when its time came

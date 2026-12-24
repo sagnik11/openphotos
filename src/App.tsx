@@ -305,7 +305,7 @@ function Shell() {
           <Route path="/shared/:albumId" element={page('shared')} />
           <Route path="/shared/:albumId/map" element={mapPage('shared')} />
           <Route path="/shared/:albumId/add" element={<RouteBoundary><AlbumAddPage {...ctx} shared /></RouteBoundary>} />
-          <Route path="/account" element={<Guarded><AccountPage /></Guarded>} />
+          <Route path="/account" element={<Guarded><AccountPage uploading={uploads.snapshot.summary.busy} /></Guarded>} />
           <Route path="/export" element={<Guarded><ExportPage albumName={(id) => store.albumName(id)} /></Guarded>} />
           <Route path="/import" element={<Guarded><ImportPage engine={uploads.engine} /></Guarded>} />
           <Route path="/admin/users" element={<Guarded roles={['owner', 'admin']}><UsersPage /></Guarded>} />
