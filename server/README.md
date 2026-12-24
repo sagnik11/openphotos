@@ -3288,6 +3288,10 @@ is used, so nothing else starts slower.
 | `features.py` | The switches, what is still to do, and queueing it. Nothing is written down about what is missing: it is read from the rows that are there |
 | `progress.py`, `prices.json` | Time and cost, and when the owner is asked first |
 | `work.py` | The frame around one `embed` or `faces` job |
+| `looking.py` | The pictures a job looks at, and their pixels from the sandboxed decoder |
+| `siglip.py` | The input of the search model: 224 x 224 pixels, 64 tokens |
+| `index.py` | The vectors of the libraries searched lately, in the api's memory, and the comparison |
+| `search.py` | One search |
 | `erase.py` | "Delete" |
 
 **Routes** (`/api/ml`, section 7.1 of the contract): `GET` for state and progress, `PUT /server` and
@@ -3303,6 +3307,32 @@ fetched waits 10 minutes and keeps its attempts.
 
 A handler must leave what `features.py` reads: an `embed` job that succeeds has written a vector of
 the current model, and a `faces` job that succeeds leaves no face without one, except forgotten ones.
+
+**The `embed` stage** looks at the 400 px thumbnail of a photo, and at three frames of a video
+(at 1/6, 1/2 and 5/6 of it; one of a video under 2 s), from the proxy if there is one, else from the
+original. A video that cannot be opened there has its poster. A video that is transcoded is queued
+after that. The first job also puts the model's part for texts into the bucket, which is where the api
+gets it: the api never asks the source.
+
+**`POST /api/search`** (section 7.2 of the contract):
+
+* One statement reads the switch, the counts, and for each library concerned how many vectors there
+  are and the sum of their `seq`. If these are what they were, the vectors in memory are current.
+  Otherwise the `seq` of all rows are read and only the vectors that are new. The first search after a
+  start reads them all, 2000 at a time.
+* A text is made into a vector while the database is asked. A request waits about 6 seconds at most for the
+  model and the vectors. After that it answers with the name matches and `ready: false`; the loading
+  goes on, and the next request finds more. No database connection is held while waiting for the model.
+* Opening the model, opening vectors and comparing run in threads.
+* The ids that come out of the comparison go through the conditions of the listing in one more
+  statement, so the vectors decide the order and never who may see something.
+* Memory: 1.5 KB for a vector, 256 MB for all libraries together, and about 350 MB for the text model (measured in CI). The
+  vectors leave after 15 minutes without a search, the model after 5. Of a library with more than
+  170 000 vectors the newest are compared.
+* 60 searches a minute for each user. The text is not logged, and it is in the body, so in no access
+  log either.
+* The thresholds, and the phrase that a text is put into, are in the manifest's `settings`. The CI job
+  "ML models" prints the scores they come from, for a few pictures that anybody may use.
 
 | Variable | Default | Meaning |
 |---|---|---|

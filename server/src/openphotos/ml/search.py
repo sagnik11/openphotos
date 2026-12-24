@@ -1,0 +1,327 @@
+"""Looking for photos by a description, or by another photo.
+
+What may be found is decided by the same conditions as in a listing (``library.filters``) and,
+for the photo to compare with, by ``media.access``. The vectors only decide the order: every id that
+comes out of the comparison passes through those conditions before it is answered.
+"""
+
+import asyncio
+import logging
+import time
+import uuid
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Literal
+
+from sqlalchemy import Text, bindparam, case, cast, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openphotos.db.models import Album, AlbumAsset, Asset, AssetVector, Library, Setting
+from openphotos.library.filters import (
+    Filter,
+    _like_escape,  # pyright: ignore[reportPrivateUsage]
+    base_conditions,
+    conditions,
+    no_jit,
+    scope_condition,
+)
+from openphotos.library.rows import AssetRow, Found, build_rows, row_select
+from openphotos.media.access import can_read_filter
+from openphotos.ml import files, siglip
+from openphotos.ml.features import SEARCH
+from openphotos.ml.index import Stamp, VectorIndex
+from openphotos.ml.manifest import Model
+from openphotos.ml.sessions import SESSIONS, Sessions, from_bucket
+from openphotos.sharing.access import visible_album_ids
+from openphotos.storage.protocol import ObjectStore
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+    from openphotos.keys.keyring import Keyring
+
+log = logging.getLogger("openphotos.ml")
+
+Match = Literal["name", "strong", "weak"]
+
+PATIENCE = 6.0  # seconds a request waits for the model and the vectors; then it says "not ready"
+CANDIDATES = 2000  # best ones that are checked against the database
+
+
+@dataclass(frozen=True)
+class Hit:
+    asset: AssetRow
+    match: Match
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What a search is about, read in one statement."""
+
+    on: bool  # the owner's switch
+    total: int  # photos in the library, or in the albums of the filter
+    indexed: int
+    stamps: dict[uuid.UUID, Stamp]  # of the libraries they are in
+    source: uuid.UUID | None  # the library of the photo to compare with, if the user may see it
+
+
+async def look(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    library_id: uuid.UUID,
+    flt: Filter,
+    model: Model,
+    similar_to: uuid.UUID | None,
+) -> Scope:
+    whole = Filter(albums=flt.albums, include_raw_pairs=flt.include_raw_pairs)
+    shown = (
+        scope_condition(library_id, whole),
+        *base_conditions(whole),
+        Asset.preview_status == "ready",
+    )
+    has_vector = exists().where(AssetVector.asset_id == Asset.id, AssetVector.model == model.model)
+    source = (
+        select(Asset.library_id)
+        .join(Library, Library.id == Asset.library_id)
+        .where(
+            Asset.id == similar_to,
+            Asset.trashed_at.is_(None),
+            Asset.purge_requested_at.is_(None),
+            can_read_filter(user_id),
+        )
+    )
+    libraries = AssetVector.library_id == library_id
+    if flt.albums:
+        members = select(Asset.library_id).where(scope_condition(library_id, whole))
+        libraries = AssetVector.library_id.in_(members)
+    each = (
+        select(
+            AssetVector.library_id.label("id"),
+            func.count().label("rows"),
+            func.sum(AssetVector.seq).label("seqs"),
+        )
+        .where(libraries)
+        .group_by(AssetVector.library_id)
+        .subquery()
+    )
+    stamps = (
+        select(
+            func.jsonb_agg(
+                func.jsonb_build_array(
+                    each.c.id, each.c.rows, cast(each.c.seqs, Text), Library.key_version
+                )
+            )
+        )
+        .select_from(each)
+        .join(Library, Library.id == each.c.id)
+    )
+    count = select(func.count()).select_from(Asset).where(*shown)
+    row = (
+        await db.execute(
+            select(
+                select(Setting.value).where(Setting.key == SEARCH.setting).scalar_subquery(),
+                count.scalar_subquery(),
+                count.where(has_vector).scalar_subquery(),
+                stamps.scalar_subquery(),
+                source.scalar_subquery(),
+            )
+        )
+    ).one()
+    switch, total, indexed, found, source_library = row
+    return Scope(
+        on=switch is not False,
+        total=total,
+        indexed=indexed,
+        stamps={uuid.UUID(i): Stamp(n, int(seqs), key) for i, n, seqs, key in found or ()},
+        source=source_library,
+    )
+
+
+# --- The text ---------------------------------------------------------------------------------
+
+
+async def embed_text(
+    store: ObjectStore, model: Model, text: str, sessions: Sessions = SESSIONS
+) -> "NDArray[np.float32]":
+    """The text as a vector, one row. The model comes from the bucket, never from its source."""
+    import numpy as np
+
+    obtain = from_bucket(store)
+    phrase = str(model.settings["phrase"]).replace("{}", siglip.plain(text))
+    async with (
+        sessions.tokenizer(model.files["tokenizer"], obtain) as tokenizer,
+        sessions.onnx(model.files["text"], obtain) as session,
+    ):
+        ids = siglip.input_ids(tokenizer, [phrase])
+        (out,) = await session.run({session.inputs[0]: ids}, [model.settings["output"]])
+    vector = np.asarray(out, dtype=np.float32).reshape(1, -1)
+    return vector / max(float(np.linalg.norm(vector)), 1e-9)
+
+
+_running: set["asyncio.Task[Any]"] = set()  # asyncio itself does not keep them alive
+
+
+def _start(store: ObjectStore, model: Model, text: str) -> "asyncio.Task[Any]":
+    """The model goes on loading after the request that asked for it has been answered."""
+    task = asyncio.create_task(embed_text(store, model, text))
+    _running.add(task)
+    task.add_done_callback(_done)
+    return task
+
+
+def _done(task: "asyncio.Task[Any]") -> None:
+    _running.discard(task)
+    if task.cancelled() or (error := task.exception()) is None:
+        return
+    level = logging.INFO if isinstance(error, files.ModelMissing) else logging.WARNING
+    log.log(level, "the search model cannot be used: %s", type(error).__name__)
+
+
+# --- The answer -------------------------------------------------------------------------------
+
+
+def _named(user_id: uuid.UUID, text: str):  # noqa: ANN202
+    """The text is in the name of the file, or of an album that the user can open."""
+    pattern = f"%{_like_escape(text)}%"
+    albums = (
+        select(AlbumAsset.asset_id)
+        .join(Album, Album.id == AlbumAsset.album_id)
+        .where(
+            Album.name.ilike(pattern, escape="\\"),
+            AlbumAsset.album_id.in_(visible_album_ids(user_id)),
+        )
+    )
+    return or_(Asset.file_name.ilike(pattern, escape="\\"), Asset.id.in_(albums))
+
+
+async def _rows(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    library_id: uuid.UUID,
+    flt: Filter,
+    text: str | None,
+    ranked: list[tuple[uuid.UUID, float]],
+    strong: float,
+    limit: int,
+) -> list[Hit]:
+    ids = bindparam("ranked", [i for i, _ in ranked], ARRAY(UUID(as_uuid=True)))
+    order = (
+        func.unnest(ids).table_valued("id", with_ordinality="place").render_derived(name="ranked")
+    )
+    named = _named(user_id, text) if text else literal(False)
+    statement = (
+        row_select()
+        .add_columns(named.label("named"))
+        .outerjoin(order, order.c.id == Asset.id)
+        .where(
+            *conditions(library_id, flt),
+            # Asked again: a share may have ended while the model was loading.
+            *(literal(album).in_(visible_album_ids(user_id)) for album in flt.albums),
+            or_(named, order.c.id.is_not(None)),
+        )
+        .order_by(
+            named.desc(),
+            case((named, Asset.taken_at_sort)).desc().nulls_last(),
+            order.c.place,
+            Asset.id.desc(),
+        )
+        .limit(limit)
+    )
+    found = (await db.execute(statement)).tuples().all()
+    rows = await build_rows(db, [Found(*r[:-1]) for r in found], viewer_library=library_id)
+    scores, by_name = dict(ranked), {r[0].id for r in found if r[-1]}
+
+    def match(asset_id: uuid.UUID) -> Match:
+        if asset_id in by_name:
+            return "name"
+        return "strong" if scores[asset_id] >= strong else "weak"
+
+    return [Hit(row, match(row.id)) for row in rows]
+
+
+@dataclass(frozen=True)
+class Answer:
+    hits: list[Hit]
+    indexed: int
+    total: int
+    ready: bool
+
+
+async def search(
+    db: AsyncSession,
+    *,
+    index: VectorIndex,
+    keyring: "Keyring",
+    store: ObjectStore | None,
+    model: Model,
+    user_id: uuid.UUID,
+    library_id: uuid.UUID,
+    flt: Filter,
+    text: str | None,
+    similar_to: uuid.UUID | None,
+    limit: int,
+) -> Answer | Literal["no such photo"] | None:
+    """``flt`` has been through ``prepare_filter``. None: search is switched off."""
+    deadline = time.monotonic() + PATIENCE
+    await no_jit(db)
+    scope = await look(db, user_id, library_id, flt, model, similar_to)
+    if not scope.on:
+        return None
+    if similar_to is not None and scope.source is None:
+        return "no such photo"
+
+    task: asyncio.Task[Any] | None = None
+    if text and scope.indexed and store is not None:
+        task = _start(store, model, text)
+    compared = set(scope.stamps) if flt.albums else {library_id}
+    index.forget(compared - set(scope.stamps))
+    complete = True
+    for one, stamp in scope.stamps.items():
+        complete &= await index.refresh(db, keyring, one, stamp, model, deadline=deadline)
+    query = None
+    if task is not None:
+        if not task.done():
+            await db.commit()  # nothing was written; others can have the connection meanwhile
+            await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
+        if task.done() and task.exception() is None:
+            query = task.result()
+    elif similar_to is not None and scope.source is not None:
+        if scope.source in compared:
+            query = index.of(scope.source, similar_to)
+        if query is None:
+            query = await index.one(db, keyring, scope.source, similar_to, model)
+
+    limits = model.settings["similar" if similar_to is not None else "text"]
+    # Without a filter the best ones are checked afterwards, which saves a statement. With one that
+    # could leave none of them, so the photos it leaves are asked for first.
+    first = replace(flt, include_raw_pairs=False) != Filter()
+    while True:
+        ranked: list[tuple[uuid.UUID, float]] = []
+        if query is not None:
+            among = None
+            if first:
+                found = await db.scalars(select(Asset.id).where(*conditions(library_id, flt)))
+                among = found.all()
+            ranked = await index.nearest(
+                compared,
+                query,
+                floor=limits["weak"],
+                limit=CANDIDATES,
+                among=among,
+                apart_from=similar_to,
+            )
+        hits: list[Hit] = []
+        if ranked or text:
+            strong = limits["strong"]
+            hits = await _rows(db, user_id, library_id, flt, text, ranked, strong, limit)
+        if first or len(ranked) < CANDIDATES or len(hits) >= limit:
+            break
+        first = True  # so many of the best are in the trash
+    complete &= all(index.holds(one) for one in scope.stamps)
+    return Answer(
+        hits=hits,
+        indexed=scope.indexed,
+        total=scope.total,
+        ready=not scope.total or (query is not None and complete),
+    )

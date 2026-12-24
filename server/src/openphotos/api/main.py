@@ -33,6 +33,7 @@ from openphotos.api import (
     me,
     ml,
     places,
+    search,
     shares,
     smart_albums,
     timeline,
@@ -54,6 +55,7 @@ from openphotos.jobs.wake import WakeHeaderMiddleware
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
+from openphotos.ml.index import VectorIndex
 from openphotos.sharing import cleaning
 from openphotos.storage.ciphertext_cache import open_ciphertext_cache
 from openphotos.storage.runtime import StoreProvider
@@ -139,6 +141,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.uploads = UploadRuntime(settings)
     # Per-process limit on share creation (SHR-5), per user.
     app.state.share_limiter = RateLimiter()
+    # The vectors of the libraries that were searched lately, and the limit on searches, per user.
+    app.state.vector_index = VectorIndex()
+    app.state.search_limiter = RateLimiter()
     # How many originals may be checked for a location at once while a download waits (OP-063).
     app.state.location_checks = asyncio.Semaphore(cleaning.AT_ONCE)
     # How far this process got with sending each part of an export (OP-064).
@@ -181,6 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(duplicates.router, prefix="/api")
     app.include_router(smart_albums.router, prefix="/api")
     app.include_router(ml.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(assets.router, prefix="/api")
     return app

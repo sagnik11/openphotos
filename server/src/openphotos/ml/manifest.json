@@ -22,7 +22,12 @@
         "licence": "Apache-2.0"
       }
     },
-    "settings": {}
+    "settings": {
+      "output": "pooler_output",
+      "phrase": "a photo of {}",
+      "text": { "weak": 0.02, "strong": 0.06 },
+      "similar": { "weak": 0.7, "strong": 0.85 }
+    }
   },
   "people": {
     "model": "sface-2021dec.1",
