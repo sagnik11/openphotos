@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import Text, and_, bindparam, case, cast, exists, func, literal, or_, select
+from sqlalchemy import Text, bindparam, case, cast, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -62,7 +62,7 @@ class Scope:
     on: bool  # the owner's switch
     total: int  # photos in the library, or in the albums of the filter
     indexed: int
-    stamps: dict[uuid.UUID, Stamp]  # of the libraries they are in, and of ``source``
+    stamps: dict[uuid.UUID, Stamp]  # of the libraries they are in
     source: uuid.UUID | None  # the library of the photo to compare with, if the user may see it
 
 
@@ -91,19 +91,17 @@ async def look(
             can_read_filter(user_id),
         )
     )
-    libraries = [AssetVector.library_id == library_id]
+    libraries = AssetVector.library_id == library_id
     if flt.albums:
         members = select(Asset.library_id).where(scope_condition(library_id, whole))
-        libraries = [AssetVector.library_id.in_(members)]
-    if similar_to is not None:
-        libraries.append(AssetVector.library_id.in_(source))
+        libraries = AssetVector.library_id.in_(members)
     each = (
         select(
             AssetVector.library_id.label("id"),
             func.count().label("rows"),
             func.sum(AssetVector.seq).label("seqs"),
         )
-        .where(or_(*libraries))
+        .where(libraries)
         .group_by(AssetVector.library_id)
         .subquery()
     )
@@ -216,7 +214,12 @@ async def _rows(
         row_select()
         .add_columns(named.label("named"))
         .outerjoin(order, order.c.id == Asset.id)
-        .where(and_(*conditions(library_id, flt)), or_(named, order.c.id.is_not(None)))
+        .where(
+            *conditions(library_id, flt),
+            # Asked again: a share may have ended while the model was loading.
+            *(literal(album).in_(visible_album_ids(user_id)) for album in flt.albums),
+            or_(named, order.c.id.is_not(None)),
+        )
         .order_by(
             named.desc(),
             case((named, Asset.taken_at_sort)).desc().nulls_last(),
@@ -272,8 +275,7 @@ async def search(
     if text and scope.indexed and store is not None:
         task = _start(store, model, text)
     compared = set(scope.stamps) if flt.albums else {library_id}
-    asked = compared | ({scope.source} if scope.source else set())
-    index.forget(asked - set(scope.stamps))  # "Delete" was pressed
+    index.forget(compared - set(scope.stamps))
     complete = True
     for one, stamp in scope.stamps.items():
         complete &= await index.refresh(db, keyring, one, stamp, model, deadline=deadline)
@@ -285,29 +287,38 @@ async def search(
         if task.done() and task.exception() is None:
             query = task.result()
     elif similar_to is not None and scope.source is not None:
-        query = index.of(scope.source, similar_to)
+        if scope.source in compared:
+            query = index.of(scope.source, similar_to)
+        if query is None:
+            query = await index.one(db, keyring, scope.source, similar_to, model)
 
-    ranked: list[tuple[uuid.UUID, float]] = []
     limits = model.settings["similar" if similar_to is not None else "text"]
-    if query is not None:
-        # Without a filter the best ones are checked afterwards. With one that could leave none of
-        # them, so the photos it leaves are asked for first.
-        among = None
-        if replace(flt, include_raw_pairs=False) != Filter():
-            found = await db.scalars(select(Asset.id).where(*conditions(library_id, flt)))
-            among = found.all()
-        ranked = await index.nearest(
-            compared,
-            query,
-            floor=limits["weak"],
-            limit=max(CANDIDATES, limit),
-            among=among,
-            apart_from=similar_to,
-        )
-    hits: list[Hit] = []
-    if ranked or text:
-        strong = limits["strong"]
-        hits = await _rows(db, user_id, library_id, flt, text, ranked, strong, limit)
+    # Without a filter the best ones are checked afterwards, which saves a statement. With one that
+    # could leave none of them, so the photos it leaves are asked for first.
+    first = replace(flt, include_raw_pairs=False) != Filter()
+    while True:
+        ranked: list[tuple[uuid.UUID, float]] = []
+        if query is not None:
+            among = None
+            if first:
+                found = await db.scalars(select(Asset.id).where(*conditions(library_id, flt)))
+                among = found.all()
+            ranked = await index.nearest(
+                compared,
+                query,
+                floor=limits["weak"],
+                limit=CANDIDATES,
+                among=among,
+                apart_from=similar_to,
+            )
+        hits: list[Hit] = []
+        if ranked or text:
+            strong = limits["strong"]
+            hits = await _rows(db, user_id, library_id, flt, text, ranked, strong, limit)
+        if first or len(ranked) < CANDIDATES or len(hits) >= limit:
+            break
+        first = True  # so many of the best are in the trash
+    complete &= all(index.holds(one) for one in scope.stamps)
     return Answer(
         hits=hits,
         indexed=scope.indexed,

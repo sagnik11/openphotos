@@ -65,9 +65,8 @@ async def _vectors(ctx: JobContext, item: work.Item, encoded: list[bytes]) -> li
 
 async def _store(ctx: JobContext, look: looking.Look, model: str, found: list[bytes]) -> None:
     db = ctx.session
-    sealer = await vectors.sealer(
-        ctx.keyring, SqlKeyRepository(db), look.library_id, version=look.key_version
-    )
+    # Asks for the active key: it may have changed since ``look``.
+    sealer = await vectors.sealer(ctx.keyring, SqlKeyRepository(db), look.library_id)
     await db.execute(delete(AssetVector).where(AssetVector.asset_id == look.asset_id))
     db.add_all(
         AssetVector(

@@ -96,12 +96,12 @@ async def present(store: ObjectStore, files: list[ModelFile]) -> bool:
 _kept: "WeakKeyDictionary[ObjectStore, set[str]]" = WeakKeyDictionary()
 
 
-async def keep(store: ObjectStore, files: list[ModelFile]) -> None:
+async def keep(store: ObjectStore, files: list[ModelFile], *, look_again: bool = False) -> None:
     """For the worker: puts into the bucket what is not there yet. It looks once in the life of the
-    process."""
+    process, or every time with ``look_again``."""
     kept = _kept.setdefault(store, set())
     for file in files:
-        if file.sha256 not in kept:
+        if look_again or file.sha256 not in kept:
             if not await present(store, [file]):
                 await obtain(store, file, source=fetch)
             kept.add(file.sha256)
