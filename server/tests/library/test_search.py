@@ -253,6 +253,22 @@ async def test_while_the_model_loads_names_are_found_and_no_connection_is_held(
     go_on.set()
 
 
+async def test_only_a_few_weak_ones_are_shown_when_none_is_strong(
+    on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openphotos.ml.search.FEW", 2)
+    pinks = [await photo(on, who.library(), "pink") for _ in range(4)]
+    named = await photo(on, who.library(), "blue", file_name="red-car.jpg")
+    await index(on)
+    found = hits(await ask(api, "red"))
+    assert found[0] == (named, "name") and [match for _, match in found[1:]] == ["weak"] * 2
+    assert len(hits(await ask(api, similarTo=str(pinks[0])))) == 3
+    red = await photo(on, who.library(), "red")
+    await index(on)
+    found = hits(await ask(api, "red"))
+    assert found[1] == (red, "strong") and len(found) == 6
+
+
 async def test_photos_in_the_trash_take_no_place_from_the_others(
     on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
 ) -> None:

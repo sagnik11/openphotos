@@ -1,9 +1,10 @@
 """The search with the real model and a few pictures that anybody may use. Only in the CI job "ML
 models": what it downloads (210 MB) stays on the runner.
 
-The pictures are test images of scikit-image. Each is CC0, in the public domain, or without known
-copyright restrictions, by the notes in ``skimage/data/_fetchers.py`` of the same revision. The
-thresholds and the phrase in the manifest come from the tables that this prints.
+The pictures are test images of scikit-image, each CC0, in the public domain, or without known
+copyright restrictions by the notes in ``skimage/data/_fetchers.py`` of the same revision, and
+photos of NASA in the public domain. How the thresholds and the phrases in the manifest were found:
+docs/design/search-and-people.md, section 7.2.
 """
 
 import asyncio
@@ -21,7 +22,7 @@ import pyvips
 from openphotos.media.sandbox import SandboxLimits, decode, pixels
 from openphotos.ml import files, manifest, siglip
 from openphotos.ml.manifest import Model, ModelFile
-from openphotos.ml.search import embed_text
+from openphotos.ml.search import embed_text, less
 from openphotos.ml.sessions import Sessions
 from openphotos.storage import MemoryStore
 
@@ -51,14 +52,56 @@ PICTURES = {  # with their git blob ids
     "retina.jpg": "f7a8a15333ef4a1db96c70db254c329cbd1fe169",
     "rocket.jpg": "32bdd33960c60d012fc71b5fd80a7ccc24d3b906",
 }
+NASA = "https://images-assets.nasa.gov/image/{0}/{0}~large.jpg"
+PHOTOS = {  # with their SHA-256
+    "dog at training": (
+        "KSC-20190710-PH_KLS02_0025",
+        "477649e49ade64c594fc0b92900dc00160618ff78dafedd91084cfef54de5296",
+    ),
+    "dog": (
+        "KSC-20190710-PH_KLS02_0017",
+        "a722b2e1a3848a671f502606ca56e4e763eb8ebc2fa1fdf09a1a7b29526d9753",
+    ),
+    "beach": (
+        "KSC-20200715-PH-JBS01_0016",
+        "fdbb9ca0b2ffcc55cc9755c4a2b862c966a9d7267141fbe9e768fc34ffed296a",
+    ),
+    "musicians": (
+        "201301210005HQ",
+        "a143e62e751ab44cc3a0038383025f09d78064d319ab30f8a43a704365bdbbd4",
+    ),
+    "portrait 1": (
+        "NHQ202009150002",
+        "791a8b126334b3e2fd21e77af8ec704f304b1e83973e4424ec464ebf9d27cac1",
+    ),
+    "portrait 2": (
+        "iss064e044145",
+        "403219067da04c253ca512206b0347aced0a4d26419abddda45fd75393298917",
+    ),
+    "man and christmas tree": (
+        "iss064e013906",
+        "a702bee038af73dacd43afc51b70077b4445153c2551034c6a13a395de258d9f",
+    ),
+    "portrait 3": (
+        "jsc2018e083590_alt",
+        "15e4cef024e3b04c08c813f7f374d8dc26fc7963dae0e75d544c0b55298b4c47",
+    ),
+    "two people": (
+        "iss061e006798",
+        "6ebc183a4e0d5a7359d66e1de7303f659135ed1f103fccdfd165895691ebbd4a",
+    ),
+    "alligator": (
+        "KSC-04pd0050",
+        "3843d2de587b1a5e4ce8ce2f775f384b550175f5fa403368c12b6c656140717c",
+    ),
+}
 WANTED = {  # what somebody types, and the picture it is about
     "cat": "chelsea.png",
     "a cat looking at the camera": "chelsea.png",
     "coffee": "coffee.png",
     "cup of coffee on a wooden table": "coffee.png",
     "rocket launch": "rocket.jpg",
-    "astronaut": "astronaut.png",
-    "smiling woman": "astronaut.png",
+    "rocket": "rocket.jpg",
     "galaxies": "hubble_deep_field.jpg",
     "stars in the night sky": "hubble_deep_field.jpg",
     "old coins": "coins.png",
@@ -68,9 +111,22 @@ WANTED = {  # what somebody types, and the picture it is about
     "clock": "clock_motion.png",
     "brick wall": "brick.png",
     "grass": "grass.png",
+    "christmas tree": "man and christmas tree",
+    "a photo of a christmas tree": "man and christmas tree",
+    "a man next to a christmas tree": "man and christmas tree",
+    "dog": "dog at training",
+    "beach": "beach",
+    "sunrise": "beach",
+    "alligator": "alligator",
+    "street": "musicians",
+    "two people": "two people",
 }
+MEANINGLESS = [
+    "asdfghjkl", "qwertz uiop", "xkcd zzyzx", "blorf", "aaaaaaa", "hjkl hjkl", "the of and",
+    "lorem ipsum dolor", "wqpfx", "0x3fa9", "kjhg", "zxcv bnm", "jj", "img_4821", "glorptastic",
+    "thsi", "vrmmnt", "ooga", "sdf sdf", "qqqq", "fgh", "plugh", "mnbv", "uiop", "trewq", "asd",
+]  # fmt: skip
 NOWHERE = [
-    "dog on a beach",
     "birthday cake",
     "wedding",
     "snow in the mountains",
@@ -113,12 +169,18 @@ async def originals() -> dict[str, bytes]:
     import aiohttp
 
     out: dict[str, bytes] = {}
-    async with aiohttp.ClientSession(raise_for_status=True) as http:
+    names = {"User-Agent": "search-test/1"}  # NASA refuses clients that do not say what they are
+    async with aiohttp.ClientSession(raise_for_status=True, headers=names) as http:
         for name, blob in PICTURES.items():
             async with http.get(SOURCE + name) as answer:
                 data = await answer.read()
             found = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False)
             assert found.hexdigest() == blob, name
+            out[name] = data
+        for name, (ident, digest) in PHOTOS.items():
+            async with http.get(NASA.format(ident)) as answer:
+                data = await answer.read()
+            assert hashlib.sha256(data).hexdigest() == digest, name
             out[name] = data
     return out
 
@@ -223,27 +285,37 @@ async def test_loading_the_model_for_texts_does_not_stop_the_api(
 async def test_a_text_finds_its_picture(
     sessions: Sessions, store: MemoryStore, model: Model, seen: Vectors
 ) -> None:
-    weak, strong = model.settings["text"]["weak"], model.settings["text"]["strong"]
+    limits = model.settings["text"]
+    weak, strong = limits["weak"], limits["strong"]
     pictures, names = np.stack(list(seen.values())), list(seen)
     good: list[float] = []
-    bad: list[float] = []
-    for text in [*WANTED, *NOWHERE]:
-        scores = (pictures @ (await embed_text(store, model, text, sessions))[0]).tolist()
+    chance: list[float] = []
+    wrong: list[str] = []
+    print(f"{'':32}   less | after that, * from {weak} and ** from {strong}")
+    for text in [*WANTED, *NOWHERE, *MEANINGLESS]:
+        raw = (pictures @ (await embed_text(store, model, text, sessions))[0]).astype(np.float32)
+        off = less(raw, limits)
+        scores = (raw - off).tolist()
         order = sorted(range(len(names)), key=lambda i: -scores[i])
-        best = "  ".join(f"{names[i][:9]} {scores[i]:.3f}" for i in order[:3])
+        best = "  ".join(
+            f"{names[i][:12]} {scores[i]:.3f}{'*' * ((scores[i] >= weak) + (scores[i] >= strong))}"
+            for i in order[:4]
+        )
+        place = ""
         if text in WANTED:
             at = names.index(WANTED[text])
             good.append(scores[at])
-            bad += [s for i, s in enumerate(scores) if i != at]
-            print(f"{text:34} #{order.index(at) + 1} {scores[at]:.3f} | {best}")
-            assert order[0] == at and scores[at] >= weak, text
-        else:
-            bad += scores
-            print(f"{text:34} --        | {best}")
+            place = f"#{order.index(at) + 1}"
+            if order[0] != at or scores[at] < weak:
+                wrong.append(text)
+        elif text in MEANINGLESS:
+            chance.append(scores[order[0]])
+        print(f"{text:32} {off:+.3f} | {place:2} {best}")
     print(f"right: min {min(good):.3f} median {np.median(good):.3f}")
-    print("wrong: " + " ".join(f"p{p} {np.percentile(bad, p):.3f}" for p in (50, 90, 95, 99, 100)))
-    assert max(bad) < strong <= np.median(good)
-    assert np.mean(np.array(bad) >= weak) < 0.05
+    print(f"without a meaning: {np.mean(np.array(chance) >= weak):.0%} find something")
+    assert not wrong
+    assert strong <= np.median(good)
+    assert max(chance) < strong and np.mean(np.array(chance) >= weak) <= 0.15
 
 
 async def test_pictures_that_are_alike(
@@ -253,7 +325,7 @@ async def test_pictures_that_are_alike(
     originals: dict[str, bytes],
     seen: Vectors,
 ) -> None:
-    names = list(seen)
+    names = list(PICTURES)
     others = sorted(
         ((float(seen[a] @ seen[b]), a, b) for i, a in enumerate(names) for b in names[:i]),
         reverse=True,

@@ -7,8 +7,11 @@ comes out of the comparison passes through those conditions before it is answere
 
 import asyncio
 import logging
+import math
+import re
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -47,6 +50,9 @@ Match = Literal["name", "strong", "weak"]
 
 PATIENCE = 6.0  # seconds a request waits for the model and the vectors; then it says "not ready"
 CANDIDATES = 2000  # best ones that are checked against the database
+FEW = 12  # weak matches that are shown when none is strong
+_A_PHOTO_OF = re.compile(r"^(an? |the )?(photo|picture|image)s? of (?=.)")  # the phrases say it
+ORDINARY = 150  # vectors; the thresholds of the manifest are for a library of this size
 
 
 @dataclass(frozen=True)
@@ -144,19 +150,43 @@ async def look(
 async def embed_text(
     store: ObjectStore, model: Model, text: str, sessions: Sessions = SESSIONS
 ) -> "NDArray[np.float32]":
-    """The text as a vector, one row. The model comes from the bucket, never from its source."""
+    """The text as a vector, one row: the mean of what the model says to it in several phrases. The
+    model comes from the bucket, never from its source."""
     import numpy as np
 
     obtain = from_bucket(store)
-    phrase = str(model.settings["phrase"]).replace("{}", siglip.plain(text))
+    subject = _A_PHOTO_OF.sub("", siglip.plain(text))
+    phrases = [str(p).replace("{}", subject) for p in model.settings["phrases"]]
     async with (
         sessions.tokenizer(model.files["tokenizer"], obtain) as tokenizer,
         sessions.onnx(model.files["text"], obtain) as session,
     ):
-        ids = siglip.input_ids(tokenizer, [phrase])
-        (out,) = await session.run({session.inputs[0]: ids}, [model.settings["output"]])
-    vector = np.asarray(out, dtype=np.float32).reshape(1, -1)
+        given, vector = session.inputs[0], np.zeros((1, model.dim), np.float32)
+        for ids in siglip.input_ids(tokenizer, phrases):
+            # One by one: in a batch the 8 bit model rounds each one differently.
+            (out,) = await session.run({given: ids[None]}, [model.settings["output"]])
+            vector += _unit(np.asarray(out, np.float32).reshape(1, -1))
+    return _unit(vector)
+
+
+def _unit(vector: "NDArray[np.float32]") -> "NDArray[np.float32]":
+    import numpy as np
+
     return vector / max(float(np.linalg.norm(vector)), 1e-9)
+
+
+def less(scores: "NDArray[np.float32]", limits: Mapping[str, float]) -> float:
+    """What to take off the scores of a text before the thresholds apply.
+
+    Letters without a meaning are a little like every picture, more so than a real word is like the
+    pictures that do not show it. So what a text has in common with the whole library counts against
+    it (``usual`` times), but only up to ``most``: a library can really be full of what is asked
+    for. And the best of many chance matches is better than the best of a few, so more is asked of a
+    match in a large library (``grow``). Measured with up to 4000 pictures: docs/design/
+    search-and-people.md, section 7.2."""
+    usual = min(max(float(scores.mean()), limits.get("least", -1.0)), limits.get("most", 1.0))
+    size = max(-1.0, math.log(len(scores) / ORDINARY))  # no less strict below 55
+    return limits.get("usual", 0.0) * usual + limits.get("grow", 0.0) * size
 
 
 _running: set["asyncio.Task[Any]"] = set()  # asyncio itself does not keep them alive
@@ -311,6 +341,7 @@ async def search(
                 limit=CANDIDATES,
                 among=among,
                 apart_from=similar_to,
+                less=None if similar_to is not None else lambda scores: less(scores, limits),
             )
         hits: list[Hit] = []
         if ranked or text:
@@ -319,6 +350,9 @@ async def search(
         if first or len(ranked) < CANDIDATES or len(hits) >= limit:
             break
         first = True  # so many of the best are in the trash
+    if text and not any(hit.match == "strong" for hit in hits):
+        named = sum(hit.match == "name" for hit in hits)  # they come first
+        hits = hits[: named + FEW]
     complete &= all(index.holds(one) for one in scope.stamps)
     return Answer(
         hits=hits,

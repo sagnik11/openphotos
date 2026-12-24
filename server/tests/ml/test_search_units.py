@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -11,7 +12,8 @@ import tinysearch
 from openphotos.media.sandbox import Picture
 from openphotos.ml import index as ix
 from openphotos.ml import siglip
-from openphotos.ml.search import embed_text
+from openphotos.ml.manifest import pinned
+from openphotos.ml.search import embed_text, less
 from openphotos.ml.sessions import Sessions
 from openphotos.storage import MemoryStore
 
@@ -63,6 +65,20 @@ async def test_a_text_becomes_a_vector_with_the_model_from_the_bucket() -> None:
     assert sessions.loaded == 0
 
 
+async def test_several_phrases_become_one_vector() -> None:
+    store, sessions = await _bucket(), Sessions(0)
+    settings = {**tinysearch.MODEL.settings, "phrases": ["{}", "white {}"]}
+    vector = await embed_text(store, replace(tinysearch.MODEL, settings=settings), "red", sessions)
+    assert np.allclose(vector, np.array([[1, 0, 0]]), atol=1e-6)  # of (1, -1, -1) and (1, 1, 1)
+
+
+async def test_that_it_is_a_photo_is_not_said_twice() -> None:
+    store, sessions = await _bucket(), Sessions(0)
+    for text in ("red", "A photo of red", "pictures of red", "the image of red"):
+        vector = await embed_text(store, tinysearch.MODEL, text, sessions)
+        assert np.allclose(vector * np.sqrt(3), [[1, -1, -1]]), text
+
+
 # --- The comparison -------------------------------------------------------------------------------
 
 
@@ -93,9 +109,28 @@ async def test_an_asset_counts_with_its_best_part_and_the_floor_holds() -> None:
     assert [i for i, _ in some] == [B]
     assert await index.nearest([B], query, floor=-2, limit=10) == []  # another library
 
+    # What all have in common is taken off, also with a part and a filter that leave little.
+    off = await index.nearest([A], query, floor=0.5, limit=10, less=lambda s: float(s.mean()))
+    assert [i for i, _ in off] == [A, B] and off[0][1] == pytest.approx(1 - 0.2, abs=1e-3)
+    assert not await index.nearest([A], query, floor=0.5, limit=10, among=[B], less=lambda _: 0.4)
+
     two = index.of(A, B)
     assert two is not None and two.shape == (2, 2)
     assert index.of(A, uuid.UUID(int=9)) is None and index.of(B, A) is None
+
+
+def test_what_a_text_has_in_common_with_everything_counts_against_it() -> None:
+    limits = pinned()["search"].settings["text"]
+
+    def passes(best: float, others: float, size: int) -> bool:
+        scores = np.full(size, others, np.float32)
+        scores[0] = best
+        return best - less(scores, limits) >= limits["weak"]
+
+    assert passes(0.02, -0.035, 28)  # "christmas tree", and the picture of somebody beside one
+    assert not passes(0.06, 0.025, 28)  # "asdf"
+    assert passes(0.085, 0.08, 28)  # "beach", when all pictures are of a beach
+    assert passes(0.05, 0.0, 150) and not passes(0.05, 0.0, 5000)  # the best of so many
 
 
 def test_rows_that_are_gone_leave_and_blocks_are_merged() -> None:

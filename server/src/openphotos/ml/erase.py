@@ -33,7 +33,7 @@ class Erased:
     faces: int = 0
     people: int = 0
     pictures: int = 0
-    vectors: int = 0
+    vectors: int = 0  # of search: the photos and videos that had some
 
 
 _MINE = "(CAST(:library AS uuid) IS NULL OR library_id = :library)"
@@ -44,8 +44,9 @@ _JOBS = text(
 _ROWS = {
     "search": text(
         f"""
-WITH v AS (DELETE FROM asset_vectors WHERE {_MINE} RETURNING 1)
-SELECT 0 AS faces, 0 AS people, 0 AS pictures, (SELECT count(*) FROM v) AS vectors"""  # noqa: S608
+WITH v AS (DELETE FROM asset_vectors WHERE {_MINE} RETURNING asset_id)
+SELECT 0 AS faces, 0 AS people, 0 AS pictures,
+       (SELECT count(DISTINCT asset_id) FROM v) AS vectors"""  # noqa: S608
     ).bindparams(_LIBRARY),
     # Deleting the faces takes their vectors and the "not this person" rows along, and deleting the
     # people "not the same person" and the merges. The counts of vectors and pictures are those from

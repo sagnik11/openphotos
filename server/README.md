@@ -3335,8 +3335,10 @@ gets it: the api never asks the source.
   170 000 vectors the newest are compared.
 * 60 searches a minute for each user. The text is not logged, and it is in the body, so in no access
   log either.
-* The thresholds, and the phrase that a text is put into, are in the manifest's `settings`. The CI job
-  "ML models" prints the scores they come from, for a few pictures that anybody may use.
+* The thresholds, and the phrases that a text is put into, are in the manifest's `settings`; section 7.2
+  of the contract says how they work and what was measured. The CI job "ML models" prints the scores
+  for a few pictures that anybody may use, and fails when a text no longer finds its picture. The
+  vectors of the photos do not depend on these settings, so changing them makes nothing anew.
 
 **People** (section 7.3 of the contract):
 

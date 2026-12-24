@@ -66,7 +66,7 @@ MODEL = Model(
     PINNED,
     {
         "output": "pooler_output",
-        "phrase": "{}",
+        "phrases": ["{}"],
         "text": {"weak": 0.3, "strong": 0.9},
         "similar": {"weak": 0.5, "strong": 0.95},
     },

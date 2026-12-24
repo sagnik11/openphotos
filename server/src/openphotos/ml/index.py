@@ -21,7 +21,7 @@ import heapq
 import logging
 import time
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -284,14 +284,23 @@ class VectorIndex:
         limit: int,
         among: Collection[uuid.UUID] | None = None,
         apart_from: uuid.UUID | None = None,
+        less: "Callable[[NDArray[np.float32]], float] | None" = None,
     ) -> list[tuple[uuid.UUID, float]]:
         """The assets that are at least ``floor`` alike, best first. ``query`` has one vector in
-        each row; an asset counts with its best pair. ``among``: only these assets."""
+        each row; an asset counts with its best pair. ``among``: only these assets. ``less`` gets
+        the scores of all vectors and says what to take off each."""
         blocks = [b for i in library_ids if i in self._held for b in self._held[i].blocks]
         if not blocks:
             return []
         return await asyncio.to_thread(
-            _nearest, blocks, query, floor, limit, None if among is None else set(among), apart_from
+            _nearest,
+            blocks,
+            query,
+            floor,
+            limit,
+            None if among is None else set(among),
+            apart_from,
+            less,
         )
 
 
@@ -356,18 +365,24 @@ def _nearest(
     limit: int,
     among: set[uuid.UUID] | None,
     apart_from: uuid.UUID | None,
+    less: "Callable[[NDArray[np.float32]], float] | None",
 ) -> list[tuple[uuid.UUID, float]]:
     import numpy as np
 
-    best: dict[uuid.UUID, float] = {}
+    every: list[NDArray[np.float32]] = []
     for block in blocks:
-        for start in range(0, len(block.ids), AT_ONCE):
-            part = block.matrix[start : start + AT_ONCE].astype(np.float32)
-            scores = (part @ query.T).max(axis=1)
-            for i in np.flatnonzero(scores >= floor).tolist():
-                asset_id, score = block.ids[start + i], float(scores[i])
-                if among is not None and asset_id not in among:
-                    continue
-                if asset_id != apart_from and score > best.get(asset_id, -2.0):
-                    best[asset_id] = score
+        parts = [
+            block.matrix[start : start + AT_ONCE].astype(np.float32) @ query.T
+            for start in range(0, len(block.ids), AT_ONCE)
+        ]
+        every.append(np.concatenate(parts).max(axis=1))
+    off = less(np.concatenate(every)) if less is not None else 0.0
+    best: dict[uuid.UUID, float] = {}
+    for block, scores in zip(blocks, every, strict=True):
+        for i in np.flatnonzero(scores - off >= floor).tolist():
+            asset_id, score = block.ids[i], float(scores[i]) - off
+            if among is not None and asset_id not in among:
+                continue
+            if asset_id != apart_from and score > best.get(asset_id, -np.inf):
+                best[asset_id] = score
     return heapq.nlargest(limit, best.items(), key=lambda one: one[1])
