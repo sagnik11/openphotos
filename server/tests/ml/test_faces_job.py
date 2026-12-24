@@ -7,7 +7,7 @@ import numpy as np
 import peoplekit
 import pytest
 
-from openphotos.jobs.faces import Known, Spotted, again, match, once_each, overlap
+from openphotos.jobs.faces import Known, Spotted, again, match, once_each, overlap, settle
 from openphotos.ml import faces_embed, manifest, people
 from openphotos.ml.faces_embed import Face
 from openphotos.ml.faces_people import Faces
@@ -21,8 +21,8 @@ def face(who: int, x: float = 0.1, quality: float = 0.8) -> Face:
     return Face((x, 0.1, 0.2, 0.2), 0.9, quality, vector, picture)
 
 
-def known(x: float, *, by_user: bool = False, forgotten: bool = False, frame: int = 0) -> Known:
-    return Known(uuid.uuid4(), frame, (x, 0.1, 0.2, 0.2), by_user, forgotten, None)
+def known(x: float, *, decided: bool = False, forgotten: bool = False, frame: int = 0) -> Known:
+    return Known(uuid.uuid4(), frame, (x, 0.1, 0.2, 0.2), decided, forgotten, None)
 
 
 def test_overlap():
@@ -44,7 +44,30 @@ def test_a_face_in_the_same_place_is_the_same_face():
 
 
 def test_what_is_no_face_is_left_out():
-    assert match([Spotted(0, face(1, 0.13))], [known(0.1, forgotten=True)]) == []
+    none = known(0.1, forgotten=True)
+    assert settle([Spotted(0, face(1, 0.13))], [none], RULES) == []
+    # The same thing in another frame of a video is none either, however well it is seen there.
+    better, other = Spotted(1, face(1, 0.5, quality=0.9)), Spotted(1, face(2, 0.1))
+    assert settle([Spotted(0, face(1, 0.1)), better, other], [none], RULES) == [other]
+
+
+def test_somebody_in_several_frames_stays_where_they_were():
+    here, seen = known(0.1, frame=1), Spotted(1, face(1, quality=0.5))
+    better = Spotted(2, face(1, 0.5, quality=0.9))
+    for old in (here, known(0.1, frame=1, decided=True)):
+        (kept,) = settle([seen, better], [old], RULES)
+        assert (kept.face, kept.known) == (seen.face, old)
+    # Of two rows that were there, the one the user has said something about.
+    said = known(0.5, frame=2, decided=True)
+    (kept,) = settle([seen, better], [here, said], RULES)
+    assert kept.known == said
+
+
+def test_a_face_the_user_has_decided_about_may_be_a_little_further_off():
+    moved = Spotted(0, face(1, 0.18))  # 0.43 in common
+    assert match([moved], [known(0.1)])[0].known is None
+    said = known(0.1, decided=True)
+    assert match([moved], [said])[0].known == said
 
 
 def test_somebody_in_several_frames_is_there_once():
