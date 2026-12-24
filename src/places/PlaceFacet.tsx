@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FacetOption } from '../components/FacetOption'
 import { Icon } from '../components/Icon'
@@ -15,6 +15,8 @@ type Props = {
   data: PlaceFacetData | undefined
   /** The counts have arrived (a value they do not list has none). */
   loaded: boolean
+  /** Shown until then. */
+  waiting: ReactNode
 }
 
 /**
@@ -22,7 +24,7 @@ type Props = {
  * and a search over the names. Choosing a country or region takes everything in it. "No location" and "No place name"
  * are listed when there are such photos.
  */
-export function PlaceFacet({ selected, onChange, data, loaded }: Props) {
+export function PlaceFacet({ selected, onChange, data, loaded, waiting }: Props) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const tree = useMemo(() => (data ? placeTree(data) : []), [data])
@@ -76,6 +78,9 @@ export function PlaceFacet({ selected, onChange, data, loaded }: Props) {
       })}
     </ul>
   )
+
+  // The search box would move when the places arrive above it: it comes with them.
+  if (!loaded && selected.length === 0) return waiting
 
   return (
     <div className="place-facet">
