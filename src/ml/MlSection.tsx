@@ -16,6 +16,8 @@ import './ml.css'
 
 /** How often the figures are asked for while the server works. */
 const PROGRESS_MS = 5_000
+/** And while it has nothing to do: photos may come from another device, or be uploaded and not counted yet. */
+const IDLE_MS = 25_000
 
 const dollars = (usd: number) => formatNumber(usd, { style: 'currency', currency: 'USD' })
 
@@ -23,13 +25,13 @@ const dollars = (usd: number) => formatNumber(usd, { style: 'currency', currency
 type Stop = { what: 'search' | 'people'; scope: DeleteScope; deleteOnly?: boolean }
 
 /** Smart search and people on the Account page: the switches, how far the server is, what it costs, and deleting it all. */
-export function MlSection() {
+export function MlSection({ uploading }: { uploading: boolean }) {
   const { t } = useTranslation()
   const owner = useUser().role === 'owner'
   const { status, answer } = useMl()
   const act = useAction()
   const [stop, setStop] = useState<Stop | null>(null)
-  useMlProgress(PROGRESS_MS)
+  useMlProgress(PROGRESS_MS, IDLE_MS, uploading)
   // There are no pictures here to wait for, and what the app heard when it started may be old by now.
   useEffect(() => {
     if (mlState.get().status !== 'absent') refreshMl().catch(mlState.failed)
