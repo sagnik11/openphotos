@@ -191,7 +191,7 @@ function Status({ feature, owner }: { feature: MlFeature; owner: boolean }) {
     failed > 0 && t('ml.account.failedCount', { count: failed }),
     state === 'indexing' && secondsLeft !== null && t('ml.account.timeLeft', { minutes: Math.max(1, Math.round(secondsLeft / 60)) }),
     cost !== null && cost > 0 && (cost < 0.01 ? t('ml.account.costLess', { cost: dollars(0.01) }) : t('ml.account.cost', { cost: dollars(cost) })),
-    working && state !== 'needs_ok' && left !== null && left >= 0.01 && t('ml.account.costLeft', { cost: dollars(left) }),
+    state !== 'needs_ok' && left !== null && left >= 0.01 && t('ml.account.costLeft', { cost: dollars(left) }),
   ].filter((fact) => !!fact)
   return (
     <div className="ml-status">

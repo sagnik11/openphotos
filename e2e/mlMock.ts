@@ -95,7 +95,10 @@ export async function mockMl(page: Page, library: Mock, options: MlOptions = {})
     if (m.failSearch) {
       const status = m.failSearch
       m.failSearch = null
-      return json(route, status, { detail: { code: status === 429 ? 'rate_limited' : 'busy', message: 'Not now.' } })
+      const code = status === 429 ? 'rate_limited' : status === 404 ? 'not_found' : 'busy'
+      return route
+        .fulfill({ status, contentType: 'application/json', headers: status === 429 ? { 'Retry-After': '1' } : {}, body: JSON.stringify({ detail: { code, message: 'Not now.' } }) })
+        .catch(() => {})
     }
     const { albumId, ...filter } = body.filter
     const scope = library.rows.filter((r) => matchesFilter(r, filter) && (!albumId || library.albums.find((a) => a.id === albumId)?.members.has(r.id)))

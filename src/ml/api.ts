@@ -48,6 +48,8 @@ async function change(send: () => Promise<unknown>, shown: (answer: MlAnswer) =>
     else await refreshMl().catch(() => {})
   } catch (error) {
     if (answer) mlState.know(answer)
+    // The operator switched the feature off: it is not there any more.
+    if (isApiError(error) && error.status === 404) void refreshMl().catch(() => {})
     throw error
   }
 }

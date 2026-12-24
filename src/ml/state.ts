@@ -47,6 +47,8 @@ export const mlState = {
   },
   know: (answer: MlAnswer) => set({ status: 'known', answer }),
   absent: () => set({ status: 'absent', answer: null }),
+  /** The server said so in another way: the search is off. People stay as they are. */
+  searchOff: () => state.answer && set({ status: 'known', answer: { ...state.answer, search: { ...state.answer.search, state: 'off' } } }),
   /** What was known stays. */
   failed: () => state.status === 'unknown' && set({ status: 'failed', answer: null }),
   /** The user signed out: what the next one may see is asked for again. */
