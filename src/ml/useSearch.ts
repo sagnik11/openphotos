@@ -19,6 +19,10 @@ const FILTER_PAUSE_MS = 150
 const KEEP_MS = 5 * 60_000
 /** The server is still loading what it compares with: ask again after these, then only when told to. */
 const NOT_READY_MS = [4_000, 8_000, 15_000, 30_000]
+/** Too many searches in a minute: wait as long as the server says (or this), a few times, before saying so. */
+const BUSY_MS = 10_000
+const LONGEST_BUSY_MS = 60_000
+const BUSY_TRIES = 3
 const LIMIT = 200
 const SIMILAR_LIMIT = 100
 
@@ -68,11 +72,15 @@ export function useSearch(store: LibraryStore, ask: SearchAsk | null, filter: Ti
     }
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let busy = 0
     const send = () => {
       if (fire.current !== send) return
       fire.current = null
       clearTimeout(timer)
       setAsking(true)
+      request()
+    }
+    const request = () => {
       postJson<SearchAnswer>('/api/search', JSON.parse(body), { signal: controller.signal }).then(
         (answer) => {
           setAsking(false)
@@ -85,9 +93,14 @@ export function useSearch(store: LibraryStore, ask: SearchAsk | null, filter: Ti
         },
         (error: unknown) => {
           if (controller.signal.aborted) return
+          if (isApiError(error) && error.status === 429 && busy++ < BUSY_TRIES) {
+            // The names are on screen, and it goes on by itself.
+            timer = setTimeout(request, Math.min(error.retryAfterMs ?? BUSY_MS, LONGEST_BUSY_MS))
+            return
+          }
           setAsking(false)
-          // The server does not know the search after all: names it is.
-          if (isApiError(error) && error.status === 404) return mlState.absent()
+          // Turned off since the page was opened: names it is.
+          if (isApiError(error) && error.status === 404) return mlState.searchOff()
           setState((s) => ({ ask: what, key: body, found: s.ask === what ? s.found : null, error: isApiError(error) ? error : new ApiError({ status: 500 }) }))
         },
       )

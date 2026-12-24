@@ -133,6 +133,36 @@ test('a search that fails keeps the names and can be tried again', async ({ page
   await expect.poll(() => loaded(page)).toBe(12)
 })
 
+test('too many searches: it waits as long as the server says and goes on by itself', async ({ page }) => {
+  const { ml } = await start(page)
+  await page.goto('/')
+  await describable(page)
+  ml.failSearch = 429
+  await box(page).fill('beach')
+  await box(page).press('Enter')
+  await expect.poll(() => ml.searches.length).toBe(1)
+  await expect.poll(() => loaded(page)).toBe(1) // the name meanwhile
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+  await expect.poll(() => loaded(page)).toBe(4)
+  expect(ml.searches).toHaveLength(2)
+})
+
+test('a search that was turned off meanwhile leaves the names, and is not asked again', async ({ page }) => {
+  const { ml } = await start(page)
+  await page.goto('/')
+  await describable(page)
+  ml.failSearch = 404
+  await box(page).fill('beach')
+  await box(page).press('Enter')
+  await expect(box(page)).not.toHaveAttribute('placeholder', /dog on a beach/)
+  await expect.poll(() => loaded(page)).toBe(1)
+  await box(page).fill('house')
+  await box(page).press('Enter')
+  await page.waitForTimeout(1_200)
+  expect(ml.searches).toHaveLength(1)
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+})
+
 test('a photo moved to the trash leaves the results, and Undo brings it back', async ({ page }) => {
   await start(page)
   await page.goto('/?q=snow')

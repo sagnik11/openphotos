@@ -392,7 +392,7 @@ Both are on by default. The first time you open OpenPhotos with them, a notice s
 Under **Account > Smart search and people**:
 
 - **People in my photos** turns people on or off for your own photos. Everyone can do this for themselves.
-- **For the owner:** **Search by description** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**.
+- **For the owner:** **Search by description** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**. If it then turns out to cost much more than it said, it asks once more.
 - **Turning a feature off** gives you two choices. **Turn off and delete** removes everything it stored and says how much that was. **Turn off, keep the data** stops the work; what is stored stays on the server, unused and shown nowhere.
 - **Delete what is stored** does the same later. No photo is ever deleted by this.
 
