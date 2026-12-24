@@ -283,6 +283,62 @@ async def decode(
     return SandboxResult(derived, str(header.get("network", "none")))
 
 
+@dataclass(frozen=True)
+class Picture:
+    """Decoded pixels: ``height`` rows of ``width`` times red, green, blue."""
+
+    width: int
+    height: int
+    rgb: bytes
+
+
+async def pixels(
+    data: bytes | bytearray,
+    limits: SandboxLimits,
+    *,
+    width: int,
+    height: int,
+    squash: bool = False,
+    command: Sequence[str] | None = None,
+) -> Picture:
+    """The pixels of an encoded picture, upright, for a model to look at. It is made to fit inside
+    ``width`` x ``height`` (at most 2048), or with ``squash`` to have exactly that size. Raises
+    ``SandboxError`` like ``decode``."""
+    argv = (
+        [*CHILD_COMMAND, str(limits.memory_bytes), str(limits.cpu_seconds)]
+        if command is None
+        else list(command)
+    )
+    line = {
+        "task": "pixels",
+        "max_pixels": limits.max_pixels,
+        "width": width,
+        "height": height,
+        "squash": squash,
+    }
+    returncode, stdout, stderr, overflow = await run_child(
+        argv, (json.dumps(line).encode() + b"\n", data), timeout=limits.timeout
+    )
+    if overflow:
+        raise SandboxError("output", "the decoder's response was too large")
+    if returncode != 0:
+        raise _crash(returncode, stderr)
+    header, parts = parse_response(stdout)
+    if not header.get("ok"):
+        raise SandboxError(
+            str(header.get("code", "internal")), str(header.get("message", "decoder failed"))
+        )
+    try:
+        got = int(header["width"]), int(header["height"])  # type: ignore[call-overload]
+        (rgb,) = parts
+    except (KeyError, TypeError, ValueError):
+        raise SandboxError("output", "the decoder's response is incomplete") from None
+    fits = got == (width, height) if squash else 0 < got[0] <= width and 0 < got[1] <= height
+    if not fits or len(rgb) != got[0] * got[1] * 3:
+        raise SandboxError("output", "the decoder's picture has another size")
+    return Picture(*got, rgb)
+
+
 # --- Deep-zoom tiles (OP-039) ---------------------------------------------------------------
 
 MAX_TILE_HEADER_BYTES = 1024 * 1024  # the JSON line: geometry and one length per tile
