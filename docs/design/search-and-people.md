@@ -86,7 +86,7 @@ Shown once to each signed-in user, for as long as they have not answered, and af
 > **Search by what is in your photos, and people**
 > Your server now looks at your photos to find them by description ("dog on a beach") and to group them by the people in them. This runs on your own server; no photo is sent to anybody.
 > People stores a numeric description of each face. That is biometric data, and in some places you need the consent of the people in your photos. The feature is experimental and makes mistakes.
-> You can turn either off, and delete what it stored, at any time in Account.
+> You can turn people off for your photos, and delete what it stored, at any time in Account. {owner: You can do the same with search, for the whole server. | others: The owner of this server can do the same with search.}
 > [ Turn people off ]  [ OK, keep both ]
 
 For a user who is not the owner the button turns people off for their own library. It offers the deletion.
@@ -119,7 +119,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 | `POST /api/ml/search/delete` | | owner: all search data of the server |
 | `POST /api/ml/people/delete` | `{ "scope": "me" \| "server" }` | own library; `server`: owner |
 
-The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`, and turn the feature off first at that level, so nothing is made again. The dialog says that the daily backups still hold names and boxes until they are replaced.
+The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }`, and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
 
 ### 7.2 Search
 
@@ -173,6 +173,6 @@ The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default
 
 * Tests in the normal run use tiny made-up ONNX models and made-up vectors: **no download**, on or off.
 * One CI job, on changes under `ml/` and by hand, fetches the pinned files and checks the real models on a few public-domain pictures that are fetched there and never committed.
-* Off means off: with a switch off there are no rows, no objects, no jobs and no download.
+* Off means off: with a switch off from the start there are no rows, no objects, no jobs and no download. Turned off later with "keep the data", work stops and the data stays, unused and shown nowhere.
 * Two libraries with the same faces never share a person, and a partner never gets a name, a face or an unshared photo from any route.
 * After "delete" there are no rows and no objects left.
