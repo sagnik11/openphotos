@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useLocation } from 'react-router'
 import { onApiEvent } from '../api/http'
 import { forgetPictures } from '../grid/firstPictures'
+import { mlState } from '../ml/state'
 import { forgetEarly } from '../store/early'
 import { serverForcedOff } from '../upload/api'
 import { letGo } from '../upload/keep'
@@ -72,7 +73,9 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
 
   const signedOut = state.status === 'signed-out'
   useEffect(() => {
-    if (signedOut) forgetPictures()
+    if (!signedOut) return
+    forgetPictures()
+    mlState.forget()
   }, [signedOut])
 
   const open = state.status === 'signed-in' && state.keys === 'ready'

@@ -47,6 +47,8 @@ type Props = {
   uploaders: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
   map?: boolean
+  /** What a search found, best first: no sort. */
+  ranked?: boolean
   /** Facets the page itself decides (the place, on a place's page). */
   hide?: readonly FacetId[]
   /** Offer the Album facet (not on an album's own page, where it would widen the page's scope). */
@@ -70,7 +72,7 @@ type Counts = { values: Data; failed: boolean; retry: () => void }
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, views, map = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -147,7 +149,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
           </Button>
           <div className="filter-bar__end">
             {views}
-            {!map && (
+            {!map && !ranked && (
             <Menu
               className="filter-bar__sort"
               label={t('filters.sortLabel', { sort: t(`filters.sort.${state.sort}`) })}
@@ -191,7 +193,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
         data={data}
         facets={shown}
         count={count}
-        sorts={map ? [] : sorts}
+        sorts={map || ranked ? [] : sorts}
       />
     </div>
   )

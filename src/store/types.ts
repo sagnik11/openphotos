@@ -1,7 +1,9 @@
 import type { DateEdit } from '../dates/edit'
 import type { LocationEdit } from '../locations/api'
 import type { ServerFilter, SortKey } from '../filters/model'
-import type { TimelineIndexLoader } from '../timeline/indexLoader'
+import type { ResultsLoader } from '../ml/results'
+import type { SearchAnswer } from '../ml/types'
+import type { TimelineFilter, TimelineIndexLoader } from '../timeline/indexLoader'
 import type { AlbumSummary, Photo, View } from '../types'
 
 /**
@@ -77,6 +79,12 @@ export interface LibraryStore {
    * the Albums overview, the browser-only library).
    */
   timeline(query: LibraryQuery): TimelineIndexLoader | null
+  /**
+   * Takes in what a search by description found (server): its rows join the store's, and the list follows what happens
+   * to them. `key` is the request; `foundBefore` has the list again while it is among the last few looked at.
+   */
+  takeFound?(key: string, filter: TimelineFilter, answer: SearchAnswer): ResultsLoader
+  foundBefore?(key: string): ResultsLoader | undefined
   /** Fetches the rows of photos that are not loaded (timeline tiles near the viewport, a selection before an action). */
   loadPhotos(ids: readonly string[]): Promise<void>
   albums(): AlbumSummary[]

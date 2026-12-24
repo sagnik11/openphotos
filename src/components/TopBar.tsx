@@ -1,4 +1,4 @@
-import { useRef, type RefObject } from 'react'
+import { useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isMacPlatform } from '../keys/shortcuts'
 import type { UploadInput } from '../upload/engine'
@@ -13,6 +13,10 @@ type Props = {
   inputRef: RefObject<HTMLInputElement | null>
   searchRef: RefObject<HTMLInputElement | null>
   onQueryChange: (query: string) => void
+  /** Enter, with the text in the box. */
+  onSearch: (text: string) => void
+  /** Photos can be found by what is in them. */
+  describes: boolean
   onFiles: (files: File[]) => void
   /**
    * Set when an OpenPhotos server is available: the button becomes an Upload menu (files, folder) and chosen
@@ -21,9 +25,12 @@ type Props = {
   uploads?: { onInputs: (inputs: UploadInput[]) => void }
 }
 
-export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles, uploads }: Props) {
+export function TopBar({ query, inputRef, searchRef, onQueryChange, onSearch, describes, onFiles, uploads }: Props) {
   const { t } = useTranslation()
   const folderRef = useRef<HTMLInputElement>(null)
+  // The page's address follows the typing a little later: until it has, the box shows what was typed.
+  const [draft, setDraft] = useState<string | null>(null)
+  if (draft !== null && draft === query) setDraft(null)
   const folders = uploads !== undefined && supportsFolderPick()
   return (
     <header className="topbar">
@@ -32,9 +39,21 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onFiles, upl
         <VisuallyHidden>{t('search.label')}</VisuallyHidden>
         <input
           ref={searchRef}
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-          placeholder={t('search.placeholder')}
+          value={draft ?? query}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            onQueryChange(e.target.value)
+          }}
+          onBlur={() => setDraft(null)}
+          onKeyDown={(e) => {
+            // Not the Enter that takes a word from an input method.
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            onSearch(e.currentTarget.value)
+            // The on-screen keyboard makes room for what is found.
+            if (describes && window.matchMedia?.('(pointer: coarse)').matches) e.currentTarget.blur()
+          }}
+          enterKeyHint="search"
+          placeholder={describes ? t('search.placeholderDescribe') : t('search.placeholder')}
         />
         <kbd aria-hidden="true">{isMacPlatform() ? t('shortcut.mac') : t('shortcut.other')}</kbd>
       </label>

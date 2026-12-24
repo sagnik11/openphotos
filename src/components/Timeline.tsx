@@ -60,6 +60,11 @@ type Props = {
   onReorder?: (ids: string[], before: string | null) => void
   /** Buttons in each day's header (the "No location" view, OP-047). */
   groupAction?: (group: TimelineDay) => ReactNode
+  /**
+   * The groups are not dates (what a search found): the name of the one that begins with this item, and of the
+   * checkbox that selects it. There is then no scrubber.
+   */
+  groups?: { name: (firstId: string) => string; select: string }
   /** Move the focus to this item ("jump to date"); a new object asks again. */
   focusRequest?: { id: string } | null
 }
@@ -140,7 +145,7 @@ const instant = 'instant' as ScrollBehavior
  * focus across rows of different lengths, Enter opens, Space selects, Shift extends. A new layout (a mode change, a
  * resize, a live insert or removal) keeps the first visible photo where it was on screen.
  */
-export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction, focusRequest }: Props) {
+export function Timeline({ data, label, store, selection, selecting, onOpen, onToggleFavorite, onRetry, toolbar, uploaded = false, list, draggable = false, onReorder, groupAction, groups: named, focusRequest }: Props) {
   const { t } = useTranslation()
   const { layout, snapshot, setWidth, source } = data
   // The mode of the layout on screen (while a new list loads it may still be the previous one's).
@@ -832,14 +837,15 @@ export function Timeline({ data, label, store, selection, selecting, onOpen, onT
                 store={store}
                 canFavorite={hasFavorite}
                 draggable={draggable}
-                selectLabel={mode === 'month' ? t('timeline.selectMonth') : t('timeline.selectDay')}
+                selectLabel={named ? named.select : mode === 'month' ? t('timeline.selectMonth') : t('timeline.selectDay')}
                 label={label}
+                nameOf={named?.name}
                 uploaded={uploaded}
                 groupAction={mode === 'day' ? groupAction : undefined}
               />
             ))}
         </div>
-        {layout && layout.count > 0 && layout.monthKey.length > 0 && <Scrubber layout={layout} grid={root} topInset={topInset} />}
+        {layout && !named && layout.count > 0 && layout.monthKey.length > 0 && <Scrubber layout={layout} grid={root} topInset={topInset} />}
       </div>
     </ThumbLoaderProvider>
   )
@@ -882,6 +888,7 @@ type GroupProps = {
   selectLabel: string
   /** The grid's name: a flat layout (no headers) has one row group, named by it. */
   label: string
+  nameOf?: (firstId: string) => string
   uploaded: boolean
   groupAction?: (group: TimelineDay) => ReactNode
 }
@@ -890,7 +897,7 @@ type GroupProps = {
  * One day, month or year: a `rowgroup` labelled by its sticky header (a row with the date as its `rowheader` and,
  * in day and month mode, a "Select day" checkbox that selects every item of the group, loaded or not), then its rows.
  */
-function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, draggable, selectLabel, label, uploaded, groupAction }: GroupProps) {
+function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, actions, store, canFavorite, draggable, selectLabel, label, nameOf, uploaded, groupAction }: GroupProps) {
   const { t } = useTranslation()
   const mode = layout.options.mode
   const key = layout.groupKey[group]
@@ -899,7 +906,7 @@ function TimelineGroup({ id, layout, snapshot, group, rows, selection, tabStop, 
   const top = layout.groupTop[group]
   const headerId = `${id}h`
   const flat = mode === 'flat'
-  const dateText = mode === 'flat' ? '' : uploaded ? t('timeline.uploadedOn', { date: groupLabel(key, mode) }) : groupLabel(key, mode)
+  const dateText = mode === 'flat' ? '' : nameOf ? nameOf(snapshot.idAt(start)) : uploaded ? t('timeline.uploadedOn', { date: groupLabel(key, mode) }) : groupLabel(key, mode)
   // How much of the group is selected (only worked out while something is selected).
   let selectedCount = 0
   if (selection.count > 0) for (let i = start; i < start + count; i++) if (selection.has(snapshot.idAt(i))) selectedCount++

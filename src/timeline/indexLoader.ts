@@ -215,7 +215,7 @@ export class TimelineIndexLoader {
     return () => void this.listeners.delete(listener)
   }
 
-  private emit(event: LoaderEvent) {
+  protected emit(event: LoaderEvent) {
     if (this.disposed) return
     for (const listener of [...this.listeners]) listener(event)
   }
