@@ -34,7 +34,7 @@ export type MlMock = MlAnswer & {
   /** Holds back the answer to a search until this settles. */
   hold: (body: MlMock['searches'][number]) => Promise<void> | undefined
   /** Answers the next search with this status instead. */
-  failSearch: number | null
+  failSearch: number | 'gone' | null
   deleted: MlDeleted
 }
 
@@ -93,9 +93,10 @@ export async function mockMl(page: Page, library: Mock, options: MlOptions = {})
     m.searches.push(body)
     await m.hold(body)
     if (m.failSearch) {
-      const status = m.failSearch
+      const gone = m.failSearch === 'gone' // the photo or the album
+      const status = m.failSearch === 'gone' ? 404 : m.failSearch
       m.failSearch = null
-      const code = status === 429 ? 'rate_limited' : status === 404 ? 'not_found' : 'busy'
+      const code = gone ? 'not_found' : status === 429 ? 'rate_limited' : status === 404 ? 'search_off' : 'busy'
       return route
         .fulfill({ status, contentType: 'application/json', headers: status === 429 ? { 'Retry-After': '1' } : {}, body: JSON.stringify({ detail: { code, message: 'Not now.' } }) })
         .catch(() => {})

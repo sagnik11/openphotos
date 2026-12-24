@@ -42,6 +42,7 @@ export type Search = {
 
 type State = { ask: string | null; key: string | null; found: ResultsLoader | null; error: ApiError | null }
 
+const NOTHING: SearchAnswer = { items: [], indexed: 0, total: 0, ready: true }
 const NONE: State = { ask: null, key: null, found: null, error: null }
 
 /** `ask` null: there is nothing to look for. `now`: the text was entered or the page opened with it, so it
@@ -99,8 +100,13 @@ export function useSearch(store: LibraryStore, ask: SearchAsk | null, filter: Ti
             return
           }
           setAsking(false)
-          // Turned off since the page was opened: names it is.
-          if (isApiError(error) && error.status === 404) return mlState.searchOff()
+          if (isApiError(error) && error.status === 404) {
+            // Turned off since the page was opened: names it is.
+            if (error.code !== 'not_found') return mlState.searchOff()
+            // The photo to compare with, or the album, is gone. Search itself goes on.
+            setState({ ask: what, key: body, found: store.takeFound!(body, filter, NOTHING), error: null })
+            return
+          }
           setState((s) => ({ ask: what, key: body, found: s.ask === what ? s.found : null, error: isApiError(error) ? error : new ApiError({ status: 500 }) }))
         },
       )
