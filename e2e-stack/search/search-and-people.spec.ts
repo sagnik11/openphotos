@@ -428,6 +428,7 @@ test('People: merged by mistake, and undone', async () => {
 
 test('People: “not this person” stays so', async () => {
   test.skip(!PEOPLE)
+  test.setTimeout(5 * 60_000)
   const { page } = own
   const koch = await groupOf(page, 'koch')
   const [face] = await facesOf(page, koch.person.id)
@@ -438,6 +439,11 @@ test('People: “not this person” stays so', async () => {
   await expect.poll(async () => (await facesOf(page, koch.person.id)).map((f) => f.id)).not.toContain(face!.id)
   expect(sql('SELECT face_id, person_id FROM face_not_person')).toEqual([{ face_id: face!.id, person_id: koch.person.id }])
   expect((await facesIn(page, face!.assetId)).find((f) => f.id === face!.id)?.person ?? null).toBeNull()
+  // A correction has the faces grouped again: others may come to the person, this one may not come back.
+  await grouped(page, uploaded.length)
+  const after = await facesOf(page, koch.person.id)
+  console.log(`${nameOf(face!.assetId)} taken out; the person had ${koch.photos.join(', ')} and has ${after.map((f) => nameOf(f.assetId)).join(', ')}`)
+  expect(after.map((f) => f.id)).not.toContain(face!.id)
 })
 
 test('People: the boxes lie on the faces', async () => {
