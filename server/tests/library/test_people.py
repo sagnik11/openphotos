@@ -647,19 +647,22 @@ async def test_a_group_that_lost_a_face_meanwhile_is_none(
     await kit.backfill(on)
     await run_stage(on, "faces")
     first = (await faces_in(api, ids[0]))[0]["id"]
-    in_thread = grouping.in_thread
+    in_thread, decisions = grouping.in_thread, list[tuple[int, int]]()
 
     async def meanwhile(work: Any) -> Any:
         decided = await in_thread(work)
-        assert len(decided.groups) == 1
-        await move(api, first, newPerson="Ann")
+        decisions.append((len(decided.given), len(decided.groups)))
+        if len(decisions) == 1:
+            await move(api, first, newPerson="Ann")
         return decided
 
     with monkeypatch.context() as patch:
         patch.setattr(grouping, "in_thread", meanwhile)
         await run_stage(on, "people-group")
+    # The other two were left where they were, so the grouping that followed the move saw them.
+    assert decisions == [(0, 1), (2, 0)]
+    assert [(p["name"], p["count"]) for p in await people(api)] == [("Ann", 3)]
     assert await count(on, Person) == [1]
-    assert [await person_in(api, i) for i in ids[1:]] == [None, None]
 
 
 async def test_what_is_said_after_a_merge_is_not_undone_with_it(
