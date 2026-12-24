@@ -56,6 +56,7 @@ def ctx(env: Env) -> Ctx:
 
     app.dependency_overrides[keys_api.require_owner] = lambda: owner
     app.dependency_overrides[keys_api.get_key_repo] = fake_repo
+    app.dependency_overrides[keys_api.get_repo_apart] = fake_repo
     return Ctx(app, TestClient(app), repo, env)
 
 

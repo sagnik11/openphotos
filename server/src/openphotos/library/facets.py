@@ -2,7 +2,8 @@
 give, with that facet's own selection left out (disjunctive faceting). Selecting any listed value
 yields exactly its count: that is what the tests check against the listing.
 
-How it is computed, in one statement and one pass over the viewer's rows:
+How it is computed, in one statement and one pass over the viewer's rows (the database may be far
+away, so the names of cameras, uploaders and places and the sync token come with the counts):
 
 1. A materialised CTE ``r`` holds one narrow row per listed item (the scope and the never-listed
    rules of ``filters.base_conditions`` applied) with its facet values (year, month, kind,
@@ -46,16 +47,23 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.schemas import ApiModel
-from openphotos.db.models import Album, AlbumAsset, Asset, Camera, User
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    Asset,
+    Camera,
+    PersonalPlace,
+    PlaceName,
+    User,
+)
 from openphotos.library import filters
 from openphotos.library.filters import Filter
-from openphotos.library.listing import last_seq
+from openphotos.library.listing import seq_of
 from openphotos.library.places import (
     PlaceInfo,
     PlaceNode,
     Stats,
     build_tree,
-    custom_names,
     known_places,
     personal_counts,
     personal_places,
@@ -285,11 +293,16 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         .group_by(c.camera)
         .cte("cam")
     )
-    for facet in ("cameraMake", "cameraModel", "lens"):
+    for facet, value, more in (
+        ("cameraMake", Camera.make, nothing),
+        ("cameraModel", Camera.make, Camera.model),
+        ("lens", Camera.lens, nothing),
+    ):
+        n = cam.c[f"n_{facet}"]
         branches.append(
-            select(literal(facet), cast(cam.c.camera, Text), nothing, cam.c[f"n_{facet}"]).where(
-                cam.c[f"n_{facet}"] > 0
-            )
+            select(literal(facet), value, more, n)
+            .join_from(cam, Camera, Camera.id == cam.c.camera)
+            .where(n > 0)
         )
     uploader = (
         select(c.uploader, func.count().label("n"))
@@ -298,8 +311,25 @@ def _statement(viewer: uuid.UUID, flt: Filter):
         .cte("uploader")
     )
     branches.append(
-        select(literal("uploadedBy"), cast(uploader.c.uploader, Text), nothing, uploader.c.n)
+        select(
+            literal("uploadedBy"),
+            cast(uploader.c.uploader, Text),
+            User.display_name,
+            uploader.c.n,
+        ).join_from(uploader, User, User.id == uploader.c.uploader)
     )
+    # What the answer needs besides counts, all as of the same moment.
+    branches.append(
+        select(
+            literal("placeName"), cast(PlaceName.place_id, Text), PlaceName.name, literal(0)
+        ).where(PlaceName.library_id == viewer)
+    )
+    branches.append(
+        select(literal("personalPlaces"), nothing, nothing, func.count())
+        .select_from(PersonalPlace)
+        .where(PersonalPlace.library_id == viewer)
+    )
+    branches.append(select(literal("seq"), nothing, nothing, func.coalesce(seq_of(viewer), 0)))
     return union_all(*branches)
 
 
@@ -394,47 +424,39 @@ async def facet_counts(
     flt: Filter,
     gazetteer: Gazetteer | None = None,
 ) -> Facets:
-    token = await last_seq(db, viewer_library)
     await filters.no_jit(db)
-    flat: dict[tuple[str, str], int] = {}
+    flat: dict[tuple[str, str | None], int] = {}
     months: dict[tuple[int, int], int] = {}
     mimes: dict[str, int] = {}
-    by_camera: dict[str, dict[uuid.UUID, int]] = defaultdict(dict)
+    makes: dict[str, int] = defaultdict(int)
+    models: dict[tuple[str, str], int] = defaultdict(int)
+    lenses: dict[str, int] = defaultdict(int)
     uploaders: dict[uuid.UUID, int] = {}
+    names: dict[uuid.UUID, str] = {}
     placed: dict[int, Stats] = {}
+    place_names: dict[int, str] = {}
     for facet, a, b, n in (await db.execute(_statement(viewer_library, flt))).tuples():
         count = int(n)
         if facet == "month":
             months[(int(a), int(b))] = count
         elif facet == "fileType":
             mimes[a] = count
-        elif facet in ("cameraMake", "cameraModel", "lens"):
-            by_camera[facet][uuid.UUID(a)] = count
+        elif facet == "cameraMake":  # a row per camera: several have the same make
+            makes[a] += count
+        elif facet == "cameraModel":
+            models[a, b] += count
+        elif facet == "lens":
+            lenses[a] += count
         elif facet == "uploadedBy":
             uploaders[uuid.UUID(a)] = count
+            names[uuid.UUID(a)] = b
+        elif facet == "placeName":
+            place_names[int(a)] = b
         elif facet == "placeId":
             placed[int(a)] = Stats(count)
         else:
             flat[(facet, a)] = count
 
-    camera_ids = {i for per in by_camera.values() for i in per}
-    cameras: dict[uuid.UUID, tuple[str, str, str]] = {}
-    if camera_ids:
-        found = await db.execute(
-            select(Camera.id, Camera.make, Camera.model, Camera.lens).where(
-                Camera.id.in_(camera_ids)
-            )
-        )
-        cameras = {i: (make, model, lens) for i, make, model, lens in found.tuples()}
-    makes: dict[str, int] = defaultdict(int)
-    models: dict[tuple[str, str], int] = defaultdict(int)
-    lenses: dict[str, int] = defaultdict(int)
-    for camera, n in by_camera["cameraMake"].items():
-        makes[cameras[camera][0]] += n
-    for camera, n in by_camera["cameraModel"].items():
-        models[cameras[camera][0], cameras[camera][1]] += n
-    for camera, n in by_camera["lens"].items():
-        lenses[cameras[camera][2]] += n
     # A selected value that no item has now still appears, with 0, so a control can show it.
     for value in flt.camera_makes:
         makes.setdefault(value, 0)
@@ -454,12 +476,6 @@ async def facet_counts(
         AlbumCount(id=i, name=name, count=int(n), own=library == viewer_library)
         for i, name, library, n in album_rows
     ]
-    names: dict[uuid.UUID, str] = {}
-    if uploaders:
-        rows = await db.execute(
-            select(User.id, User.display_name).where(User.id.in_(list(uploaders)))
-        )
-        names = {i: name for i, name in rows.tuples()}
     for user in flt.uploaded_by:
         uploaders.setdefault(user, 0)
     missing = [u for u in uploaders if u not in names]
@@ -470,11 +486,12 @@ async def facet_counts(
     infos = await known_places(db, gazetteer, flt.places, own=placed)
     for selected in flt.places:  # shown with 0 when nothing matches, as in the other facets
         placed.setdefault(selected, Stats())
-    own_places = await personal_places(db, viewer_library)
+    has_places = flat["personalPlaces", None] > 0
+    own_places = await personal_places(db, viewer_library) if has_places else []
     own_counts = await personal_counts(db, viewer_library, flt, own_places)
     place = _place_facet(
         infos,
-        await custom_names(db, viewer_library),
+        place_names,
         placed,
         [PersonalPlaceCount(id=str(p.id), name=p.name, count=own_counts[p.id]) for p in own_places],
         none=flat.get(("place", "none"), 0),
@@ -514,4 +531,4 @@ async def facet_counts(
             for u, n in sorted(uploaders.items(), key=lambda kv: (-kv[1], names.get(kv[0], "")))
         ],
     )
-    return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=token)
+    return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=flat["seq", None])

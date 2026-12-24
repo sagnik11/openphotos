@@ -483,12 +483,12 @@ test.describe('server states', () => {
   test('cannot reach the server: retry', async ({ page }) => {
     const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner' }))
     // Health answers, then the auth service goes away.
-    await page.route('**/api/auth/setup/status', (route) => route.abort('connectionrefused'))
+    await page.route('**/api/auth/get-session', (route) => route.abort('connectionrefused'))
     await page.goto('/')
     // It tries a few times first.
     await expect(page.getByRole('heading', { name: 'Cannot reach your server' })).toBeVisible({ timeout: 15_000 })
     await expectNoSeriousViolations(page)
-    await page.unroute('**/api/auth/setup/status')
+    await page.unroute('**/api/auth/get-session')
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Photos' })).toBeVisible()
     expect(world.requests.length).toBeGreaterThan(0)

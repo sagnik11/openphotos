@@ -211,10 +211,21 @@ describe('sessions', () => {
     const createdAt = new Date(Date.now() - 89.5 * DAY);
     row.created_at = createdAt;
     row.expires_at = new Date(Date.now() + DAY); // old enough to be refreshed
-    await send(h.handler, 'GET', '/get-session', { cookie: sessionCookie });
+    const before = (row.expires_at as Date).getTime();
+    expect((await send(h.handler, 'GET', '/get-session', { cookie: sessionCookie })).body.needsRefresh).toBe(true);
+    expect(new Date(row.expires_at as Date).getTime()).toBe(before); // GET only reads
+    await send(h.handler, 'POST', '/get-session', { cookie: sessionCookie });
     const expiresAt = new Date(row.expires_at as Date).getTime();
-    expect(expiresAt).toBeLessThanOrEqual(createdAt.getTime() + 90 * DAY);
-    expect(expiresAt).toBeGreaterThan(Date.now());
+    expect(expiresAt).toBe(createdAt.getTime() + 90 * DAY);
+    expect(expiresAt).toBeLessThan(before);
+  });
+
+  it('moves the expiry only for our own pages', async () => {
+    const h = await memoryHarness();
+    const user = await h.addUser();
+    const { sessionCookie } = await h.signIn(user.email);
+    expect((await send(h.handler, 'POST', '/get-session', { cookie: sessionCookie, csrf: false })).status).toBe(403);
+    expect((await send(h.handler, 'POST', '/get-session', { cookie: sessionCookie, origin: 'https://evil.example.test' })).status).toBe(403);
   });
 
   it('caps a new session at the absolute lifetime when it is shorter than the idle expiry', async () => {

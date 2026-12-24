@@ -6,6 +6,8 @@
   only if no step failed and the bucket then holds a copy of every encryption key.
 * ``GET /``: the current connection. Credentials are never returned, only whether they exist and
   the last four characters of the key id.
+* ``GET /distance``: where the server runs, and how long the database and the bucket take to answer
+  it.
 * ``POST /recheck``: run the checks again on the saved connection, store the report and confirm the
   key copies.
 
@@ -14,7 +16,10 @@ scope. The checks need the owner's access to the bucket and nothing else.
 """
 
 import logging
+import os
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -22,10 +27,11 @@ from typing import Annotated, Any, Literal
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field, SecretStr, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
+from openphotos.api.keys import get_store
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.audit import audit
 from openphotos.auth.deps import AppSettings, Db, Owner, client_address
@@ -65,6 +71,8 @@ log = logging.getLogger("openphotos.api.storage")
 
 STORAGE_LOCK_ID = 7_160_001  # pg_advisory_xact_lock: one storage change at a time
 CHECK_TIMEOUT_S = 90.0
+DISTANCE_TIMEOUT_S = 10.0
+DISTANCE_ASKED = 4  # the fastest counts: the others may have waited for something else
 
 
 async def no_store(response: Response) -> None:
@@ -220,6 +228,20 @@ class StorageConfigOut(ApiModel):
     bring_back: BringBackOut | None = None
     # From the last trash sweep that had something to delete. Null when nothing is held back.
     trash_hold: TrashHoldOut | None = None
+
+
+class DistanceOut(ApiModel):
+    """Each page waits for the database at least twice, so the way there matters more than
+    anything else about where the server runs."""
+
+    #: Where the container of the api runs, as Cloudflare calls it. Null anywhere else.
+    location: str | None
+    region: str | None
+    country: str | None
+    #: Milliseconds there and back.
+    database_ms: float
+    #: Null without a bucket, or when it does not answer.
+    bucket_ms: float | None
 
 
 def report_out(report: CheckReport) -> CheckReportOut:
@@ -557,6 +579,38 @@ async def get_config(_: Owner, db: Db, settings: AppSettings) -> StorageConfigOu
             "bring_back": await _bring_back(db),
             "trash_hold": await _trash_hold(db, settings),
         }
+    )
+
+
+async def _fastest(ask: Callable[[], Awaitable[object]]) -> float:
+    took: list[float] = []
+    for _ in range(DISTANCE_ASKED):
+        started = time.perf_counter()
+        await ask()
+        took.append(time.perf_counter() - started)
+    return round(min(took) * 1000, 1)
+
+
+@router.get("/distance")
+async def distance(request: Request, _: Owner, db: Db) -> DistanceOut:
+    """Where the server runs, and how long the database and the bucket take to answer it."""
+    database_ms = await _fastest(lambda: db.execute(text("SELECT 1")))
+    store = await get_store(request, db)
+    await db.rollback()  # give the connection back
+    bucket_ms = None
+    if store is not None:
+        try:
+            with anyio.fail_after(DISTANCE_TIMEOUT_S):
+                bucket_ms = await _fastest(lambda: store.exists("distance/nothing"))
+        except (StorageError, TimeoutError) as exc:
+            log.warning("could not measure the way to the bucket: %s", type(exc).__name__)
+    # https://developers.cloudflare.com/containers/configuration/environment-variables/
+    return DistanceOut(
+        location=os.environ.get("CLOUDFLARE_LOCATION") or None,
+        region=os.environ.get("CLOUDFLARE_REGION") or None,
+        country=os.environ.get("CLOUDFLARE_COUNTRY_A2") or None,
+        database_ms=database_ms,
+        bucket_ms=bucket_ms,
     )
 
 

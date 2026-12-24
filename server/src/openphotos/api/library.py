@@ -34,6 +34,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openphotos.api.compress import compressed
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.filters import FilterBody, FilterParams, prepare_filter
 from openphotos.api.keys import StorageState, require_keys_ready, storage_state
@@ -183,6 +184,7 @@ class AssetListParams(FilterParams):
 
 @router.get("/assets", response_model=AssetPage, responses=error_responses(400))
 @reads_only
+@compressed
 async def list_library(lib: Lib, db: Db, params: Annotated[AssetListParams, Query()]) -> AssetPage:
     """The listing, newest capture first by default: (takenAt desc, id desc), 100 rows a page.
     The filter and `sort` are documented in server/README.md, "Filters and facets"."""
@@ -197,6 +199,7 @@ class AssetQuery(FilterBody):
 
 @router.post("/assets/query", response_model=AssetPage, responses=error_responses(400))
 @reads_only
+@compressed
 async def query_library(body: AssetQuery, lib: Lib, db: Db) -> AssetPage:
     return await _page(db, lib, body.to_filter(), body.limit, body.cursor, body.sort)
 
@@ -212,6 +215,7 @@ class ChangesOut(ApiModel):
 
 @router.get("/changes", response_model=ChangesOut, responses=error_responses(410))
 @reads_only
+@compressed
 async def library_changes(
     lib: Lib,
     db: Db,

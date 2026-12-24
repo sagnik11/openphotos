@@ -213,8 +213,9 @@ async def counted(
 
 async def test_the_start_takes_few_round_trips(counted: Counted) -> None:
     """The start used to wait for the full key status, 6 s with the database 230 ms away."""
-    await counted.at_most(3, "GET", "/api/me")
-    await counted.at_most(3, "GET", STATE)
+    await counted.at_most(1, "GET", "/api/me")
+    await counted.at_most(1, "GET", STATE)
+    await counted.at_most(2, "GET", "/api/uploads")  # what everyone but the owner asks instead
     await counted.at_most(10, "GET", "/api/admin/keys")
 
 
@@ -244,7 +245,10 @@ async def test_the_first_pictures_take_few_round_trips(site: Site, counted: Coun
     same = await counted.at_most(2, "POST", "/api/timeline/index", json={}, headers=tag)
     assert same.status_code == 304
 
-    page = (await counted.at_most(3, "GET", "/api/assets?limit=100")).json()
+    listed = await counted.at_most(3, "GET", "/api/assets?limit=100")
+    page = listed.json()
+    # Compressed already here, for the way to the edge as well as to the browser.
+    assert listed.headers["content-encoding"] == "gzip"
     assert page["syncToken"] == index.headers["x-openphotos-sync-token"]
     row = next(r for r in page["items"] if r["id"] == str(jpeg))
     assert (row["cameraModel"], row["pair"]["id"]) == ("Z 8", str(raw))
@@ -260,7 +264,13 @@ async def test_the_first_pictures_take_few_round_trips(site: Site, counted: Coun
     assert summary["syncToken"] == page["syncToken"]
     await counted.at_most(3, "GET", "/api/albums")
     await counted.at_most(2, "GET", "/api/shared-albums")
-    await counted.at_most(8, "POST", "/api/facets", json={})
+    facets = (await counted.at_most(3, "POST", "/api/facets", json={})).json()
+    assert facets["syncToken"] == page["syncToken"]
+    assert facets["facets"]["cameraModel"] == [{"make": "Nikon", "value": "Z 8", "count": 3}]
+    assert [u["count"] for u in facets["facets"]["uploadedBy"]] == [3]
+    usage = (await counted.at_most(2, "GET", "/api/storage/usage")).json()
+    assert usage["library"]["photos"] == usage["server"]["photos"] == 3
+    assert usage["server"]["libraries"] == 1
 
 
 async def test_a_new_member_starts_with_an_empty_library(site: Site) -> None:

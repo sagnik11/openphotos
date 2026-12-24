@@ -34,6 +34,11 @@ export interface Env {
   OPENPHOTOS_WORKER_IDLE_MINUTES?: string;
   /** While it sleeps, it is started for the recurring jobs at most this often (default 60). */
   OPENPHOTOS_WORKER_WAKE_MINUTES?: string;
+  /**
+   * Where the containers run: enam, wnam, weur, eeur, apac, apac-ne, apac-se or oc
+   * (src/placement.ts). Unset: wherever Cloudflare puts them, usually near the first visitor.
+   */
+  OPENPHOTOS_SERVER_LOCATION?: string;
   /** Any new value restarts every container at the next request or cron run (src/containers.ts). */
   OPENPHOTOS_RESTART?: string;
   // Server settings passed on as they are (server/README.md has the accepted values; a container

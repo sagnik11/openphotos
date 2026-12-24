@@ -12,6 +12,7 @@ import { hashPassword, verifyPassword } from './password.ts';
 import { passkeyPlugins } from './passkeys.ts';
 import { openphotos } from './plugin.ts';
 import { MAX_LENGTH, MIN_LENGTH } from './policy.ts';
+import { READ_ROUTES, readLimit } from './read-limit.ts';
 import { accountSchema, adminSchema, rateLimitSchema, sessionSchema, userSchema, verificationSchema } from './schema.ts';
 
 export const BASE_PATH = '/api/auth';
@@ -54,10 +55,13 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
     session: {
       ...sessionSchema,
       // Sliding expiry: the row's expires_at moves to now + idle days at most once a day, when
-      // the client calls /get-session. The absolute lifetime is enforced by the hook below and
+      // the client posts to /get-session. The absolute lifetime is enforced by the hook below and
       // by FastAPI.
       expiresIn: config.sessionIdleDays * day,
       updateAge: day,
+      // GET /get-session only reads: when the expiry is due to move, it says so (`needsRefresh`)
+      // and the client sends POST /get-session after it has its answer.
+      deferSessionRefresh: true,
       // "Fresh" = signed in within the last 12 hours; required for owner and admin routes and
       // for adding and removing passkeys, as the Python server required for owner routes.
       freshAge: config.elevatedSessionHours * 60 * 60,
@@ -93,6 +97,8 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       customRules: {
         '/sign-in/*': { window: 60, max: 5 },
         '/change-password': { window: 60, max: 5 },
+        // Counted in this process instead (src/read-limit.ts).
+        ...Object.fromEntries(READ_ROUTES.map((route) => [route, false as const])),
       },
     },
     advanced: {
@@ -104,7 +110,8 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       crossSubDomainCookies: { enabled: false },
       // Set by the HTTP server from the socket and trusted proxies only (src/client-ip.ts).
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
-      database: { generateId: () => uuidv7() },
+      // joins: a session is read with its user in one statement, not two. The database may be far away.
+      database: { generateId: () => uuidv7(), joins: true },
       disableCSRFCheck: false,
       disableOriginCheck: false,
     },
@@ -144,6 +151,7 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       }),
       openphotos({ config, pool, setupToken }),
       ...passkeyPlugins({ config, pool }),
+      readLimit({ basePath: BASE_PATH, enabled: config.rateLimitEnabled }),
       ...plugins,
     ],
   } satisfies BetterAuthOptions;

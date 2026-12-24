@@ -31,10 +31,11 @@ from sqlalchemy import select
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import require_keys_ready, require_store
+from openphotos.api.library import Lib
 from openphotos.api.places import PersonalPlaceRef, PlaceOut, Places, asset_place
 from openphotos.api.schemas import ApiModel
 from openphotos.api.uploads import UserId
-from openphotos.auth.deps import Db
+from openphotos.auth.deps import Db, reads_only
 from openphotos.auth.library import library_of
 from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.keks import Kek
@@ -44,9 +45,7 @@ from openphotos.db.models import (
     AlbumAsset,
     Asset,
     AssetMetadata,
-    AssetTile,
     Camera,
-    StoredObject,
 )
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
@@ -101,22 +100,13 @@ _VERSION_QUERY = Query(
 async def _tile_pack(db: Db, user_id: uuid.UUID, raw_id: str) -> TilePack:
     """The pack of an asset the user may read, or 404 (no such asset, not readable, in the
     purge, or no pyramid yet: the same answer for all)."""
-    asset = await access.readable_asset(db, user_id, _asset_id(raw_id))
-    if asset is None:
+    found = await access.readable_tiles(db, user_id, _asset_id(raw_id))
+    if found is None:
         raise _not_found()
-    row = (
-        await db.execute(
-            select(AssetTile, StoredObject)
-            .join(StoredObject, StoredObject.id == AssetTile.object_id)
-            .where(AssetTile.asset_id == asset.id, StoredObject.library_id == asset.library_id)
-        )
-    ).first()
-    if row is None:
-        raise _not_found()
-    tiles, stored = row.tuple()
+    tiles, stored = found
     return TilePack(
-        asset_id=asset.id,
-        library_id=asset.library_id,
+        asset_id=tiles.asset_id,
+        library_id=stored.library_id,
         object_id=stored.id,
         key=stored.key,
         header=bytes(stored.crypto_header),
@@ -164,6 +154,7 @@ class TileManifestOut(ApiModel):
     response_model=TileManifestOut,
     responses={304: {"description": "Not modified (If-None-Match)"}},
 )
+@reads_only
 async def tile_manifest(
     request: Request,
     asset_id: str,
@@ -185,6 +176,7 @@ async def tile_manifest(
         304: {"description": "Not modified (If-None-Match)"},
     },
 )
+@reads_only
 async def get_tile(
     request: Request,
     asset_id: str,
@@ -222,26 +214,29 @@ async def get_tile(
 
 
 async def _without_location(
-    request: Request, db: Db, user_id: uuid.UUID, target: Target, kek: Kek
+    request: Request, viewer_library: uuid.UUID, target: Target, kek: Kek
 ) -> Target:
-    """The same file as ``target`` for this reader: unchanged if it is theirs or its owner
-    included locations, else with the location taken out. 403 ``location_not_removable`` when
-    that is not possible and the owner did not allow such files."""
+    """Someone else's file as this reader may have it: unchanged if its owner included locations,
+    else with the location taken out. 403 ``location_not_removable`` when that is not possible and
+    the owner did not allow such files. It may write, so it takes a session of its own: the caller
+    must hold no connection."""
 
-    async def store() -> EncryptedStore:
-        return EncryptedStore(await require_store(request, db))
+    async with request.app.state.sessionmaker() as db:
 
-    try:
-        decision = await cleaning.decide(
-            db,
-            viewer_library=await library_of(db, user_id),
-            targets=[target],
-            keks={(target.library_id, target.key_version): kek},
-            store=store,
-            gate=request.app.state.location_checks,
-        )
-    except (StorageError, CryptoError) as exc:
-        raise storage_failure(exc, target) from None
+        async def store() -> EncryptedStore:
+            return EncryptedStore(await require_store(request, db))
+
+        try:
+            decision = await cleaning.decide(
+                db,
+                viewer_library=viewer_library,
+                targets=[target],
+                keks={(target.library_id, target.key_version): kek},
+                store=store,
+                gate=request.app.state.location_checks,
+            )
+        except (StorageError, CryptoError) as exc:
+            raise storage_failure(exc, target) from None
     if target.asset_id in decision.refused:
         raise api_error(
             403,
@@ -263,11 +258,12 @@ async def _without_location(
         416: {"description": "Range outside the file; Content-Range: bytes */size"},
     },
 )
+@reads_only
 async def get_media(
     request: Request,
     asset_id: str,
     variant: str,
-    user_id: UserId,
+    lib: Lib,
     db: Db,
     download: Annotated[bool, Query(description="Send as an attachment (1 or true)")] = False,
     v: Annotated[
@@ -282,12 +278,13 @@ async def get_media(
     spec = VARIANTS.get(variant)
     if spec is None:
         raise _not_found()
-    asset = await access.readable_asset(db, user_id, _asset_id(asset_id))
-    if asset is None:
+    roles = (spec.role, "original") if spec.name == "video" else (spec.role,)
+    found = await access.readable_objects(db, lib.user_id, _asset_id(asset_id), roles)
+    if found is None:
         raise _not_found()
-    objects = await access.stored_objects_of(db, asset)
+    asset, objects, proxy_status = found
     stored = objects.get(spec.role)
-    if stored is None and spec.name == "video" and await access.video_is_original(db, asset):
+    if stored is None and spec.name == "video" and proxy_status in access.ORIGINAL_PLAYS:
         stored, spec = objects.get("original"), VIDEO_ORIGINAL  # no proxy: the original plays
     if stored is None:
         raise _not_found()  # not made yet (or not for this kind of file)
@@ -310,10 +307,11 @@ async def get_media(
         )
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
-    if target.role == "original":  # someone else's file goes out without its location
-        target = await _without_location(request, db, user_id, target, kek)
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
+    if target.role == "original" and target.library_id != lib.library_id:
+        # Someone else's file goes out without its location.
+        target = await _without_location(request, lib.library_id, target, kek)
     estore = EncryptedStore(await require_store(request, db))
     return await deliver(
         request,

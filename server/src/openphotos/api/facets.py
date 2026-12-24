@@ -8,6 +8,7 @@ numbers it must meet are in server/README.md, "Filters and facets".
 
 from fastapi import APIRouter, Depends
 
+from openphotos.api.compress import compressed
 from openphotos.api.errors import error_responses
 from openphotos.api.filters import FilterBody, prepare_filter
 from openphotos.api.keys import require_keys_ready
@@ -32,6 +33,7 @@ class FacetsOut(ApiModel):
 
 @router.post("/facets", response_model=FacetsOut)
 @reads_only
+@compressed
 async def facets(body: FilterBody, lib: Lib, db: Db, gazetteer: Places) -> FacetsOut:
     """Counts for every facet value, each against the filter minus that facet (AND across
     facets, OR within one). Includes the year and month histogram for the scrubber."""
