@@ -1,5 +1,5 @@
 /** The routes of docs/design/search-and-people.md, section 7.1. Every answer lands in `mlState`. */
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { apiRequest, getJson, isApiError, postJson } from '../api/http'
 import { mlState } from './state'
 import type { MlAnswer, MlDeleted, MlWork } from './types'
@@ -98,19 +98,33 @@ export async function deleteStored(what: 'search' | 'people', scope: DeleteScope
 const MOVING: readonly MlWork[] = ['waiting', 'preparing', 'indexing']
 const LONGEST_WAIT_MS = 120_000
 
-/** Keeps the progress on screen current while the server works and the tab is looked at. */
-export function useMlProgress(everyMs: number) {
+/**
+ * Keeps the progress on screen current while the server works and the tab is looked at. With `idleMs` it also finds out
+ * that the server has begun: that slowly while there is nothing to do, and at once when the tab is looked at again and
+ * when the files that were sent here (`uploading`) are through.
+ */
+export function useMlProgress(everyMs: number, idleMs: number | null = null, uploading = false) {
+  const sending = useRef(uploading)
+  useEffect(() => {
+    const through = sending.current && !uploading
+    sending.current = uploading
+    if (through && idleMs !== null && mlState.get().answer) refreshMl().catch(() => {})
+  }, [uploading, idleMs])
+
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     let stopped = false
     let wait = everyMs
+    let asked = Date.now()
     const next = () => {
       if (!stopped) timer = setTimeout(look, wait)
     }
     const look = () => {
       const { answer } = mlState.get()
-      const moving = !!answer && [answer.search, answer.people].some((f) => f.available && MOVING.includes(f.state))
-      if (!moving || document.visibilityState === 'hidden') return next()
+      const states = answer ? [answer.search, answer.people].filter((f) => f.available).map((f) => f.state) : []
+      const due = states.some((s) => MOVING.includes(s)) || (idleMs !== null && states.includes('idle') && Date.now() - asked >= idleMs)
+      if (!due || document.visibilityState === 'hidden') return next()
+      asked = Date.now()
       refreshMl().then(
         () => {
           wait = everyMs
@@ -123,10 +137,17 @@ export function useMlProgress(everyMs: number) {
         },
       )
     }
+    const seen = () => {
+      if (document.visibilityState === 'hidden' || !mlState.get().answer) return
+      asked = Date.now()
+      refreshMl().catch(() => {})
+    }
     next()
+    if (idleMs !== null) document.addEventListener('visibilitychange', seen)
     return () => {
       stopped = true
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', seen)
     }
-  }, [everyMs])
+  }, [everyMs, idleMs])
 }
