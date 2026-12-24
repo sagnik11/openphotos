@@ -241,6 +241,40 @@ test('list: live changes show, and a favorite can be set from a row', async ({ p
   await expect(rows(page).first()).toHaveAccessibleName(/^IMG_0061/)
 })
 
+for (const place of ['the middle', 'the end'] as const) {
+  test(`what appears or goes above the grid does not move the photos on screen, at ${place} of the page`, async ({ page }) => {
+    await open(page)
+    // The count is there before the photos are laid out; until then the page is too short to scroll that far.
+    await expect(page.locator('.timeline [role=gridcell][data-id]').first()).toBeVisible()
+    await page.evaluate((end) => window.scrollTo(0, end ? document.documentElement.scrollHeight : 4000), place === 'the end')
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThanOrEqual(4000)
+    await page.waitForTimeout(400)
+    const found = await page.waitForFunction(() => {
+      const tiles = [...document.querySelectorAll<HTMLElement>('.timeline [role=gridcell][data-id]')]
+      return tiles.find((el) => el.getBoundingClientRect().top > innerHeight / 2)?.dataset.id
+    })
+    const id = await found.jsonValue()
+    const tile = page.locator(`[role=gridcell][data-id="${id}"]`)
+    const top = () => tile.evaluate((el) => el.getBoundingClientRect().top)
+    const before = await top()
+    const stays = async (what: string) => {
+      // Long enough for a correction that comes late.
+      await page.waitForTimeout(300)
+      expect(Math.abs((await top()) - before), what).toBeLessThan(2)
+    }
+    await tile.getByRole('checkbox').dispatchEvent('click')
+    await expect(selectedText(page)).toHaveText('1 selected')
+    await stays('the selection bar appears')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('toolbar', { name: 'Selection actions' })).toHaveCount(0)
+    await stays('the selection bar goes')
+    const style = await page.addStyleTag({ content: '.filter-bar { padding-block-end: 60px }' })
+    await stays('a line more above the grid')
+    await style.evaluate((el) => (el as unknown as Element).remove())
+    await stays('and gone again')
+  })
+}
+
 test('bento: the same arrangement in every engine, in reading order, with month headers', async ({ page }) => {
   const data = library(500)
   const mock = await mockLibrary(page, data)
