@@ -32,3 +32,8 @@ jobs:
       - run: uv run pytest -q -rA tests/ml/test_real_models.py
         env:
           OPENPHOTOS_TEST_REAL_MODELS: "1"
+      # Real faces, beside OpenCV's own use of the same two models. The pictures are NASA portraits
+      # (public domain), fetched here; OpenCV is installed here only.
+      - run: uv run --with "opencv-python-headless>=4.10,<5" pytest -q -s tests/ml/test_real_faces.py
+        env:
+          OPENPHOTOS_TEST_REAL_FACES: "1"
