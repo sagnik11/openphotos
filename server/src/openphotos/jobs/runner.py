@@ -74,6 +74,7 @@ from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.keyring import READY, Keyring, is_key_state_error
 from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.logging import ContextLogger
 from openphotos.ml.files import ModelUnavailable
 from openphotos.storage.factory import StorageNotConfigured
 
@@ -467,7 +468,7 @@ class Worker:
         return self._store
 
     async def _run_job(self, job: ClaimedJob, spec: StageSpec) -> None:
-        jlog = logging.LoggerAdapter(
+        jlog = ContextLogger(
             log,
             {
                 "job_id": str(job.id),

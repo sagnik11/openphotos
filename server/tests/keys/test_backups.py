@@ -25,6 +25,7 @@ from openphotos.backups.pg import (
     PgUnusable,
     Server,
     connection_for,
+    stop,
 )
 from openphotos.config import Settings
 from openphotos.crypto.keks import KekKind
@@ -536,3 +537,19 @@ def test_connection_for_keeps_the_password_out_of_arguments() -> None:
     assert "p@ss" not in repr(conn)
     with pytest.raises(ValueError):
         connection_for("sqlite:///x.db")
+
+
+@pytest.mark.anyio
+async def test_a_child_whose_output_nobody_reads_can_be_stopped() -> None:
+    """A backup that is cut off while the bucket is slower than ``pg_dump``: its pipe is full."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(bytes(8_000_000))",
+        stdout=asyncio.subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    await proc.stdout.read(1)
+    await asyncio.sleep(0.5)  # the buffer fills
+    await asyncio.wait_for(stop(proc), 20)
+    assert proc.returncode is not None

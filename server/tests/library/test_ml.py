@@ -405,6 +405,27 @@ async def test_a_photo_that_failed_is_counted_and_left_alone(
     assert (found["done"], found["total"], found["failed"], found["state"]) == (0, 1, 1, "idle")
 
 
+async def test_right_after_an_upload_there_is_work_to_come(
+    on: FastAPI, api: httpx.AsyncClient, who: Who
+) -> None:
+    done, new, broken = [await photo(on, who.library()) for _ in range(3)]
+    await index(on)
+    async with on.state.sessionmaker() as db:
+        await db.execute(delete(AssetVector).where(AssetVector.asset_id != done))
+        await db.execute(update(Asset).where(Asset.id != done).values(preview_status=None))
+        for asset_id, status in ((new, "queued"), (broken, "dead")):
+            db.add(Job(library_id=who.library(), asset_id=asset_id, stage="thumb", status=status))
+        await db.commit()
+    found = (await state(api))["search"]
+    assert (found["done"], found["total"], found["state"]) == (1, 2, "waiting")
+    async with on.state.sessionmaker() as db:  # and that one cannot be shown either
+        failed = update(Asset).where(Asset.id == new).values(preview_status="failed")
+        await db.execute(failed)
+        await db.commit()
+    found = (await state(api))["search"]
+    assert (found["done"], found["total"], found["state"]) == (1, 1, "idle")
+
+
 async def test_without_the_model_the_jobs_wait(
     on: FastAPI, api: httpx.AsyncClient, who: Who, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -548,11 +569,16 @@ async def test_the_owner_can_delete_everything(
     for name in ("alice", "bob"):
         await photo(on, who.library(name))
     await index(on)
+    async with on.state.sessionmaker() as db:  # as of a video, which has up to three
+        one = (await db.scalars(select(AssetVector).limit(1))).one()
+        more = {"asset_id": one.asset_id, "library_id": one.library_id, "model": one.model}
+        db.add(AssetVector(**more, part=1, vector_enc=one.vector_enc))
+        await db.commit()
     done = await api.post("/api/ml/people/delete", json={"scope": "server"})
     assert done.json() == {"faces": 2, "people": 4, "pictures": 2, "vectors": 2}
     assert await count(on, *PEOPLE_TABLES) == [0] * 4
     assert await crops(on) == 0
-    assert await count(on, AssetVector) == [2]
+    assert await count(on, AssetVector) == [3]
     done = await api.post("/api/ml/search/delete")
     assert done.json() == {"faces": 0, "people": 0, "pictures": 0, "vectors": 2}
     assert await count(on, AssetVector) == [0]

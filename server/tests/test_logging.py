@@ -1,11 +1,12 @@
 import io
+import json
 import logging
 from collections.abc import Iterator
 
 import pytest
 from pydantic import SecretStr
 
-from openphotos.logging import QUIET_LIBRARIES, configure_logging
+from openphotos.logging import QUIET_LIBRARIES, ContextLogger, configure_logging
 from openphotos.storage import StorageError
 from openphotos.storage.retry import RetryPolicy
 from openphotos.storage.s3 import S3Config, S3Store
@@ -29,6 +30,20 @@ def output() -> Iterator[io.StringIO]:
     logging.getLogger().handlers[:] = handlers
     for name, level in levels.items():
         logging.getLogger(name).setLevel(level)
+
+
+def test_a_line_keeps_its_own_fields_beside_those_of_the_context(output: io.StringIO) -> None:
+    log = ContextLogger(logging.getLogger("openphotos.test"), {"job_id": "7", "stage": "thumb"})
+    log.info("job %s", "succeeded", extra={"outcome": "succeeded", "duration_ms": 12})
+    log.info("job started")
+    first, second = map(json.loads, output.getvalue().splitlines())
+    assert (first["msg"], first["outcome"], first["duration_ms"]) == (
+        "job succeeded",
+        "succeeded",
+        12,
+    )
+    assert first["job_id"] == second["job_id"] == "7"
+    assert "outcome" not in second
 
 
 @pytest.fixture
