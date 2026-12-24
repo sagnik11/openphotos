@@ -9,6 +9,7 @@ Modules:
   string and loading from ``OPENPHOTOS_MASTER_KEY_FILE`` / ``OPENPHOTOS_MASTER_KEY``.
 * ``keks``: library keys and the system key, wrapped under ``K_wrap``.
 * ``sealed``: instance secrets (bucket credentials) sealed under ``K_secrets``.
+* ``vectors``: vectors of pictures and faces, sealed under a key derived from the library key.
 * ``ophe``: the object format: header, payload key, STREAM nonces, chunked AES-256-GCM, full and
   range decryption.
 * ``store``: ``EncryptedStore``, an ``ObjectStore`` wrapper for put, get and range reads.
@@ -32,6 +33,7 @@ from openphotos.crypto.ophe import (
 )
 from openphotos.crypto.sealed import open_secret, seal_secret, storage_credentials_name
 from openphotos.crypto.store import EncryptedObject, EncryptedStore
+from openphotos.crypto.vectors import VectorKind, VectorSealer
 
 __all__ = [
     "AuthError",
@@ -49,6 +51,8 @@ __all__ = [
     "OpenedObject",
     "RangePlan",
     "Role",
+    "VectorKind",
+    "VectorSealer",
     "decrypt_object",
     "decrypt_stream",
     "kit_decode",

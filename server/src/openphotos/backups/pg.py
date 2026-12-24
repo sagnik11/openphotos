@@ -46,6 +46,8 @@ _LIBPQ_QUERY = {
 }
 _STDERR_LIMIT = 8 * 1024
 READ_SIZE = 64 * 1024
+# Vectors of pictures and faces: large, and what a backup should not carry around.
+REMADE_TABLES = ("asset_vectors", "face_vectors")
 
 
 MAJOR = "{major}"
@@ -157,6 +159,8 @@ class PgTools:
 
     def dump_command(self) -> list[str]:
         command = [*self.pg_dump, "--format=custom", "--no-password"]
+        # The tables without their rows: made again from the photos after a restore.
+        command += [f"--exclude-table-data=*.{table}" for table in REMADE_TABLES]
         if self.schema is not None:  # a pattern: quoted, it means exactly this name
             quoted = self.schema.replace('"', '""')
             command.append(f'--schema="{quoted}"')

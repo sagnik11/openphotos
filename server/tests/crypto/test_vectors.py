@@ -38,6 +38,8 @@ from openphotos.crypto import (
     KekKind,
     MasterKey,
     Role,
+    VectorKind,
+    VectorSealer,
     decrypt_object,
     kit_decode,
     kit_encode,
@@ -125,6 +127,23 @@ def test_sealed_credentials() -> None:
     assert blob.hex() == want["blob"]
     opened = open_secret(mk, bytes.fromhex(want["blob"]), instance_id=INSTANCE_ID, name=name)
     assert opened == CREDENTIALS_JSON
+
+
+@pytest.mark.parametrize("want", V["vectors"], ids=lambda v: v["name"])
+def test_sealed_vectors(want: dict[str, Any]) -> None:
+    kek = lk(want["version"], {1: LK1, 2: LK2}[want["version"]])
+    assert want["library_key"] == f"library_key_v{want['version']}"
+    sealer = VectorSealer(kek)
+    where: dict[str, Any] = {
+        "kind": VectorKind(want["kind"]),
+        "row_id": uuid.UUID(want["row_id"]),
+        "part": want["part"],
+        "model": want["model"],
+    }
+    plaintext = bytes.fromhex(want["plaintext"])
+    with fixed_random({12: bytes.fromhex(want["nonce"])}):
+        assert sealer.seal(plaintext, **where).hex() == want["sealed"]
+    assert sealer.open(bytes.fromhex(want["sealed"]), **where) == plaintext
 
 
 def _object_case(entry: dict[str, Any]) -> tuple[int, Role, bytes]:

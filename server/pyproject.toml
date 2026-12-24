@@ -19,6 +19,9 @@ dependencies = [
     # docs/design/codecs.md. Only pyvips itself (MIT) is installed from PyPI.
     "pyvips>=3.0,<4",
     "rawpy>=0.25,<0.27",
+    # Smart search and faces. Imported lazily, inside openphotos.ml only.
+    "onnxruntime>=1.20,<2",
+    "tokenizers>=0.20,<1",
 ]
 
 [project.scripts]
@@ -45,6 +48,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/openphotos"]
 
+[tool.uv]
+# tokenizers declares it to fetch tokenizers by name. Ours come from the bucket, so it stays out of
+# the image, with the dozen packages it brings.
+override-dependencies = ["huggingface-hub ; sys_platform == 'never'"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
@@ -58,13 +66,13 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 
 [tool.pyright]
 include = ["src", "tests", "migrations"]
-extraPaths = ["src", "tests/media", "tests/auth"]
+extraPaths = ["src", "tests/media", "tests/auth", "tests/ml"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
 pythonPlatform = "Linux"  # the server runs on Linux; Windows only for development
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Their builders (media files; a server on a bucket in memory) are used elsewhere too.
-pythonpath = ["tests/media", "tests/auth"]
+# Their builders (media files; a server on a bucket in memory; tiny models) are used elsewhere too.
+pythonpath = ["tests/media", "tests/auth", "tests/ml"]
 addopts = "-ra"

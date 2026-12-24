@@ -17,8 +17,8 @@ Nothing about the object tells the two apart, and nothing about the database doe
 still to be cleaned up (``uploads.cleaned_at`` null) has it as its ``object_key``. That covers
 sessions that are open, and finished ones whose own cleanup job has not run yet. The grace period
 is at least 24 hours (``MIN_GRACE``): an upload writes its object long before the row that points
-at it exists, and a resumable session lives for days. ``keys/``, ``backups/`` and ``meta/`` are
-never touched.
+at it exists, and a resumable session lives for days. ``keys/``, ``backups/``, ``meta/`` and
+``models/`` (the model files of ``openphotos.ml``) are never touched.
 
 If the bucket cannot list its backups or its originals, the sweep fails before it deletes anything.
 

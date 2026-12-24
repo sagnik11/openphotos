@@ -1,0 +1,46 @@
+{
+  "search": {
+    "model": "siglip-base-patch16-224-int8.1",
+    "dim": 768,
+    "files": {
+      "image": {
+        "url": "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/vision_model_int8.onnx",
+        "size": 94098316,
+        "sha256": "6d00762fcb4aef9bdee1b886fcccc7df466f9eae321e180f97d88e24fa13ac72",
+        "licence": "Apache-2.0"
+      },
+      "text": {
+        "url": "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/text_model_int8.onnx",
+        "size": 110982746,
+        "sha256": "9cb5102160e2a2b90c0a999ed6c2b4090865c9d5aa08f09cd10993ad9b38bd5f",
+        "licence": "Apache-2.0"
+      },
+      "tokenizer": {
+        "url": "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json",
+        "size": 2398744,
+        "sha256": "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08",
+        "licence": "Apache-2.0"
+      }
+    },
+    "settings": {}
+  },
+  "people": {
+    "model": "sface-2021dec.1",
+    "dim": 128,
+    "files": {
+      "detect": {
+        "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+        "size": 232589,
+        "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "licence": "MIT"
+      },
+      "embed": {
+        "url": "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+        "size": 38696353,
+        "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        "licence": "Apache-2.0"
+      }
+    },
+    "settings": {}
+  }
+}

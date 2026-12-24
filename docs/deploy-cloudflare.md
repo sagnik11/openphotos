@@ -450,6 +450,8 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 | `OPENPHOTOS_TILES_TIMEOUT_SECONDS`, `OPENPHOTOS_TILES_SECONDS_PER_MP` | `120`, `2` | Time limit for one pyramid: the first plus the second for each megapixel. Raise them if very large photos time out on a small worker |
 | `OPENPHOTOS_TILES_BACKFILL_BATCH` | `100` | Existing photos queued for tiling at a time, per library |
 | `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES` | `10` | How often that queue is topped up; `0`: existing photos are not tiled |
+| `OPENPHOTOS_SMART_SEARCH` | `on` | Finding photos by what they show, computed by your own worker ([design](design/search-and-people.md)). `off`: nothing is computed, stored or downloaded for it, and the app does not show it. You can also switch it in the app |
+| `OPENPHOTOS_FACES` | `on` | The same for people: finding faces and grouping them. `off`: no face data is ever made. Everybody can also switch it for their own library in the app |
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
 writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the

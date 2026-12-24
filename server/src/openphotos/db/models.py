@@ -13,9 +13,8 @@ Conventions:
   written by the auth service (Better Auth, ``auth/``). Alembic still owns their schema; the
   field mapping is ``auth/src/schema.ts``, and the two must change together.
 
-Deliberately not here yet (later issues add them in their own migrations):
-tags, events, share links, graph edges, and the pgvector tables (``embeddings``,
-``faces``, ``people``). The ``vector`` extension is therefore not enabled yet either.
+Deliberately not here yet (later issues add them in their own migrations): tags, events, share
+links and graph edges. Vectors are sealed ``bytea`` columns: the ``vector`` extension is not used.
 """
 
 import uuid
@@ -24,12 +23,15 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    REAL,
     BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     FetchedValue,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -1220,3 +1222,171 @@ class DownloadLink(Base):
     asset_ids: Mapped[list[uuid.UUID] | None] = mapped_column(ARRAY(UUID(as_uuid=True)))
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+FACE_ASSIGNERS = ("auto", "user")
+ML_FEATURES = ("search", "people")
+ML_STATES = ("preparing", "indexing", "idle", "needs_ok", "failed")
+
+
+class AssetVector(Base):
+    """What a picture shows, as a vector (docs/design/search-and-people.md, section 4).
+
+    ``vector_enc`` is sealed (``openphotos.crypto.vectors``). ``part`` counts the frames of a video.
+    To replace a vector, delete the row and insert a new one: a higher ``seq`` is how the api finds
+    what changed. Backups have the table without its rows.
+    """
+
+    __tablename__ = "asset_vectors"
+    __table_args__ = (
+        CheckConstraint("part BETWEEN 0 AND 2", name="part"),
+        Index("ix_asset_vectors_library_id_seq", "library_id", "seq"),
+    )
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    part: Mapped[int] = mapped_column(
+        SmallInteger, primary_key=True, default=0, server_default=text("0")
+    )
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE")
+    )
+    model: Mapped[str] = mapped_column(Text)
+    vector_enc: Mapped[Blob] = mapped_column(LargeBinary)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity())
+
+
+class Person(Base):
+    """A group of faces in one library. Without a name nobody has said yet who it is."""
+
+    __tablename__ = "people"
+    __table_args__ = (
+        CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
+        Index(
+            "uq_people_library_id_name",
+            "library_id",
+            text("lower(name)"),
+            unique=True,
+            postgresql_where=text("name IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    name: Mapped[str | None] = mapped_column(Text)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    cover_face_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        # The two tables point at each other: this constraint is added when both exist.
+        ForeignKey(
+            "faces.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_people_cover_face_id_faces",
+        ),
+        index=True,
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Face(Base):
+    """A face in a photo, or in frame ``frame`` of a video.
+
+    ``box`` is x, y, width and height as fractions of the upright picture. ``assigned_by`` says
+    whether the server or a user chose the person. ``forgotten_at``: a user said that this is not a
+    face; the row stays, without vector and picture, so that it is not found again.
+    """
+
+    __tablename__ = "faces"
+    __table_args__ = (
+        _in("assigned_by", FACE_ASSIGNERS, "assigned_by"),
+        CheckConstraint("cardinality(box) = 4 AND 0 <= ALL (box) AND 1 >= ALL (box)", name="box"),
+        CheckConstraint("frame BETWEEN 0 AND 2", name="frame"),
+        Index("ix_faces_library_id_person_id", "library_id", "person_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE")
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), index=True
+    )
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="SET NULL"), index=True
+    )
+    assigned_by: Mapped[str | None] = mapped_column(Text)
+    box: Mapped[list[float]] = mapped_column(ARRAY(REAL))
+    frame: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
+    score: Mapped[float] = mapped_column(REAL)
+    quality: Mapped[float] = mapped_column(REAL)
+    # The face picture, a ``facecrop`` object of the same asset.
+    crop_object_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("stored_objects.id", ondelete="SET NULL"), index=True
+    )
+    forgotten_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class FaceVector(Base):
+    """What a face looks like, as a sealed vector: biometric data. Like the rows of
+    ``AssetVector`` it is not in backups."""
+
+    __tablename__ = "face_vectors"
+    __table_args__ = (Index("ix_face_vectors_library_id_seq", "library_id", "seq"),)
+
+    face_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("faces.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE")
+    )
+    model: Mapped[str] = mapped_column(Text)
+    vector_enc: Mapped[Blob] = mapped_column(LargeBinary)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity())
+
+
+class FaceNotPerson(Base):
+    """A user said that this face is not that person."""
+
+    __tablename__ = "face_not_person"
+
+    face_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("faces.id", ondelete="CASCADE"), primary_key=True
+    )
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("people.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+
+
+class MlProgress(Base):
+    """How far the indexing of one feature is, and what it cost (``openphotos.ml.progress``).
+
+    ``seconds`` and ``cpu_seconds`` belong to the ``items_timed``; ``cost_usd`` also has the time
+    for preparing the models, and is null where the server does not know its price. The rest may
+    cost up to ``allowance_usd`` before the owner is asked.
+    """
+
+    __tablename__ = "ml_progress"
+    __table_args__ = (
+        _in("feature", ML_FEATURES, "feature"),
+        _in("state", ML_STATES, "state"),
+    )
+
+    feature: Mapped[str] = mapped_column(Text, primary_key=True)
+    state: Mapped[str] = mapped_column(Text)
+    items_timed: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    seconds: Mapped[float] = mapped_column(Double, default=0.0, server_default=text("0"))
+    cpu_seconds: Mapped[float] = mapped_column(Double, default=0.0, server_default=text("0"))
+    cost_usd: Mapped[float | None] = mapped_column(Double)
+    allowance_usd: Mapped[float] = mapped_column(Double, default=1.0, server_default=text("1"))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
