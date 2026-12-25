@@ -20,6 +20,8 @@ from openphotos.media.derive import to_signed64
 
 T0 = datetime(2024, 5, 1, 9, 0, 0)
 SCENE = 0xF0A1B2C3D4E5968F  # negative as a signed bigint
+# Smart search is off here; test_shots.py has it on.
+NO_SHOTS = {"groups": [], "totalGroups": 0, "totalPhotos": 0, "state": "off", "unseen": 0}
 
 
 async def shot(app: FastAPI, lib: uuid.UUID, second: int = 0, **columns: Any) -> uuid.UUID:
@@ -74,6 +76,7 @@ async def test_what_is_compared(app: FastAPI, who: Who, api: httpx.AsyncClient) 
         "totalPhotos": 0,
         "compared": 1,
         "waiting": 0,
+        "shots": NO_SHOTS,
     }
     second = await shot(app, lib, 2, phash=to_signed64(SCENE ^ 0b111))
     await shot(app, lib, 3, kind="video", mime="video/mp4")
@@ -88,6 +91,7 @@ async def test_what_is_compared(app: FastAPI, who: Who, api: httpx.AsyncClient) 
         "totalPhotos": 2,
         "compared": 2,
         "waiting": 2,
+        "shots": NO_SHOTS,
     }
     who.be("bob")
     assert await groups(api) == []

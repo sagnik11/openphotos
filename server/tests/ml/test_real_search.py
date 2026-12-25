@@ -12,6 +12,8 @@ import hashlib
 import os
 import sys
 import time
+import uuid
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +21,14 @@ import numpy as np
 import pytest
 import pyvips
 
+from openphotos.library.similar import Hashed
 from openphotos.media.sandbox import SandboxLimits, decode, pixels
 from openphotos.ml import files, manifest, siglip
+from openphotos.ml.index import Block
 from openphotos.ml.manifest import Model, ModelFile
 from openphotos.ml.search import embed_text, less
 from openphotos.ml.sessions import Sessions
+from openphotos.ml.shots import group_shots
 from openphotos.storage import MemoryStore
 
 pytestmark = [
@@ -187,6 +192,13 @@ async def originals() -> dict[str, bytes]:
 
 async def see(sessions: Sessions, store: MemoryStore, model: Model, original: bytes) -> Any:
     """The vector of a picture, from its 400 px thumbnail as in the ``embed`` job."""
+    return (await look(sessions, store, model, original))[0]
+
+
+async def look(
+    sessions: Sessions, store: MemoryStore, model: Model, original: bytes
+) -> tuple[Any, int]:
+    """The same, and its hash."""
     made = await decode(original, SandboxLimits(), want_preview=False)
     small = next(t.data for t in made.derived.sized if t.name == "thumb_m")
     picture = await pixels(small, SandboxLimits(), width=224, height=224, squash=True)
@@ -197,7 +209,9 @@ async def see(sessions: Sessions, store: MemoryStore, model: Model, original: by
     async with sessions.onnx(model.files["image"], obtain) as session:
         given = {session.inputs[0]: siglip.pixel_values([picture])}
         (out,) = await session.run(given, [model.settings["output"]])
-    return np.asarray(out[0]) / np.linalg.norm(np.asarray(out[0], np.float32))
+    vector = np.asarray(out[0], np.float32)
+    assert made.derived.phash is not None
+    return vector / np.linalg.norm(vector), made.derived.phash
 
 
 @pytest.fixture(scope="module")
@@ -351,3 +365,55 @@ async def test_pictures_that_are_alike(
         }
         print(name, {k: round(v, 3) for k, v in scores.items()})
         assert min(scores.values()) >= strong
+
+
+async def test_similar_shots_of_an_event(
+    sessions: Sessions, store: MemoryStore, model: Model
+) -> None:
+    """Photos of NASA's photographers, from 2018 and 2019, public domain: four runs of 60, evenly
+    spaced and fixed before their result was known. ``nasa_shots.txt`` has the id, the capture time,
+    the number of the caption and the SHA-256 of each. This notices when the groups change. It is
+    too small to say how good they are: docs/design/search-and-people.md, section 7.4, does."""
+    import aiohttp
+
+    lines = Path(__file__).with_name("nasa_shots.txt").read_text().splitlines()
+    pins = [(ident, int(at), said, digest) for ident, at, said, digest in map(str.split, lines)]
+    gate = asyncio.Semaphore(4)
+    names = {"User-Agent": "search-test/1"}
+    async with aiohttp.ClientSession(raise_for_status=True, headers=names) as http:
+
+        async def one(ident: str, digest: str) -> tuple[Any, int]:
+            url = f"https://images-assets.nasa.gov/image/{ident}/{ident}~small.jpg"
+            async with gate:
+                async with http.get(url) as answer:
+                    data = await answer.read()
+                assert hashlib.sha256(data).hexdigest() == digest, ident
+                return await look(sessions, store, model, data)
+
+        looked = await asyncio.gather(*(one(ident, digest) for ident, _, _, digest in pins))
+    ids = [uuid.uuid4() for _ in pins]
+    said = {i: caption for i, (_, _, caption, _) in zip(ids, pins, strict=True)}
+    photos = [
+        Hashed(i, phash, at, None)
+        for i, (_, phash), (_, at, _, _) in zip(ids, looked, pins, strict=True)
+    ]
+    vectors = np.stack([v for v, _ in looked]).astype(np.float16)
+    limits = model.settings["shots"]
+    found = group_shots(photos, [Block(np.arange(len(ids)), ids, vectors)], limits)
+    pairs = [p for g in found.shots for p in combinations(g, 2)]
+    near = [
+        (a.id, b.id)
+        for a, b in combinations(photos, 2)
+        if a.taken_s is not None and b.taken_s is not None
+        if b.taken_s - a.taken_s <= limits["window"]
+    ]
+    right = sum(said[a] == said[b] for a, b in pairs)
+    chance = sum(said[a] == said[b] for a, b in near)
+    print(f"{len(found.shots)} groups, sizes {[len(g) for g in found.shots]}")
+    print(f"the same caption: {right} of {len(pairs)} pairs in a group", end=", ")
+    print(f"{chance} of {len(near)} pairs that are as close in time")
+    # When this was written: 11 groups, and 6 pairs with one caption, of 18 on a processor without
+    # VNNI and of 13 on one with it. The 8 bit model rounds differently there.
+    assert 8 <= len(found.shots) <= 14
+    assert max(len(g) for g in found.shots) <= 6
+    assert right >= 4

@@ -24,11 +24,12 @@ export function fitScale(image: Size, box: Size): number {
 /**
  * How far one may zoom. Never out past fit. In: to 200 % with deep-zoom tiles (full resolution is there), to 100 %
  * over the preview alone (more only magnifies the preview's pixels), and in any case at least four times fit so a
- * small picture can still be looked at closely.
+ * small picture can still be looked at closely. `reach`: as far as this, in CSS pixels of the picture's long edge,
+ * because another picture beside it goes that far.
  */
-export function limitsFor(image: Size, box: Size, tiled: boolean): Limits {
+export function limitsFor(image: Size, box: Size, tiled: boolean, reach = 0): Limits {
   const fit = fitScale(image, box)
-  return { fit, min: fit, max: Math.max(fit * 4, tiled ? 2 : 1) }
+  return { fit, min: fit, max: Math.max(fit * 4, tiled ? 2 : 1, reach / Math.max(image.width, image.height, 1)) }
 }
 
 /** Keeps the scale within the limits and the picture on screen: centred on an axis where it is smaller than the box. */
@@ -60,6 +61,25 @@ export function panBy(view: View, dx: number, dy: number, image: Size, box: Size
 
 /** Whether the view is zoomed in past fit (then dragging pans instead of swiping to the next photo). */
 export const isZoomed = (view: View, limits: Limits) => view.scale > limits.fit * 1.001
+
+/**
+ * What a view shows, without the picture's own size: the part of the picture in the middle of the box (0 to 1), and how
+ * long its long edge is on screen. The same spot of a smaller copy, or of the next shot, is as large and in the same place.
+ */
+export type Spot = { x: number; y: number; long: number }
+
+export const spotOf = (view: View, image: Size, box: Size): Spot => ({
+  x: (box.width / 2 - view.x) / view.scale / image.width,
+  y: (box.height / 2 - view.y) / view.scale / image.height,
+  long: Math.max(image.width, image.height) * view.scale,
+})
+
+export function viewAt(spot: Spot, image: Size, box: Size, limits: Limits): View {
+  const scale = clamp(spot.long / Math.max(image.width, image.height), limits.min, limits.max)
+  const x = box.width / 2 - spot.x * image.width * scale
+  const y = box.height / 2 - spot.y * image.height * scale
+  return clampView({ scale, x, y }, image, box, limits)
+}
 
 /**
  * Double-click and double-tap: from fit to 100 % (twice fit for a picture already shown at 100 %), from anything

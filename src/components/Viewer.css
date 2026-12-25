@@ -1,10 +1,14 @@
 /* The photo viewer (OP-006, OP-039): full screen, a bar on top, the stage, and the info panel beside it (a bottom
  * sheet on small screens). The stage is dark in both themes so photos are judged against neutral black. */
-.lightbox {
+.lightbox,
+.compare__pair {
   --stage: oklch(16% 0.01 265);
   --stage-ink: oklch(96% 0.005 265);
   --stage-muted: oklch(80% 0.01 265);
   --stage-chip: oklch(24% 0.012 265 / 0.86);
+}
+
+.lightbox {
   position: fixed;
   inset: 0;
   z-index: var(--z-dialog);

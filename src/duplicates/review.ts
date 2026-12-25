@@ -2,15 +2,21 @@
 import { getJson, postJson } from '../api/http'
 import type { Photo } from '../types'
 
-export type SimilarGroups = {
+export type Groups = {
   /** Ids of photos that look alike: the latest group first, the oldest photo of a group first. */
   groups: string[][]
   /** How many wait for a review, also when not all are in this answer. */
   totalGroups: number
   totalPhotos: number
+}
+
+/** Nearly identical photos, and beside them, from a server with smart search, similar shots. No photo is in two groups. */
+export type SimilarGroups = Groups & {
   /** Photos that were compared, and those that are not processed yet. */
   compared: number
   waiting: number
+  /** `off`: smart search is; `loading`: ask again in a moment. `unseen`: photos it has not looked at yet. */
+  shots?: Groups & { state: 'off' | 'loading' | 'ready'; unseen: number }
 }
 
 export type DuplicatesApi = {
@@ -23,6 +29,8 @@ export const duplicatesApi: DuplicatesApi = {
   list: (signal) => getJson<SimilarGroups>('/api/duplicates', { signal }),
   resolve: (keep, trash) => postJson('/api/duplicates/resolve', { keep, trash }).then(() => undefined),
 }
+
+export const fileName = (photo: Photo) => photo.server?.fileName ?? photo.name
 
 const pixels = (p: Photo) => (p.server?.width ?? 0) * (p.server?.height ?? 0)
 const withRaw = (p: Photo) => Number(!!p.server && (p.server.isRaw || p.server.pair !== null))

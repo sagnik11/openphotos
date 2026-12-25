@@ -13,7 +13,9 @@ import {
   lerpView,
   limitsFor,
   panBy,
+  spotOf,
   toggleTarget,
+  viewAt,
   visibleRect,
   wheelFactor,
   wheelPixels,
@@ -22,6 +24,7 @@ import {
   type Limits,
   type Point,
   type Size,
+  type Spot,
   type View,
 } from './zoom'
 
@@ -31,8 +34,12 @@ export type ZoomControls = {
   zoomOut(): void
   fit(): void
   actual(): void
+  /** What a double-click in the middle does at fit: to full size, or twice as large when it is shown in full size. */
+  closer(): void
   /** Pans by CSS pixels when zoomed in; false (nothing done) at fit, so the key can do something else. */
   pan(dx: number, dy: number): boolean
+  /** Shows what another stage shows; null: the whole picture. `onSpot` is not called for it. */
+  show(spot: Spot | null): void
 }
 
 export type SwipeDirection = 'prev' | 'next' | 'close'
@@ -52,6 +59,14 @@ type Props = {
   controls?: Ref<ZoomControls>
   /** Lies over the picture and moves and grows with it; what is in it is placed in parts of the picture (0% to 100%). */
   overlay?: ReactNode
+  /** Without buttons of its own: whoever shows the stage has them. */
+  bare?: boolean
+  /** Called when the user zooms or pans, for another stage to follow; null at fit. */
+  onSpot?: (spot: Spot | null) => void
+  /** What to show at first; null: the whole picture. */
+  startAt?: () => Spot | null
+  /** How long the long edge must be able to become, in CSS pixels (`limitsFor`). */
+  reach?: number
 }
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -104,7 +119,23 @@ export default function ZoomStage(props: Props) {
   return <Stage key={attempt} {...props} onRetry={() => setAttempt((n) => n + 1)} />
 }
 
-function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomedChange, onSwipe, controls, overlay, onRetry }: Props & { onRetry: () => void }) {
+function Stage({
+  sources,
+  alt,
+  size,
+  placeholder,
+  tilesUrl,
+  onManifest,
+  onZoomedChange,
+  onSwipe,
+  controls,
+  overlay,
+  bare = false,
+  onSpot,
+  startAt,
+  reach = 0,
+  onRetry,
+}: Props & { onRetry: () => void }) {
   const { t } = useTranslation()
   const boxRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -148,9 +179,9 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
     zoomed: false,
     percent: 0,
   })
-  const props = useRef({ tilesUrl, onManifest, onZoomedChange, onSwipe })
+  const props = useRef({ tilesUrl, onManifest, onZoomedChange, onSwipe, onSpot, startAt })
   useEffect(() => {
-    props.current = { tilesUrl, onManifest, onZoomedChange, onSwipe }
+    props.current = { tilesUrl, onManifest, onZoomedChange, onSwipe, onSpot, startAt }
   })
 
   /** Tiles are drawn once the picture is shown larger than the preview's own pixels. */
@@ -312,6 +343,7 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
       if (!s.image) return
       s.view = clampView(view, s.image, s.box, s.limits)
       if (!s.frame) s.frame = requestAnimationFrame(render)
+      props.current.onSpot?.(isZoomed(s.view, s.limits) ? spotOf(s.view, s.image, s.box) : null)
     },
     [render],
   )
@@ -389,12 +421,15 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
     const rect = box.getBoundingClientRect()
     s.box = { width: rect.width, height: rect.height }
     if (s.box.width <= 0 || s.box.height <= 0) return
-    const wasZoomed = s.view !== null && s.zoomed
+    // Not `s.zoomed`, which is a frame late: a stage that opens zoomed in is measured twice before its first frame.
+    const wasZoomed = s.view !== null && isZoomed(s.view, s.limits)
     s.image = image
-    s.limits = limitsFor(image, s.box, !!props.current.tilesUrl && s.manifestState !== 'failed')
-    s.view = wasZoomed && s.view ? clampView(s.view, image, s.box, s.limits) : fitView(image, s.box, s.limits)
+    s.limits = limitsFor(image, s.box, !!props.current.tilesUrl && s.manifestState !== 'failed', reach)
+    const start = s.view === null ? props.current.startAt?.() : null
+    if (start) s.view = viewAt(start, image, s.box, s.limits)
+    else s.view = wasZoomed && s.view ? clampView(s.view, image, s.box, s.limits) : fitView(image, s.box, s.limits)
     if (!s.frame) s.frame = requestAnimationFrame(render)
-  }, [image, render])
+  }, [image, reach, render])
 
   useEffect(() => {
     layout()
@@ -581,11 +616,19 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
       const s = st.current
       if (s.view && s.image) animateTo(zoomTo(s.view, 1, centre(), s.image, s.box, s.limits))
     },
+    closer: () => toggleAt(centre()),
     pan(dx, dy) {
       const s = st.current
       if (!s.view || !s.image || !isZoomed(s.view, s.limits)) return false
       animateTo(panBy(s.view, dx, dy, s.image, s.box, s.limits))
       return true
+    },
+    show(spot) {
+      const s = st.current
+      if (!s.image || !s.view) return
+      stopMotion()
+      s.view = spot ? viewAt(spot, s.image, s.box, s.limits) : fitView(s.image, s.box, s.limits)
+      if (!s.frame) s.frame = requestAnimationFrame(render)
     },
   }
   useImperativeHandle(controls, () => api)
@@ -654,7 +697,7 @@ function Stage({ sources, alt, size, placeholder, tilesUrl, onManifest, onZoomed
       ) : (
         detail === 'failed' && <StageNote key="detail-failed" text={t('viewer.detailFailed')} onRetry={retryDetail} />
       )}
-      {sized && (
+      {sized && !bare && (
         <div className="zoom-controls" role="group" aria-label={t('viewer.zoom.group')}>
           <Button iconOnly variant="ghost" aria-label={t('viewer.zoom.out')} aria-disabled={atLimit === 'min'} onClick={() => api.zoomOut()}>
             <Icon name="zoom-out" />

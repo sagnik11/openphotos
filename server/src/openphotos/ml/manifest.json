@@ -26,7 +26,8 @@
       "output": "pooler_output",
       "phrases": ["a photo of {}", "{}", "this is a photo of {}"],
       "text": { "weak": 0.035, "strong": 0.06, "usual": 1.5, "least": -0.02, "most": 0.03, "grow": 0.006 },
-      "similar": { "weak": 0.7, "strong": 0.85 }
+      "similar": { "weak": 0.7, "strong": 0.85 },
+      "shots": { "same": 0.88, "window": 120 }
     }
   },
   "people": {

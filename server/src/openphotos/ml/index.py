@@ -229,6 +229,11 @@ class VectorIndex:
         held = self._held.get(library_id)
         return held is not None and held.stamp is not None
 
+    def blocks(self, library_id: uuid.UUID) -> list[Block]:
+        """All that is held of a library, to work with in a thread."""
+        held = self._held.get(library_id)
+        return list(held.blocks) if held else []
+
     async def one(
         self,
         db: AsyncSession,
