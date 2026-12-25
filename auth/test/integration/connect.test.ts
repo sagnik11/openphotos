@@ -69,6 +69,28 @@ describeDb('connected apps', () => {
     expect(rows.rows).toEqual([{ scopes: ['photos.read', 'offline_access'] }]);
   });
 
+  it('a token that outlived its connection does not come back with the next one', async () => {
+    const left = (await connect(h.handler, member.cookie)).tokens.body.refresh_token as string;
+    const pending = (await connected(member.cookie)).pending;
+    const others = (await connect(h.handler, owner.cookie)).tokens.body.refresh_token as string;
+    // As a refresh in the moment of "Disconnect" leaves it: the connection is gone, its tokens are not.
+    await h.pool.query('DELETE FROM oauth_consents WHERE user_id = $1', [member.id]);
+    expect(await count('oauth_refresh_tokens', member.id)).toBe(2);
+
+    const now = (await connect(h.handler, member.cookie)).tokens.body.refresh_token as string;
+    const refused = await refresh(h.handler, left);
+    expect([refused.status, refused.body.error]).toEqual([400, 'invalid_grant']);
+    expect(await count('oauth_refresh_tokens', member.id)).toBe(1);
+    expect((await refresh(h.handler, others)).status).toBe(200);
+    // The same for a code that nobody has exchanged yet.
+    await connect(h.handler, member.cookie, { clientId: CLAUDE_CODE, redirectUri: LOOPBACK });
+    expect((await token(h.handler, pending)).body.error).toBe('invalid_grant');
+
+    // Saying yes again while connected ends nothing.
+    await connect(h.handler, member.cookie);
+    expect((await refresh(h.handler, now)).status).toBe(200);
+  });
+
   it('a new password ends them, and only those of this person', async () => {
     const was = await connected(member.cookie);
     const others = await connected(owner.cookie);

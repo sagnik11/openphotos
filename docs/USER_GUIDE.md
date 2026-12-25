@@ -422,7 +422,7 @@ On **Account** you can:
 - Change your name.
 - Change your password. This signs you out everywhere else and disconnects [connected apps](#connect-claude).
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
-- See **Where you are signed in**, and sign out any device, or all other devices.
+- See **Where you are signed in**, and sign out any device, or all other devices. That does not disconnect [connected apps](#connect-claude).
 - See your storage use.
 - See what your server does to find photos by description or by the text in them and to group people, and turn it on or off: see [Smart search and people](#smart-search-and-people).
 - Connect Claude to your photos, and disconnect it: see [Connect Claude](#connect-claude).

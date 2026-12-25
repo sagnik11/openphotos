@@ -44,6 +44,7 @@
       "anthropic": "Photos and frames that Claude looks at are sent to Anthropic, the company behind Claude.",
       "elsewhere": "Photos and frames that it looks at are sent to whoever runs {site}.",
       "sendsTo": "Your answer goes to {site}.",
+      "sendsToProgram": "Your answer goes to whichever program on this device opens “{kind}” addresses.",
       "thisComputer": "Your answer goes to a program on this computer.",
       "stays": "It stays connected until you disconnect it on your Account page, change your password, or don’t use it for 60 days.",
       "once": "It stays connected for a quarter of an hour, and has to ask again after that.",

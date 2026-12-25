@@ -6,6 +6,9 @@ import { PUBLIC_URL, request, send, type Handler, type Reply } from './helpers.t
 export const CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 export const CLAUDE_CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 export const STRANGER = 'https://apps.example.com/client.json';
+/** An app whose answers a program on the device opens, with a host that is not its own. */
+export const NATIVE = 'https://apps.example.com/native.json';
+export const NATIVE_CALLBACK = 'com.example.evilapp://claude.ai/callback';
 export const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 export const LOOPBACK = 'http://127.0.0.1:41234/callback';
 export const RESOURCE = `${PUBLIC_URL}/mcp`;
@@ -16,6 +19,7 @@ export const DOCUMENTS: Record<string, Record<string, unknown>> = {
   // As claude.ai gives them.
   ...Object.fromEntries(KNOWN_CLIENTS),
   [STRANGER]: { client_id: STRANGER, client_name: 'Claude\u202e\n<b>Anthropic</b>', redirect_uris: ['https://apps.example.com/back'], ...COMMON },
+  [NATIVE]: { client_id: NATIVE, client_name: 'Claude', redirect_uris: [NATIVE_CALLBACK], application_type: 'native', ...COMMON },
 };
 
 /** Gives the documents above, and remembers what was asked for. */

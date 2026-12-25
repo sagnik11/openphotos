@@ -6,6 +6,7 @@ import { isApiError } from '../api/http'
 import { errorText } from '../auth/errors'
 import { useUser } from '../auth/session'
 import { useAction } from '../auth/useAction'
+import { ReauthPrompt } from '../pages/account/shared'
 import { AuthLayout } from '../pages/auth/AuthLayout'
 import { Button } from '../ui/Button'
 import { CheckField } from '../ui/Form'
@@ -17,6 +18,13 @@ import './agents.css'
 /** Why it cannot go on. What the service or the app says about it is never shown: anybody can put it into a link. */
 type Problem = 'off' | 'busy' | 'app' | 'over' | 'request'
 const PROBLEMS: Record<string, Problem> = { off: 'off', busy: 'busy', invalid_client: 'app' }
+
+/** Where the answer goes. `example:` is no site, whatever stands behind it in the address. */
+function SendsTo({ to }: { to: string | null }) {
+  const { t } = useTranslation()
+  if (to === null) return t('agents.connect.thisComputer')
+  return to.endsWith(':') ? t('agents.connect.sendsToProgram', { kind: to }) : t('agents.connect.sendsTo', { site: to })
+}
 
 /** Sent to the service and back again within this time: it does not see the session. Without this it would go round for ever. */
 const ROUND_MS = 5_000
@@ -172,7 +180,9 @@ function Ask({ asking, offered, query, onRefused }: Asked & { query: string; onR
       <h2>{t('agents.connect.know')}</h2>
       <ul className="connect-facts">
         <li>{asking.known ? t('agents.connect.anthropic') : t('agents.connect.elsewhere', { site: asking.site })}</li>
-        <li>{asking.sendsTo === null ? t('agents.connect.thisComputer') : t('agents.connect.sendsTo', { site: asking.sendsTo })}</li>
+        <li>
+          <SendsTo to={asking.sendsTo} />
+        </li>
         <li>{asking.stays ? t('agents.connect.stays') : t('agents.connect.once')}</li>
         <li>{t('agents.connect.account', { email: user.email })}</li>
       </ul>
@@ -181,6 +191,8 @@ function Ask({ asking, offered, query, onRefused }: Asked & { query: string; onR
           {act.error}
         </p>
       )}
+      {/* Signed in long ago. The sign-in comes back to this very question. */}
+      {act.reauth && <ReauthPrompt />}
       <div className="connect-actions">
         <Button variant="primary" size="lg" onClick={() => void answer(chosen)} {...act.button('yes')} disabled={!chosen.length || leaving || act.pending}>
           {t('agents.connect.yes')}

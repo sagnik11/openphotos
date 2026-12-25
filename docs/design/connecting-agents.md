@@ -97,6 +97,8 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 | Making the server fetch an address (SSRF) | Nothing is fetched for somebody without a session. For the others: https, the usual port, a public address that is resolved once and connected to, not this server itself, no redirects, 5 KB, 5 seconds |
 | Registering apps to fill the database | There is no registration. An app gets a row only when a person who is signed in opens its question |
 | Sending the owner a link that connects the outsider's app | The page is shown every time and says which app asks and where the answer goes, warns about apps the server does not know, and says to cancel if one came by a link. The answer needs a click, the CSRF header and the signed question, which is good for ten minutes |
+| Using this server's address to send people elsewhere, or to learn who is signed in | Until the person has answered, every error ends on the page of this server. What cannot work (no PKCE S256, another resource, an unknown permission) is refused before the provider sees it, and an answer of the provider that leaves this server is not passed on |
+| An app whose answers go to `evil://claude.ai/...` | The host is shown for web addresses only. For any other, the page says that the answer goes to whichever program opens `evil:` addresses |
 | Framing the page to steal the click | `frame-ancestors 'none'`, as everywhere |
 | Stealing the code on its way | PKCE S256 is required, and the code goes only to an address in the app's description. **On the person's own computer any program can listen at a loopback address**; that is so for every program that signs in this way |
 | Guessing a link | 256 bits, and a limit per address |
@@ -105,10 +107,16 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 
 They connect their own account and get their own view. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location unless its owner chose to include it, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
 
+### A browser session that was left open, or stolen
+
+A connection outlives the session it was made in. So a yes needs a sign-in of the last 12 hours, like adding a passkey; the page asks for it and then goes on with the same question. "Sign out all other devices" does not end connections, and says so with a link to Connected apps.
+
 ### A hostile app, or a token that was stolen
 
 * An access token is good for 15 minutes and for `/mcp` only. No other route accepts it. `/mcp` accepts nothing else, in particular no session cookie, so a page in the browser cannot use it. It refuses the `Origin` of any other site.
 * Refresh tokens change with each use. One that is used again after 30 seconds ends all tokens of that connection.
+* A refresh that is under way in the moment of "Disconnect" can leave a token behind. It opens nothing, and it is removed before the same person connects the same app again.
+* An access token is tied to a connection by person, app and time, in whole seconds. One that was made in the very second in which its connection ended and a new one began works on, for 15 minutes at most and with the permissions of the new connection.
 * What an app calls itself is shown without control and direction marks, at most 60 characters, always next to the host of its description, which it cannot make up.
 * The damage it can do is that of its permission: with Look it can read everything the person sees, within the limits. That includes documents and screenshots, and what is written in them. That cannot be taken back, as with a person one has shared with.
 

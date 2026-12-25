@@ -966,6 +966,8 @@
       "revokeOthers": "Sign out all other devices",
       "revoked": "That device was signed out.",
       "revokedOthers": "All other devices were signed out.",
+      "appsStay": "Signing out devices doesn’t disconnect apps such as Claude.",
+      "toApps": "See your connected apps",
       "loading": "Loading your sessions…",
       "loadFailed": "Your sessions could not be loaded. {reason}",
       "revoking": "Signing out…"

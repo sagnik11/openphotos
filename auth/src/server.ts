@@ -10,7 +10,7 @@ import { toNodeHandler } from 'better-auth/node';
 import { BASE_PATH, type Auth } from './auth.ts';
 import { setClientIpHeader } from './client-ip.ts';
 import type { Config } from './config.ts';
-import { AUTHORIZE_PATH, CONNECT_ROUTES, TOKEN_PATH, cleanAuthorize, cleanToken } from './connect.ts';
+import { AUTHORIZE_PATH, CONNECT_ROUTES, TOKEN_PATH, cleanAuthorize, cleanToken, staysHere } from './connect.ts';
 import { isDatabaseUnavailable, pingDatabase, type Pingable } from './db.ts';
 import { BASE_ROUTES, guardRequest, routeTable, type RouteTable } from './guard.ts';
 import { log } from './log.ts';
@@ -74,6 +74,8 @@ export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...B
     if (authorizing && response.status >= 400 && response.status < 500) {
       return toConnectPage(response.status === 429 ? 'busy' : response.status === 404 ? 'off' : 'invalid_client');
     }
+    // An error that the provider would tell the app. Nobody has said yes to that app yet.
+    if (authorizing && !staysHere(response, { publicUrl: auth.options.baseURL })) return toConnectPage('invalid_request');
     // Auth responses carry session state; never let a cache keep them.
     const headers = new Headers(response.headers);
     headers.set('cache-control', 'no-store');

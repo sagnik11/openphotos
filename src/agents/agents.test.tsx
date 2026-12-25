@@ -93,6 +93,23 @@ describe('the question', () => {
     expect(screen.getByText('Your answer goes to a program on this computer.')).toBeInTheDocument()
   })
 
+  it('does not call a kind of address a site', async () => {
+    server({ known: false, site: 'apps.example.com', sendsTo: 'evilapp:' })
+    renderApp(`/connect?${SIGNED}`)
+    expect(await screen.findByText('Your answer goes to whichever program on this device opens “evilapp:” addresses.')).toBeInTheDocument()
+  })
+
+  it('asks for the sign-in again after a long time, and comes back to the same question', async () => {
+    const calls = server({}, {}, { 'POST /api/auth/oauth2/consent': { status: 403, body: { code: 'SESSION_NOT_FRESH', message: 'Sign in again to continue.' } } })
+    renderApp(`/connect?${SIGNED}`)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign in again' }))
+    await screen.findByRole('heading', { name: 'Sign in' })
+    expect(new URLSearchParams(where().search).get('next')).toBe(`/connect?${SIGNED}`)
+    expect(calls.find('POST', '/api/auth/oauth2/consent')).toHaveLength(1)
+    expect(go).not.toHaveBeenCalled()
+  })
+
   it('tells the app when the answer is no', async () => {
     const calls = server({}, {}, { 'POST /api/auth/oauth2/consent': { body: { url: 'https://claude.ai/api/mcp/auth_callback?error=access_denied' } } })
     renderApp(`/connect?${SIGNED}`)
@@ -145,6 +162,11 @@ describe('the section on the Account page', () => {
     const calls = server({}, { connections: [connection, { ...connection, id: 'c2', name: null, site: 'apps.example.com', known: false }] }, { 'DELETE /api/agents/connections/c1': { status: 204 } })
     renderApp('/account')
     const panel = await section()
+    // Beside "Sign out all other devices", which does not end them.
+    const sessions = screen.getByRole('region', { name: 'Where you are signed in' })
+    expect(await within(sessions).findByText(/doesn’t disconnect apps such as Claude/)).toBeInTheDocument()
+    const there = within(sessions).getByRole('link', { name: 'See your connected apps' }).getAttribute('href')!
+    expect(document.querySelector(there)).toHaveTextContent('Connected apps')
     expect(panel.getByLabelText('Address of this server for Claude')).toHaveValue(`${SITE}/mcp`)
     expect(panel.getByText(`claude mcp add --transport http openphotos ${SITE}/mcp`)).toBeInTheDocument()
     expect(panel.getByText('Described at apps.example.com')).toBeInTheDocument()
@@ -182,5 +204,6 @@ describe('the section on the Account page', () => {
     await screen.findByRole('heading', { name: 'Account' })
     await waitFor(() => expect(calls.find('GET', '/api/agents')).toHaveLength(1))
     expect(screen.queryByRole('region', { name: 'Connected apps' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'See your connected apps' })).not.toBeInTheDocument()
   })
 })
