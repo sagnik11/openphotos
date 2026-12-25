@@ -19,6 +19,7 @@ from openphotos.ids import uuid7
 PUBLIC_URL = "https://photos.example.test"
 APP = "https://claude.ai/oauth/claude-code-client-metadata"
 LOOK = "photos.read"
+ORGANISE = "photos.organise"
 KEY = Ed25519PrivateKey.from_private_bytes(b"openphotos test key, not secret!")
 KEY_ID = uuid.UUID("01890000-0000-7000-8000-000000000001")
 
@@ -136,20 +137,20 @@ class Mcp:
             headers={**sent, **{k.replace("_", "-"): v for k, v in headers.items()}},
         )
 
-    async def result(self, name: str, **arguments: Any) -> dict[str, Any]:
+    async def result(self, name: str, /, **arguments: Any) -> dict[str, Any]:
         """The whole result of a tool, which may be an error."""
         response = await self.post("tools/call", {"name": name, "arguments": arguments})
         assert response.status_code == 200, response.text
         return response.json()["result"]
 
-    async def call(self, name: str, **arguments: Any) -> dict[str, Any]:
+    async def call(self, name: str, /, **arguments: Any) -> dict[str, Any]:
         """What a tool found."""
         result = await self.result(name, **arguments)
         assert result["isError"] is False, result
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
         return result["structuredContent"]
 
-    async def refusal(self, name: str, **arguments: Any) -> str:
+    async def refusal(self, name: str, /, **arguments: Any) -> str:
         """Why a tool said no."""
         result = await self.result(name, **arguments)
         assert result["isError"] is True, result

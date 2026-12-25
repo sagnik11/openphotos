@@ -111,6 +111,22 @@ async def album_out(db: AsyncSession, library_id: uuid.UUID, album_id: uuid.UUID
     return out
 
 
+async def create(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    name: str,
+    *,
+    by: uuid.UUID,
+    photos: Sequence[uuid.UUID],
+) -> Album:
+    """A new album. The caller has checked the photos, and commits."""
+    album = Album(library_id=library_id, name=name, created_by=by)
+    db.add(album)
+    await db.flush()
+    await add_assets(db, library_id, album.id, photos)
+    return album
+
+
 async def owned_assets(
     db: AsyncSession, library_id: uuid.UUID, asset_ids: Sequence[uuid.UUID]
 ) -> set[uuid.UUID]:

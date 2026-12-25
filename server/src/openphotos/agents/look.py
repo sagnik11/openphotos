@@ -38,7 +38,7 @@ from openphotos.db.models import Album, AlbumAsset, Asset, Library, Tag
 from openphotos.library import facets, tags
 from openphotos.library import people as people_service
 from openphotos.library import places as place_service
-from openphotos.library.albums import list_albums
+from openphotos.library.albums import AlbumOut, list_albums
 from openphotos.library.filters import Filter
 from openphotos.library.listing import BadCursor, count_of, list_assets
 from openphotos.library.people import names_in
@@ -505,6 +505,21 @@ def _named_like(name: str, wanted: str | None) -> bool:
     return wanted is None or normalize(wanted) in normalize(name)
 
 
+def album_facts(ctx: Context, album: AlbumOut) -> dict[str, Any]:
+    own = album.role == "owner"
+    return _without_nothing(
+        {
+            "id": str(album.id),
+            "name": album.name,
+            "photos": album.count,
+            "shared_with": album.shared_with or None,
+            "shared_by": None if own else (album.owner_name or "another person"),
+            "can_add_photos": None if own else album.role == "contributor",
+            "link": ctx.address(f"/{'albums' if own else 'shared'}/{album.id}"),
+        }
+    )
+
+
 @tool(
     "list_albums",
     title="List albums",
@@ -519,21 +534,7 @@ async def list_albums_tool(ctx: Context, args: ListAlbums) -> Result:
         lambda db: list_albums(db, ctx.lib.library_id),
         lambda db: shared_with_me(db, ctx.lib.user_id),
     )
-    found = [
-        _without_nothing(
-            {
-                "id": str(a.id),
-                "name": a.name,
-                "photos": a.count,
-                "shared_with": a.shared_with or None,
-                "shared_by": None if a.role == "owner" else (a.owner_name or "another person"),
-                "can_add_photos": None if a.role == "owner" else a.role == "contributor",
-                "link": ctx.address(f"/{'albums' if a.role == 'owner' else 'shared'}/{a.id}"),
-            }
-        )
-        for a in (*mine, *shared)
-        if _named_like(a.name, args.name)
-    ]
+    found = [album_facts(ctx, a) for a in (*mine, *shared) if _named_like(a.name, args.name)]
     page, cursor = _page_of(found, args.cursor)
     return Result(
         {"albums": page, "total": len(found)} | ({"next_cursor": cursor} if cursor else {})

@@ -15,7 +15,8 @@ One serial story in `tests/journey.spec.ts`:
    (then, through the API, an album is shared to the member by email and downloaded as a ZIP whose files match)
    then connected apps: the official MCP client, in both protocol versions, finds the sign-in from the 401, the
    owner says yes in the browser, it searches, looks at pictures, fetches an original through a link (SHA-256),
-   sees frames of the video and fetches clips of it through links,
+   sees frames of the video and fetches clips of it through links, is refused when it wants to make an album,
+   asks the owner once more and then makes one and tags a photo,
    refreshes its token, and is refused after Disconnect. The member's app sees only the shared album
 6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
 7. export, erase, import: favorites, corrected dates and places and albums are set, everything is exported, the

@@ -159,7 +159,7 @@ describe('the section on the Account page', () => {
   const section = async () => within(await screen.findByRole('region', { name: 'Connected apps' }))
 
   it('says how to connect, and ends a connection', async () => {
-    const calls = server({}, { connections: [connection, { ...connection, id: 'c2', name: null, site: 'apps.example.com', known: false }] }, { 'DELETE /api/agents/connections/c1': { status: 204 } })
+    const calls = server({}, { permissions: ['photos.read', 'photos.organise'], connections: [connection, { ...connection, id: 'c2', name: null, site: 'apps.example.com', known: false }] }, { 'DELETE /api/agents/connections/c1': { status: 204 } })
     renderApp('/account')
     const panel = await section()
     // Beside "Sign out all other devices", which does not end them.
@@ -170,6 +170,7 @@ describe('the section on the Account page', () => {
     expect(panel.getByLabelText('Address of this server for Claude')).toHaveValue(`${SITE}/mcp`)
     expect(panel.getByText(`claude mcp add --transport http openphotos ${SITE}/mcp`)).toBeInTheDocument()
     expect(panel.getByText('Described at apps.example.com')).toBeInTheDocument()
+    expect(panel.getByText('To change what an app may do, disconnect it and connect it again.')).toBeInTheDocument()
     await userEvent.click(panel.getByRole('button', { name: 'Disconnect Claude' }))
     expect(await panel.findByText('Claude is disconnected.')).toBeInTheDocument()
     expect(calls.find('DELETE', '/api/agents/connections/c1')).toHaveLength(1)

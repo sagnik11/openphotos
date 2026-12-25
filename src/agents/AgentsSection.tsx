@@ -90,6 +90,7 @@ export function AgentsSection({ onShown }: { onShown?: (shown: boolean) => void 
           ))}
         </ul>
       )}
+      {connections.length > 0 && on && agents.permissions.length > 1 && <p className="field-hint">{t('agents.changeIt')}</p>}
       {on && (
         <details className="connect-how" open={connections.length === 0}>
           <summary>{t('agents.how.title')}</summary>

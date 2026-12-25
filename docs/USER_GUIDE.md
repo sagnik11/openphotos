@@ -466,12 +466,20 @@ You can connect Claude to your photos and ask for them in your own words: "find 
 - **Claude on the web or in the app:** open the connectors in the settings, add a custom connector and paste the address.
 - **Claude Code:** run `claude mcp add --transport http openphotos https://<your domain>/mcp`. Then start Claude Code, enter `/mcp` and choose openphotos to sign in.
 
-Claude then opens a page of your server. Sign in, read who asks and what it may do, and click **Connect**. Only do that if you have just started it yourself.
+Claude then opens a page of your server. Sign in, read who asks and choose what it may do:
 
-- Claude sees what you see, also albums others share with you, and the text that was read in your photos. It can't delete or share anything.
+- **Look** is ticked: it finds and shows your photos.
+- **Organise** is not: tick it if Claude should also make albums, put photos into albums and take them out, and set favorites and tags.
+
+Then click **Connect**. Only do that if you have just started it yourself.
+
+- Claude sees what you see, also albums others share with you, and the text that was read in your photos. It can't delete photos, share albums or upload, whatever you tick.
 - **Pictures and frames it looks at are sent to Anthropic**, the company behind Claude.
 - It can look into videos: "when does she blow out the candles?" It sees single frames, without the sound. Ask for a clip of up to a minute, and say so if you want it in the original quality; else you get a small one. A clip begins a little before the moment you name. Your video stays as it is.
 - When you ask for a file or a clip, it gives you a link that works for ten minutes. Whoever has the link has the file.
+- With **Organise** you can say "make an album of the best photos from Lisbon" or "tag these with garden". Claude says what it changed, up to 200 photos at a time, and you can undo all of it: take photos out, delete the album or the tag, or ask Claude to take it back. It changes your own photos only.
+- **Albums you share:** whoever sees the album also sees a photo that is put into it. OpenPhotos refuses such a change until Claude says that you know. Read what Claude asks before you say yes.
+- **To allow more or less later**, click **Disconnect** under **Account > Connected apps**, connect again in Claude, and tick what you want.
 - To end it, click **Disconnect** under **Account > Connected apps**. It works at once. A new password ends it too, and so do 60 days without use.
 - **For the owner:** the switch **Connected apps on this server** turns it off for everybody.
 

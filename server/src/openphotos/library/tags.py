@@ -181,7 +181,7 @@ async def of_selection(
 # --- Writing. Nothing here commits ------------------------------------------------------------
 
 
-async def _find(
+async def find(
     db: AsyncSession, library_id: uuid.UUID, names: Sequence[str]
 ) -> dict[str, tuple[uuid.UUID, str]]:
     """The tag of each name that has one. They cannot be deleted before the commit."""
@@ -208,7 +208,7 @@ async def ensure(
     wanted = list(dict.fromkeys(names))
     if not wanted:
         return {}
-    found = await _find(db, library_id, wanted)
+    found = await find(db, library_id, wanted)
     new = [name for name in wanted if name not in found]
     if not new:
         return found
@@ -229,7 +229,7 @@ async def ensure(
             for name in sorted(new, key=lambda n: (n.lower(), n))
         ]
         await db.execute(insert(Tag).values(rows).on_conflict_do_nothing())
-    return await _find(db, library_id, wanted)
+    return await find(db, library_id, wanted)
 
 
 async def put(

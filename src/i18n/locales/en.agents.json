@@ -8,6 +8,7 @@
     "connected": "Connected on {date}",
     "used": "last used on {date}",
     "neverUsed": "not used yet",
+    "changeIt": "To change what an app may do, disconnect it and connect it again.",
     "disconnect": "Disconnect",
     "disconnectNamed": "Disconnect {name}",
     "disconnecting": "Disconnecting…",
@@ -21,7 +22,7 @@
       },
       "organise": {
         "name": "Organise.",
-        "body": "Make albums, put photos into albums and take them out, and change favorites and tags. You can undo all of it here."
+        "body": "Make albums, put photos into albums and take them out, and change favorites and tags. In an album you share, others see the photos that are put there. You can undo all of it here."
       }
     },
     "how": {
@@ -39,7 +40,7 @@
       "onlyIfYou": "Only continue if you have just started this yourself. If you came here by a link that somebody sent you, cancel.",
       "unknown": "This server doesn’t know this app. It calls itself “{name}” and describes itself at {site}. Anybody can choose such a name. Only continue if you trust {site} with your photos.",
       "may": "What it may do",
-      "never": "It can never delete or share anything, upload, or change accounts and settings.",
+      "never": "It can never delete a photo, share an album with somebody, upload, or change accounts and settings.",
       "know": "Good to know",
       "anthropic": "Photos and frames that Claude looks at are sent to Anthropic, the company behind Claude.",
       "elsewhere": "Photos and frames that it looks at are sent to whoever runs {site}.",

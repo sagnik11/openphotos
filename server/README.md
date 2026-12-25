@@ -3518,7 +3518,8 @@ A person can connect Claude to their own photos. The whole picture, with the sec
 | `PUT /api/agents/server` | `{on}`, the owner only |
 
 - **Tools** are registered in `agents/registry.py` (`_MODULES`); `agents/look.py` and `agents/video.py` have those
-  that read. They call the functions behind the ordinary routes. Do not write a query with access rules of its own there.
+  that read, `agents/organise.py` those that change albums, favorites and tags. They call the functions behind the
+  ordinary routes. Do not write a query with access rules of its own there.
 - **Links** to something other than the original are a new entry in `agents/links.py` (`KINDS`); a clip of a video is one.
 - **Two `VideoCuts`** are on `app.state`: `agent_looks` for frames and plans, and `agent_clips` for clips, which
   keep their turn until they are sent.

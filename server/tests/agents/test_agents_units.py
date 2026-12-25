@@ -351,15 +351,25 @@ LOOK_TOOLS = [
     "view_video",
     "get_video_clip",
 ]
+ORGANISE_TOOLS = [
+    "create_album",
+    "add_to_album",
+    "remove_from_album",
+    "set_favorite",
+    "add_tags",
+    "remove_tags",
+]
 
 
 def test_these_are_all_the_tools_there_are() -> None:
     """Whoever adds one names it here too. Never one that deletes, shares, invites, uploads,
     exports, names or merges people, or touches accounts, keys, backups, storage or switches."""
     tools = registry.load()
-    assert list(tools) == LOOK_TOOLS
-    assert registry.permissions() == ["photos.read"]
-    assert {t.permission for t in tools.values()} == {registry.LOOK}
+    assert list(tools) == LOOK_TOOLS + ORGANISE_TOOLS
+    assert registry.permissions() == ["photos.read", "photos.organise"]
+    assert [t.name for t in tools.values() if t.permission == registry.LOOK] == LOOK_TOOLS
+    taking = [t.name for t in tools.values() if t.destroys]
+    assert taking == ["remove_from_album", "remove_tags"]
 
 
 @pytest.mark.parametrize("tool", registry.load().values(), ids=lambda t: t.name)
@@ -433,7 +443,7 @@ def test_an_answer_that_is_too_long_is_not_sent() -> None:
 
 CHALLENGE = (
     f'Bearer resource_metadata="{PUBLIC_URL}/.well-known/oauth-protected-resource/mcp", '
-    'scope="photos.read"'
+    'scope="photos.read photos.organise"'
 )
 
 
@@ -520,7 +530,7 @@ async def test_the_documents_for_the_sign_in() -> None:
                 "resource": f"{PUBLIC_URL}/mcp",
                 "resource_name": "OpenPhotos",
                 "authorization_servers": [f"{PUBLIC_URL}/api/auth"],
-                "scopes_supported": ["photos.read"],
+                "scopes_supported": ["photos.read", "photos.organise"],
                 "bearer_methods_supported": ["header"],
             }
         r = await http.get("/.well-known/oauth-authorization-server/api/auth")

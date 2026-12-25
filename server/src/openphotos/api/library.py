@@ -446,6 +446,29 @@ async def _checked_assets(
     return list(dict.fromkeys(shown[i] for i in wanted))
 
 
+async def put_in(db: AsyncSession, album: Album, ids: list[uuid.UUID]) -> int:
+    """Adds checked assets to an album the user may add to; returns how many were new. Does not
+    commit."""
+    count = await album_service.add_assets(db, album.library_id, album.id, ids)
+    if count:
+        await enqueue_album_check(db, album.id)  # if it is shared (OP-063)
+    return count
+
+
+async def take_out(
+    db: AsyncSession, lib: LibraryRef, access: AlbumAccess, asset_ids: list[uuid.UUID]
+) -> int:
+    """Takes assets out of an album the user may change: the owner any, a contributor only those of
+    their own library (others' ids are skipped). Does not commit."""
+    # Either file of a pair may hold the membership.
+    if access.is_owner:
+        ids = await with_partners(db, None, asset_ids)
+    else:
+        ids = await with_partners(db, lib.library_id, asset_ids)
+        ids = list(await album_service.own_assets(db, lib.library_id, ids))
+    return await album_service.remove_assets(db, access.album.library_id, access.album.id, ids)
+
+
 async def _checked_cover(
     db: AsyncSession, lib: LibraryRef, album_id: uuid.UUID, asset_id: uuid.UUID
 ) -> uuid.UUID:
@@ -473,10 +496,7 @@ async def list_albums(lib: Lib, db: Db) -> list[AlbumOut]:
 @router.post("/albums", response_model=AlbumOut, status_code=201)
 async def create_album(body: AlbumCreate, lib: Lib, db: Db) -> AlbumOut:
     ids = await _checked_assets(db, lib, body.asset_ids)
-    album = Album(library_id=lib.library_id, name=body.name, created_by=lib.user_id)
-    db.add(album)
-    await db.flush()
-    await album_service.add_assets(db, lib.library_id, album.id, ids)
+    album = await album_service.create(db, lib.library_id, body.name, by=lib.user_id, photos=ids)
     await db.commit()
     return await album_service.album_out(db, lib.library_id, album.id)
 
@@ -522,9 +542,7 @@ async def add_to_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> Count
     already. The owner, or a contributor of a shared album (their assets stay in their library)."""
     album = (await _contributable(db, lib, album_id)).album
     ids = await _checked_assets(db, lib, body.asset_ids)
-    count = await album_service.add_assets(db, album.library_id, album.id, ids)
-    if count:
-        await enqueue_album_check(db, album.id)  # if it is shared (OP-063)
+    count = await put_in(db, album, ids)
     await db.commit()
     return Counted(count=count)
 
@@ -534,14 +552,7 @@ async def remove_from_album(album_id: str, body: AssetIds, lib: Lib, db: Db) -> 
     """Takes assets out of the album (they stay in their library). The owner may take out any;
     a contributor only assets of their own library (others' ids are skipped)."""
     access = await _contributable(db, lib, album_id)
-    album = access.album
-    # Either file of a pair may hold the membership.
-    if access.is_owner:
-        ids = await with_partners(db, None, body.asset_ids)
-    else:
-        ids = await with_partners(db, lib.library_id, body.asset_ids)
-        ids = list(await album_service.own_assets(db, lib.library_id, ids))
-    count = await album_service.remove_assets(db, album.library_id, album.id, ids)
+    count = await take_out(db, lib, access, body.asset_ids)
     await db.commit()
     return Counted(count=count)
 
