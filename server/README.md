@@ -1847,7 +1847,7 @@ clean = await must_clean(db, viewer_library=..., library_id=video.library_id, as
 sheet = await cuts.contact_sheet(store, video, max_bytes=100_000, count=16)
 sheet = await cuts.frames(store, video, 61.5, 64, count=9, max_bytes=100_000)
 clip = await cuts.clip(store, video, 60, 90, quality="preview", remove_location=clean)
-response = StreamingResponse(clip.body, media_type=clip.mime)  # or await clip.body.aclose()
+response = DecryptedStream(clip.body, clip.body, status_code=200, headers={...})
 ```
 
 * `contact_sheet` and `frames` give one picture (WebP, or JPEG with `jpeg=True`) of at most
@@ -1860,6 +1860,9 @@ response = StreamingResponse(clip.body, media_type=clip.mime)  # or await clip.b
   `clip.start` and `clip.length` are the real ones. `clip.size` is exact and known before the first
   byte. `preview` is cut from the 720p copy (or from the original where that is what plays),
   `original` from the original.
+* Somebody has to end `clip.body`: read it to its end or `aclose` it. `DecryptedStream` of
+  `media/delivery.py` does that when the client goes away too; Starlette's own `StreamingResponse`
+  does not, and the turn would be taken until the 10 minutes are over.
 * Release the database connection before the calls that read (`load_video` and `must_clean` are the
   only ones that need it).
 

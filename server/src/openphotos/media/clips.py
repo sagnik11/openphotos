@@ -224,7 +224,8 @@ class Clip:
 
 class ClipBody:
     """The bytes of a clip, once. Reading to the end, an error, ``aclose`` and ``CLIP_LIFETIME`` all
-    end the reading from the bucket, remove what was in scratch space and free the turn."""
+    end the reading from the bucket, remove what was in scratch space and free the turn. Send it
+    with ``openphotos.media.delivery.DecryptedStream``, which closes it when the client is gone."""
 
     def __init__(
         self, pieces: AsyncIterator[bytes], held: AsyncExitStack[bool | None], lifetime: float

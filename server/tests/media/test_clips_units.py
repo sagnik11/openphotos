@@ -7,9 +7,10 @@ import os
 import random
 import struct
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import clipkit as ck
 import numpy as np
@@ -19,6 +20,7 @@ from openphotos.config import Settings
 from openphotos.crypto.store import EncryptedStore
 from openphotos.media import clips, frames, mp4cut, ranges
 from openphotos.media.clips import Clip, Video, VideoCuts
+from openphotos.media.delivery import DecryptedStream
 from openphotos.media.mp4index import Movie, Unindexed, ints, read_index
 from openphotos.storage.errors import NotFound
 
@@ -449,6 +451,26 @@ async def test_a_clip_that_nobody_fetches_gives_its_turn_back(
     await again.body.aclose()
     with pytest.raises(clips.Expired):
         await body(left)
+
+
+async def test_a_client_that_goes_away_gives_the_turn_back(
+    bucket: ck.LazyBucket, settings: Settings, tmp_path: Path
+) -> None:
+    video = stored(bucket, tmp_path, ck.Handmade().build())
+    cuts = VideoCuts(settings, at_once=1, wait_seconds=0.05)
+
+    async def gone(message: MutableMapping[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            raise OSError("the client is gone")
+
+    for _ in range(2):
+        clip = await cuts.clip(
+            EncryptedStore(bucket), video, 0, 5, quality="original", remove_location=False
+        )
+        response = DecryptedStream(clip.body, clip.body, status_code=200, headers={})
+        with pytest.raises(OSError, match="gone"):
+            await response.stream_response(gone)
+        assert bucket.open == 0
 
 
 async def test_cancelled_halfway_stops_reading_and_frees_the_turn(
