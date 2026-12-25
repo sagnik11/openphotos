@@ -3186,7 +3186,7 @@ openphotos-2026-12-22-part-01/
   `mime`, `kind`, `isRaw`, `pairedWith`, `favorite`, `takenAt` (`local`, `tzOffsetMin`, `utc`,
   `source`, `confidence`), `takenAtOriginal`, `location` (`lat`, `lon`, `alt`, `source`),
   `locationOriginal`, `locationRemoved`, `uploadedAt`, `width`, `height`, `durationMs`, `camera`,
-  `albums`, `tags` (names), with `includePeople` `people` (names) and with `includeText` `text` (or null). `source: "user"` marks a correction; the `...Original` fields hold what the file says.
+  `albums`, `tags` (names), with `includePeople` `people` (names) and with `includeText` `text` (empty if there is none). `source: "user"` marks a correction; the `...Original` fields hold what the file says.
 - **XMP sidecar**: `exif:DateTimeOriginal`, `photoshop:DateCreated`, the `exif:GPS...` fields,
   `xmp:Rating="5"` for a favorite, `openphotos:Favorite` and `openphotos:LocationRemoved`, and the tags as
   `dc:subject`, where other programs keep their keywords. With `includePeople` also `Iptc4xmpExt:PersonInImage`.
@@ -3440,9 +3440,10 @@ gets it: the api never asks the source.
   transaction; the new objects go again if it does not commit, and the old ones after it does.
 * Nothing is decoded twice for a photo: `embed` looks at the 400 px thumbnail, `faces` at the preview. Of a
   video each of the two takes its own three frames.
-* The worker keeps the models of both features in memory while there is work, and only one of these jobs
-  computes at a time. Together they take about 560 MiB, with the largest pictures there are, and no more after many
-  photos than after a few. The CI job "ML models" measures this and fails above 1 GiB.
+* The worker keeps the models of all features in memory while there is work, and only one of these jobs
+  computes at a time. Search and people together take about 560 MiB, with the largest pictures there are. With text
+  in photos the process takes at most 1.7 GiB, and no more after many photos than after a few. The CI job "ML models"
+  measures all three and fails above 2 GiB.
 * `people-group` has one job row for a library, which each `faces` job pushes back a little. It loads the
   vectors 5000 at a time (about 600 bytes for a face in memory), compares in a thread, and writes with one
   statement that only touches faces that still have nobody. A grouping that was not wanted when its time came

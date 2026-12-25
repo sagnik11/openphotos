@@ -291,7 +291,7 @@ async def test_text_in_photos(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     files = await fetch(api, planned, includeText=True)
     for name in ("a.JPG", "a.CR3"):  # only the JPEG was looked at, and the RAW shows the same
         assert json.loads(files[f"photos/2024-05/{name}.json"])["text"] == "IBAN 4711\nMüller"
-    assert json.loads(files["photos/2024-05/b.JPG.json"])["text"] is None
+    assert json.loads(files["photos/2024-05/b.JPG.json"])["text"] == ""
     assert {n for n, data in files.items() if b"IBAN" in data} == {
         "photos/2024-05/a.JPG.json",
         "photos/2024-05/a.CR3.json",

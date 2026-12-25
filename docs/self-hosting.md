@@ -676,7 +676,7 @@ You can switch both off, or delete what they have stored, in the app. To never h
 
 The owner can also have the text in photos read (signs, screenshots, documents), so that a search finds
 the words. That is off until the owner turns it on in the app; the worker then fetches 23 MB of models and
-takes about 1.3 GB of memory for all three. What it reads can hold bank details and the like: it is stored
+takes up to about 1.7 GB of memory for all three, without the decoder and video. What it reads can hold bank details and the like: it is stored
 encrypted, only the owner of a photo finds or sees it, and it is not in backups. `OPENPHOTOS_TEXT=off`
 removes the feature.
 

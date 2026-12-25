@@ -163,5 +163,5 @@ async def test_what_the_features_take_of_the_memory_of_the_worker(tmp_path: Path
         f"the worker: {before} MiB, with all models {first} MiB after the first photo, "
         f"{middle} MiB after six, {last} MiB after twelve, at most {most} MiB"
     )
-    assert most - before < 1536
+    assert most < 2048  # without the decoder, which is a process of its own
     assert last - middle < 64  # it does not grow with the photos

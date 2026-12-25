@@ -8,8 +8,7 @@ everything it wrote is rolled back.
 Face pictures go last: the object in the bucket, then its row in ``stored_objects``, in committed
 batches, so that a crash leaves the rows that say what is still to delete. A request does that for
 ``REQUEST_SECONDS``; the rest is ``ml-backfill``'s. The backups that exist already keep names and
-boxes until they are replaced; they never had vectors
-or texts.
+boxes until they are replaced; they never had vectors or texts.
 """
 
 import time

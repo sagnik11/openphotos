@@ -281,7 +281,7 @@ How often two photos of a group of similar shots are really the same scene, meas
 
 * So the 2048 px preview is enough and is looked at as it is. The original (large, and another request to the bucket) read nothing more.
 * Reading takes about 0.06 s for a line: 3 s for a page of 48 lines, 13 s for the densest one.
-* The worker with the models of all three features, the decoder included, stays at about 1.2 GB.
+* The worker with the models of all three features takes at most about 1.7 GB, measured with the worst there is (2048 px, a page of 280 lines, three frames with 20 faces each), and no more after twelve photos than after six. With 16 ordinary pages looked at in 1600 px it was 1.2 GB. The decoder is a process of its own and comes on top. The CI job "ML models" fails above 2 GB.
 * The larger model for finding brings two more words of 100 on signs and takes 0.19 s longer for each photo; the smaller one for reading takes a quarter of the time and misses 1 word in 100 of a page.
 * Most photos without text give a few places that look like it. What is read there is dropped if the model is not sure (`sure`).
 
