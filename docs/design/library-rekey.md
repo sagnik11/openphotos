@@ -32,7 +32,7 @@ Migration: `rekey_runs`, and `rekey_objects` (old id and key, new id and key, st
 | `backing_up` | A new database backup, read back | Makes another |
 | `waiting` | At least 24 hours since the last swap, for downloads that are running | Goes on |
 | `deleting` | Before each batch: the confirmed kit is the active key's, every live key's copy opens with it, and each new file opens. Then the old files are deleted | Deleting twice does no harm |
-| `done` | The vectors sealed under v are deleted and made again under v+1 ([encryption.md, 2.6](./encryption.md#26-vectors-of-pictures-and-faces)); v is retired and its wrap erased, then its copy in the bucket is deleted | Repeats the last step |
+| `done` | The vectors sealed under v are deleted and made again under v+1 ([encryption.md, 2.6](./encryption.md#26-vectors-of-pictures-and-faces-and-text-in-photos)); v is retired and its wrap erased, then its copy in the bucket is deleted | Repeats the last step |
 
 The owner starts it after seeing the number of files, size, bucket operations, time and temporary storage. It can be paused at any time, and a library with both keys works for as long as they like. After a restore it comes back paused. A damaged original stays under v, is listed, and stops the run before `deleting`.
 

@@ -1,10 +1,10 @@
 # Smart search and people: the design being built
 
-This is the contract between the server and the client for smart search (OP-048, OP-052) and people (OP-053 to OP-057). Where it differs from the product plan ([05](../product-plan/05-classification-and-search.md), [06](../product-plan/06-faces-and-people.md)), this file and [11-decisions](../product-plan/11-decisions.md) win. Costs and model licences: [smart-search-costs](../product-plan/smart-search-costs.md).
+This is the contract between the server and the client for smart search (OP-048, OP-052), people (OP-053 to OP-057) and text in photos (OP-070; what is particular to it is in section 10). Where it differs from the product plan ([05](../product-plan/05-classification-and-search.md), [06](../product-plan/06-faces-and-people.md)), this file and [11-decisions](../product-plan/11-decisions.md) win. Costs and model licences: [smart-search-costs](../product-plan/smart-search-costs.md).
 
 ## 1. Decisions
 
-1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
+1. **Smart search and people are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental". **Text in photos is off** until the owner turns it on.
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
 4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), GPU support, drawing a box around a missed face, matching people between libraries (never).
@@ -14,15 +14,15 @@ This is the contract between the server and the client for smart search (OP-048,
 
 | Level | Where | Default | Effect of off |
 |---|---|---|---|
-| Server, by the operator | `OPENPHOTOS_SMART_SEARCH`, `OPENPHOTOS_FACES` = `on` or `off` | `on` | The feature is absent: its routes answer 404, no job is queued, no model is fetched |
-| Server, by the owner | Admin settings, table `settings` | on (no row means on) | Work stops, the feature is hidden for everybody; stored data stays until deleted |
+| Server, by the operator | `OPENPHOTOS_SMART_SEARCH`, `OPENPHOTOS_FACES`, `OPENPHOTOS_TEXT` = `on` or `off` | `on` | The feature is absent: its routes answer 404, no job is queued, no model is fetched |
+| Server, by the owner | Admin settings, table `settings` | on (no row means on); text in photos: off | Work stops, the feature is hidden for everybody; stored data stays until deleted |
 | One library, by its user (people only) | Account settings | on (no row means on) | The same, for that library |
 
 Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, keep the data".
 
 `POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
 
-**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" is about that feature only (`true` instead of its name: all that wait) and allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
 
 ## 3. Models
 
@@ -31,6 +31,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 | Search | SigLIP base patch16-224, int8 ONNX, image and text parts, and its tokenizer | Apache-2.0 |
 | Finding faces | YuNet (OpenCV Zoo) | MIT |
 | Comparing faces | SFace (OpenCV Zoo) | Apache-2.0 |
+| Finding and reading text | PP-OCRv6: tiny for finding, small for reading | Apache-2.0 |
 
 * `server/src/openphotos/ml/manifest.json` pins for each file: source URL at a fixed revision, size, SHA-256, licence. A file whose size or hash differs is refused.
 * The worker fetches a file once, checks it and stores it in the library bucket under `models/<sha256>`. Later it is read from there and **checked again** before use. The files are public, so they are not encrypted. The orphan sweep must leave `models/` alone.
@@ -40,7 +41,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 ## 4. Data
 
-Migration 0028 creates all of it, except the two tables 0029 adds.
+Migration 0028 creates all of it, except the two tables 0029 adds and the one of 0031.
 
 | Table | Columns that matter | In backups |
 |---|---|---|
@@ -51,6 +52,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 | `face_not_person` | `face_id`, `person_id`, `library_id` ("not this person") | Yes |
 | `people_apart` (0029) | `person_a`, `person_b`, `library_id` ("not the same person"; the smaller id first) | Yes |
 | `people_merges` (0029) | `target_id`, `before` (ids, names and corrections as they were), `created_at`: for the undo. Deleted after its minute, at the next merge or by `ml-backfill` | Structure only |
+| `asset_texts` (0031) | `asset_id`, `library_id`, `model`, `text_enc` (null: looked at, no text), `seq` | Structure only |
 | `ml_progress` | per feature: `state` (`preparing`, `indexing`, `idle`, `needs_ok`, `failed`), items timed, seconds and processor seconds used, cost so far, what the owner has allowed, last error | Yes |
 
 * **Vectors are biometric or can be partly turned back into a picture: never in plaintext** in the database, a log, an error, an export or an API answer. They are float16, normalised, sealed with AES-256-GCM under a key derived from the library's key for this purpose alone, bound to the row (library, asset or face, model, part). The format goes into [encryption.md](./encryption.md) with test vectors.
@@ -65,6 +67,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 |---|---|---|
 | `embed` | The 400 px thumbnail (or three frames of a video) to vectors. The model looks at 224 x 224 pixels, so the preview would add nothing | `PRIORITY_ML` after a new upload's thumbnail; `PRIORITY_BACKFILL` for what is there already |
 | `faces` | Find, measure quality, align, make the vector and the face picture. It looks at the 2048 px preview, or at three frames of a video; somebody who is in several frames is stored once | the same |
+| `text` | Looks for text in the 2048 px preview of a photo, and reads it where there is any. Not of videos | the same |
 | `people-group` | Gives the faces that have nobody to the people there are, then makes new people of those left (pool only) | 45 seconds after the last `faces` job of the library, 15 minutes after the first at the latest |
 | `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
 
@@ -127,6 +130,8 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
               "costSoFarUsd": 0.01, "costEstimateUsd": 0.02, "secondsLeft": 240 },
   "people": { "available": true, "on": true, "onForMe": true, "state": "idle", "done": 262, "total": 262, "failed": 0,
               "costSoFarUsd": 0.01, "costEstimateUsd": null, "secondsLeft": null },
+  "text":   { "available": true, "on": false, "state": "off", "done": 0, "total": 262, "failed": 0,
+              "costSoFarUsd": 0, "costEstimateUsd": null, "secondsLeft": null },
   "notice": { "version": 1, "answered": false }
 }
 ```
@@ -135,13 +140,14 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 
 | Route | Body | Who |
 |---|---|---|
-| `PUT /api/ml/server` | `{ "search"?: bool, "people"?: bool, "paused"?: bool, "continue"?: true }` | owner |
+| `PUT /api/ml/server` | `{ "search"?: bool, "people"?: bool, "text"?: bool, "paused"?: bool, "continue"?: "search" \| "people" \| "text" }` | owner |
 | `PUT /api/ml/me` | `{ "people": bool }` | everybody, own library |
 | `POST /api/ml/notice` | `{ "version": 1 }` | everybody |
 | `POST /api/ml/search/delete` | | owner: all search data of the server |
+| `POST /api/ml/text/delete` | | owner: the text of all photos of the server |
 | `POST /api/ml/people/delete` | `{ "scope": "me" \| "server" }` | own library; `server`: owner |
 
-The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` (for search, `vectors` is the number of photos and videos that had any: a video has up to three), and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
+The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` (for search, `vectors` is the number of photos and videos that had any: a video has up to three; for text, the number of photos with text), and turn the feature off first at that level, so nothing is made again. The dialog says what it cannot reach: the daily and weekly backups hold names and boxes (never vectors) until they are replaced, a bucket with versioning keeps deleted face pictures until its own rules remove them, and backups made outside OpenPhotos are the operator's. This version does not delete existing backups.
 
 ### 7.2 Search
 
@@ -152,9 +158,9 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` 
 { "similarTo": "<asset id>", "filter": {}, "limit": 100 }
 ```
 
-→ `{ "items": [ { "asset": <the row of /api/assets/query>, "match": "name" | "strong" | "weak" } ], "indexed": 180, "total": 262, "ready": true }`
+→ `{ "items": [ { "asset": <the row of /api/assets/query>, "match": "name" | "text" | "strong" | "weak" } ], "indexed": 180, "total": 262, "ready": true }`
 
-* Exact matches of the name or album come first, then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest. When nothing is `strong`, the first 12 weak ones are returned.
+* Exact matches of the name or album come first, then the `strong` ones by similarity, then photos with the text in them (section 10), then the `weak` ones. A photo that is found in two ways is in the list once, as `name` or else as `text`. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest. When nothing is `strong`, the first 12 weak ones are returned.
 * How a text is compared (`ml/search.py`, `less`): its vector is the mean of three phrases ("a photo of {}", "{}", "this is a photo of {}"), without a "photo of" that the text itself begins with. From each score 1.5 times the mean score of the whole library is taken off (the mean counts from -0.02 to 0.03; with an album in the filter, the mean and the number are those of the photos in it, so that a partner learns nothing about the others): letters without a meaning are a little like every picture, words are not. The thresholds, 0.035 and 0.06, are for 150 photos and change by 0.006 times ln(n / 150), but do not fall below those for 55 photos, because the best of many chance matches is better than the best of a few.
 * Measured with random parts of 1 375 (the first three lines) and 3 962 public-domain pictures of NASA, 60 words that some of them show (by their captions) and 40 texts without a meaning:
 
@@ -172,9 +178,9 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` 
 * `indexed` and `total` count what the search covers: the caller's library, or the albums in the filter.
 * `filter` is the whole shared filter of the listing, with `favorite` and the short form `albumId`. `personIds` and `peopleMatch` mean what they mean there: nothing is found by them when people is switched off, and 422 `people_not_here` with somebody else's album.
 * Photos of a shared album are found with `albumIds` or `albumId` in the filter, as in the listing. Other people's rows say `mine: false` and `ownerName` there. Without it, only the caller's own library is searched. `similarTo` may be any photo the caller can see.
-* 404 with the code `search_off`: the feature is off, by the operator or the owner. 404 `not_found`: the album or the `similarTo` photo is not there for the caller. 422: not exactly one of `text` (1 to 200 characters) and `similarTo`, or a `limit` over 500. 429 `rate_limited` with `Retry-After`: more than 60 in a minute.
+* 404 with the code `search_off`: the feature is off, by the operator or the owner, and so is text in photos. With only text in photos on, names and text are matched, `similarTo` is a 404 as well, and `indexed` is `total`. 404 `not_found`: the album or the `similarTo` photo is not there for the caller. 422: not exactly one of `text` (1 to 200 characters) and `similarTo`, or a `limit` over 500. 429 `rate_limited` with `Retry-After`: more than 60 in a minute.
 * The text is in the body only, and is neither logged nor stored.
-* The client asks on Enter or after a pause of 0.9 seconds and keeps complete answers for 5 minutes. It tries again after a 429, three times at most. A 404 `search_off` hides smart search only; a 404 `not_found` is about that photo or album, and says nothing about the feature.
+* The client asks on Enter or after a pause of 0.9 seconds and keeps complete answers for 5 minutes. It tries again after a 429, three times at most. A 404 `search_off` hides the search by description and by text only; a 404 `not_found` is about that photo or album, and says nothing about the feature.
 
 ### 7.3 People
 
@@ -248,3 +254,35 @@ How often two photos of a group of similar shots are really the same scene, meas
 * Off means off: with a switch off from the start there are no rows, no objects, no jobs and no download. Turned off later with "keep the data", work stops and the data stays, unused and shown nowhere.
 * Two libraries with the same faces never share a person, and a partner never gets a name, a face or an unshared photo from any route.
 * After "delete" there are no rows and no objects left.
+
+## 10. Text in photos
+
+"Invoice 4711", a word on a sign or in a screenshot finds the photo (OP-070). The model that finds text looks at every photo; the one that reads runs, and is loaded, only where text was found.
+
+**Privacy.** What is read can hold bank details and the numbers of papers.
+
+* It is sealed like a vector, bound to its photo ([encryption.md, 2.6](./encryption.md#26-vectors-of-pictures-and-faces-and-text-in-photos)). There is no plaintext column and no index of words. The api opens the texts of a library in its memory (64 MB for all libraries, dropped after 15 minutes without a search) and compares there. Logs hold the number of lines, never a word.
+* It is found by the owner of the library only. In a shared album everybody finds the words in their own photos; the photos of others are neither found nor counted, and `GET /api/assets/{id}/text` says `null` for them.
+* It is in no backup, and in an export only with `includeText`, which is off (JSON file only).
+
+**Finding.** The text is cut into words without case and accents. A word of the query matches a whole word or the beginning of one; a single letter only a whole word; Chinese and Japanese, which have no spaces, anywhere. All words of the query must be in the same photo, in any order. The newest photos come first. `match` is `text`, shown as "Text in photo" between the best and the weaker matches.
+
+| Route | What |
+|---|---|
+| `GET /api/assets/{id}/text` | `{ "text": string \| null }`, a line each. `null`: there is none, nobody has looked yet, the switch is off, or it is a photo of somebody else. 404: not there for the caller, or `available` is false |
+
+**What was measured**, in CI, with two processors, on 50 made-up screenshots and documents (13 091 words, 13 of them photographed at an angle; `server/tests/ml/textkit.py`), on 17 public-domain photos with signs (91 words) and on photos without text. The first line is from every second page, the time from the 11 largest photos and with the sandboxed decoder.
+
+| Side of the picture that is looked at | 960 | 1280 | 1600 | 2048 |
+|---|---|---|---|---|
+| Words read right, screenshots and documents | 98.1 % | 99.9 % | 100 % | 100 % |
+| Words read right, signs | | 94.5 % | 94.5 % | 93.4 % |
+| Seconds for a photo without text | | 0.42 | 0.54 | 0.67 |
+
+* So the 2048 px preview is enough and is looked at as it is. The original (large, and another request to the bucket) read nothing more.
+* Reading takes about 0.06 s for a line: 3 s for a page of 48 lines, 13 s for the densest one.
+* The worker with the models of all three features takes at most about 1.7 GB, measured with the worst there is (2048 px, a page of 280 lines, three frames with 20 faces each), and no more after twelve photos than after six. With 16 ordinary pages looked at in 1600 px it was 1.2 GB. The decoder is a process of its own and comes on top. The CI job "ML models" fails above 2 GB.
+* The larger model for finding brings two more words of 100 on signs and takes 0.19 s longer for each photo; the smaller one for reading takes a quarter of the time and misses 1 word in 100 of a page.
+* Most photos without text give a few places that look like it. What is read there is dropped if the model is not sure (`sure`).
+
+**What it cannot do:** Cyrillic, Arabic, Korean and other scripts the model does not know; pages that lie upside down; most handwriting; screenshots that are many times longer than wide, for their preview is too narrow to read; and a server with `previews` set to `lazy`, where only a small picture is there, reads only large letters.

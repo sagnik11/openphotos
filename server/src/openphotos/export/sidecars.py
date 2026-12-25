@@ -61,8 +61,10 @@ def photo(
     albums: list[dict[str, str]],
     tags: Sequence[str] = (),
     people: list[str] | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
-    """``people``: the names of those in it; ``None`` when the user has not asked for them."""
+    """``people``: the names of those in it, ``text``: what was read in it; ``None`` when the user
+    has not asked for them."""
     return {
         "format": "openphotos-photo",
         "version": VERSION,
@@ -89,6 +91,7 @@ def photo(
         "albums": albums,
         "tags": list(tags),
         **({} if people is None else {"people": people}),
+        **({} if text is None else {"text": text}),
     }
 
 
@@ -177,6 +180,8 @@ def xmp(asset: Asset, *, tags: Sequence[str] = (), people: Sequence[str] = ()) -
 
 
 _SAYS = "says when and where your photos"
+_SAFE = "Keep it somewhere safe.\n"
+_TEXT = "It also has the text that is written in them, account numbers and the like as well.\n"
 _README = """OpenPhotos export
 =================
 
@@ -198,8 +203,12 @@ Keep it somewhere safe.
 """
 
 
-def readme(*, started: date, part: int, parts: int, people: bool = False) -> bytes:
+def readme(
+    *, started: date, part: int, parts: int, people: bool = False, text: bool = False
+) -> bytes:
     which = f"Part {part} of {parts}; each can be used without the others." if parts > 1 else ""
     says = "says who is in your photos, and when and where they" if people else _SAYS
-    text = _README.format(started=started.isoformat(), which=which).replace(_SAYS, says)
-    return "\r\n".join(line.rstrip() for line in text.splitlines()).encode() + b"\r\n"
+    page = _README.format(started=started.isoformat(), which=which).replace(_SAYS, says)
+    if text:
+        page = page.replace(_SAFE, _TEXT + _SAFE)
+    return "\r\n".join(line.rstrip() for line in page.splitlines()).encode() + b"\r\n"

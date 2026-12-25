@@ -1,14 +1,17 @@
-"""Smart search and people: their switches, and which photos still have to be looked at.
+"""Smart search, people and text in photos: their switches, and which photos still have to be
+looked at.
 
 Three levels of switches (docs/design/search-and-people.md, section 2): the operator's
-(``OPENPHOTOS_SMART_SEARCH``, ``OPENPHOTOS_FACES``), the owner's and, for people, one for each
-library. The last two are rows in ``settings``. No row means on.
+(``OPENPHOTOS_SMART_SEARCH``, ``OPENPHOTOS_FACES``, ``OPENPHOTOS_TEXT``), the owner's and, for
+people, one for each library. The last two are rows in ``settings``. No row means on, but for text
+``TEXT_ON_BY_DEFAULT``.
 
 What is missing is not written down anywhere, it is read from what is there: a photo without a
-vector of the current model, or without a finished ``faces`` job. So whatever goes away, by a
-restored backup or a new model, is made again without any bookkeeping.
+vector or a text of the current model, or without a finished ``faces`` job. So whatever goes away,
+by a restored backup or a new model, is made again without any bookkeeping.
 
-A handler must keep to that: an ``embed`` job that succeeds has written at least one vector, and a
+A handler must keep to that: an ``embed`` job that succeeds has written at least one vector, a
+``text`` job a row, if only to say that there is no text, and a
 ``faces`` job that succeeds leaves no face without a vector (apart from forgotten ones). Otherwise
 ``fill`` queues the photo again, once an hour.
 
@@ -25,6 +28,7 @@ from sqlalchemy import (
     ColumnElement,
     Integer,
     Text,
+    and_,
     bindparam,
     exists,
     literal_column,
@@ -41,6 +45,7 @@ from openphotos.jobs.stages import (
     STAGE_FACES,
     STAGE_ML_BACKFILL,
     STAGE_PEOPLE_GROUP,
+    STAGE_TEXT,
     STAGE_THUMB,
     STAGE_VIDEO,
 )
@@ -49,6 +54,8 @@ from openphotos.ml import manifest
 
 SETTING_PAUSED = "ml.paused"
 NOTICE_VERSION = 1
+#: Whether text in photos is read before the owner has said anything about it.
+TEXT_ON_BY_DEFAULT = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,8 @@ class Feature:
     name: str  # in the manifest, in ``ml_progress`` and in the API
     stage: str  # looks at one photo
     stages: tuple[str, ...]  # all its work
+    by_default: bool = True  # what the owner's switch is before anybody touches it
+    photos_only: bool = False
 
     @property
     def setting(self) -> str:
@@ -70,7 +79,12 @@ class Feature:
 
     def allowed(self, settings: Settings) -> bool:
         """The operator's switch."""
-        return (settings.smart_search if self is SEARCH else settings.faces) == "on"
+        switches = {
+            "search": settings.smart_search,
+            "people": settings.faces,
+            "text": settings.text,
+        }
+        return switches[self.name] == "on"
 
     @property
     def version(self) -> str:
@@ -82,7 +96,8 @@ class Feature:
 
 SEARCH = Feature("search", STAGE_EMBED, (STAGE_EMBED,))
 PEOPLE = Feature("people", STAGE_FACES, (STAGE_FACES, STAGE_PEOPLE_GROUP))
-FEATURES = (SEARCH, PEOPLE)
+TEXT = Feature("text", STAGE_TEXT, (STAGE_TEXT,), by_default=TEXT_ON_BY_DEFAULT, photos_only=True)
+FEATURES = (SEARCH, PEOPLE, TEXT)
 
 
 def notice_setting(user_id: uuid.UUID) -> str:
@@ -109,6 +124,16 @@ _COMING = f"""{LISTED} AND a.preview_status IS NULL AND EXISTS (
     SELECT 1 FROM jobs c WHERE c.asset_id = a.id AND c.stage IN ('{STAGE_THUMB}', '{STAGE_VIDEO}')
         AND c.status IN ('queued', 'running'))"""  # noqa: S608
 
+
+def _kinds(feature: Feature) -> str:
+    return " AND a.kind = 'photo'" if feature.photos_only else ""
+
+
+def _names(features: list[Feature]) -> str:
+    """For ``IN``, which may not be empty."""
+    return ", ".join(f"'{f.name}'" for f in features) or "NULL"
+
+
 _MISSING = {
     SEARCH.name: """NOT EXISTS (
     SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.id AND v.model = :search_model)""",
@@ -118,6 +143,8 @@ _MISSING = {
     OR EXISTS (
     SELECT 1 FROM faces f WHERE f.asset_id = a.id AND f.forgotten_at IS NULL AND NOT EXISTS (
         SELECT 1 FROM face_vectors v WHERE v.face_id = f.id AND v.model = :people_model)))""",
+    TEXT.name: """NOT EXISTS (
+    SELECT 1 FROM asset_texts t WHERE t.asset_id = a.id AND t.model = :text_model)""",
 }
 
 
@@ -168,7 +195,8 @@ class Overview:
 
     def on(self, feature: Feature) -> bool:
         """The owner's switch."""
-        return self.settings.get(feature.setting) is not False
+        said = self.settings.get(feature.setting)
+        return feature.by_default if said is None else said is not False
 
     def on_for(self, feature: Feature, library_id: uuid.UUID) -> bool:
         return self.settings.get(feature.library_setting(library_id)) is not False
@@ -207,11 +235,12 @@ async def overview(
                 f"(SELECT jsonb_build_array(count(*), count(*) FILTER (WHERE m), "  # noqa: S608
                 f"count(*) FILTER (WHERE m AND {dead})) "
                 f"FROM (SELECT a.id, {missing} AS m FROM assets a "
-                f"WHERE a.library_id = :library AND ({_COUNTS} OR {_COMING})) a) AS mine_{f.name}"
+                f"WHERE a.library_id = :library{_kinds(f)} "
+                f"AND ({_COUNTS} OR {_COMING})) a) AS mine_{f.name}"
             )
         if server:
             columns.append(
-                f"(SELECT count(*) FROM assets a WHERE {_COUNTS} AND {missing} "  # noqa: S608
+                f"(SELECT count(*) FROM assets a WHERE {_COUNTS}{_kinds(f)} AND {missing} "  # noqa: S608
                 f"AND NOT {dead} AND {_library_on(f.name)}) AS left_{f.name}"
             )
             columns.append(
@@ -234,15 +263,17 @@ async def overview(
     )
 
 
-_WANTED = """
-SELECT NOT EXISTS (
+_WANTED = f"""
+SELECT ({{feature}} IN ({_names([f for f in FEATURES if f.by_default])}) OR EXISTS (
+    SELECT 1 FROM settings s WHERE s.key = 'ml.' || {{feature}} AND s.value = 'true'::jsonb)
+) AND NOT EXISTS (
     SELECT 1 FROM settings s WHERE
-        (s.key IN ('ml.' || {feature}, 'ml.' || {feature} || '.' || {library})
+        (s.key IN ('ml.' || {{feature}}, 'ml.' || {{feature}} || '.' || {{library}})
             AND s.value = 'false'::jsonb)
         OR (s.key = 'ml.paused' AND s.value = 'true'::jsonb)
 ) AND NOT EXISTS (
-    SELECT 1 FROM ml_progress p WHERE p.feature = {feature} AND p.state = 'needs_ok'
-)"""
+    SELECT 1 FROM ml_progress p WHERE p.feature = {{feature}} AND p.state = 'needs_ok'
+)"""  # noqa: S608
 
 
 async def wanted(db: AsyncSession, feature: Feature, library_id: uuid.UUID) -> bool:
@@ -255,10 +286,14 @@ async def wanted(db: AsyncSession, feature: Feature, library_id: uuid.UUID) -> b
 def switched_on(feature: Feature, library_id: uuid.UUID) -> ColumnElement[bool]:
     """The owner's switch and the library's, for a statement that shows what the feature has made.
     A paused feature is still on."""
-    return ~exists().where(
+    off = exists().where(
         Setting.key.in_([feature.setting, feature.library_setting(library_id)]),
         Setting.value == literal_column("'false'::jsonb"),
     )
+    if feature.by_default:
+        return ~off
+    said_so = Setting.key == feature.setting, Setting.value == literal_column("'true'::jsonb")
+    return and_(exists().where(*said_so), ~off)
 
 
 # --- queueing --------------------------------------------------------------------------------
@@ -272,6 +307,7 @@ SELECT gen_random_uuid(), a.library_id, a.id, w.stage, 'queued', :priority, w.ve
 FROM assets a CROSS JOIN unnest(:features, :stages, :versions, :attempts)
     AS w(feature, stage, version, attempts)
 WHERE a.id = :asset AND {LISTED}
+  AND (a.kind = 'photo' OR w.feature NOT IN ({_names([f for f in FEATURES if f.photos_only])}))
   AND ({_WANTED.format(feature="w.feature", library="a.library_id")})
 ON CONFLICT (asset_id, stage) WHERE asset_id IS NOT NULL DO NOTHING
 """  # noqa: S608
@@ -325,7 +361,7 @@ INSERT INTO jobs (id, library_id, asset_id, stage, status, priority, model_versi
 SELECT gen_random_uuid(), a.library_id, a.id, :{feature.name}_stage, 'queued', :priority,
        :{feature.name}_version, :attempts, :now, :now, :now
 FROM assets a LEFT JOIN jobs j ON j.asset_id = a.id AND j.stage = :{feature.name}_stage
-WHERE {_COUNTS} AND {_library_on(feature.name)} AND {_MISSING[feature.name]}
+WHERE {_COUNTS}{_kinds(feature)} AND {_library_on(feature.name)} AND {_MISSING[feature.name]}
   AND (j.id IS NULL OR j.status = 'cancelled'
        OR (j.status IN ('succeeded', 'dead')
            AND j.model_version IS DISTINCT FROM :{feature.name}_version)

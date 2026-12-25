@@ -1258,7 +1258,7 @@ class DownloadLink(Base):
 
 
 FACE_ASSIGNERS = ("auto", "user")
-ML_FEATURES = ("search", "people")
+ML_FEATURES = ("search", "people", "text")
 ML_STATES = ("preparing", "indexing", "idle", "needs_ok", "failed")
 
 
@@ -1287,6 +1287,28 @@ class AssetVector(Base):
     )
     model: Mapped[str] = mapped_column(Text)
     vector_enc: Mapped[Blob] = mapped_column(LargeBinary)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity())
+
+
+class AssetText(Base):
+    """What was read in a photo (``openphotos.ml.photo_text``).
+
+    ``text_enc`` is sealed like a vector; null: it was looked at, and there is no text. To replace a
+    text, delete the row and insert a new one, as with ``AssetVector``. Backups have the table
+    without its rows.
+    """
+
+    __tablename__ = "asset_texts"
+    __table_args__ = (Index("ix_asset_texts_library_id_seq", "library_id", "seq"),)
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE")
+    )
+    model: Mapped[str] = mapped_column(Text)
+    text_enc: Mapped[Blob | None] = mapped_column(LargeBinary)
     seq: Mapped[int] = mapped_column(BigInteger, Identity())
 
 

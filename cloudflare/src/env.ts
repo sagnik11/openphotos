@@ -56,9 +56,11 @@ export interface Env {
   OPENPHOTOS_TILES_SECONDS_PER_MP?: string;
   OPENPHOTOS_TILES_BACKFILL_BATCH?: string;
   OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES?: string;
-  /** Smart search and people, api and worker: "on" (default) or "off" (then nothing of it exists). */
+  /** Smart search, people and text in photos, api and worker: "on" (default) or "off" (then nothing of it exists).
+   *  "on" lets the owner turn on text in photos; it is off until then. */
   OPENPHOTOS_SMART_SEARCH?: string;
   OPENPHOTOS_FACES?: string;
+  OPENPHOTOS_TEXT?: string;
 
   // --- secrets ---
   /** The recovery kit from `openphotos keys init`. api and worker only, never auth. */
@@ -131,7 +133,7 @@ const TILES: readonly (keyof Env)[] = [
 ];
 
 /** The api answers for them and the worker computes for them: both, or they disagree. */
-const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES'];
+const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES', 'OPENPHOTOS_TEXT'];
 
 /** When the worker sleeps and is woken (server/, "Sleeping when idle"): only the worker decides. */
 const SLEEP: readonly (keyof Env)[] = ['OPENPHOTOS_WORKER_IDLE_MINUTES', 'OPENPHOTOS_WORKER_WAKE_MINUTES'];

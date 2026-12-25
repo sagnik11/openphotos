@@ -6,9 +6,16 @@
       "notReady": "The server is getting ready to look at photos. So far only names match.",
       "paused": "Looking at your photos is paused at {done, number} of {total, number}. The others are found by name only.",
       "unfinished": "Still looking at your photos: {done, number} of {total, number}.",
+      "reading": "Still reading the text in your photos: {done, number} of {total, number}.",
       "order": "Best matches first.",
       "like": "Photos that look like {name}, the closest first.",
       "again": "Search again"
+    },
+    "text": {
+      "title": "Text in photo",
+      "copy": "Copy text",
+      "copied": "Copied",
+      "failed": "The text could not be loaded."
     },
     "notice": {
       "titleBoth": "Search by what is in your photos, and people",
@@ -36,6 +43,8 @@
       "search": "Search by description",
       "searchHint": "Finds photos by what is in them, for everybody on this server.",
       "searchHintMember": "Finds photos by what is in them. The owner of this server can turn it off.",
+      "text": "Text in photos",
+      "textHint": "Reads signs, screenshots and documents, so that a search finds the words in them. What it reads can be private, like an account number. It is stored encrypted, and everybody sees and finds only the text in their own photos.",
       "peopleServer": "People, for everybody on this server",
       "peopleServerHint": "Groups photos by the faces in them. Everybody sees only the people in their own photos.",
       "peopleMine": "People in my photos",
@@ -69,6 +78,7 @@
       "deleteTitle": "Delete what is stored",
       "deleteHint": "This never deletes a photo.",
       "deleteSearch": "Delete search data",
+      "deleteText": "Delete text in photos",
       "deletePeopleMine": "Delete people in my photos",
       "deletePeopleAll": "Delete people for everybody",
       "failed": "The server did not say how far it is."
@@ -76,16 +86,19 @@
     "stop": {
       "title": {
         "search": "Turn off search by description?",
+        "text": "Turn off text in photos?",
         "mine": "Turn off people in your photos?",
         "everybody": "Turn off people for everybody?"
       },
       "deleteTitle": {
         "search": "Delete search data?",
+        "text": "Delete the text in photos?",
         "mine": "Delete people in your photos?",
         "everybody": "Delete people for everybody?"
       },
       "body": {
         "search": "Photos are then found by name only, for everybody on this server. Deleting removes the numeric description of every photo. No photo is deleted.",
+        "text": "Photos are then no longer found by the words in them, for everybody on this server. Deleting removes the text that was read in every photo. No photo is deleted.",
         "mine": "Deleting removes the faces, the people, their names and the small face pictures found in your photos. No photo is deleted.",
         "everybody": "Deleting removes the faces, the people, their names and the small face pictures of everybody on this server. No photo is deleted."
       },
@@ -110,7 +123,8 @@
         "faces": "{count, plural, one {# face} other {# faces}}",
         "pictures": "{count, plural, one {# face picture} other {# face pictures}}",
         "vectors": "{count, plural, one {# numeric description of a face} other {# numeric descriptions of faces}}",
-        "photoVectors": "{count, plural, one {the numeric description of # photo} other {the numeric descriptions of # photos}}"
+        "photoVectors": "{count, plural, one {the numeric description of # photo} other {the numeric descriptions of # photos}}",
+        "texts": "{count, plural, one {the text of # photo} other {the text of # photos}}"
       },
       "close": "Done"
     }

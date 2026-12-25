@@ -21,8 +21,8 @@ export type ExportPlan = {
   missing: number
 }
 
-/** What the user chose about a part: damaged photos to go without, and whether the names of people are written. */
-export type PartChoice = { leaveOut: string[]; people: boolean }
+/** What the user chose about a part: damaged photos to go without, and whether the names of people and the text in photos are written. */
+export type PartChoice = { leaveOut: string[]; people: boolean; text: boolean }
 
 export type PartLink = { url: string; expiresAt: string; fileName: string; files: number; bytes: number }
 
@@ -43,7 +43,7 @@ const scopeBody = (scope: ExportScope) =>
 
 export const exportApi: ExportApi = {
   plan: (scope, partBytes, signal) => postJson<ExportPlan>('/api/exports/plan', { ...scopeBody(scope), partBytes }, { signal }),
-  link: (scope, plan, part, { leaveOut, people }, signal) =>
+  link: (scope, plan, part, { leaveOut, people, text }, signal) =>
     postJson<PartLink>(
       '/api/exports/links',
       {
@@ -56,6 +56,7 @@ export const exportApi: ExportApi = {
         lastId: part.lastId,
         leaveOut,
         includePeople: people,
+        includeText: text,
       },
       { signal },
     ),

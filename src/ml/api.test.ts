@@ -2,7 +2,7 @@ import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockServer } from '../test/server'
 import { changeServer, refreshMl, useMlProgress } from './api'
-import { mlState, searchWorks } from './state'
+import { mlState, searchWorks, textWorks } from './state'
 import type { MlAnswer, MlFeature } from './types'
 
 const feature: MlFeature = { available: true, on: true, state: 'idle', done: 1, total: 1, failed: 0, costSoFarUsd: null, costEstimateUsd: null, secondsLeft: null }
@@ -30,6 +30,14 @@ describe('the state of smart search', () => {
     server.routes['GET /api/ml'] = { body: answer({ on: null, state: 'off' }) }
     await refreshMl()
     expect(searchWorks(mlState.get())).toBe(false)
+  })
+
+  it('keeps the text in photos when only the search for what looks alike was refused', () => {
+    mlState.know({ ...answer(), text: feature })
+    mlState.searchOff(false)
+    expect([searchWorks(mlState.get()), textWorks(mlState.get())]).toEqual([false, true])
+    mlState.searchOff(true)
+    expect(textWorks(mlState.get())).toBe(false)
   })
 
   it('shows a switch at once and puts it back when the server refuses', async () => {

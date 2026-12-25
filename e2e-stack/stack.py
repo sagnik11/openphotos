@@ -78,7 +78,7 @@ def make_clips(stack: ds.Stack) -> None:
 def default_features(env_file: Path) -> None:
     """Smart search and people as somebody has them who has set nothing: without the lines that
     switch them off for the other tests."""
-    off = ("OPENPHOTOS_SMART_SEARCH=", "OPENPHOTOS_FACES=")
+    off = ("OPENPHOTOS_SMART_SEARCH=", "OPENPHOTOS_FACES=", "OPENPHOTOS_TEXT=")
     lines = env_file.read_text(encoding="utf-8").splitlines(keepends=True)
     env_file.write_text("".join(x for x in lines if not x.startswith(off)), encoding="utf-8")
 

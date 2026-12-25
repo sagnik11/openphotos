@@ -179,10 +179,12 @@ class Settings(BaseSettings):
     # jobs at backfill priority, so a large library is worked through without flooding the queue.
     tiles_backfill_batch: int = Field(default=100, ge=1, le=10_000)
     tiles_backfill_interval_minutes: int = Field(default=10, ge=0)
-    # Smart search and people (docs/design/search-and-people.md): the operator's switches. "off":
-    # the feature is absent, with no job, no model file and no route. The owner has their own.
+    # Smart search, people and text in photos (docs/design/search-and-people.md): the operator's
+    # switches. "off": the feature is absent, with no job, no model file and no route. The owner
+    # has their own, and that of text is off until they turn it on (``openphotos.ml.features``).
     smart_search: Literal["on", "off"] = "on"
     faces: Literal["on", "off"] = "on"
+    text: Literal["on", "off"] = "on"
     # What the worker costs (``openphotos.ml.prices``), for example "cloudflare/standard-4".
     worker_price: str | None = None
     # Video (OP-028); see server/README.md "Video". ffmpeg and ffprobe run as sandboxed children.
