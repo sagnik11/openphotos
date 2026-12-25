@@ -96,7 +96,9 @@ async def test_an_app_sees_what_the_person_sees_and_nothing_else(
     app: FastAPI, who: Who, api: httpx.AsyncClient, http: httpx.AsyncClient
 ) -> None:
     alice, bob = who.library("alice"), who.library("bob")
-    shown = await add_asset(app, alice, taken=T0, file_name="shared.jpg", data=picture(1), **GPS)
+    shown = await add_asset(
+        app, alice, taken=T0, file_name="shared.jpg", data=picture(1), checked=False, **GPS
+    )
     private = await add_asset(app, alice, taken=T0, file_name="private.jpg", data=picture(2), **GPS)
     binned = await add_asset(app, alice, taken=T0, file_name="binned.jpg", data=picture(3))
     own = await add_asset(app, bob, taken=T0, file_name="own.jpg", data=picture(4), **GPS)
@@ -125,7 +127,7 @@ async def test_an_app_sees_what_the_person_sees_and_nothing_else(
     for asked in (secret_album, "Birthday surprise"):
         said = await mcp.refusal("search_photos", albums=[asked])
         assert "There are: 'Lisbon'." in said
-    assert "alices-word" not in await mcp.refusal("search_photos", tags=["alices-word"])
+    assert "There are: none." in await mcp.refusal("search_photos", tags=["alices-word"])
     assert ids(await mcp.call("search_photos", text="private")) == []
 
     # Lists and counts.
