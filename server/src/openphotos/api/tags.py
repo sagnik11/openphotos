@@ -27,6 +27,7 @@ from openphotos.library import tags as service
 from openphotos.library.albums import owned_assets
 from openphotos.library.tags import MAX_NAME, MAX_TAGS, Counted, Missing, NameTaken, TooManyTags
 from openphotos.media import access
+from openphotos.ml import suggest
 
 router = APIRouter(
     tags=["tags"],
@@ -99,6 +100,10 @@ def _missing(what: str = "tag") -> HTTPException:
     return api_error(404, "not_found", f"No such {what}.")
 
 
+def too_many() -> HTTPException:
+    return api_error(409, "too_many_tags", f"A library has at most {MAX_TAGS} different tags.")
+
+
 def _out(tags: list[Counted]) -> list[TagOut]:
     return [TagOut(id=t.id, name=t.name, count=t.count) for t in tags]
 
@@ -112,18 +117,19 @@ async def list_tags(lib: Lib, db: Db) -> TagsOut:
 
 @router.post("/tags/apply", response_model=Applied)
 async def apply_tags(body: Apply, lib: Lib, db: Db) -> Applied:
-    """Photos of others, and photos in the trash, are skipped."""
+    """Photos of others, and photos in the trash, are skipped. A tag that is taken off a photo is
+    not suggested for it again."""
     await _lock_timeout(db)
     try:
         count, added = await service.apply(
             db, lib.library_id, body.asset_ids, add=body.add, remove=body.remove
         )
+        if body.remove:
+            await suggest.taken_off(db, lib.library_id, body.asset_ids, body.remove)
         await db.commit()
     except TooManyTags:
         await db.rollback()
-        raise api_error(
-            409, "too_many_tags", f"A library has at most {MAX_TAGS} different tags."
-        ) from None
+        raise too_many() from None
     except DBAPIError as exc:
         await db.rollback()
         raise _busy(exc) or exc from None

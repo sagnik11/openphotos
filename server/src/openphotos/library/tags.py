@@ -32,7 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.db.models import Asset, AssetTag, SmartAlbum, Tag
+from openphotos.db.models import Asset, AssetTag, SmartAlbum, SuggestedWord, Tag
 from openphotos.ids import uuid7
 from openphotos.library.albums import owned_assets
 from openphotos.library.pairs import display_ids, displayed, with_partners
@@ -315,6 +315,9 @@ async def rename(
         .on_conflict_do_nothing()
     )
     await _follow(db, library_id, tag_id, other)
+    await db.execute(
+        update(SuggestedWord).where(SuggestedWord.tag_id == tag_id).values(tag_id=other)
+    )
     await db.execute(delete(Tag).where(Tag.id == tag_id))
     return other, spelled
 

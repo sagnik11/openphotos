@@ -106,6 +106,47 @@
   overflow-wrap: anywhere;
 }
 
+.photo-suggestions {
+  margin-block-start: var(--space-3);
+}
+
+.photo-suggestions .tag-list {
+  margin-block: var(--space-2) 0;
+}
+
+/* Not a tag yet: an outline, where a tag is filled. */
+.chip--suggested {
+  border-style: dashed;
+  border-color: var(--color-muted);
+  background: transparent;
+}
+
+.tag-list .chip--suggested {
+  padding-inline-start: 0;
+}
+
+.chip__add {
+  min-width: 0;
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.chip__add .icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
 /* The page */
 .tags-page {
   max-width: 44rem;
@@ -152,4 +193,86 @@
   .tag-rows a:hover .tag-rows__name {
     text-decoration: underline;
   }
+}
+
+/* Suggested, on the page and by word */
+.suggested-tags {
+  max-width: 44rem;
+  margin-block-start: var(--space-6);
+}
+
+.suggested-tags h2 {
+  margin-block-end: var(--space-1);
+}
+
+.suggested-tags__off {
+  margin-block-start: var(--space-4);
+}
+
+.suggested-tags__off summary {
+  min-height: var(--target-min);
+  display: list-item;
+  align-content: center;
+  cursor: pointer;
+}
+
+.suggested-tags__off .tag-rows__name {
+  flex: 1 1 auto;
+}
+
+.suggested-tools {
+  position: sticky;
+  z-index: var(--z-selection);
+  inset-block-start: var(--topbar-height);
+  min-height: var(--target-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-4);
+  padding-block: var(--space-2);
+  background: var(--color-paper);
+}
+
+.suggested-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.suggested-tile {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--color-paper-3);
+  cursor: pointer;
+}
+
+.suggested-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.suggested-tile input {
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: var(--space-1);
+  width: 1.35rem;
+  height: 1.35rem;
+  margin: 0;
+  accent-color: var(--color-ink);
+}
+
+.suggested-tile:has(input:not(:checked)) img {
+  opacity: 0.4;
+}
+
+.suggested-tile:has(input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
 }

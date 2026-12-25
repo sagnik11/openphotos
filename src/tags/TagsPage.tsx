@@ -1,4 +1,4 @@
-/** Tags (`/tags`): all of the user's tags with how many photos have them; rename, merge and delete. */
+/** Tags (`/tags`): all of the user's tags with how many photos have them; rename, merge and delete. And suggested ones. */
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
@@ -7,6 +7,7 @@ import { isApiError } from '../api/http'
 import { useAction } from '../auth/useAction'
 import { Icon } from '../components/Icon'
 import type { ToastInput } from '../hooks/useToast'
+import { searchWorks, useMl } from '../ml/state'
 import { fold } from '../places/names'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
@@ -15,6 +16,7 @@ import { Loading, LoadFailed } from '../ui/Loading'
 import { onReturnFocus, returnFocus } from '../ui/returnFocus'
 import { cleanName, deleteTag, MAX_NAME, renameTag } from './api'
 import { reloadTags, useTags, type Tag } from './state'
+import { SuggestedTags } from './SuggestedTags'
 import './tags.css'
 
 /** More tags than this get a box to find one by name. */
@@ -25,6 +27,7 @@ type Props = { setToast: (toast: ToastInput) => void }
 export function TagsPage({ setToast }: Props) {
   const { t } = useTranslation()
   const { tags, status } = useTags()
+  const suggests = searchWorks(useMl())
   const [text, setText] = useState('')
   const [dialog, setDialog] = useState<{ kind: 'rename' | 'delete'; tag: Tag } | null>(null)
   const wanted = fold(text.trim())
@@ -100,6 +103,7 @@ export function TagsPage({ setToast }: Props) {
           )}
         </div>
       )}
+      {tags && suggests && <SuggestedTags />}
       {dialog?.kind === 'rename' && <RenameDialog tag={dialog.tag} all={tags ?? []} setToast={setToast} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'delete' && <DeleteDialog tag={dialog.tag} setToast={setToast} onClose={() => setDialog(null)} />}
     </section>

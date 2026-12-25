@@ -1322,6 +1322,34 @@ class AssetTag(Base):
     added_at: Mapped[datetime] = _created_at()
 
 
+class SuggestedWord(Base):
+    """What a user has said about a word that is suggested as a tag (``openphotos.ml.suggest``):
+    that it is switched off, or which of their tags it has become."""
+
+    __tablename__ = "suggested_words"
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    word: Mapped[str] = mapped_column(Text, primary_key=True)  # its key in ``tag_words.json``
+    off: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    tag_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), index=True
+    )
+
+
+class TagRefusal(Base):
+    """The user said no to a word for a photo (``openphotos.ml.suggest``). Not suggested again."""
+
+    __tablename__ = "tag_refusals"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    word: Mapped[str] = mapped_column(Text, primary_key=True)
+    library_id: Mapped[uuid.UUID] = _library_fk()
+
+
 class AlbumAsset(Base):
     __tablename__ = "album_assets"
 

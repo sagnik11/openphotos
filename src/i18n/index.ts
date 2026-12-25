@@ -5,6 +5,7 @@ import en from './locales/en.json'
 import type enAgents from './locales/en.agents.json'
 import type enMl from './locales/en.ml.json'
 import type enTags from './locales/en.tags.json'
+import type enTagwords from './locales/en.tagwords.json'
 import type enSearch from './locales/en.search.json'
 import { pseudoLocalize } from './pseudo'
 
@@ -25,7 +26,7 @@ const pseudoAvailable = import.meta.env.DEV || import.meta.env.MODE === 'test'
 declare module 'i18next' {
   interface CustomTypeOptions {
     defaultNS: 'translation'
-    resources: { translation: typeof en & typeof enMl & typeof enSearch & typeof enTags & typeof enAgents }
+    resources: { translation: typeof en & typeof enMl & typeof enSearch & typeof enTags & typeof enTagwords & typeof enAgents }
   }
 }
 

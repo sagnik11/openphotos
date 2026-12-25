@@ -21,9 +21,10 @@ import heapq
 import logging
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from sqlalchemy import BigInteger, bindparam, func, select
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from openphotos.keys.keyring import Keyring
 
 log = logging.getLogger("openphotos.ml")
+T = TypeVar("T")
 
 MAX_BYTES = 256 * 1024 * 1024
 IDLE_SECONDS = 900.0
@@ -68,6 +70,9 @@ class Block:
     matrix: "NDArray[np.float16]"
 
 
+Made = tuple["weakref.ref[Block]", object, Any]
+
+
 @dataclass
 class Held:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -75,6 +80,7 @@ class Held:
     stamp: Stamp | None = None  # of the last complete refresh
     seqs: set[int] = field(default_factory=set[int])  # read, useful or not
     blocks: list[Block] = field(default_factory=list[Block])
+    made: list[Made] = field(default_factory=list[Made])  # see ``from_each``
     used: float = 0.0
 
     @property
@@ -82,7 +88,7 @@ class Held:
         return sum(b.matrix.nbytes for b in self.blocks)
 
     def drop(self) -> None:
-        self.stamp, self.seqs, self.blocks = None, set(), []
+        self.stamp, self.seqs, self.blocks, self.made = None, set(), [], []
 
 
 class VectorIndex:
@@ -209,7 +215,7 @@ class VectorIndex:
             [row[4] for row in mine],
             version=key_version,
         )
-        block, broken = await asyncio.to_thread(_open, sealer, mine, model.dim)
+        block, broken = await asyncio.to_thread(open_block, sealer, mine, model.dim)
         if broken:
             log.warning("vectors that cannot be opened", extra={"count": broken})
         held.seqs.update(row[0] for row in rows)
@@ -233,6 +239,25 @@ class VectorIndex:
         """All that is held of a library, to work with in a thread."""
         held = self._held.get(library_id)
         return list(held.blocks) if held else []
+
+    async def from_each(
+        self, library_id: uuid.UUID, what: object, work: Callable[[Block], T]
+    ) -> list[T]:
+        """What ``work`` makes of each block, in a thread. It is kept as long as the block, so
+        nothing is computed again for vectors that stay. ``what`` says which work it is: with the
+        same object, what is there is taken."""
+        held = self._held.get(library_id)
+        if held is None:
+            return []
+        blocks, out = held.blocks, list[T]()
+        there = {id(block): made for ref, same, made in held.made
+                 if same is what and (block := ref()) is not None}  # fmt: skip
+        for block in blocks:
+            known = id(block) in there
+            out.append(there[id(block)] if known else await asyncio.to_thread(work, block))
+        if held.blocks is blocks:
+            held.made = [(weakref.ref(b), what, made) for b, made in zip(blocks, out, strict=True)]
+        return out
 
     async def one(
         self,
@@ -264,7 +289,7 @@ class VectorIndex:
             return None
         repo = SqlKeyRepository(db)
         sealer = await vectors.sealer(keyring, repo, library_id, [row[4] for row in rows])
-        block, _ = _open(sealer, rows, model.dim)
+        block, _ = open_block(sealer, rows, model.dim)
         return None if block is None else block.matrix.astype(np.float32)
 
     def of(self, library_id: uuid.UUID, asset_id: uuid.UUID) -> "NDArray[np.float32] | None":
@@ -312,7 +337,7 @@ class VectorIndex:
         )
 
 
-def _open(
+def open_block(
     sealer: vectors.VectorSealer,
     rows: "Sequence[tuple[int, uuid.UUID, int, str, bytes]]",
     dim: int,

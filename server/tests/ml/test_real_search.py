@@ -17,13 +17,14 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+import make_tag_words
 import numpy as np
 import pytest
 import pyvips
 
 from openphotos.library.similar import Hashed
 from openphotos.media.sandbox import SandboxLimits, decode, pixels
-from openphotos.ml import files, manifest, siglip
+from openphotos.ml import files, manifest, siglip, tag_words
 from openphotos.ml.index import Block
 from openphotos.ml.manifest import Model, ModelFile
 from openphotos.ml.search import embed_text, less
@@ -417,3 +418,42 @@ async def test_similar_shots_of_an_event(
     assert 8 <= len(found.shots) <= 14
     assert max(len(g) for g in found.shots) <= 6
     assert right >= 4
+
+
+async def test_the_shipped_words_are_what_the_model_says(
+    sessions: Sessions, store: MemoryStore, model: Model
+) -> None:
+    """``tag_words.npy`` was made from ``tag_words.json`` with this model. Processors round the
+    model's small numbers differently, hence not the same to the last digit."""
+    words, made = tag_words.shipped(), await make_tag_words.make(store, model, sessions)
+    assert words.model == model.model
+    lengths = np.linalg.norm(words.vectors, axis=1) * np.linalg.norm(made, axis=1)
+    alike = (words.vectors * made).sum(axis=1) / lengths
+    worst = np.argsort(alike)[:5]
+    print("least alike:", {words.keys[i]: round(float(alike[i]), 4) for i in worst})
+    assert alike.min() > 0.98
+
+
+#: Of what the words could name here. The other dog, the clock and the sea get no suggestion: the
+#: limits are for few and right ones.
+SUGGESTED = {
+    "dog at training": "dog",
+    "chelsea.png": "cat",
+    "coffee.png": "coffee",
+    "horse.png": "horse",
+}
+
+
+async def test_suggested_tags_for_real_pictures(seen: Vectors) -> None:
+    """Few, and right. How often they are: measured with many more pictures, section 11."""
+    words = tag_words.shipped()
+    found: dict[str, list[str]] = {}
+    for name, vector in seen.items():
+        over = words.vectors @ vector - words.limits
+        found[name] = [words.keys[i] for i in np.argsort(-over)[:5] if over[i] >= 0]
+        print(f"{name}: {', '.join(found[name]) or '-'}")
+    for name, word in SUGGESTED.items():
+        assert word in found[name], name
+    animals = {"dog", "cat", "bird", "horse", "deer", "rabbit", "sheep", "penguin", "owl"}
+    for name in ("portrait 1", "portrait 2", "portrait 3", "two people", "astronaut.png"):
+        assert not animals & set(found[name]), name

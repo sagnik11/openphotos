@@ -5,8 +5,10 @@ import '../i18n/tags'
 import { isApiError } from '../api/http'
 import { useAction } from '../auth/useAction'
 import { Icon } from '../components/Icon'
+import { searchWorks, useMl } from '../ml/state'
 import { Button } from '../ui/Button'
 import { applyTags, photoTags, sameName } from './api'
+import { PhotoSuggestions } from './PhotoSuggestions'
 import { onTagsChanged, type TagRef } from './state'
 import { TagInput } from './TagInput'
 import './tags.css'
@@ -19,6 +21,7 @@ const byName = (a: TagRef, b: TagRef) => a.name.localeCompare(b.name)
 export default function PhotoTags({ assetId }: { assetId: string }) {
   const { t } = useTranslation()
   const act = useAction()
+  const suggests = searchWorks(useMl())
   const [state, setState] = useState<Loaded>({ id: assetId, tags: null, failed: false })
   const [absent, setAbsent] = useState(false)
   const [said, setSaid] = useState('')
@@ -49,6 +52,8 @@ export default function PhotoTags({ assetId }: { assetId: string }) {
     }
   }, [load])
 
+  const toField = useCallback(() => section.current?.querySelector('input')?.focus(), [])
+
   if (absent) return null
   const current = state.id === assetId ? state : { id: assetId, tags: null, failed: false }
   const { tags, failed } = current
@@ -66,7 +71,7 @@ export default function PhotoTags({ assetId }: { assetId: string }) {
       change((all) => all.filter((other) => other.id !== tag.id))
       setSaid(t('tags.photo.removed', { name: tag.name }))
       // Its button is gone: on to the field.
-      section.current?.querySelector('input')?.focus()
+      toField()
     })
 
   return (
@@ -100,6 +105,7 @@ export default function PhotoTags({ assetId }: { assetId: string }) {
             </ul>
           )}
           <TagInput key={assetId} without={tags.map((tag) => tag.name)} onAdd={(name) => !tags.some((tag) => sameName(tag.name, name)) && void add(name)} />
+          {suggests && <PhotoSuggestions assetId={assetId} onDone={toField} />}
         </>
       )}
       {act.error && (

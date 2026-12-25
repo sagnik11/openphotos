@@ -189,6 +189,17 @@ Tags are your own words for your photos, such as "Garden" or "To print". A photo
 - **The Tags page**, in the sidebar (on a phone, a button on the **Albums** page), lists all your tags with the number of photos. **Rename** a tag there, or **Delete** it, which takes it off its photos and leaves the photos alone. To merge two tags, give one the name of the other: you are asked first.
 - "beach" and "Beach" are the same tag.
 
+#### Suggested tags
+
+With [smart search](#smart-search-and-people) on, OpenPhotos suggests tags for your own photos, such as "Snow" or "Dog". A suggestion is not a tag: nothing gets one until you say so.
+
+- **One photo:** under **Tags** in the info panel there are up to five suggestions with a dashed outline. Click one to add it, or its cross to say no.
+- **Many photos:** the Tags page lists **Suggested** words with the number of photos. Open one, untick the photos that don't fit, and click **Add tag**. It shows up to 100 photos at a time; the next ones come after these.
+- **No** is remembered: that word is not suggested for that photo again. The same goes for a photo that you take the tag off.
+- **Don't suggest** on the Tags page switches a word off for all your photos. It is then under **words you switched off**, where you can switch it on again.
+- If you have a tag for the word already, that one is used, also after you renamed it.
+- The words are things, scenes and activities, never anything about a person. There are 134 of them, in English. About 9 of 10 suggestions were right on public photos, so look before you click. Many photos get no suggestion.
+
 ## 6. Selecting photos
 
 | To | Do this |
@@ -444,6 +455,7 @@ Under **Account > Smart search and people**:
 - **For the owner:** **Search by description**, **Text in photos** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**. If it then turns out to cost much more than it said, it asks once more.
 - **Turning a feature off** gives you two choices. **Turn off and delete** removes everything it stored and says how much that was. **Turn off, keep the data** stops the work; what is stored stays on the server, unused and shown nowhere.
 - **Delete what is stored** does the same later. No photo is ever deleted by this.
+- [Suggested tags](#suggested-tags) come from the search by description and go with it. Tags you have added stay, and so do your answers.
 
 Deleting people cannot reach everything: the daily and weekly backups keep names and where the faces are (never the numeric descriptions) until newer backups replace them; a storage bucket with versioning keeps deleted face pictures until its own rules remove them; and backups made outside OpenPhotos are up to whoever runs the server.
 
