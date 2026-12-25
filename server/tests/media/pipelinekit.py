@@ -165,7 +165,7 @@ class DistantDatabase:
             task.add_done_callback(self._tasks.discard)
 
 
-@dataclass
+@dataclass(eq=False)  # a store is itself, and can be a key
 class DistantStore(MemoryStore):
     """``first_byte`` or ``write`` seconds until a request answers, and ``bandwidth`` bytes a
     second."""

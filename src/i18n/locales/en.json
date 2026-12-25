@@ -1764,6 +1764,8 @@
       "others": "Photos that belong to other people, in your albums or in albums shared with you. They can export their own.",
       "rest": "The Trash, the names you gave to places, and who your albums are shared with."
     },
+    "people": "Include the names of people",
+    "peopleHint": "Writes who is in a photo into its two files: only people you have named and not hidden. Faces and pictures of them are never in an export. An import does not bring people back.",
     "importHint": "To bring an export back:",
     "privacy": "The export is not encrypted. It holds everything known about your photos, including where and when they were taken. Keep it somewhere safe.",
     "sizeTitle": "Size and parts",

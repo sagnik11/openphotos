@@ -415,6 +415,7 @@ async def claim_due(
     batch: int = 20,
     decode_free: int = 20,
     ahead: tuple[str, ...] = (),
+    quiet_free: int = 1,
 ) -> list[queue.ClaimedJob]:
     return await call(
         sm,
@@ -424,6 +425,7 @@ async def claim_due(
         batch=batch,
         decode_free=decode_free,
         ahead=ahead,
+        quiet_free=quiet_free,
         now=T0,
     )
 
@@ -503,7 +505,7 @@ async def test_claim_due_from_several_workers_never_shares_a_job(
     assert len(ids) == len(set(ids)) and len(ids) >= 20
 
 
-async def test_claim_due_takes_one_quiet_job_and_only_when_nobody_waits(
+async def test_claim_due_takes_few_quiet_jobs_and_only_when_nobody_waits(
     sessionmaker: SM, library_id: uuid.UUID
 ) -> None:
     for _ in range(3):
@@ -519,3 +521,9 @@ async def test_claim_due_takes_one_quiet_job_and_only_when_nobody_waits(
     later = T0 + timedelta(minutes=1)
     await enqueue(sessionmaker, library_id, stage="thumb", run_after=later, now=T0)
     assert len(await claim_due(sessionmaker, *quiet, ahead=("thumb",))) == 1
+    # They have places of their own, and of both stages together no more than those.
+    quiet = [wanted(s, 5, quiet=True, idle=True) for s in ("embed", "faces")]
+    taken = await claim_due(sessionmaker, *quiet, batch=0, quiet_free=3, ahead=("thumb",))
+    assert len(taken) == 3
+    assert await claim_due(sessionmaker, *quiet, quiet_free=0) == []
+    assert len(await claim_due(sessionmaker, *quiet, quiet_free=9)) == 2

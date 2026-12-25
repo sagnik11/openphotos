@@ -10,6 +10,7 @@ import uuid
 from sqlalchemy import delete, exists, select
 
 from openphotos.db.models import AssetVector
+from openphotos.jobs.limits import QUIET_AT_ONCE
 from openphotos.jobs.registry import JobContext, PermanentError, register
 from openphotos.jobs.stages import STAGE_EMBED
 from openphotos.keys.sql import SqlKeyRepository
@@ -21,7 +22,7 @@ VERSION = "1"
 FOR_THE_API = ("text", "tokenizer")  # which never asks the source of the models itself
 
 
-@register(STAGE_EMBED, version=VERSION, concurrency=1, timeout=900.0, quiet=True)
+@register(STAGE_EMBED, version=VERSION, concurrency=QUIET_AT_ONCE, timeout=900.0, quiet=True)
 async def embed(ctx: JobContext) -> None:
     asset_id = ctx.job.asset_id
     if asset_id is None:
@@ -33,12 +34,11 @@ async def embed(ctx: JobContext) -> None:
             look = await looking.load(ctx, db, asset_id)
         if look is None:
             return item.skip()
-        if look.kind == "video":
-            encoded = await looking.frames(ctx, look)
-        else:
-            encoded = [await looking.still(ctx, look, STILL)]
-        found = await _vectors(ctx, item, encoded)
-        await item.keep(*FOR_THE_API)
+        still = None if look.kind == "video" else await looking.still(ctx, look, STILL)
+        async with ctx.turn():
+            encoded = [still] if still is not None else await looking.frames(ctx, look)
+            found = await _vectors(ctx, item, encoded)
+            await item.keep(*FOR_THE_API)
         await _store(ctx, look, item.model.model, found)
 
 

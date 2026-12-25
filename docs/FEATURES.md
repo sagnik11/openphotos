@@ -109,7 +109,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Looking at what is in photos, on your own server, for the search by description. On by default; the owner sees progress and cost, can pause it, turn it off and delete what it stored | Available |
 | Automatic tags | Planned |
 | Text recognition (OCR) for screenshots and documents | Planned |
-| Face grouping (experimental, on by default). Everyone can turn it off for their own photos and delete what it stored; the owner for the whole server | Planned |
+| Face grouping (experimental, on by default). Everyone can turn it off for their own photos and delete what it stored; the owner for the whole server | Available |
 
 ## 6. Browsing and viewing
 
@@ -184,7 +184,7 @@ Everyone needs an account to see anything. There are no public links.
 | **Download original**: the exact file you uploaded, byte for byte | Available |
 | Download a selection or a whole album as **one ZIP**. It streams, so albums of many gigabytes work, with no compression and untouched files | Available |
 | RAW+JPEG pairs download both files | Available |
-| **Export** everything, an album or a selection: your untouched originals, with a JSON and an XMP file for each photo (date, place, favorite, your corrections) and a file per album, in ZIP parts of a size you pick. Each part works on its own and can be downloaded again | Available |
+| **Export** everything, an album or a selection: your untouched originals, with a JSON and an XMP file for each photo (date, place, favorite, your corrections, and the names of people if you ask for them) and a file per album, in ZIP parts of a size you pick. Each part works on its own and can be downloaded again | Available |
 | **Import** an OpenPhotos export, or a folder of photos with XMP files: favorites, corrected dates and places, and albums with their order and cover come back. Photos you already have are not uploaded again, and an interrupted import can be run again | Available |
 
 ## 10. Privacy and quality

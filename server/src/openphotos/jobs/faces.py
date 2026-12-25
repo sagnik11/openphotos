@@ -25,6 +25,7 @@ from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import Face, FaceNotPerson, FaceVector, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs.limits import QUIET_AT_ONCE
 from openphotos.jobs.registry import JobContext, NotWanted, PermanentError, register
 from openphotos.jobs.stages import STAGE_FACES, STAGE_PEOPLE_GROUP
 from openphotos.jobs.thumbs import derived_key
@@ -69,7 +70,7 @@ class Spotted:
     known: Known | None = None
 
 
-@register(STAGE_FACES, version="1", concurrency=1, timeout=900.0, quiet=True)
+@register(STAGE_FACES, version="1", concurrency=QUIET_AT_ONCE, timeout=900.0, quiet=True)
 async def faces(ctx: JobContext) -> None:
     asset_id = ctx.job.asset_id
     if asset_id is None:
@@ -81,29 +82,35 @@ async def faces(ctx: JobContext) -> None:
                 # In the trash. Not "done": if it comes back somebody has to look at it.
                 raise NotWanted
             known = await _known(db, asset_id)
-        if look.kind == "video":
-            encoded = await looking.frames(ctx, look)
-        else:
-            encoded = [await looking.still(ctx, look, STILL)]
-        pictures = [await _pixels(ctx, data) for data in encoded]
-        detecting, grouping = people.rules_of(item.model)
-        async with item.onnx("detect") as detector, item.onnx("embed") as recogniser:
-
-            def looks() -> "list[Spotted]":
-                from openphotos.ml.faces_embed import look_at
-
-                found = [
-                    Spotted(frame, face)
-                    for frame, picture in enumerate(pictures)
-                    for face in look_at(detector.raw, recogniser.raw, picture, detecting)
-                ]
-                found = settle(found, known, grouping)
-                return found + again(recogniser.raw, pictures, found, known)
-
-            found = await asyncio.to_thread(looks)
+        still = None if look.kind == "video" else await looking.still(ctx, look, STILL)
+        async with ctx.turn():
+            encoded = [still] if still is not None else await looking.frames(ctx, look)
+            found = await _faces(ctx, item, encoded, known)
+            crops = await _encoded(ctx, [one.face.picture.tobytes() for one in found])
         if found or known:
-            await _store(ctx, look, item.model, found, known)
+            await _store(ctx, look, item.model, found, crops, known)
         ctx.log.info("faces looked for", extra={"count": len(found)})
+
+
+async def _faces(
+    ctx: JobContext, item: work.Item, encoded: list[bytes], known: list[Known]
+) -> list[Spotted]:
+    pictures = [await _pixels(ctx, data) for data in encoded]
+    detecting, grouping = people.rules_of(item.model)
+    async with item.onnx("detect") as detector, item.onnx("embed") as recogniser:
+
+        def looks() -> list[Spotted]:
+            from openphotos.ml.faces_embed import look_at
+
+            found = [
+                Spotted(frame, face)
+                for frame, picture in enumerate(pictures)
+                for face in look_at(detector.raw, recogniser.raw, picture, detecting)
+            ]
+            found = settle(found, known, grouping)
+            return found + again(recogniser.raw, pictures, found, known)
+
+        return await asyncio.to_thread(looks)
 
 
 async def _pixels(ctx: JobContext, encoded: bytes) -> "Pixels":
@@ -256,6 +263,7 @@ async def _store(
     look: looking.Look,
     model: manifest.Model,
     found: list[Spotted],
+    encoded: list[bytes],
     known: list[Known],
 ) -> None:
     # The active key, asked for only now: it may have changed since ``look``.
@@ -263,7 +271,7 @@ async def _store(
         repo = SqlKeyRepository(reader)
         kek = await ctx.keyring.library_kek(repo, look.library_id)
         sealer = await vectors.sealer(ctx.keyring, repo, look.library_id, version=kek.version)
-    crops = await _put_crops(ctx, look, kek, [one.face.picture.tobytes() for one in found])
+    crops = await _put_crops(ctx, look, kek, encoded)
     db = ctx.session
     rows = (await db.execute(_STILL_THERE, {"asset": look.asset_id})).all()
     if not rows:
@@ -344,11 +352,8 @@ async def _store(
     await people.queue_grouping(db, look.library_id)
 
 
-async def _put_crops(
-    ctx: JobContext, look: looking.Look, kek: Kek, pictures: list[bytes]
-) -> list[StoredObject]:
-    """The face pictures, encoded and written as new objects. They go again if the job does not
-    commit."""
+async def _encoded(ctx: JobContext, pictures: list[bytes]) -> list[bytes]:
+    """The face pictures as files."""
     if not pictures:
         return []
     from openphotos.ml.faces_embed import PICTURE_SIDE
@@ -359,7 +364,15 @@ async def _put_crops(
         memory_bytes=settings.decode_memory_mb * MIB,
         max_pixels=settings.decode_max_pixels,
     )
-    encoded = await webps(pictures, limits, width=PICTURE_SIDE, height=PICTURE_SIDE)
+    return await webps(pictures, limits, width=PICTURE_SIDE, height=PICTURE_SIDE)
+
+
+async def _put_crops(
+    ctx: JobContext, look: looking.Look, kek: Kek, encoded: list[bytes]
+) -> list[StoredObject]:
+    """The face pictures, written as new objects. They go again if the job does not commit."""
+    if not encoded:
+        return []
     store = EncryptedStore(await ctx.object_store())
     ids = [uuid7() for _ in encoded]
     ctx.on_rollback(lambda: _delete_quietly(ctx, [derived_key(i) for i in ids]))
@@ -414,7 +427,8 @@ async def people_group(ctx: JobContext) -> None:
         loaded = await people.load(db, ctx.keyring, library_id, model)
     if loaded.unreadable:
         ctx.log.warning("face vectors that do not open", extra={"count": loaded.unreadable})
-    decision = await people.in_thread(lambda check: people.decide(loaded.faces, rules, check))
+    async with ctx.turn():
+        decision = await people.in_thread(lambda check: people.decide(loaded.faces, rules, check))
     given = await people.keep(
         ctx.session, library_id, loaded.ids, decision, smallest=rules.min_group
     )

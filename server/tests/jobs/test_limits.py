@@ -1,12 +1,23 @@
 """The decoder slots and the memory budget that a worker's jobs share (no database)."""
 
 import asyncio
+import os
 from datetime import timedelta
 from typing import Any, cast
 
 import pytest
 
-from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once, long_slots
+from openphotos.jobs import limits as limits_module
+from openphotos.jobs.limits import (
+    QUIET_PAUSE,
+    Buffers,
+    Decoders,
+    Limits,
+    Moment,
+    Quiet,
+    jobs_at_once,
+    long_slots,
+)
 from openphotos.jobs.queue import PRIORITY_FRESH, PRIORITY_TILES, ClaimedJob
 from openphotos.jobs.registry import JobContext
 
@@ -193,3 +204,48 @@ async def test_waiting_for_a_turn_does_not_count_towards_the_timeout() -> None:
     with pytest.raises(TimeoutError):  # the clock runs again once it has the slot
         await slow()
     assert not limits.decoders.blocked and limits.decoders.waiting(99) == 0
+
+
+async def test_a_second_counts_once_however_many_quiet_jobs_wait() -> None:
+    now: list[Moment] = [(0.0, 0.0)]
+    quiet = Quiet(lambda: now[0])
+
+    def at(seconds: float, cpu: float) -> Moment:
+        now[0] = (seconds, cpu)
+        return now[0]
+
+    first, second = at(0, 0), at(1, 0)
+    at(6, 2)
+    assert quiet.took(first) == (6, 2)
+    at(8, 3)
+    assert quiet.took(second) == (2, 1)
+    third = at(9, 3)  # the second between two jobs counts too
+    at(12, 5)
+    assert quiet.took(third) == (4, 2)
+    fourth = at(12 + QUIET_PAUSE, 50)  # but not a break, and what others did in it
+    at(15 + QUIET_PAUSE, 51)
+    assert quiet.took(fourth) == (3, 1)
+    fifth = at(16 + QUIET_PAUSE, 51)
+    at(17 + QUIET_PAUSE, 100_000)  # somebody's transcode has ended
+    seconds, cpu = quiet.took(fifth)
+    assert (seconds, cpu) == (2, 2 * (os.cpu_count() or 1))
+
+
+async def test_quiet_jobs_give_way_and_do_not_count_the_wait(monkeypatch: Any) -> None:
+    monkeypatch.setattr(limits_module, "QUIET_LOOKS_AGAIN", 0.01)
+    now: list[Moment] = [(0.0, 0.0)]
+    quiet, busy, ran = Quiet(lambda: now[0]), [True], list[int]()
+    quiet.busy = lambda: busy[0]
+
+    async def job(n: int) -> None:
+        async with quiet.turn():
+            ran.append(n)
+
+    tasks = [asyncio.create_task(job(n)) for n in range(2)]
+    await asyncio.sleep(0.1)
+    assert ran == []
+    now[0], busy[0] = (600.0, 900.0), False
+    await asyncio.gather(*tasks)
+    assert ran == [0, 1]
+    now[0] = (602.0, 901.0)
+    assert quiet.took((0.0, 0.0)) == (2, 1)

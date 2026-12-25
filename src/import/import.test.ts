@@ -64,6 +64,12 @@ describe('sidecars', () => {
     expect(photo({ location: null, locationRemoved: true })!.facts.locationRemoved).toBe(true)
   })
 
+  it('leaves the names of people alone', () => {
+    expect(photo({ people: ['Ann'] })).toEqual(photo({}))
+    const names = '<e:PersonInImage xmlns:e="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"><rdf:Bag><rdf:li>Ann</rdf:li></rdf:Bag></e:PersonInImage>'
+    expect(parseXmp(xmp(names))).toEqual(NO_FACTS)
+  })
+
   it('keeps the time that stood in for a missing date, also behind a corrected one', () => {
     const weak = { local: '2019-03-04T05:06:07', tzOffsetMin: null, utc: '2019-03-04T05:06:07Z', source: 'file-mtime' }
     expect(photo({ takenAt: weak })!.modified).toBe(Date.UTC(2019, 2, 4, 5, 6, 7))

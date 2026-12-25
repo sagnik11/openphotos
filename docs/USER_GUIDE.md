@@ -313,6 +313,8 @@ An export is a complete copy to keep or to take somewhere else: your files exact
 3. In Chrome and Edge on a computer, click **Choose a folder and start**. OpenPhotos saves the parts there one after another, checks that each is complete, and tries again when the connection drops. In other browsers, click **Start downloading**; the parts go to your browser's downloads.
 4. Keep the tab open. The list shows which parts are done, which failed and why, and you can download any part again without the others, also after a reload.
 
+**Names of people.** Tick **Include the names of people** to have the names of the people in each photo written into its two files, where other photo programs can read them. It is off unless you tick it, and only there while People is on. Only people you have named are written, and nobody you have hidden. That includes photos the server put with a person by itself, so a mistake you have not corrected is written too. Where the faces are, their pictures, and what the server uses to compare them are never in an export. Importing an export does not bring people back: the names stay in the files, and the server looks for faces anew.
+
 If one photo's file is damaged in your storage, its part says which one. You can leave that photo out and download the rest.
 
 **Not included:** photos that belong to other people (they can export their own), the Trash, names you gave to places, and who your albums are shared with.

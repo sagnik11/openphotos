@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { errorText } from '../auth/errors'
+import { usePeopleShown } from '../ml/state'
 import { Panel } from '../pages/account/shared'
 import { Button } from '../ui/Button'
-import { SelectField } from '../ui/Form'
+import { CheckField, SelectField } from '../ui/Form'
 import { LoadFailed } from '../ui/Loading'
 import { formatBytes, formatEta, formatSpeed } from '../upload/format'
 import { ProgressBar } from './ProgressBar'
@@ -72,13 +73,15 @@ function Plan({ scope, replaces }: { scope: ExportScope; replaces: boolean }) {
   const navigate = useNavigate()
   const { runner } = useExportRunner()
   const [partBytes, setPartBytes] = useState(DEFAULT_PART)
+  const [people, setPeople] = useState(false)
+  const peopleShown = usePeopleShown()
   const [folderError, setFolderError] = useState(false)
   const { plan, error, loading, retry } = usePlan(scope, partBytes)
   const folders = supportsFolder()
 
   const begin = (folder: FileSystemDirectoryHandle | null) => {
     if (!plan) return
-    runner.begin(scope, plan, folder)
+    runner.begin(scope, plan, folder, peopleShown && people)
     void navigate('/export', { replace: true, state: null })
   }
   const beginInFolder = async () => {
@@ -108,6 +111,20 @@ function Plan({ scope, replaces }: { scope: ExportScope; replaces: boolean }) {
           <li>{t('export.excludes.others')}</li>
           <li>{t('export.excludes.rest')}</li>
         </ul>
+        {peopleShown && (
+          <>
+            <CheckField
+              id="export-people"
+              label={t('export.people')}
+              aria-describedby="export-people-hint"
+              checked={people}
+              onChange={(event) => setPeople(event.target.checked)}
+            />
+            <p className="field-hint" id="export-people-hint">
+              {t('export.peopleHint')}
+            </p>
+          </>
+        )}
         <div className="inline-alert">
           <p>{t('export.privacy')}</p>
         </div>

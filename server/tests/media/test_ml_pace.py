@@ -1,12 +1,12 @@
 """How fast the worker looks at old photos for smart search and people, with the database and the
 bucket as far away as on Cloudflare. The worker loop, the jobs and the decoder are the real ones;
 the two models are made up and take about as long as the real ones. Skipped without Postgres (run in
-CI, which prints the times)."""
+CI, which prints the times, also those of one job at a time)."""
 
 import asyncio
-import collections
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from openphotos.crypto import EncryptedStore, Role
 from openphotos.db.models import Asset, AssetVector, Face, MlProgress, StoredObject
 from openphotos.ids import uuid7
+from openphotos.jobs import runner
 from openphotos.ml import faces_embed, features, files, manifest, siglip
 from openphotos.ml.manifest import ModelFile
 from openphotos.storage.memory import MemoryStore
@@ -30,6 +31,7 @@ pytestmark = pytest.mark.anyio
 DATABASE, BUCKET = 0.235, 0.26  # seconds for one round trip, as measured on the live server
 SEARCH_MODEL, PEOPLE_MODEL = 0.3, 0.6  # seconds of computing, besides the decoder's
 PHOTOS = 10
+MAX_ROUND_TRIPS = 36
 
 
 class Bucket(DistantStore):
@@ -112,12 +114,17 @@ async def add_photos(library: PhotoLibrary, store: MemoryStore, count: int) -> N
         await db.commit()
 
 
-async def test_old_photos_at_a_distance(
-    sessionmaker: async_sessionmaker[AsyncSession],
-    migrated_url: str,
-    models: None,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+@dataclass
+class Pace:
+    seconds: float  # for a photo, like the others
+    round_trips: float
+    requests: float
+    measured: dict[str, float]  # what ``ml_progress`` says
+
+
+async def look_at_photos(
+    sessionmaker: async_sessionmaker[AsyncSession], migrated_url: str, photos: int
+) -> Pace:
     library = await PhotoLibrary.create(sessionmaker)
     store = Bucket(first_byte=BUCKET, write=BUCKET, bandwidth=25e6)
 
@@ -143,21 +150,46 @@ async def test_old_photos_at_a_distance(
         await add_photos(library, store, 2)  # opens connections and models, which is not counted
         await all_looked_at(2)
         await library.finished("ml-backfill")
+        async with library.sm() as db:
+            await db.execute(text("DELETE FROM ml_progress"))
+            await db.commit()
         trips, asked = far.round_trips, sum(store.requests.values())
-        before, started = collections.Counter(far.statements), time.monotonic()
-        await add_photos(library, store, PHOTOS)
-        await all_looked_at(2 + PHOTOS)
-        each = (time.monotonic() - started) / PHOTOS
-        trips = (far.round_trips - trips) / PHOTOS
-        asked = (sum(store.requests.values()) - asked) / PHOTOS
+        started = time.monotonic()
+        await add_photos(library, store, photos)
+        await all_looked_at(2 + photos)
+        each = (time.monotonic() - started) / photos
+        trips = (far.round_trips - trips) / photos
+        asked = (sum(store.requests.values()) - asked) / photos
     async with library.sm() as db:
-        assert len((await db.scalars(select(AssetVector.asset_id))).all()) == 2 + PHOTOS
-        assert len((await db.scalars(select(Face.id))).all()) == 2 * (2 + PHOTOS)
+        assert len((await db.scalars(select(AssetVector.asset_id))).all()) == 2 + photos
+        assert len((await db.scalars(select(Face.id))).all()) == 2 * (2 + photos)
         rows = (await db.scalars(select(MlProgress))).all()
-        measured = {row.feature: round(row.seconds / row.items_timed, 2) for row in rows}
-    detail = "\n".join(f"{n:4d}  {t}" for t, n in (far.statements - before).most_common(40))
+        measured = {row.feature: row.seconds / row.items_timed for row in rows}
+    return Pace(each, trips, asked, measured)
+
+
+@pytest.mark.parametrize("at_once", [1, runner.QUIET_AT_ONCE])
+async def test_old_photos_at_a_distance(
+    at_once: int,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    migrated_url: str,
+    models: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner, "QUIET_AT_ONCE", at_once)
+    found = await look_at_photos(sessionmaker, migrated_url, PHOTOS if at_once > 1 else PHOTOS // 2)
+    says = {name: round(seconds, 2) for name, seconds in found.measured.items()}
+    detail = (
+        f"smart search and people, {at_once} at once: {found.seconds:.2f} s for each photo, "
+        f"{found.round_trips:.1f} round trips to the database, {found.requests:.1f} bucket "
+        f"requests; ml_progress says {says}"
+    )
     with capsys.disabled():
-        print(
-            f"\nsmart search and people: {each:.2f} s for each photo, {trips:.1f} round trips to "
-            f"the database, {asked:.1f} bucket requests; ml_progress says {measured}\n{detail}"
-        )
+        print(f"\n{detail}")
+    assert found.round_trips <= MAX_ROUND_TRIPS, detail
+    # The waiting alone, one after another, is what several at once must save most of.
+    waiting = found.round_trips * DATABASE
+    assert found.seconds > 0.9 * waiting if at_once == 1 else found.seconds < 0.7 * waiting, detail
+    # What the owner is told is the time that passed, not that of the models.
+    assert 0.7 * found.seconds <= sum(says.values()) <= 1.3 * found.seconds, detail

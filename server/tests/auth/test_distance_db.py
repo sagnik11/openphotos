@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 from pipelinekit import DistantDatabase, DistantStore, slow_start_waits
 from sessionkit import cookie
@@ -30,11 +31,22 @@ from openphotos.api.main import create_app
 from openphotos.auth.csrf import CSRF_HEADER
 from openphotos.crypto.ophe import Role
 from openphotos.crypto.store import EncryptedStore
-from openphotos.db.models import Asset, AssetTile, Camera, Library, StoredObject
+from openphotos.db.models import (
+    Asset,
+    AssetTile,
+    Camera,
+    Face,
+    FaceNotPerson,
+    FaceVector,
+    Library,
+    Person,
+    StoredObject,
+)
 from openphotos.ids import uuid7
 from openphotos.keys.keyring import Keyring
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.media.pyramid import Pyramid, encode_offsets
+from openphotos.ml import manifest, vectors
 from openphotos.storage.memory import MemoryStore
 
 pytestmark = pytest.mark.anyio
@@ -256,6 +268,77 @@ async def test_pictures_and_their_rows_ask_little_of_the_database(
             assert answer.content
     with capsys.disabled():
         print("\nround trips, bytes from the database, bucket requests:", seen)
+
+
+async def test_suggestions_take_three_round_trips(
+    site: Site, migrated_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Who the user is, then two statements. They took ten, which is three seconds with the
+    database 235 ms away."""
+    await site.wizard()
+    app = site.apps[0]
+    model = manifest.model("people").model
+    async with app.state.sessionmaker() as db:
+        library = (await db.scalars(select(Library.id).limit(1))).one()
+        sealer = await vectors.sealer(app.state.keyring, SqlKeyRepository(db), library)
+        ann, ben = uuid7(), uuid7()
+        db.add_all(
+            [Person(id=ann, library_id=library, name="Ann"), Person(id=ben, library_id=library)]
+        )
+        await db.flush()
+        faces = [uuid7() for _ in range(9)]
+        for n, face in enumerate(faces):
+            asset, vector = uuid7(), np.zeros(128)
+            if n < 8:  # four photos of Ann, and four of somebody else
+                vector[[n // 4, 20 + n]] = 1, 0.4
+            else:
+                vector[[0, 9]] = 0.52, 0.85  # somebody a little like her
+            db.add(
+                Asset(
+                    id=asset,
+                    library_id=library,
+                    sha256=asset.hex * 2,
+                    file_name="a.jpg",
+                    mime="image/jpeg",
+                    kind="photo",
+                    bytes=1,
+                    preview_status="ready",
+                )
+            )
+            await db.flush()
+            db.add(
+                Face(
+                    id=face,
+                    library_id=library,
+                    asset_id=asset,
+                    person_id=[ann, ben, None][n // 4],
+                    assigned_by="auto" if n < 8 else None,
+                    box=[0.1, 0.1, 0.2, 0.2],
+                    score=0.9,
+                    quality=0.8,
+                )
+            )
+            await db.flush()
+            sealed = sealer.seal(
+                vectors.pack(vector), kind=vectors.VectorKind.FACE, row_id=face, model=model
+            )
+            db.add(FaceVector(face_id=face, library_id=library, model=model, vector_enc=sealed))
+        db.add(FaceNotPerson(face_id=faces[-1], person_id=ben, library_id=library))
+        await db.commit()
+    async with Far(site, Place("here", database=0.02), migrated_url).opened(faces="on") as far:
+        await far.ask("GET", "/api/people/suggestions")  # the library's key is known from here on
+        trips, _, _, answer = await far.cost("GET", "/api/people/suggestions")
+        detail = "\n".join(f"{n:4d}  {t}" for t, n in far.db.statements.most_common())
+    (one,) = answer.json()["items"]
+    assert (one["kind"], one["face"]["id"], one["person"]["name"]) == (
+        "face",
+        str(faces[-1]),
+        "Ann",
+    )
+    assert one["person"]["count"] == 4
+    assert trips <= 3, f"{trips} round trips\n{detail}"
+    with capsys.disabled():
+        print(f"\nsuggestions: {trips} round trips")
 
 
 # --- Places ---------------------------------------------------------------------------------------

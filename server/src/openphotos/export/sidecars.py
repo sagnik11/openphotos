@@ -7,9 +7,11 @@ the server stores the file: no object keys, no encryption keys, no tokens.
 """
 
 import json
+import re
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 from openphotos.db.models import Asset
 from openphotos.library.dates import Stamp
@@ -57,7 +59,9 @@ def photo(
     location_original: dict[str, Any] | None,
     paired_with: dict[str, str] | None,
     albums: list[dict[str, str]],
+    people: list[str] | None = None,
 ) -> dict[str, Any]:
+    """``people``: the names of those in it; ``None`` when the user has not asked for them."""
     return {
         "format": "openphotos-photo",
         "version": VERSION,
@@ -82,6 +86,7 @@ def photo(
         "durationMs": asset.duration_ms,
         "camera": camera,
         "albums": albums,
+        **({} if people is None else {"people": people}),
     }
 
 
@@ -99,8 +104,23 @@ def _offset(minutes: int | None) -> str:
     return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
-def xmp(asset: Asset) -> bytes:
-    """An XMP packet with the date, position and favorite as they are in OpenPhotos."""
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _people(names: Sequence[str]) -> str:
+    """IPTC's field for who is in a picture: names, and nothing about where in it."""
+    if not names:
+        return ""
+    items = "".join(f"     <rdf:li>{escape(_NOT_XML.sub('', name))}</rdf:li>\n" for name in names)
+    return (
+        '   <Iptc4xmpExt:PersonInImage xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">'
+        f"\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </Iptc4xmpExt:PersonInImage>\n"
+    )
+
+
+def xmp(asset: Asset, people: Sequence[str] = ()) -> bytes:
+    """An XMP packet with the date, position and favorite as they are in OpenPhotos, and the names
+    of ``people``."""
     fields: list[tuple[str, str]] = []
     if asset.taken_at_local is not None:
         local = asset.taken_at_local
@@ -133,13 +153,16 @@ def xmp(asset: Asset) -> bytes:
         '    xmlns:xmp="http://ns.adobe.com/xap/1.0/"\n'
         '    xmlns:exif="http://ns.adobe.com/exif/1.0/"\n'
         '    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"\n'
-        f'    xmlns:openphotos="{NAMESPACE}"{attributes}/>\n'
+        f'    xmlns:openphotos="{NAMESPACE}"{attributes}>\n'
+        f"{_people(people)}"
+        "  </rdf:Description>\n"
         " </rdf:RDF>\n"
         "</x:xmpmeta>\n"
         '<?xpacket end="w"?>\n'
     ).encode()
 
 
+_SAYS = "says when and where your photos"
 _README = """OpenPhotos export
 =================
 
@@ -160,7 +183,8 @@ Keep it somewhere safe.
 """
 
 
-def readme(*, started: date, part: int, parts: int) -> bytes:
+def readme(*, started: date, part: int, parts: int, people: bool = False) -> bytes:
     which = f"Part {part} of {parts}; each can be used without the others." if parts > 1 else ""
-    text = _README.format(started=started.isoformat(), which=which)
+    says = "says who is in your photos, and when and where they" if people else _SAYS
+    text = _README.format(started=started.isoformat(), which=which).replace(_SAYS, says)
     return "\r\n".join(line.rstrip() for line in text.splitlines()).encode() + b"\r\n"
