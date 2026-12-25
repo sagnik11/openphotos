@@ -452,7 +452,7 @@ Deleting people cannot reach everything: the daily and weekly backups keep names
 You can connect Claude to your photos and ask for them in your own words: "find the beach at sunset last summer". Under **Account > Connected apps** is the address to use; it ends in `/mcp`.
 
 - **Claude on the web or in the app:** open the connectors in the settings, add a custom connector and paste the address.
-- **Claude Code:** run `claude mcp add --transport http openphotos https://<your domain>/mcp`.
+- **Claude Code:** run `claude mcp add --transport http openphotos https://<your domain>/mcp`. Then start Claude Code, enter `/mcp` and choose openphotos to sign in.
 
 Claude then opens a page of your server. Sign in, read who asks and what it may do, and click **Connect**. Only do that if you have just started it yourself.
 

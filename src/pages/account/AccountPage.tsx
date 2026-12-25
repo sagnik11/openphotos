@@ -239,7 +239,7 @@ export function AccountPage({ uploading = false }: { uploading?: boolean }) {
       <SessionsSection />
       <StorageSection />
       <Suspense fallback={null}>
-        <AgentsSection />
+        <AgentsSection key={user.id} />
         <MlSection uploading={uploading} />
       </Suspense>
       <AppearanceSection />

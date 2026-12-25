@@ -7,7 +7,9 @@ import logging
 import pathlib
 import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -20,6 +22,7 @@ from openphotos.agents import connections, protocol, registry, tokens
 from openphotos.agents.protocol import Server, UnknownTool
 from openphotos.api.main import create_app
 from openphotos.config import Settings
+from openphotos.db.models import User
 from openphotos.logging import hide_secret_paths
 
 pytestmark = pytest.mark.anyio
@@ -128,6 +131,36 @@ def test_only_a_few_keys_are_kept() -> None:
         keys.put(one, KEY.public_key())
     assert keys.get(ids[0]) is None
     assert sum(keys.get(i) is not None for i in ids) == keys.MAX
+
+
+async def test_a_key_that_another_request_found_does_not_vouch_for_a_token() -> None:
+    """While this one waits for the database, another one puts the key into the cache."""
+    keys, now = connections.KeyCache(), datetime.now(UTC)
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        scopes=["photos.read"],
+        created_at=now - timedelta(days=1),
+        last_used_at=None,
+        used_at=now,
+        User=User(id=USER, email="a@example.test", display_name="Alice", banned=False),
+        library_id=uuid.uuid4(),
+        public_key=jwk(),
+    )
+
+    class Slow:
+        async def execute(self, _: Any) -> Any:
+            keys.put(KEY_ID, KEY.public_key())
+            return SimpleNamespace(first=lambda: row)
+
+    db: Any = Slow()
+    assert (await connections.caller_of(db, read(token(USER)), keys, now=now)).user_id == USER
+    forged = token(USER, key=Ed25519PrivateKey.generate())
+    for cache in (keys, connections.KeyCache()):
+        with pytest.raises(tokens.BadToken, match="signature"):
+            await connections.caller_of(db, read(forged), cache, now=now)
+    keys = connections.KeyCache()  # empty when the request comes, full when the database answers
+    with pytest.raises(tokens.BadToken, match="signature"):
+        await connections.caller_of(db, read(forged), keys, now=now)
 
 
 def test_the_name_of_an_app_is_shown_without_tricks() -> None:
@@ -341,6 +374,50 @@ def test_a_tool_says_what_the_directory_of_claude_asks_for(tool: registry.Tool) 
     assert "$ref" not in text and '"null"' not in text
 
 
+def _toolbox(opened: list[str]) -> registry.Toolbox:
+    async def context() -> Any:
+        opened.append("yes")
+        return SimpleNamespace()
+
+    caller = connections.Caller(
+        uuid.uuid4(), USER, "Alice", uuid.uuid4(), APP, frozenset({"photos.read"}), None
+    )
+    return registry.Toolbox(context, caller)
+
+
+@pytest.mark.parametrize("text", ["a\x00b", "\ud800"])
+async def test_text_that_the_database_does_not_take_never_gets_there(text: str) -> None:
+    opened: list[str] = []
+    for arguments in ({"text": text}, {"albums": [text]}):
+        result = await _toolbox(opened).call("search_photos", arguments)
+        assert result["isError"] is True and "not allowed" in result["content"][0]["text"]
+    assert opened == []
+
+
+async def test_an_error_is_logged_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def breaks(*_: Any) -> Any:
+        raise RuntimeError(" ".join(("private", "words")))
+
+    known = registry.load()
+    broken = replace(known["library_overview"], name="broken", run=breaks)
+    monkeypatch.setitem(known, "broken", broken)
+    with caplog.at_level(logging.INFO, "openphotos.agents"):
+        result = await _toolbox([]).call("broken", {})
+    assert result["isError"] is True and "private" not in json.dumps(result)
+    logged = [r for r in caplog.records if r.getMessage() == "a tool failed"]
+    assert [vars(r)["error"] for r in logged] == ["RuntimeError"]
+    assert "in breaks" in vars(logged[0])["where"]
+    assert "private words" not in "".join(str(vars(r)) for r in caplog.records)
+
+
+def test_the_size_of_an_answer_is_that_of_what_is_sent() -> None:
+    names = ['"' * 196 + str(i) for i in range(160)]
+    with pytest.raises(registry.ToolError):
+        registry._packed(registry.Result({"albums": names}))
+
+
 def test_an_answer_that_is_too_long_is_not_sent() -> None:
     pack = registry._packed  # pyright: ignore[reportPrivateUsage]
     small = pack(registry.Result({"a": "é"}, [registry.Picture(b"webp", "image/webp")]))
@@ -476,18 +553,26 @@ async def test_a_wrong_master_key_closes_this_door_too(monkeypatch: pytest.Monke
         assert r.status_code == 503
 
 
-def test_the_log_does_not_keep_the_secret_of_a_link() -> None:
+@pytest.mark.parametrize(
+    ("path", "logged"),
+    [
+        ("/api/agents/files/SECRET?x=1", "/api/agents/files/...?x=1"),
+        ("/%61pi/agents/files/SECRET", "/api/agents/files/..."),
+        ("/api/agents%2Ffiles/SECRET", "/api/agents/files/..."),
+        ("/api/assets?q=100%25", "/api/assets?q=100%25"),
+    ],
+)
+def test_the_log_does_not_keep_the_secret_of_a_link(path: str, logged: str) -> None:
     record = logging.LogRecord(
         "uvicorn.access",
         logging.INFO,
         "",
         0,
         '%s - "%s %s HTTP/%s" %d',
-        ("203.0.113.1:1", "GET", "/api/agents/files/SECRET?x=1", "1.1", 200),
+        ("203.0.113.1:1", "GET", path, "1.1", 200),
         None,
     )
     assert hide_secret_paths(record) is True
-    assert "SECRET" not in record.getMessage()
-    assert "/api/agents/files/...?x=1" in record.getMessage()
+    assert record.getMessage() == f'203.0.113.1:1 - "GET {logged} HTTP/1.1" 200'
     make_app()
     assert hide_secret_paths in logging.getLogger("uvicorn.access").filters

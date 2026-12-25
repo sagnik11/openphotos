@@ -7,6 +7,7 @@ import sys
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote
 
 #: HTTP and storage libraries. At DEBUG they write whole requests: signed headers with the bucket's
 #: access key id, tokens, response bodies. They never log below INFO, whatever our own level is.
@@ -48,10 +49,16 @@ _SECRET_PATHS = re.compile(r"(/api/agents/files/)[^/?\s]+")
 def hide_secret_paths(record: logging.LogRecord) -> bool:
     """A filter for the access log, which has the path of every request."""
     if isinstance(record.args, tuple):
-        record.args = tuple(
-            _SECRET_PATHS.sub(r"\1...", a) if isinstance(a, str) else a for a in record.args
-        )
+        record.args = tuple(_hidden(a) if isinstance(a, str) else a for a in record.args)
     return True
+
+
+def _hidden(path: str) -> str:
+    hidden = _SECRET_PATHS.sub(r"\1...", path)
+    # Written in another way ("/%61pi/..."), it is the same address.
+    if "%" in hidden and hidden == path and _SECRET_PATHS.search(unquote(path)):
+        return "/api/agents/files/..."
+    return hidden
 
 
 class ContextLogger(logging.LoggerAdapter[logging.Logger]):

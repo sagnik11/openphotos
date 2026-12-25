@@ -82,7 +82,7 @@ Claude Code and a browser fetch files without a session, so the address itself i
 * 256 random bits; the database keeps only the SHA-256.
 * One file, ten minutes, as a download, `no-store`, `no-referrer`.
 * The connection, the switch, the account and the access to the photo are checked again when the file is fetched. After "Disconnect", or when an album is no longer shared, the link is a 404.
-* A file of somebody else comes without its location. If that cannot be taken out, there is no link.
+* A file of somebody else comes without its location, unless they chose to include it for this album, as in the app. If it cannot be taken out, there is no link.
 * The address is in no log of the api or of Caddy. It is written as hexadecimal digits, because Cloudflare blanks those out in its own logs.
 
 Whoever is given a link within its ten minutes has the file. That is what a link is for.
@@ -103,7 +103,7 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 
 ### Another member of the same server
 
-They connect their own account and get their own view. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
+They connect their own account and get their own view. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location unless its owner chose to include it, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
 
 ### A hostile app, or a token that was stolen
 

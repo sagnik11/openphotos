@@ -114,8 +114,8 @@ def scopes_of(value: Any) -> frozenset[str]:
 async def caller_of(db: AsyncSession, claims: Claims, keys: KeyCache, *, now: datetime) -> Caller:
     """The person and the connection behind a token, or ``BadToken``. One statement.
 
-    With a key that is in ``keys`` the signature has been verified before this. Otherwise it is
-    verified here, before anything that was read is used."""
+    The signature is always verified here, with the key as it is in the database. That a key is
+    in ``keys`` says nothing about this token: another request may have put it there meanwhile."""
     row = (
         await db.execute(
             select(
@@ -144,10 +144,9 @@ async def caller_of(db: AsyncSession, claims: Claims, keys: KeyCache, *, now: da
     if row.public_key is None:
         keys.forget(claims.key_id)
         raise BadToken("unknown key")
-    if keys.get(claims.key_id) is None:
-        key = tokens.public_key(row.public_key)
-        tokens.verify(claims, key)
-        keys.put(claims.key_id, key)
+    key = tokens.public_key(row.public_key)
+    tokens.verify(claims, key)
+    keys.put(claims.key_id, key)
     # A token of an earlier connection of the same app. Token times are whole seconds.
     if claims.issued_at < row.created_at.replace(microsecond=0):
         raise BadToken("older than the connection")

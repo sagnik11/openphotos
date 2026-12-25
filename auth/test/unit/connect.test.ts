@@ -294,6 +294,12 @@ describe('without a way out to the internet', () => {
     const down = withKnownClients((async () => new Response('', { status: 503 })) as never);
     expect(await (await down(CLAUDE_CODE, {} as never)).json()).toEqual(KNOWN_CLIENTS.get(CLAUDE_CODE));
     expect((await down(STRANGER, {} as never)).status).toBe(503);
+    const breaksOff = () => new Response(new ReadableStream({ pull: (body) => body.error(new Error('gone')) }));
+    const endless = () => new Response(new ReadableStream({ pull: (body) => body.enqueue(new Uint8Array(10_000)) }));
+    for (const answer of [breaksOff, endless]) {
+      const half = withKnownClients((async () => answer()) as never);
+      expect(await (await half(CLAUDE_CODE, {} as never)).json()).toEqual(KNOWN_CLIENTS.get(CLAUDE_CODE));
+    }
     await expect(withKnownClients(none as never)(STRANGER, {} as never)).rejects.toThrow('fetch failed');
   });
 });

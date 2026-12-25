@@ -83,6 +83,18 @@ export const KNOWN_CLIENTS: ReadonlyMap<string, Record<string, unknown>> = new M
 
 type FetchClient = typeof fetchClientMetadataResource;
 
+/** The whole body. The provider refuses a description of more than 5 KB; this only keeps it from being endless. */
+async function bodyOf(response: Response): Promise<Uint8Array<ArrayBuffer>> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of response.body ?? []) {
+    size += part.byteLength;
+    if (size > 64 * 1024) throw new Error('too long');
+    parts.push(part);
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
+
 /** Gets the description of an app; of a known one in three seconds, or the copy above. */
 export function withKnownClients(fetchClient: FetchClient): FetchClient {
   return async (address, init) => {
@@ -91,7 +103,9 @@ export function withKnownClients(fetchClient: FetchClient): FetchClient {
     const limit = AbortSignal.timeout(3000);
     try {
       const response = await fetchClient(address, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
-      if (response.status === 200 || response.status === 304) return response;
+      if (response.status === 304) return response;
+      // Read here, so that an answer that breaks off halfway counts as none.
+      if (response.status === 200) return new Response(await bodyOf(response), { headers: response.headers });
       await response.body?.cancel();
     } catch {
       // No way out, or claude.ai is down.

@@ -28,7 +28,9 @@ export function AgentsSection() {
       setFailed(null)
     } catch (error) {
       // An older server does not have it.
-      if (!isApiError(error) || error.status !== 404) setFailed(errorText(t, error))
+      const missing = isApiError(error) && error.status === 404
+      if (missing) setAgents(null)
+      setFailed(missing ? null : errorText(t, error))
     }
   }, [t])
   useEffect(() => {

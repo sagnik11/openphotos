@@ -28,7 +28,7 @@
       "title": "How to connect Claude",
       "address": "Address of this server for Claude",
       "claude": "In Claude on the web or in the Claude app: open the connectors in the settings, add a custom connector, and paste the address.",
-      "code": "In Claude Code, run:",
+      "code": "In Claude Code: run this command, then enter /mcp in Claude Code and choose openphotos to sign in.",
       "then": "Claude then opens a page of this server. There you sign in and choose what it may do.",
       "sent": "Photos and frames that Claude looks at are sent to Anthropic, the company behind Claude."
     },

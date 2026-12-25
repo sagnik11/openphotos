@@ -177,6 +177,7 @@ async def mcp(request: Request, settings: AppSettings) -> Response:
         except BadToken as exc:
             log.info("a token was refused", extra={"reason": str(exc)})
             return _challenge(settings, 401, asked, "invalid_token")
+        await db.rollback()  # the message may be long in coming; others need the connection
         if request.method != "POST":  # no stream to open and no session to end
             return Response(status_code=405, headers={**NO_STORE, "Allow": "POST"})
         wait = state.agent_limiter.take(ANY.name, caller.connection_id, ANY.per_minute)

@@ -330,6 +330,13 @@ async def test_search_pages_and_dates(app: FastAPI, who: Who, http: httpx.AsyncC
         {"text": "IMG", "cursor": "m²"},
     ):
         assert "cursor" in await mcp.refusal("search_photos", **wrong)
+    # Switched off by the owner: a list by name, whose pages have cursors of another kind.
+    async with app.state.sessionmaker() as db:
+        await SqlKeyRepository(db).set_setting("ml.search", False)
+        await db.commit()
+    pages = await mcp.call("search_photos", text="IMG", limit=3)
+    rest = await mcp.call("search_photos", text="IMG", limit=3, cursor=pages["next_cursor"])
+    assert len({*ids(pages), *ids(rest)}) == 5 and "next_cursor" not in rest
     assert "date_from is after" in await mcp.refusal(
         "search_photos", date_from="2025-06-15", date_to="2025-06-01"
     )
@@ -446,6 +453,26 @@ async def test_the_ways_in_that_are_closed(
         .values(created_at=long_ago, updated_at=long_ago, last_used_at=long_ago),
     )
     assert (await good.post("tools/list")).status_code == 401
+
+
+async def test_a_slow_message_keeps_no_connection_to_the_database(
+    app: FastAPI, who: Who, http: httpx.AsyncClient
+) -> None:
+    mcp = await app_of(app, who, http)
+    held: list[int] = []
+
+    async def slowly() -> AsyncIterator[bytes]:
+        for part in (b'{"jsonrpc":"2.0",', b'"id":1,"method":"ping"}'):
+            held.append(app.state.engine.pool.checkedout())
+            yield part
+
+    headers = {
+        "Authorization": f"Bearer {mcp.token}",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": LEGACY,
+    }
+    r = await http.post("/mcp", content=slowly(), headers=headers)
+    assert (r.status_code, r.json()["result"], held) == (200, {}, [0, 0])
 
 
 async def test_only_what_was_allowed(app: FastAPI, who: Who, http: httpx.AsyncClient) -> None:

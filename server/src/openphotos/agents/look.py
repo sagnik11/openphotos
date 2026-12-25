@@ -415,7 +415,7 @@ async def search_photos(ctx: Context, args: SearchPhotos) -> Result:
                 "photos": await described(ctx, page.items),
                 "total": total,
                 "next_cursor": page.next_cursor,
-                "matched_by": "file and album names" if args.text else None,
+                "matched_by": "file names and tags" if args.text else None,
                 "understood_as": understood or None,
             }
         )
@@ -441,11 +441,10 @@ async def _by_content(ctx: Context, flt: Filter, args: SearchPhotos) -> _Found |
     here = features.available(ctx.settings)
     if features.SEARCH not in here and features.TEXT not in here:
         return None
-    start = 0
+    start: int | None = 0
     if args.cursor:
-        if not args.cursor.startswith("m") or not args.cursor[1:].isdecimal():
-            raise _bad_cursor()
-        start = min(int(args.cursor[1:6]), MAX_FOUND)
+        ours = args.cursor.startswith("m") and args.cursor[1:].isdecimal()
+        start = min(int(args.cursor[1:6]), MAX_FOUND) if ours else None
     lib, state = ctx.lib, ctx.state
     flt = await prepare_filter(ctx.db, lib.user_id, lib.library_id, flt, people=lib.people)
     answer = await smart.search(
@@ -460,10 +459,12 @@ async def _by_content(ctx: Context, flt: Filter, args: SearchPhotos) -> _Found |
         flt=flt,
         text=args.text,
         similar_to=None,
-        limit=min(start + args.limit + 1, MAX_FOUND),
+        limit=min((start or 0) + args.limit + 1, MAX_FOUND),
     )
     if answer is None or isinstance(answer, str):
-        return None
+        return None  # switched off by the owner: the cursor is one of ``list_assets``
+    if start is None:
+        raise _bad_cursor()
     hits = answer.hits[start : start + args.limit]
     more = len(answer.hits) > start + args.limit
     data: dict[str, Any] = {

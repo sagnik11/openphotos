@@ -21,6 +21,7 @@ import importlib
 import json
 import logging
 import time
+import traceback
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -243,9 +244,17 @@ class Toolbox:
         except HTTPException as exc:  # what the routes of the app would have answered
             outcome = f"refused {exc.status_code}"
             return _error(_message(exc))
-        except Exception:
+        except Exception as exc:
             outcome = "failed"
-            log.exception("a tool failed", extra={"tool": name})
+            # Not its text: an error of the database repeats what was asked for.
+            log.error(
+                "a tool failed",
+                extra={
+                    "tool": name,
+                    "error": type(exc).__name__,
+                    "where": "".join(traceback.format_tb(exc.__traceback__)),
+                },
+            )
             return _error(
                 "The photo server could not finish this. Try once more; if it fails again, "
                 "the server's log says why."
@@ -263,6 +272,8 @@ class Toolbox:
             )
 
     async def _run(self, found: Tool, arguments: dict[str, Any]) -> Result:
+        if not _is_text(arguments):
+            raise ToolError("These arguments do not work. A character in them is not allowed.")
         try:
             args = found.args.model_validate(arguments)
         except ValidationError as exc:
@@ -271,6 +282,15 @@ class Toolbox:
         if found.limit is not None:
             limit(ctx.state.agent_limiter, found.limit, self._caller.connection_id)
         return await found.run(ctx, args)
+
+
+def _is_text(arguments: dict[str, Any]) -> bool:
+    """False: with a NUL or half a character, which the database does not take."""
+    try:
+        said = json.dumps(arguments, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return b"\\u0000" not in said
 
 
 def limit(limiter: RateLimiter, which: Limit, connection_id: uuid.UUID) -> None:
@@ -310,7 +330,6 @@ def _packed(result: Result) -> dict[str, Any]:
         encoded = base64.b64encode(picture.data).decode()
         content.append({"type": "image", "data": encoded, "mimeType": picture.mime})
     packed = {"content": content, "structuredContent": result.data, "isError": False}
-    size = 2 * len(text) + sum(len(c.get("data", "")) for c in content)
-    if size > MAX_RESULT:
+    if len(json.dumps(packed, ensure_ascii=False)) > MAX_RESULT:
         raise ToolError("The answer is too long. Ask for fewer at a time.")
     return packed
