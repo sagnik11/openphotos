@@ -29,7 +29,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.api.errors import api_error
 from openphotos.api.schemas import RequestModel
 from openphotos.db.models import Face
-from openphotos.library.filters import MEDIA_KINDS, BBox, Filter, MediaKind, Orientation
+from openphotos.library import tags
+from openphotos.library.filters import (
+    MEDIA_KINDS,
+    BBox,
+    Filter,
+    MediaKind,
+    Orientation,
+    name_pattern,
+)
 from openphotos.library.places import parse_place_id, resolve_circles
 from openphotos.ml import features
 from openphotos.sharing.access import album_access
@@ -112,6 +120,9 @@ class FilterFields(RequestModel):
     # People of the caller's own library: any of them, or all of them in one photo.
     person_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_VALUES)
     people_match: Literal["any", "all"] = "any"
+    # The caller's own tags, in the same way.
+    tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_VALUES)
+    tags_match: Literal["any", "all"] = "any"
     # Earlier names (OP-034), still accepted: one album, one of photo or video.
     album_id: uuid.UUID | None = None
     kind: Literal["photo", "video"] | None = None
@@ -171,6 +182,8 @@ class FilterFields(RequestModel):
             uploaded_by=tuple(dict.fromkeys(self.uploaded_by)),
             people=tuple(dict.fromkeys(self.person_ids)),
             people_all=self.people_match == "all",
+            tags=tuple(dict.fromkeys(self.tag_ids)),
+            tags_all=self.tags_match == "all",
         )
 
 
@@ -225,6 +238,12 @@ def people_not_here() -> HTTPException:
     )
 
 
+def tags_not_here() -> HTTPException:
+    return api_error(
+        422, "tags_not_here", "Tags are for your own photos, not for somebody else's album."
+    )
+
+
 async def prepare_filter(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -234,15 +253,20 @@ async def prepare_filter(
     people: bool = True,
 ) -> Filter:
     """What every route does between the request and the query: checks the albums, looks up where
-    the viewer's personal places are, and what is known about the people. ``people``: the operator
-    has not switched them off."""
+    the viewer's personal places are, and what is known about the people and the tags. ``people``:
+    the operator has not switched them off."""
     own = await check_albums(db, user_id, library_id, flt)
     if flt.people and not own:
         raise people_not_here()
-    flt = replace(flt, people_here=people and own)
+    if flt.tags and not own:
+        raise tags_not_here()
+    flt = replace(flt, people_here=people and own, tags_here=own)
     if flt.people and flt.people_here:
         state = await _people_state(db, library_id, flt.people)
         flt = replace(flt, people_state=state, people_here=state is not None)
+    if flt.tags or flt.q:
+        pattern = name_pattern(flt.q) if flt.q else None
+        flt = replace(flt, tags_state=await tags.state_of(db, library_id, flt.tags, pattern))
     return await resolve_circles(db, library_id, flt)
 
 

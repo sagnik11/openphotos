@@ -9,6 +9,7 @@
     "map": "Map",
     "places": "Places",
     "people": "People",
+    "tags": "Tags",
     "account": "Account",
     "users": "Users",
     "storage": "Storage",
@@ -114,6 +115,7 @@
     "toolbar": "Selection actions",
     "unfavorite": "Unfavorite",
     "editDate": "Edit date",
+    "tags": "Tags",
     "allTitle": "Select all {count, number} photos?",
     "allBody": "What you do next applies to all {count, number} of them, including the ones not on screen.",
     "allConfirm": "Select {count, number}",
@@ -197,6 +199,8 @@
     "countsFailed": "The choices didn’t load.",
     "unnamedPerson": "Unnamed",
     "unknownPerson": "Unknown person",
+    "tag": "Tag",
+    "unknownTag": "Deleted tag",
     "invalidLink": "Some filters in this link were not recognized.",
     "hiddenSelected": "{count, plural, one {# selected item is hidden by the filters.} other {# selected items are hidden by the filters.}}",
     "empty": {
@@ -227,6 +231,7 @@
       "orientation": "Orientation",
       "fileType": "File type",
       "people": "People",
+      "tags": "Tags",
       "uploadedBy": "Added by",
       "album": "Album"
     },
@@ -1764,7 +1769,7 @@
     "title": "Export your library",
     "action": "Export",
     "back": "← Account",
-    "accountBody": "Download all your photos as you uploaded them, with their dates, places, favorites and albums in files other programs can read.",
+    "accountBody": "Download all your photos as you uploaded them, with their dates, places, favorites, tags and albums in files other programs can read.",
     "accountAction": "Export everything",
     "busy": "Another export is being downloaded. Wait for it or stop it before you start a new one.",
     "tooMany": "An export can hold up to {limit, number} selected photos. Select fewer, or export an album or everything.",
@@ -1776,7 +1781,7 @@
     "included": "What you get",
     "includes": {
       "originals": "Your photos and videos, exactly as you uploaded them.",
-      "sidecars": "For each one, two small files (JSON and XMP) with its date, place, favorite and camera, including your corrections.",
+      "sidecars": "For each one, two small files (JSON and XMP) with its date, place, favorite, tags and camera, including your corrections.",
       "albums": "A file per album with its name, cover and photos in their order."
     },
     "excluded": "What is left out",
@@ -1863,7 +1868,7 @@
     "happensTitle": "What happens",
     "happens": {
       "duplicates": "Photos that are already in your library are recognized and not uploaded again.",
-      "back": "Favorites, dates and places you corrected, and albums with their order and cover come back.",
+      "back": "Favorites, tags, dates and places you corrected, and albums with their order and cover come back.",
       "trash": "Photos from the import that are in your Trash are taken out of it.",
       "keeps": "Nothing you have done here since is undone: dates and places you set, album names and the order of albums stay."
     },

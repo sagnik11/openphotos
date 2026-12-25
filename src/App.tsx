@@ -61,6 +61,7 @@ const PlacePage = lazy(() => import('./places/PlacePage').then((m) => ({ default
 const PeoplePage = lazy(() => import('./people/PeoplePage').then((m) => ({ default: m.PeoplePage })))
 const PersonPage = lazy(() => import('./people/PersonPage').then((m) => ({ default: m.PersonPage })))
 const FacesPage = lazy(() => import('./people/FacesPage').then((m) => ({ default: m.FacesPage })))
+const TagsPage = lazy(() => import('./tags/TagsPage').then((m) => ({ default: m.TagsPage })))
 const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
@@ -320,6 +321,7 @@ function Shell() {
           <Route path="/people" element={lazyPage(<PeoplePage setToast={setToast} />)} />
           <Route path="/people/:personId" element={lazyPage(<PersonPage {...ctx} />)} />
           <Route path="/people/:personId/faces" element={lazyPage(<FacesPage setToast={setToast} />)} />
+          <Route path="/tags" element={store.mode === 'server' ? lazyPage(<TagsPage setToast={setToast} />) : <NotFound />} />
           <Route path="/albums" element={page('albums')} />
           <Route path="/albums/smart/:smartId" element={lazyPage(<SmartAlbumPage {...ctx} />)} />
           <Route path="/albums/:albumId" element={page('albums')} />

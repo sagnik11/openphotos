@@ -67,5 +67,7 @@ export function chipLabel(chip: ChipSpec, t: TFunction, data: FacetsAnswer['face
       })
     case 'person':
       return t('filters.chip.value', { facet: t('filters.facet.people'), value: data ? (data.people?.find((p) => p.id === v)?.name ?? t('filters.unnamedPerson')) : '…' })
+    case 'tag':
+      return t('filters.chip.value', { facet: t('filters.tag'), value: data ? (data.tags?.find((tag) => tag.id === v)?.name ?? t('filters.unknownTag')) : '…' })
   }
 }

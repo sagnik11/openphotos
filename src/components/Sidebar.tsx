@@ -99,6 +99,12 @@ export function Sidebar({ counts, mode, shared = false, albums = [], onDropPhoto
             <span>{t('nav.people')}</span>
           </NavLink>
         )}
+        {mode === 'server' && (
+          <NavLink to="/tags" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+            <Icon name="tag" />
+            <span>{t('nav.tags')}</span>
+          </NavLink>
+        )}
         {shared && (
           <NavLink to={{ pathname: '/shared', search }} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
             <Icon name="shared" />

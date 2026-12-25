@@ -174,11 +174,27 @@ def test_xmp_of_a_photo_with_nothing_known() -> None:
     assert not any("GPS" in name for name in fields)
 
 
+def test_xmp_has_the_tags_as_keywords() -> None:
+    words = ["Beach", "Tom & <Jerry>", 'a "b"', "süd, 海"]
+    text = sidecars.xmp(an_asset(), tags=words).decode()
+    root = ET.fromstring(text)  # noqa: S314 - written by us
+    rdf = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+    subject = root.find(f"{rdf}RDF/{rdf}Description/{{http://purl.org/dc/elements/1.1/}}subject")
+    assert subject is not None
+    assert [li.text for li in subject.findall(f"{rdf}Bag/{rdf}li")] == words
+    assert "exif:DateTimeOriginal" in text  # the rest is as without tags
+    assert "dc:" not in sidecars.xmp(an_asset()).decode()
+
+
 def test_names_of_people_are_there_only_when_asked_for() -> None:
     names = ["Zoë <3", "Tom & Jerry\x0b"]
-    root = ET.fromstring(sidecars.xmp(an_asset(), names).decode())  # noqa: S314 - written by us
+    both = sidecars.xmp(an_asset(), tags=["Beach"], people=names).decode()
+    root = ET.fromstring(both)  # noqa: S314 - written by us
     iptc, rdf = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", NS_RDF
     found = root.findall(f".//{{{iptc}}}PersonInImage/{{{rdf}}}Bag/{{{rdf}}}li")
+    dc = "http://purl.org/dc/elements/1.1/"
+    keywords = root.findall(f".//{{{dc}}}subject/{{{rdf}}}Bag/{{{rdf}}}li")
+    assert [li.text for li in keywords] == ["Beach"]
     assert [li.text for li in found] == ["Zoë <3", "Tom & Jerry"]  # XML cannot hold the last sign
     assert b"PersonInImage" not in sidecars.xmp(an_asset())
     given: dict[str, Any] = {"camera": None, "location_original": None, "paired_with": None}

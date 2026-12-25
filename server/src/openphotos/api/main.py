@@ -37,6 +37,7 @@ from openphotos.api import (
     search,
     shares,
     smart_albums,
+    tags,
     timeline,
     trash,
     uploads,
@@ -190,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(search.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(people.router, prefix="/api")  # before /api/assets/{id}/{variant}
+    app.include_router(tags.router, prefix="/api")  # this one too
     app.include_router(assets.router, prefix="/api")
     return app
 

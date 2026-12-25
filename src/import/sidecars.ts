@@ -1,15 +1,16 @@
 /**
  * What a sidecar says about a photo (OP-064): OpenPhotos' own JSON (server/README.md, "Export"), which has everything,
- * or the XMP that most other programs write, from which the date, the position and OpenPhotos' own favorite are read.
+ * or the XMP that most other programs write, from which the date, the position, the keywords (as tags) and OpenPhotos'
+ * own favorite are read.
  * Sidecars are files from anywhere, so nothing in them is trusted to have the right type.
  */
 export type TakenAt = { local: string; tzOffsetMin: number | null; utc: string | null }
 export type Location = { lat: number; lon: number; alt: number | null }
 
 /** Only what the user had set: the server reads the rest from the photo itself. */
-export type Facts = { favorite: boolean; takenAt: TakenAt | null; location: Location | null; locationRemoved: boolean }
+export type Facts = { favorite: boolean; takenAt: TakenAt | null; location: Location | null; locationRemoved: boolean; tags: string[] }
 
-export const NO_FACTS: Facts = { favorite: false, takenAt: null, location: null, locationRemoved: false }
+export const NO_FACTS: Facts = { favorite: false, takenAt: null, location: null, locationRemoved: false, tags: [] }
 
 export type PhotoSidecar = {
   sha256: string | null
@@ -60,6 +61,23 @@ function locationOf(lat: unknown, lon: unknown, alt: unknown): Location | null {
   return { lat: y, lon: x, alt: z !== null && z >= -20_000 && z <= 100_000 ? z : null }
 }
 
+/** The server's limits (`api/imports.py`): of one photo, and characters of a name. */
+const MAX_TAGS = 200
+const MAX_TAG_NAME = 200
+
+/** Names of tags as the server takes them. What is not a name, is too long or comes twice is left out. */
+function tagsOf(values: unknown[]): string[] {
+  const names = new Map<string, string>()
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    // eslint-disable-next-line no-control-regex
+    const name = value.normalize('NFC').replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]|\p{Cs}/gu, '').trim()
+    const same = name.toLowerCase()
+    if (name && [...name].length <= MAX_TAG_NAME && !names.has(same)) names.set(same, name)
+  }
+  return [...names.values()].slice(0, MAX_TAGS)
+}
+
 export type JsonFile =
   | { kind: 'photo'; photo: PhotoSidecar }
   | { kind: 'album'; album: AlbumSidecar }
@@ -98,6 +116,7 @@ function photoOf(v: Obj): PhotoSidecar {
       takenAt: taken?.source === 'user' ? { local: taken.local, tzOffsetMin: taken.tzOffsetMin, utc: taken.utc } : null,
       location: place.source === 'user' ? locationOf(place.lat, place.lon, place.alt) : null,
       locationRemoved: v.locationRemoved === true,
+      tags: tagsOf(Array.isArray(v.tags) ? v.tags : []),
     },
     modified: stoodIn ? Date.parse(stoodIn) : null,
   }
@@ -128,6 +147,7 @@ function albumOf(v: Obj): AlbumSidecar | null {
 // --- XMP -------------------------------------------------------------------------------------------------------
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+const DC = 'http://purl.org/dc/elements/1.1/'
 const EXIF = 'http://ns.adobe.com/exif/1.0/'
 const PHOTOSHOP = 'http://ns.adobe.com/photoshop/1.0/'
 const OPENPHOTOS = 'https://github.com/sagnik11/openphotos/ns/1.0/'
@@ -171,11 +191,18 @@ export function parseXmp(content: string): Facts {
     }
     return null
   }
+  // The keywords are a list in it; a program that writes a single one as plain text means the same.
+  const subjects = parts.flatMap((part) => [...part.children].filter((c) => c.namespaceURI === DC && c.localName === 'subject'))
+  const keywords = subjects.flatMap((subject) => {
+    const items = [...subject.getElementsByTagNameNS(RDF, 'li')]
+    return (items.length ? items : [subject]).map((item) => item.textContent)
+  })
   const [lat, lon] = [degrees(read(EXIF, 'GPSLatitude')), degrees(read(EXIF, 'GPSLongitude'))]
   return {
     favorite: read(OPENPHOTOS, 'Favorite') === 'True',
     takenAt: xmpDate(read(EXIF, 'DateTimeOriginal')) ?? xmpDate(read(PHOTOSHOP, 'DateCreated')),
     location: locationOf(lat, lon, altitude(read(EXIF, 'GPSAltitude'), read(EXIF, 'GPSAltitudeRef'))),
     locationRemoved: read(OPENPHOTOS, 'LocationRemoved') === 'True',
+    tags: tagsOf(keywords),
   }
 }

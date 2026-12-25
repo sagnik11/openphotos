@@ -20,6 +20,7 @@ from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import AlbumName, Lib, _busy
 from openphotos.api.places import Latitude, Longitude, Places
 from openphotos.api.schemas import ApiModel, RequestModel
+from openphotos.api.tags import TagName
 from openphotos.auth.deps import Db
 from openphotos.library import restore
 from openphotos.library.dates import check_offset
@@ -35,6 +36,7 @@ router = APIRouter(
 
 MAX_PHOTOS = 500
 MAX_MEMBERS = 1000
+MAX_TAGS = 200  # of one photo
 
 
 class ImportedDate(RequestModel):
@@ -62,6 +64,7 @@ class ImportedPhoto(RequestModel):
     taken_at: ImportedDate | None = None
     location: ImportedLocation | None = None
     location_removed: bool = False
+    tags: list[TagName] = Field(default_factory=list, max_length=MAX_TAGS)
 
 
 class PhotosIn(RequestModel):
@@ -106,13 +109,14 @@ def _photo(item: ImportedPhoto) -> PhotoFacts:
         taken_at=restore.stamp_of(date.local, date.tz_offset_min, date.utc) if date else None,
         location=Position(place.lat, place.lon, place.alt) if place else None,
         location_removed=item.location_removed,
+        tags=tuple(item.tags),
     )
 
 
 @router.post("/photos", response_model=PhotosOut)
 async def import_photos(body: PhotosIn, lib: Lib, db: Db, gazetteer: Places) -> PhotosOut:
-    """Puts back favorites, corrected dates and corrected or removed positions. Ids that are not
-    the user's, or are in the trash, are skipped."""
+    """Puts back favorites, tags, corrected dates and corrected or removed positions. Ids that are
+    not the user's, or are in the trash, are skipped."""
     facts = {p.asset_id: _photo(p) for p in body.photos}
     try:
         found = await restore.photos(db, lib.library_id, list(facts.values()), gazetteer)

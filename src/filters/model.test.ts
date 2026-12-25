@@ -42,6 +42,8 @@ const full: FilterState = {
   albums: ['0194a000-0000-7000-8000-000000000001'],
   personIds: ['018f0000-0000-7000-8000-0000000000c1', '018f0000-0000-7000-8000-0000000000c2'],
   peopleMatch: 'all',
+  tagIds: ['018f0000-0000-7000-8000-0000000000d1', '018f0000-0000-7000-8000-0000000000d2'],
+  tagsMatch: 'all',
   sort: 'size-desc',
 }
 
@@ -150,6 +152,8 @@ describe('the server filter', () => {
       lenses: ['', 'RF24-70mm F2.8'],
       personIds: ['018f0000-0000-7000-8000-0000000000c1', '018f0000-0000-7000-8000-0000000000c2'],
       peopleMatch: 'all',
+      tagIds: ['018f0000-0000-7000-8000-0000000000d1', '018f0000-0000-7000-8000-0000000000d2'],
+      tagsMatch: 'all',
       placeIds: ['018f0000-0000-7000-8000-0000000000b1', '1271157', 'none'],
       hasLocation: false,
       fileTypes: ['image/heic', 'image/x-canon-cr2'],
@@ -199,12 +203,32 @@ describe('people', () => {
   })
 })
 
+describe('tags', () => {
+  const [one] = full.tagIds as [string]
+
+  it('asks for all of them only when there is more than one', () => {
+    expect(toServerFilter({ ...EMPTY_FILTERS, tagIds: [one], tagsMatch: 'all' })).toEqual({ tagIds: [one] })
+    expect(filterBody({ tagIds: full.tagIds, tagsMatch: 'all' })).toEqual({ tagIds: full.tagIds, tagsMatch: 'all' })
+    expect(filterBody({ tagIds: [], tagsMatch: 'all' })).toEqual({})
+  })
+
+  it('takes ids from the address and nothing else, and has a chip for each', () => {
+    expect(parse(`tag=${one}`)).toMatchObject({ state: { tagIds: [one], tagsMatch: 'any' }, invalid: false })
+    expect(parse(`tag=${one.toUpperCase()}`).state.tagIds).toEqual([one])
+    expect(parse('tag=Beach')).toMatchObject({ state: { tagIds: [] }, invalid: true })
+    const [chip] = chipsOf({ ...EMPTY_FILTERS, tagIds: [one] })
+    expect(chip).toMatchObject({ key: `tag:${one}`, facet: 'tags' })
+    expect(chip!.remove(full).tagIds).toEqual(full.tagIds.slice(1))
+    expect(clearFacet(full, 'tags')).toMatchObject({ tagIds: [], tagsMatch: 'any', personIds: full.personIds })
+  })
+})
+
 describe('the filter model', () => {
   it('counts what is chosen per facet and in all', () => {
     expect(facetCount(full, 'date')).toBe(2 + 2 + 1 + 1)
     expect(facetCount(full, 'camera')).toBe(3)
     expect(facetCount(full, 'location')).toBe(1)
-    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1 + 1 + 2)
+    expect(activeFilterCount(full)).toBe(6 + 2 + 3 + 2 + 3 + 1 + 2 + 2 + 1 + 1 + 1 + 2 + 2)
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0)
   })
 

@@ -3,6 +3,7 @@ import { parse, restOf, wordsKey, type Context, type Name } from './parse'
 
 const person = (name: string, id = name): Name => ({ kind: 'person', id, name })
 const album = (name: string): Name => ({ kind: 'album', id: name, name })
+const tag = (name: string, id = name): Name => ({ kind: 'tag', id, name })
 const place = (name: string, more: Partial<Name> = {}): Name => ({ kind: 'place', id: name, name, ...more })
 
 // A Friday.
@@ -32,15 +33,18 @@ const ctx: Context = {
     place('Luxembourg', { id: 'city', within: ['LU'] }),
     place('São Paulo'),
     place("Grandma's house"),
+    tag('Boat'),
+    tag('To print'),
+    tag('Best of'),
   ],
 }
 
 /** "person:Anna · range:2026-06-01/2026-08-31 | at the beach | ? Clara: person:Clara Berg, person:Clara Holm" */
 function said(text: string, context: Context = ctx, more: Parameters<typeof parse>[2] = {}): string {
-  const { parts, rest, offers, match } = parse(text, context, more)
-  const people = parts.filter((p) => p.meaning.kind === 'person').length
+  const { parts, rest, offers, match, tagsMatch } = parse(text, context, more)
+  const several = (kind: string) => parts.filter((p) => p.meaning.kind === kind).length > 1
   return [
-    parts.map((p) => p.key).join(' · ') + (people > 1 ? ` (${match})` : ''),
+    parts.map((p) => p.key).join(' · ') + (several('person') ? ` (${match})` : '') + (several('tag') ? ` (tags: ${tagsMatch})` : ''),
     rest,
     ...offers.map((o) => `? ${o.words}: ${o.choices.map((c) => c.key).join(', ')}`),
   ].join(' | ')
@@ -138,6 +142,20 @@ describe('parse', () => {
     ['wedding dress', ' | wedding dress | ? wedding: album:Wedding'],
     ['dancing in the album Wedding', 'album:Wedding | dancing'],
 
+    // Tags. One word is a description first, and the text finds the tag as well.
+    ['to print', 'tag:To print | '],
+    ['Anna, to print', 'person:Anna · tag:To print | '],
+    ['tagged to print or best of', 'tag:To print · tag:Best of (tags: any) | '],
+    ['tagged boat or tagged best of', 'tag:Boat · tag:Best of (tags: any) | '],
+    ['Anna and Ben, tagged to print or best of', 'person:Anna · person:Ben · tag:To print · tag:Best of (all) (tags: any) | '],
+    ['boat', ' | boat | ? boat: tag:Boat'],
+    ['tagged boat', 'tag:Boat | '],
+    ['dogs with the tag boat', 'tag:Boat | dogs'],
+    ['photos tagged boat 2024', 'type:photo · tag:Boat · year:2024 | '],
+    ['a map to print out', ' | a map to print out | ? to print: tag:To print'],
+    ['boats', ' | boats'],
+    ['not tagged', ' | not tagged'],
+
     // Types, and favorites.
     ['videos', 'type:video | '],
     ['videos of Anna', 'type:video · person:Anna | '],
@@ -155,6 +173,15 @@ describe('parse', () => {
     expect(said('dinner in Paris', { ...ctx, names })).toBe('place:Paris | dinner')
     expect(said('paris hilton', { ...ctx, names })).toContain('| paris hilton | ?')
     expect(said('Paris', { ...ctx, names }, { chosen: new Map([['paris', 'person:p']]) })).toBe('person:p | ')
+  })
+
+  it('takes a person, a place or an album before a tag of the same name', () => {
+    const names = [...ctx.names, tag('Anna', 't'), tag('São Paulo', 't2'), tag('Goa trip', 't3')]
+    expect(said('Anna', { ...ctx, names })).toBe('person:Anna | ')
+    expect(said('São Paulo', { ...ctx, names })).toBe('place:São Paulo | ')
+    expect(said('goa trip', { ...ctx, names })).toBe('album:Goa trip | ')
+    expect(said('tagged Anna', { ...ctx, names })).toBe('tag:t | ')
+    expect(said('tagged Anna', ctx)).toBe('person:Anna | tagged')
   })
 
   it('does not choose between two people of one name', () => {

@@ -190,6 +190,7 @@ describe('the selection bar on a server', () => {
       'Add to album',
       'Edit date',
       'Set location',
+      'Tags',
       'Download',
       'Export',
       'Move to Trash',

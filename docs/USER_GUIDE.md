@@ -143,10 +143,10 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
 
 Your server looks at your photos, so you can find them by what is in them. This is on by default. It runs on your own server, and no photo is sent to anybody.
 
-- **Type what you see**, such as "birthday cake" or "red car in the snow", and press Enter or wait a moment. While you type, file names match at once.
+- **Type what you see**, such as "birthday cake" or "red car in the snow", and press Enter or wait a moment. While you type, file names and your own tags match at once.
 - The results come best first. Under **Weaker matches** are photos that may fit less well. The filters still work; their counts are for all your photos, not for the results.
 - **Names and dates work too:** "Anna at the beach last summer" finds photos of Anna, from last summer, at the beach. While you type, a panel under the search box shows what will become a filter; press Enter to use it.
-  - It knows the people you named, your albums, the places in your library, and dates such as "2024", "December 2025", "yesterday" or "last summer". Also "videos", "photos", "screenshots" and "favorites".
+  - It knows the people you named, your albums, your tags (write "tagged garden"), the places in your library, and dates such as "2024", "December 2025", "yesterday" or "last summer". Also "videos", "photos", "screenshots" and "favorites".
   - The filters appear above the photos. Click **×** to remove one, or **as text** if the words meant something else, such as the city Paris and not a person.
   - If two people have the same first name, choose the one you mean in the panel.
   - This also works with smart search or people turned off; the rest of the text then matches file names.
@@ -169,6 +169,16 @@ Your server groups your photos by the people in them. This is on by default and 
 - **Filter by people:** the **People** filter shows photos with **Any of** the people you choose, or only those with them **All together**. A smart album can keep it. The map does not have this filter.
 - To turn it off, or to delete what it stored, see [Smart search and people](#smart-search-and-people).
 
+### Tags
+
+Tags are your own words for your photos, such as "Garden" or "To print". A photo can have as many as you like. Only you see your tags; somebody you share an album with never does.
+
+- **One photo:** open it and look at **Tags** in the info panel (press `i`). Type into **Add a tag** and choose one of your tags from the list, or press Enter for a new one. The cross takes a tag off, and a click on a tag shows all photos that have it.
+- **Several photos:** select them and click **Tags** in the bar. A tick means that all of them have the tag, a dash that some do. Tick a tag to put it on all of them, untick it to take it off all of them, and click **Save**.
+- **Find photos by tag:** the **Tags** filter shows photos with **Any of them** or only those with **All of them**. A smart album can keep it. The map does not have this filter. Typing a tag's name in the search box finds its photos too, among others that match; "tagged garden" shows only those.
+- **The Tags page**, in the sidebar (on a phone, a button on the **Albums** page), lists all your tags with the number of photos. **Rename** a tag there, or **Delete** it, which takes it off its photos and leaves the photos alone. To merge two tags, give one the name of the other: you are asked first.
+- "beach" and "Beach" are the same tag.
+
 ## 6. Selecting photos
 
 | To | Do this |
@@ -186,8 +196,9 @@ While photos are selected, a bar at the top shows how many and offers:
 - **Favorite** or **Unfavorite**.
 - **Add to album**: choose an album or **New album…**.
 - **Set location**: say where they were taken.
+- **Tags**: put tags on them or take tags off. See [Tags](#tags).
 - **Download**: one file, or a single ZIP for several.
-- **Export**: your own photos with their dates, places and favorites in files next to them. See [Exporting your library](#exporting-your-library).
+- **Export**: your own photos with their dates, places, favorites and tags in files next to them. See [Exporting your library](#exporting-your-library).
 - **Move to Trash**, with **Undo** for a few seconds afterwards.
 - Inside an album: **Remove from album** and **Use as album cover**. In **Album order**, also **Move**.
 
@@ -275,6 +286,7 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 
 - They see only the albums you share with them, never the rest of your library.
 - They don't get to know where your photos were taken, unless you say so (below).
+- They never see your tags or the names of the people in your photos.
 - Photos added by someone with **Can add photos** stay in their own library and count towards their storage. If you remove them, their photos leave your album but stay in their library.
 
 **Where your photos were taken:**
@@ -311,7 +323,7 @@ ZIPs stream straight to your browser's downloads, so even albums of many gigabyt
 
 ### Exporting your library
 
-An export is a complete copy to keep or to take somewhere else: your files exactly as you uploaded them and, next to each one, two small files (JSON and XMP) with its date, place, favorite and camera, including your corrections. There is also a file per album with its name, cover and photos in order.
+An export is a complete copy to keep or to take somewhere else: your files exactly as you uploaded them and, next to each one, two small files (JSON and XMP) with its date, place, favorite, tags and camera, including your corrections. There is also a file per album with its name, cover and photos in order.
 
 1. Go to **Account → Export everything**. For less, open an album and click **Export**, or select photos and click **Export**.
 2. Check what is included and how big it is, and choose the **size of each part**. Large libraries are split into several ZIP files. Each works on its own. With 1 GB, a part takes about 7 minutes at 20 Mbit/s; bigger parts are more likely to break off.
@@ -328,14 +340,14 @@ If one photo's file is damaged in your storage, its part says which one. You can
 
 ### Importing an export or a folder
 
-This brings an OpenPhotos export back, here or on another server. It also takes a folder of photos with XMP files from another program.
+This brings an OpenPhotos export back, here or on another server. It also takes a folder of photos with XMP files from another program. The keywords in those files become tags; keywords inside the photos themselves are not read.
 
 1. Go to **Account → Import an export or a folder**.
 2. Click **Choose ZIP files** and select the parts of your export, all at once or a few at a time. If you unpacked them, or have a plain folder, click **Choose a folder**.
 3. Check what was found. OpenPhotos says if a part is missing, or if a ZIP file is damaged.
 4. Click **Start the import** and keep the tab open.
 
-Your photos come back with your favorites, corrected dates and places, and your albums with their order and cover. Photos that are already in your library are not uploaded again, and photos that are in your Trash come out of it. Dates, places, album names and orders you have changed since the export stay as they are now.
+Your photos come back with your favorites, tags, corrected dates and places, and your albums with their order and cover. Photos that are already in your library are not uploaded again, and photos that are in your Trash come out of it. Dates, places, album names and orders you have changed since the export stay as they are now.
 
 If the import is interrupted, choose the same files again: it goes on where it stopped. Who your albums were shared with is not in an export, so share them again if you need to.
 

@@ -595,11 +595,16 @@ async function describeLibrary(page: Page) {
     const order = ids.flatMap((id) => names.get(id) ?? [])
     described.push({ name: album.name, createdAt: album.createdAt, cover: album.coverAssetId && names.get(album.coverAssetId), order })
   }
+  const tags = new Map<string, string[]>()
+  for (const r of rows) {
+    const { items } = (await (await page.request.get(`/api/assets/${r.id}/tags`)).json()) as { items: Array<{ name: string }> }
+    tags.set(r.id, items.map((tag) => tag.name))
+  }
   return {
     photos: Object.fromEntries(
       rows.map((r) => [
         r.fileName,
-        { bytes: r.bytes, favorite: r.favorite, pair: r.pair?.fileName ?? null, date: [r.takenAt.local, r.takenAt.tzOffsetMin], place: r.location && [r.location.lat, r.location.lon] },
+        { bytes: r.bytes, favorite: r.favorite, pair: r.pair?.fileName ?? null, date: [r.takenAt.local, r.takenAt.tzOffsetMin], place: r.location && [r.location.lat, r.location.lon], tags: tags.get(r.id) },
       ]),
     ),
     albums: described.sort((a, b) => a.name.localeCompare(b.name)),
@@ -618,6 +623,7 @@ test('export, erase, import: the library comes back as it was', async () => {
   const holiday = albums.find((a) => a.name === 'Holiday')!
 
   await send('put', `/assets/${sunset}/favorite`)
+  await send('post', '/tags/apply', { assetIds: [sunset, pair], add: ['Evening', 'Rock & <roll>'] })
   await send('patch', `/assets/${forest}`, { takenAt: { local: '1987-06-05T04:03:02', tzOffsetMin: 120 } })
   await send('patch', `/assets/${forest}/location`, { mode: 'set', lat: 48.8584, lon: 2.2945 })
   await send('post', `/albums/${holiday.id}/assets`, { assetIds: [forest] })
@@ -626,6 +632,7 @@ test('export, erase, import: the library comes back as it was', async () => {
   await send('patch', `/albums/${holiday.id}`, { coverAssetId: forest })
   const before = await describeLibrary(page)
   expect(Object.keys(before.photos)).toHaveLength(5)
+  expect(before.photos[media.rawPair.jpeg.name]?.tags).toEqual(['Evening', 'Rock & <roll>'])
   expect(before.albums.find((a) => a.name === 'Holiday')).toMatchObject({ cover: 'forest.png', order: [media.rawPair.jpeg.name, media.exifJpeg.name, 'forest.png'] })
 
   // Export everything, through the browser's own downloads.

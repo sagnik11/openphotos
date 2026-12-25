@@ -25,6 +25,9 @@ export type PlaceFacetData = {
 /** `name` null: a group without a name. */
 export type PersonCount = { id: string; name: string | null; count: number; coverFaceId: string | null }
 
+/** One of the user's own tags. */
+export type TagCount = { id: string; name: string; count: number }
+
 export type FacetsAnswer = {
   total: number
   syncToken?: string
@@ -44,6 +47,8 @@ export type FacetsAnswer = {
     uploadedBy: Array<{ id: string; name: string; count: number }>
     /** Only from a server that groups people, and never in somebody else's album. */
     people?: PersonCount[]
+    /** Only from a server that has tags, and empty in somebody else's album. */
+    tags?: TagCount[]
   }
 }
 

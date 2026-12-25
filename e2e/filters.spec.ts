@@ -150,7 +150,7 @@ test('the toolbar and its popovers work from the keyboard', async ({ page }) => 
   await page.keyboard.press('ArrowRight')
   await expect(facet(page, 'Type')).toBeFocused()
   await page.keyboard.press('End')
-  await expect(facet(page, 'File type')).toBeFocused()
+  await expect(facet(page, 'Tags')).toBeFocused()
   await page.keyboard.press('Home')
   await page.keyboard.press('ArrowRight')
   // ArrowDown opens the popover and focus goes to its first value; Space toggles it.

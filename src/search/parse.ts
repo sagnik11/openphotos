@@ -14,10 +14,10 @@ import { fold } from '../places/names'
 
 export type Words = typeof en
 /**
- * Something with a name in this library. For a further kind (a tag): its case in `isSure` below and in `apply.ts`, and
- * its names in `context.ts`.
+ * Something with a name in this library. For a further kind: its case in `isSure` below and in `apply.ts`, and its
+ * names in `context.ts`.
  */
-export type NameKind = 'person' | 'place' | 'album'
+export type NameKind = 'person' | 'place' | 'album' | 'tag'
 export type Name = {
   kind: NameKind
   id: string
@@ -57,7 +57,7 @@ export type Choice = {
   /** The same as the key of the filter's chip (`chipsOf`), so the two find each other. */
   key: string
   meaning: Meaning
-  /** The person, place or album. */
+  /** The person, place, album or tag. */
   entry?: Name
 }
 /** `words` are as typed, at `start` to `end`; `cutFrom` and `cutTo` take the "in" of "in Goa" along. */
@@ -72,6 +72,8 @@ export type Parsed = {
   rest: string
   /** Several people: all of them together, or any ("Anna or Ben"). */
   match: 'any' | 'all'
+  /** The same for several tags. */
+  tagsMatch: 'any' | 'all'
 }
 
 const MOST_CHOICES = 4
@@ -454,9 +456,13 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
   const openAfter = (c: Candidate) => c.j === n || tokens[c.j]!.apart || covered(c.j, c) || is(c.j, [...words.whereBefore, ...words.with]) || (is(c.j, [...words.and, ...words.or]) && covered(c.j + 1, c))
   const samePerson = (c: Candidate) => found.some((o) => o.meaning.kind === 'person' && o.i === c.i && o.j >= c.j && o.key !== c.key)
 
+  const sameWords = (a: Candidate, b: Candidate) => a.i === b.i && a.j === b.j
+  /** "tagged Anna", "the tag Anna" */
+  const calledTag = (c: Candidate) => is(c.i - 1, words.tag) && found.some((o) => o.meaning.kind === 'tag' && sameWords(o, c))
+
   const isSure = (c: Candidate): boolean => {
     if (c.chosen) return true
-    if (!c.sure) return false
+    if (!c.sure || (c.meaning.kind !== 'tag' && calledTag(c))) return false
     const first = tokens[c.i]!
     switch (c.meaning.kind) {
       case 'person': {
@@ -487,9 +493,15 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
       case 'album':
         if (is(c.i - 1, words.album) || is(c.j, words.album)) return true
         return c.j - c.i > 1 && openBefore(c) && openAfter(c)
+      case 'tag':
+        // Most tags are words that describe a picture ("beach"): one word alone stays text, which finds the tag by its
+        // name as well, and is a question. Anything else of the same name goes first.
+        if (calledTag(c)) return true
+        if (found.some((o) => o.meaning.kind !== 'tag' && o.sure && sameWords(o, c))) return false
+        return c.j - c.i > 1 && openBefore(c) && openAfter(c)
       case 'type':
         // "videos of Anna", "wedding photos", not "photos on a wall".
-        return c.j === n || tokens[c.j]!.apart || covered(c.j, c) || is(c.j, words.afterKind) || (c.i === 0 && c.meaning.type === 'video')
+        return c.j === n || tokens[c.j]!.apart || covered(c.j, c) || is(c.j, words.afterKind) || (is(c.j, words.tag) && covered(c.j + 1, c)) || (c.i === 0 && c.meaning.type === 'video')
       case 'favorites':
         return openBefore(c) || c.j === n || covered(c.j, c) || is(c.j, words.afterKind)
       default:
@@ -514,9 +526,10 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
     if (a.chosen) return false
     if (certain.some((b) => a !== b && overlap(a, b))) return true
     // "Anna or a dog": what is on the other side of "or" has to be the same kind of filter.
+    const first = a.meaning.kind === 'tag' && is(a.i - 1, words.tag) ? a.i - 1 : a.i
     const sides = [
-      [a.i - 1, a.i - 2],
-      [a.j, a.j + 1],
+      [first - 1, first - 2],
+      [a.j, a.meaning.kind === 'tag' && is(a.j + 1, words.tag) ? a.j + 2 : a.j + 1],
     ] as const
     return sides.some(([or, other]) => is(or, words.or) && !certain.some((o) => o.i <= other && other < o.j && (o.meaning.kind === a.meaning.kind || (isDate(o) && isDate(a)))))
   }
@@ -539,6 +552,10 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
       else if (is(to, words.album)) to++
       if (is(from - 1, words.the)) from--
       if (is(from - 1, words.whereBefore)) from--
+    } else if (kind === 'tag') {
+      if (is(from - 1, words.tag)) from--
+      if (is(from - 1, [...words.the, ...words.with])) from--
+      if (is(from - 1, words.with)) from--
     } else if (people) {
       if (is(from - 1, [...words.with, ...words.of, ...words.from])) from--
     } else if (kind === 'type' || kind === 'favorites') {
@@ -569,7 +586,10 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
     if (offers.length < MOST_OFFERS) offers.push({ ...span(c), choices: [choice(c)] })
   }
 
-  const persons = taken.filter((c) => c.meaning.kind === 'person')
-  const any = persons.length > 1 && persons.slice(1).every((c) => is(c.i - 1, words.or))
-  return { parts, offers, rest: restOf(text, parts, words), match: any ? 'any' : 'all' }
+  const orBefore = (c: Candidate) => is(c.i - (c.meaning.kind === 'tag' && is(c.i - 1, words.tag) ? 2 : 1), words.or)
+  const matchOf = (kind: NameKind) => {
+    const list = taken.filter((c) => c.meaning.kind === kind)
+    return list.length > 1 && list.slice(1).every(orBefore) ? 'any' : 'all'
+  }
+  return { parts, offers, rest: restOf(text, parts, words), match: matchOf('person'), tagsMatch: matchOf('tag') }
 }

@@ -106,18 +106,15 @@
   padding-inline: var(--space-2);
 }
 
-/* Two rows: every facet, then the rest. With one facet more (who added it) that takes a wider bar. */
-@container filter-bar (min-width: 57rem) {
-  .filter-bar__controls:not(.has-many) > .filter-bar__facets {
-    display: flex;
-  }
-
-  .filter-bar__controls:not(.has-many) > .filter-bar__sheet-btn {
+/* More than ten do without their arrows where the row is too short for them. */
+@container filter-bar (max-width: 69rem) {
+  .filter-bar__controls.has-many .facet-trigger > .icon {
     display: none;
   }
 }
 
-@container filter-bar (min-width: 64rem) {
+/* Two rows: every facet, then the rest. */
+@container filter-bar (min-width: 57rem) {
   .filter-bar__facets {
     display: flex;
   }

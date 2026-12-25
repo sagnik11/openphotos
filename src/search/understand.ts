@@ -36,10 +36,11 @@ export type Understanding = {
 /** Null when the text is only a description. */
 export async function understand(text: string, pathname: string, chosen?: Chosen): Promise<Understanding | null> {
   await Promise.race([loadNames(), new Promise((resolve) => setTimeout(resolve, WAIT_MS))])
-  const { parts, rest, match } = read(text, pathname, chosen)
+  const parsed = read(text, pathname, chosen)
+  const { parts, rest } = parsed
   if (parts.length === 0) return null
   return {
-    apply: (state) => ({ ...applyParts(state, parts, match), q: rest }),
+    apply: (state) => ({ ...applyParts(state, parts, parsed), q: rest }),
     rest,
     favorites: parts.some((p) => p.meaning.kind === 'favorites'),
     keep() {

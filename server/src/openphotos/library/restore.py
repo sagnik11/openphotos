@@ -4,6 +4,7 @@ The files come in through the normal uploads; this adds what the user had done t
 only adds, so it can be run again at any time, and it never undoes what was done since:
 
 * favorites are set, never cleared;
+* tags are added, never taken away, and a word that is a tag here already keeps its spelling;
 * a date or position is written only where the user has not set one here;
 * an album that is still there keeps its name, cover, members and order, and gets back the photos
   that are missing from it, where they were. One that is gone is made again under an id that
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Album, AlbumAsset, Asset
 from openphotos.library import albums as album_service
-from openphotos.library import dates, locations
+from openphotos.library import dates, locations, tags
 from openphotos.library.dates import DateEditError, Stamp
 from openphotos.library.locations import LocationEdit, Position
 from openphotos.library.pairs import display_ids
@@ -42,6 +43,7 @@ class PhotoFacts:
     taken_at: Stamp | None = None
     location: Position | None = None
     location_removed: bool = False
+    tags: tuple[str, ...] = ()  # clean names (``tags.clean``)
 
 
 def _same_date(asset: Asset, stamp: Stamp) -> bool:
@@ -89,7 +91,20 @@ async def photos(
     await db.flush()
     if moved and gazetteer is not None:
         await assign_places(db, gazetteer, moved)
+    await _tag(db, library_id, [f for f in facts if f.tags and f.asset_id in assets])
     return len(assets)
+
+
+async def _tag(db: AsyncSession, library_id: uuid.UUID, facts: Sequence[PhotoFacts]) -> None:
+    """At the limit of different tags the rest is left out, rather than stopping the import."""
+    names = [name for fact in facts for name in fact.tags]
+    known = await tags.ensure(db, library_id, names, all_or_none=False)
+    photos: dict[frozenset[uuid.UUID], list[uuid.UUID]] = {}
+    for fact in facts:
+        ids = frozenset(known[name][0] for name in fact.tags if name in known)
+        photos.setdefault(ids, []).append(fact.asset_id)
+    for ids, asset_ids in photos.items():  # most photos of an event have the same tags
+        await tags.put(db, library_id, asset_ids, ids)
 
 
 def stamp_of(local: datetime, offset_min: int | None, utc: datetime | None) -> Stamp | None:

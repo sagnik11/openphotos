@@ -55,6 +55,8 @@ export function fromSaved({ filter: f, sort }: Pick<SmartAlbum, 'filter' | 'sort
     albums: f.albumIds ?? [],
     personIds: f.personIds ?? [],
     peopleMatch: f.peopleMatch ?? 'any',
+    tagIds: f.tagIds ?? [],
+    tagsMatch: f.tagsMatch ?? 'any',
     sort: (SORTS as readonly string[]).includes(sort) ? (sort as SortKey) : DEFAULT_SORT,
   }
 }
@@ -64,8 +66,9 @@ export const searchOf = (state: FilterState) =>
   writeFilters(new URLSearchParams(), {
     ...state,
     q: state.q.trim(),
-    // For one person "together" means nothing, and it is not saved.
+    // For one person "together" means nothing, and it is not saved. Nor is "all of them" for one tag.
     peopleMatch: state.personIds.length > 1 ? state.peopleMatch : 'any',
+    tagsMatch: state.tagIds.length > 1 ? state.tagsMatch : 'any',
   }).toString()
 
 export const smartAlbumLink = (album: SmartAlbum) => ({ pathname: `/albums/smart/${encodeURIComponent(album.id)}`, search: searchOf(fromSaved(album)) })

@@ -20,6 +20,7 @@ import { Icon } from './Icon'
 const ZoomStage = lazy(() => import('../viewer/ZoomStage'))
 // Who is in the photo, where the server knows.
 const PhotoPeople = lazy(() => import('../people/PhotoPeople'))
+const PhotoTags = lazy(() => import('../tags/PhotoTags'))
 const FaceBoxes = lazy(() => import('../people/FaceBoxes'))
 
 type Props = {
@@ -186,7 +187,8 @@ export function Viewer({
   const showOther = canToggle && other.id === photo.id && other.on
   const shown = media && media.kind === 'photo' ? shownMedia(photo, media, detail, pairDetail, showOther) : null
   // Who is in the user's own photos. Boxes only where they fit: over the photo itself, not the other file of a pair.
-  const people = peopleWork(useMl()) && media !== undefined && media.ownerName === null && !inTrash
+  const own = media !== undefined && media.ownerName === null && !inTrash
+  const people = peopleWork(useMl()) && own
   const [showFaces, setShowFaces] = useState(false)
   const boxes = people && showFaces && !showOther
   const viewing = shown?.isRaw ? viewingKey(manifestSource?.key === shown.key ? manifestSource.source : shown.previewSource) : null
@@ -540,6 +542,11 @@ export function Viewer({
                   {people && (
                     <Suspense fallback={null}>
                       <PhotoPeople assetId={photo.id} boxes={media.kind === 'photo' && !showOther ? { on: showFaces, onChange: setShowFaces } : undefined} />
+                    </Suspense>
+                  )}
+                  {own && (
+                    <Suspense fallback={null}>
+                      <PhotoTags key={photo.id} assetId={photo.id} />
                     </Suspense>
                   )}
                 </>

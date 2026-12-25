@@ -7,7 +7,7 @@ This is the contract between the server and the client for smart search (OP-048,
 1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
-4. **Not in this version:** automatic tags, GPU support, drawing a box around a missed face, matching people between libraries (never).
+4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), GPU support, drawing a box around a missed face, matching people between libraries (never).
 5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
 
 ## 2. Switches
@@ -236,9 +236,10 @@ How often two photos of a group of similar shots are really the same scene, meas
 - **Each filter can be words again** ("as text" on its chip). Those words then stay text until the box is emptied. What was typed is kept in memory only; after a reload the filters are there without "as text".
 - **When in doubt it stays text.** A name counts as a whole word, without case and accents. Names that are also words or places (Rose, June, Paris) count only where the text around them says so. A first name that several people have, "in June" without a year and a place with other words around it are offered as a choice in the panel. "May" and "Christmas" are text.
 - **Dates** follow the calendar of the browser. "Last summer" is the last one that is over. Summer is June to August, and December to February where the browser's time zone is in the south. The filter shows its dates, so a wrong guess is seen.
-- What the text names (date, place, album, type) replaces that filter; people are added to those chosen, all together. "Favorites" goes to that page.
+- What the text names (date, place, album, type) replaces that filter; people and tags are added to those chosen, all together. "Favorites" goes to that page.
 - **The names** come from one `POST /api/facets` without a filter, sent when the search box is first used and never before the first pictures. Enter waits for it 1.5 seconds at most.
-- The parser is a pure function (`parse.ts`) with a table of examples (`parse.test.ts`). Its words are in `src/i18n/locales/words.en.json`. Another kind of name, such as tags, is one more `NameKind`.
+- The parser is a pure function (`parse.ts`) with a table of examples (`parse.test.ts`). Its words are in `src/i18n/locales/words.en.json`. Another kind of name is one more `NameKind`.
+- **Tags** are mostly words that also describe a picture ("beach"). So one word is a filter only after "tagged" or "tag", and is offered as a choice otherwise: as text it finds the tag by its name and the pictures that look like it. A tag of several words counts when it stands by itself. A person, place or album of the same name goes first.
 
 ## 9. How it is tested
 

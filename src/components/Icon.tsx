@@ -156,6 +156,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M5 20h14" />
     </>
   ),
+  tag: (
+    <>
+      <path d="M4 4h7.5L21 13.5 13.5 21 4 11.5z" />
+      <path d="M8.5 8.5h.01" />
+    </>
+  ),
   star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />,
   'album-remove': (
     <>

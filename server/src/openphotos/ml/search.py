@@ -22,13 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openphotos.db.models import Album, AlbumAsset, Asset, AssetVector, Library, Setting
 from openphotos.library.filters import (
     Filter,
-    _like_escape,  # pyright: ignore[reportPrivateUsage]
     base_conditions,
     conditions,
+    name_pattern,
     no_jit,
     scope_condition,
 )
 from openphotos.library.rows import AssetRow, Found, build_rows, row_select
+from openphotos.library.tags import has_tag_like
 from openphotos.media.access import can_read_filter
 from openphotos.ml import files, siglip
 from openphotos.ml.features import SEARCH
@@ -83,7 +84,7 @@ async def look(
     whole = Filter(albums=flt.albums, include_raw_pairs=flt.include_raw_pairs)
     shown = (
         scope_condition(library_id, whole),
-        *base_conditions(whole),
+        *base_conditions(library_id, whole),
         Asset.preview_status == "ready",
     )
     has_vector = exists().where(AssetVector.asset_id == Asset.id, AssetVector.model == model.model)
@@ -211,9 +212,10 @@ def _done(task: "asyncio.Task[Any]") -> None:
 # --- The answer -------------------------------------------------------------------------------
 
 
-def _named(user_id: uuid.UUID, text: str):  # noqa: ANN202
-    """The text is in the name of the file, or of an album that the user can open."""
-    pattern = f"%{_like_escape(text)}%"
+def _named(user_id: uuid.UUID, library_id: uuid.UUID, text: str, *, tags: bool):  # noqa: ANN202
+    """The text is in the name of the file, of an album that the user can open, or (``tags``) of a
+    tag that the user gave the photo."""
+    pattern = name_pattern(text)
     albums = (
         select(AlbumAsset.asset_id)
         .join(Album, Album.id == AlbumAsset.album_id)
@@ -222,7 +224,11 @@ def _named(user_id: uuid.UUID, text: str):  # noqa: ANN202
             AlbumAsset.album_id.in_(visible_album_ids(user_id)),
         )
     )
-    return or_(Asset.file_name.ilike(pattern, escape="\\"), Asset.id.in_(albums))
+    return or_(
+        Asset.file_name.ilike(pattern, escape="\\"),
+        Asset.id.in_(albums),
+        has_tag_like(library_id, pattern) if tags else literal(False),
+    )
 
 
 async def _rows(
@@ -239,7 +245,7 @@ async def _rows(
     order = (
         func.unnest(ids).table_valued("id", with_ordinality="place").render_derived(name="ranked")
     )
-    named = _named(user_id, text) if text else literal(False)
+    named = _named(user_id, library_id, text, tags=flt.tags_here) if text else literal(False)
     statement = (
         row_select()
         .add_columns(named.label("named"))
@@ -325,8 +331,9 @@ async def search(
     limits = model.settings["similar" if similar_to is not None else "text"]
     # Without a filter the best ones are checked afterwards, which saves a statement. With one that
     # could leave none of them, so the photos it leaves are asked for first.
-    # ``people_here`` alone leaves nothing out: it says what a filter by people would mean.
-    first = replace(flt, include_raw_pairs=False, people_here=True) != Filter()
+    # ``people_here`` and ``tags_here`` leave nothing out: they say what a filter by them means.
+    plain = replace(flt, include_raw_pairs=False, people_here=True, tags_here=True)
+    first = plain != Filter()
     while True:
         ranked: list[tuple[uuid.UUID, float]] = []
         if query is not None:

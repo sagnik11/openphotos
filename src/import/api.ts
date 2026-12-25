@@ -5,7 +5,7 @@ import type { AlbumSidecar, Facts, Location, TakenAt } from './sidecars'
  * The import routes (OP-064, server/README.md "Import"). The photos themselves go through the normal uploads; these put
  * back what the sidecars say. Every call only adds, so any of them can be repeated.
  */
-export type PhotoFacts = { assetId: string; favorite?: true; takenAt?: TakenAt; location?: Location; locationRemoved?: true }
+export type PhotoFacts = { assetId: string; favorite?: true; takenAt?: TakenAt; location?: Location; locationRemoved?: true; tags?: string[] }
 
 export type AlbumPart = {
   exportedId: string
@@ -36,14 +36,15 @@ export const importApi: ImportApi = {
 
 /** Null when there is nothing to put back. */
 export function factsFor(assetId: string, facts: Facts): PhotoFacts | null {
-  const { favorite, takenAt, location, locationRemoved } = facts
-  if (!favorite && !takenAt && !location && !locationRemoved) return null
+  const { favorite, takenAt, location, locationRemoved, tags } = facts
+  if (!favorite && !takenAt && !location && !locationRemoved && !tags.length) return null
   return {
     assetId,
     ...(favorite && { favorite }),
     ...(takenAt && { takenAt }),
     ...(location && { location }),
     ...(locationRemoved && { locationRemoved }),
+    ...(tags.length > 0 && { tags }),
   }
 }
 

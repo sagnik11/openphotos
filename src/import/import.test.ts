@@ -5,7 +5,7 @@ import { UploadEngine } from '../upload/engine'
 import { FakeHasher, FakeTransport } from '../upload/fakes'
 import { MemoryQueueStore } from '../upload/queueStore'
 import { TransportError } from '../upload/transport'
-import { albumParts, type ImportApi } from './api'
+import { albumParts, factsFor, type ImportApi } from './api'
 import { ImportRunner, type ImportState } from './runner'
 import { scan, type ImportPhoto, type Scan } from './scan'
 import { NO_FACTS, parseJson, parseXmp } from './sidecars'
@@ -60,6 +60,7 @@ describe('sidecars', () => {
       takenAt: { local: '1987-06-05T04:03:02', tzOffsetMin: null, utc: null },
       location: { lat: 1, lon: 2, alt: 3 },
       locationRemoved: false,
+      tags: [],
     })
     expect(photo({ location: null, locationRemoved: true })!.facts.locationRemoved).toBe(true)
   })
@@ -87,6 +88,16 @@ describe('sidecars', () => {
     expect(album).toMatchObject({ album: { photos: [{ sha256: sha(1), position: null, addedAt: null, tie: 0 }] } })
   })
 
+  it('takes the tags of a sidecar as the server will', () => {
+    const tags = (value: unknown) => photo({ tags: value })!.facts.tags
+    expect(tags(['Beach', '  Goa \n 2024 ', 'beach', '', 7, null, 'x'.repeat(201), '\u00fc'.repeat(200)])).toEqual(['Beach', 'Goa 2024', '\u00fc'.repeat(200)])
+    expect(tags(['\ud800', 'a\udc00b', '\u{1f3d6}'])).toEqual(['ab', '\u{1f3d6}'])
+    expect(tags('Beach')).toEqual([])
+    expect(tags(Array.from({ length: 300 }, (_, i) => `t${i}`))).toHaveLength(200)
+    expect(factsFor('a1', { ...NO_FACTS, tags: ['Beach'] })).toEqual({ assetId: 'a1', tags: ['Beach'] })
+    expect(factsFor('a1', NO_FACTS)).toBeNull()
+  })
+
   const xmp = (inner: string, attributes = '') => `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
     <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
     <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
@@ -109,6 +120,17 @@ describe('sidecars', () => {
     const elements = parseXmp(xmp('<photoshop:DateCreated>2020-02-03T04:05</photoshop:DateCreated><exif:GPSLatitude>1,30,36S</exif:GPSLatitude><exif:GPSLongitude>2,0E</exif:GPSLongitude>'))
     expect(elements.takenAt).toEqual({ local: '2020-02-03T04:05', tzOffsetMin: null, utc: null })
     expect(elements.location).toEqual({ lat: -1.51, lon: 2, alt: null })
+  })
+
+  it('reads the keywords of an XMP file as tags, a list or a single one', () => {
+    const dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    const list = '<dc:subject><rdf:Bag><rdf:li>Beach</rdf:li><rdf:li>R&amp;B &lt;live&gt;</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></dc:subject>'
+    expect(parseXmp(xmp(list, dc))).toEqual({ ...NO_FACTS, tags: ['Beach', 'R&B <live>'] })
+    expect(parseXmp(xmp('<dc:subject>Beach</dc:subject>', dc)).tags).toEqual(['Beach'])
+    // As an export with the names of people has it: a name is not a keyword.
+    const people = '<Iptc4xmpExt:PersonInImage xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"><rdf:Bag><rdf:li>Anna</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage>'
+    expect(parseXmp(xmp(`<dc:subject xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Bag><rdf:li>Beach</rdf:li></rdf:Bag></dc:subject>${people}`)).tags).toEqual(['Beach'])
+    expect(parseXmp(xmp('<dc:subject><rdf:Bag/></dc:subject><dc:title>Not a tag</dc:title>', dc)).tags).toEqual([])
   })
 
   it('does not take five stars for a favorite, nor any XML for XMP', () => {

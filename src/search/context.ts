@@ -1,5 +1,5 @@
 /**
- * The names a search text can mean: the user's people, albums and places, from one request for the counts of the whole
+ * The names a search text can mean: the user's people, albums, places and tags, from one request for the counts of the whole
  * library. It is sent when the search box is used, after the first pictures, and its answer stays in memory.
  */
 import { useSyncExternalStore } from 'react'
@@ -11,6 +11,7 @@ import { mlState, onPeopleChanged, peopleWork } from '../ml/state'
 import { placeName } from '../places/names'
 import { placeTree, type TreeNode } from '../places/tree'
 import type { Context, Name, NameKind } from './parse'
+import { onTagsChanged } from '../tags/state'
 import { understood } from './understood'
 
 type Facets = FacetsAnswer['facets']
@@ -59,6 +60,7 @@ export function namesOf(facets: Facets): Name[] {
     walk(placeTree(facets.place), [])
   }
   for (const a of facets.album) if (a.name) out.push({ kind: 'album', id: a.id, name: a.name })
+  for (const tag of facets.tags ?? []) out.push({ kind: 'tag', id: tag.id, name: tag.name })
   return out
 }
 
@@ -94,6 +96,7 @@ function outdated() {
   asking = null
 }
 onPeopleChanged(outdated)
+onTagsChanged(outdated)
 
 /** Null while the server has not said. */
 let people: boolean | null = mlState.get().status === 'unknown' ? null : peopleWork(mlState.get())
@@ -133,13 +136,13 @@ function weekStart(): number {
   }
 }
 
-const ALL: NameKind[] = ['person', 'place', 'album']
+const ALL: NameKind[] = ['person', 'place', 'album', 'tag']
 
 /** What a page decides itself, or cannot filter by, is not understood there. */
 function kindsAt(pathname: string): { kinds: NameKind[]; favorites: boolean } {
   const [, page, inside] = /^\/(albums|shared|places|people|map)\/?(.*)/.exec(pathname) ?? []
   const but = (...out: NameKind[]) => ({ kinds: ALL.filter((k) => !out.includes(k)), favorites: false })
-  if (page === 'map') return but('person')
+  if (page === 'map') return but('person', 'tag')
   // Photos and Favorites. From the lists of albums, places and people, Enter goes to Photos.
   if (!page || !inside) return { kinds: ALL, favorites: true }
   if (page === 'places') return but('place')

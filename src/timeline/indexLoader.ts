@@ -132,7 +132,7 @@ export async function fetchIndex(
   return { status: 200, buffer: await response.arrayBuffer(), etag: response.headers.get('ETag'), keyKind }
 }
 
-const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'albumIds', 'personIds'] as const
+const LIST_FIELDS = ['years', 'months', 'kinds', 'cameraMakes', 'cameraModels', 'lenses', 'placeIds', 'fileTypes', 'orientations', 'uploadedBy', 'albumIds', 'personIds', 'tagIds'] as const
 
 /**
  * The filter as a request body: only the fields that are set (the server refuses unknown ones). The index takes the
@@ -154,6 +154,7 @@ export function filterBody(filter: TimelineFilter, { sort = true } = {}): Record
     if (values?.length) body[field] = values
   }
   if (filter.personIds?.length && filter.peopleMatch === 'all') body.peopleMatch = 'all'
+  if (filter.tagIds?.length && filter.tagsMatch === 'all') body.tagsMatch = 'all'
   if (sort && filter.sort && filter.sort !== 'taken-desc') body.sort = filter.sort
   return body
 }
@@ -230,6 +231,12 @@ export class TimelineIndexLoader {
       this.loading = null
     })
     return this.loading
+  }
+
+  /** As `load`, for a change that the fetch on its way may have missed. */
+  async loadAnew(): Promise<void> {
+    await this.loading?.catch(() => {})
+    await this.load()
   }
 
   private async fetchNow(): Promise<TimelineIndexStore> {
@@ -404,6 +411,8 @@ export class TimelineIndexLoader {
       f.lenses?.length ||
       f.placeIds?.length ||
       f.personIds?.length ||
+      f.tagIds?.length ||
+      f.q?.trim() || // also the name of a tag
       typeof f.hasLocation === 'boolean' ||
       f.orientations?.length ||
       f.uploadedBy?.length ||
@@ -417,7 +426,6 @@ export class TimelineIndexLoader {
     if (f.kind && row.kind !== f.kind) return false
     if (f.kinds?.length && !(f.kinds as readonly string[]).includes(row.kind)) return false
     if (f.fileTypes?.length && !f.fileTypes.includes(row.mime.toLowerCase())) return false
-    if (f.q?.trim() && !row.fileName.toLowerCase().includes(f.q.trim().toLowerCase())) return false
     // Years and months OR together; the range and On this day AND with them (all on the capture wall clock).
     const local = row.sortKey
     const dated = !!(f.years?.length || f.months?.length)

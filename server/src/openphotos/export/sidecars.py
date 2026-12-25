@@ -2,8 +2,8 @@
 server/README.md, "Export".
 
 The JSON sidecar is the complete one and what an import trusts. The XMP sidecar says the date, the
-position and the favorite in terms other programs know. Neither holds anything about where or how
-the server stores the file: no object keys, no encryption keys, no tokens.
+position, the favorite and the tags in terms other programs know. Neither holds anything about where
+or how the server stores the file: no object keys, no encryption keys, no tokens.
 """
 
 import json
@@ -59,6 +59,7 @@ def photo(
     location_original: dict[str, Any] | None,
     paired_with: dict[str, str] | None,
     albums: list[dict[str, str]],
+    tags: Sequence[str] = (),
     people: list[str] | None = None,
 ) -> dict[str, Any]:
     """``people``: the names of those in it; ``None`` when the user has not asked for them."""
@@ -86,6 +87,7 @@ def photo(
         "durationMs": asset.duration_ms,
         "camera": camera,
         "albums": albums,
+        "tags": list(tags),
         **({} if people is None else {"people": people}),
     }
 
@@ -107,20 +109,32 @@ def _offset(minutes: int | None) -> str:
 _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
-def _people(names: Sequence[str]) -> str:
-    """IPTC's field for who is in a picture: names, and nothing about where in it."""
-    if not names:
+def _bag(field: str, namespace: str, values: Sequence[str]) -> str:
+    """A list of texts as a property, or nothing without any."""
+    if not values:
         return ""
-    items = "".join(f"     <rdf:li>{escape(_NOT_XML.sub('', name))}</rdf:li>\n" for name in names)
+    items = "".join(
+        f"     <rdf:li>{escape(_NOT_XML.sub('', value))}</rdf:li>\n" for value in values
+    )
     return (
-        '   <Iptc4xmpExt:PersonInImage xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">'
-        f"\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </Iptc4xmpExt:PersonInImage>\n"
+        f'   <{field} xmlns:{field.split(":")[0]}="{namespace}">'
+        f"\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </{field}>\n"
     )
 
 
-def xmp(asset: Asset, people: Sequence[str] = ()) -> bytes:
-    """An XMP packet with the date, position and favorite as they are in OpenPhotos, and the names
-    of ``people``."""
+def _people(names: Sequence[str]) -> str:
+    """IPTC's field for who is in a picture: names, and nothing about where in it."""
+    return _bag("Iptc4xmpExt:PersonInImage", "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", names)
+
+
+def _subject(tags: Sequence[str]) -> str:
+    """The field that programs call keywords."""
+    return _bag("dc:subject", "http://purl.org/dc/elements/1.1/", tags)
+
+
+def xmp(asset: Asset, *, tags: Sequence[str] = (), people: Sequence[str] = ()) -> bytes:
+    """An XMP packet with the date, position, favorite and tags as they are in OpenPhotos, and the
+    names of ``people``."""
     fields: list[tuple[str, str]] = []
     if asset.taken_at_local is not None:
         local = asset.taken_at_local
@@ -154,7 +168,7 @@ def xmp(asset: Asset, people: Sequence[str] = ()) -> bytes:
         '    xmlns:exif="http://ns.adobe.com/exif/1.0/"\n'
         '    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"\n'
         f'    xmlns:openphotos="{NAMESPACE}"{attributes}>\n'
-        f"{_people(people)}"
+        f"{_subject(tags)}{_people(people)}"
         "  </rdf:Description>\n"
         " </rdf:RDF>\n"
         "</x:xmpmeta>\n"
@@ -170,7 +184,8 @@ Made on {started}. {which}
 
 photos/   The files exactly as they were uploaded, in a folder per month. Next to
           each one: a .json file with everything OpenPhotos knows about it, and an
-          .xmp file with its date, place and favorite for other photo programs.
+          .xmp file with its date, place, favorite and tags for other photo
+          programs.
 albums/   One file per album: its name, cover, and photos in their order.
 openphotos-export.json
           What is in this part, with the SHA-256 of every file.

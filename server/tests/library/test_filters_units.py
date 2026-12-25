@@ -261,6 +261,8 @@ EVERYTHING = Filter(
     uploaded_by=(uuid7(),),
     people=(uuid7(), uuid7()),
     people_all=True,
+    tags=(uuid7(), uuid7()),
+    tags_all=True,
 )
 
 
