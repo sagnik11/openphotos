@@ -6,6 +6,7 @@ import {
   type CallToolResult,
   type FetchLike,
   type OAuthClientProvider,
+  type OAuthDiscoveryState,
   type StoredOAuthTokens,
   type VersionNegotiationMode,
 } from '@modelcontextprotocol/client'
@@ -41,6 +42,7 @@ export class App implements OAuthClientProvider {
   asked: URL | null = null
   current: StoredOAuthTokens | undefined
   private verifier = ''
+  private discovered: OAuthDiscoveryState | undefined
   private information: Awaited<ReturnType<OAuthClientProvider['clientInformation']>>
   private client: Client | null = null
 
@@ -61,6 +63,15 @@ export class App implements OAuthClientProvider {
   saveTokens = (tokens: StoredOAuthTokens) => void (this.current = tokens)
   saveCodeVerifier = (verifier: string) => void (this.verifier = verifier)
   codeVerifier = () => this.verifier
+  /** Where it signed in: the answer has to come from there. */
+  saveDiscoveryState = (state: OAuthDiscoveryState) => void (this.discovered = state)
+  discoveryState = () => this.discovered
+  /** The server says that they are worth nothing any more. */
+  invalidateCredentials = (what: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') => {
+    if (what === 'all' || what === 'tokens') this.current = undefined
+    if (what === 'all' || what === 'client') this.information = undefined
+    if (what === 'all' || what === 'discovery') this.discovered = undefined
+  }
   redirectToAuthorization = (address: URL) => void (this.asked = address)
 
   private transport() {

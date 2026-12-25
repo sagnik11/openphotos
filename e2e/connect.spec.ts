@@ -23,7 +23,8 @@ async function server(page: Page, asking: object = {}, permissions = ['photos.re
   await page.route('**/api/agents', (route) => route.fulfill({ json: agents }))
   await page.route('**/api/auth/connect/inspect', (route) => route.fulfill({ json: { ...CLAUDE, ...asking } }))
   await page.route('**/api/auth/oauth2/consent', (route) => route.fulfill({ json: { redirect: true, url: `${new URL(page.url()).origin}/offline.html?code=c` } }))
-  await page.route('**/api/auth/oauth2/authorize?*', (route) => route.fulfill({ status: 302, headers: { location: `/connect?${QUERY}` } }))
+  // The service answers 302, which WebKit does not take from a mock.
+  await page.route('**/api/auth/oauth2/authorize?*', (route) => route.fulfill({ contentType: 'text/html', body: `<script>location.replace('/connect?${QUERY}')</script>` }))
   return world
 }
 

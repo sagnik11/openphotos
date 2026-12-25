@@ -524,6 +524,7 @@ for (const [version, mode] of [
     await section.getByRole('button', { name: 'Disconnect Claude Code' }).click()
     await expect(section.getByText('Claude Code is disconnected.')).toBeAttached()
     await expect(app.call('search_photos')).rejects.toThrow(/.+/)
+    expect(app.current, 'its refresh token is worth nothing either').toBeUndefined()
     expect(app.asked, 'it would have to ask the person again').not.toBeNull()
     expect((await http.get(link.url)).status()).toBe(404)
     await window.close()

@@ -108,7 +108,7 @@ async def test_an_app_sees_what_the_person_sees_and_nothing_else(
     await trash(app, binned)
     await trash(app, own_binned)
     tag = Tag(id=uuid7(), library_id=alice, name="alices-word")
-    await save(app, tag, AssetTag(asset_id=shown, tag_id=tag.id))
+    await save(app, tag, AssetTag(asset_id=shown, tag_id=tag.id, library_id=alice))
     mcp = await app_of(app, who, http, "bob")
 
     # Finding: his own, and what is shared with him when he names the album.
@@ -217,7 +217,7 @@ async def test_people_and_tags_are_those_of_the_own_library(
         for name in ("Ann", "Ben", "Old friend")
     )
     tag = Tag(id=uuid7(), library_id=alice, name="Sommer")
-    await save(app, ann, ben, hidden, tag, AssetTag(asset_id=both, tag_id=tag.id))
+    await save(app, ann, ben, hidden, tag, AssetTag(asset_id=both, tag_id=tag.id, library_id=alice))
     face = {"box": [0.1, 0.1, 0.2, 0.2], "score": 0.9, "quality": 0.9}
     for asset, person in ((both, ann), (both, ben), (both, hidden), (one, ann)):
         await save(app, Face(library_id=alice, asset_id=asset, person_id=person.id, **face))
@@ -255,6 +255,7 @@ async def test_search_pages_and_dates(app: FastAPI, who: Who, http: httpx.AsyncC
         await add_asset(app, alice, taken=T0 + timedelta(days=i), file_name=f"IMG_{i}.jpg")
         for i in range(5)
     ]
+    await run(app, update(Asset).values(preview_status="ready"))
     mcp = await app_of(app, who, http)
     first = await mcp.call("search_photos", limit=2)
     assert first["total"] == 5 and ids(first) == [str(photos[4]), str(photos[3])]
@@ -381,10 +382,12 @@ async def test_the_ways_in_that_are_closed(
         r = await http.get(path, headers={"Authorization": f"Bearer {good.token}"})
         assert r.status_code == 401, path
 
-    await run(app, update(User).where(User.id == alice).values(banned=True))
-    assert (await good.post("tools/list")).status_code == 401
-    await run(app, update(User).where(User.id == alice).values(banned=False))
-    assert (await good.post("tools/list")).status_code == 200
+    bob = who.user("bob")
+    await connect(app, bob)
+    his = Mcp(http, token(bob))
+    for banned, answer in ((False, 200), (True, 401)):
+        await run(app, update(User).where(User.id == bob).values(banned=banned))
+        assert (await his.post("tools/list")).status_code == answer
 
     long_ago = now - connections.UNUSED - timedelta(days=1)
     await run(
