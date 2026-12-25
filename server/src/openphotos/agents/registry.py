@@ -61,6 +61,7 @@ PICTURES = Limit("pictures", 20)
 LINKS = Limit("links", 20)
 FRAMES = Limit("frames", 12)
 CLIPS = Limit("clips", 6)
+CHANGES = Limit("changes", 30)
 
 
 class ToolError(Exception):
@@ -152,7 +153,11 @@ class Tool:
 
 
 _TOOLS: dict[str, Tool] = {}
-_MODULES = ("openphotos.agents.look", "openphotos.agents.video")
+_MODULES = (
+    "openphotos.agents.look",
+    "openphotos.agents.video",
+    "openphotos.agents.organise",
+)
 
 
 def tool(

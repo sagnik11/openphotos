@@ -442,8 +442,8 @@ test('share an album with the member by email (API): it is listed under shared a
 
 // --- 5c. connected apps ---------------------------------------------------------------------------------------
 
-/** Opens the address an app asks for, says yes on the page of the server, and returns where the browser is sent. */
-async function sayYes(context: BrowserContext, address: URL, who?: { email: string; password: string }): Promise<URL> {
+/** Opens the address an app asks for, says yes on the page of the server (to changing things only with `organise`), and returns where the browser is sent. */
+async function sayYes(context: BrowserContext, address: URL, { who, organise = false }: { who?: { email: string; password: string }; organise?: boolean } = {}): Promise<URL> {
   const page = await context.newPage()
   let back: URL | null = null
   await page.route('http://127.0.0.1:41234/**', (route) => {
@@ -460,6 +460,9 @@ async function sayYes(context: BrowserContext, address: URL, who?: { email: stri
   await expect(page.getByRole('heading', { name: 'Connect Claude Code to your photos?' })).toBeVisible()
   await expect(page.getByText('sent to Anthropic, the company behind Claude')).toBeVisible()
   await expect(page.getByText('Your answer goes to a program on this computer.')).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: /^Look\./ })).toBeChecked()
+  await expect(page.getByRole('checkbox', { name: /^Organise\./ })).not.toBeChecked()
+  if (organise) await page.getByRole('checkbox', { name: /^Organise\./ }).check()
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect.poll(() => back?.pathname).toBe('/callback')
   await page.close()
@@ -532,6 +535,38 @@ for (const [version, mode] of [
     expect((await http.get(clips[0]!.url.replace(/.$/, (last) => (last === '0' ? '1' : '0')))).status()).toBe(404)
     expect((await app.result('get_video_clip', { id: film, start: 0, end: 61 })).isError).toBe(true)
 
+    // Organise was not ticked: refused. The client asks the person once more, who ticks it this time.
+    const make = { name: 'Made by Claude', photo_ids: [id] }
+    await expect(app.call('create_album', make)).rejects.toThrow(/.+/)
+    expect(app.asked!.searchParams.get('scope')!.split(' ').sort()).toEqual(['offline_access', 'photos.organise', 'photos.read'])
+    const more = await app.askAgain((address) => sayYes(window, address, { organise: true }))
+    const changing = (await more.listTools()).tools.filter((t) => !t.annotations?.readOnlyHint)
+    expect(changing.map((t) => [t.name, t.annotations?.destructiveHint])).toEqual([
+      ['create_album', false],
+      ['add_to_album', false],
+      ['remove_from_album', true],
+      ['set_favorite', false],
+      ['add_tags', false],
+      ['remove_tags', true],
+    ])
+    const { created } = await app.call<{ created: { id: string; link: string } }>('create_album', make)
+    expect(created).toMatchObject({ name: make.name, photos: 1, link: `${ORIGIN}/albums/${created.id}` })
+    expect(await app.call('add_tags', { photo_ids: [id], tags: ['by claude'] })).toMatchObject({ new_tags: ['by claude'], changed: [id] })
+    // An album that somebody else sees: only when the person knows that.
+    const { albums } = await app.call<{ albums: { id: string }[] }>('list_albums', { name: 'Holiday' })
+    const warned = await app.result('add_to_album', { album_id: albums[0]!.id, photo_ids: [film] })
+    expect(warned.isError).toBe(true)
+    expect(JSON.stringify(warned.content)).toContain('shared with 1 person')
+    // The person sees what was made, and can take it back.
+    await page.goto(created.link)
+    await expect(page.getByRole('heading', { level: 1, name: make.name })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(1)
+    const writes = { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN }
+    const { items } = (await (await page.request.get(`/api/assets/${id}/tags`)).json()) as { items: { id: string; name: string }[] }
+    expect(items.map((t) => t.name)).toEqual(['by claude'])
+    expect((await page.request.delete(`/api/tags/${items[0]!.id}`, { headers: writes })).status()).toBe(204)
+    expect((await page.request.delete(`/api/albums/${created.id}`, { headers: writes })).status()).toBe(204)
+
     // The token opens /mcp and nothing else, and the session does not open /mcp.
     const headers = { Authorization: `Bearer ${app.current!.access_token}` }
     for (const path of ['/api/me', '/api/assets', `/api/assets/${id}/original`]) expect((await http.get(path, { headers })).status(), path).toBe(401)
@@ -563,7 +598,7 @@ test('connected apps: the member signs in on the way, and the app sees only what
   const http = await apiRequest.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true })
   const window = await browser.newContext({ ignoreHTTPSErrors: true })
   const app = new App(new URL('/mcp', ORIGIN), 'auto', fetchOver(http))
-  await app.connect((address) => sayYes(window, address, member))
+  await app.connect((address) => sayYes(window, address, { who: member }))
 
   expect((await app.call<Found>('search_photos')).total).toBe(0)
   const shared = await app.call<Found>('search_photos', { albums: ['Holiday'] })

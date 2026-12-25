@@ -19,7 +19,19 @@ from sharekit import Who, add_asset, add_object, make_album, share
 from sqlalchemy import select, update
 from test_location_sharing import GPS, MKV, has_position, picture
 
-from agentkit import APP, KEY_ID, LEGACY, LOOK, MODERN, PUBLIC_URL, Mcp, connect, no_cookies, token
+from agentkit import (
+    APP,
+    KEY_ID,
+    LEGACY,
+    LOOK,
+    MODERN,
+    ORGANISE,
+    PUBLIC_URL,
+    Mcp,
+    connect,
+    no_cookies,
+    token,
+)
 from openphotos.agents import connections, registry
 from openphotos.db.models import (
     AgentLink,
@@ -477,10 +489,10 @@ async def test_a_slow_message_keeps_no_connection_to_the_database(
 
 async def test_only_what_was_allowed(app: FastAPI, who: Who, http: httpx.AsyncClient) -> None:
     alice = who.user()
-    await connect(app, alice, scopes=("photos.organise", "offline_access"))
-    asked_for_more = Mcp(http, token(alice, scope=f"{LOOK} photos.organise"))
-    listed = await asked_for_more.post("tools/list")
-    assert listed.json()["result"]["tools"] == []
+    await connect(app, alice, scopes=(ORGANISE, "offline_access"))
+    asked_for_more = Mcp(http, token(alice, scope=f"{LOOK} {ORGANISE}"))
+    listed = (await asked_for_more.post("tools/list")).json()["result"]["tools"]
+    assert listed and not any(t["annotations"]["readOnlyHint"] for t in listed)
     r = await asked_for_more.post("tools/call", {"name": "search_photos", "arguments": {}})
     assert r.status_code == 403
     assert 'error="insufficient_scope"' in r.headers["www-authenticate"]
@@ -496,7 +508,7 @@ async def test_connected_apps_are_listed_and_disconnected(
     assert (await mcp.post("tools/list")).status_code == 200
     found = (await api.get("/api/agents")).json()
     assert (found["available"], found["on"], found["url"]) == (True, True, f"{PUBLIC_URL}/mcp")
-    assert found["permissions"] == [LOOK]
+    assert found["permissions"] == [LOOK, ORGANISE]
     (one,) = found["connections"]
     assert (one["name"], one["site"], one["known"]) == ("Claude Code", "claude.ai", True)
     assert one["permissions"] == [LOOK] and one["lastUsedAt"] is not None

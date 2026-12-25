@@ -45,6 +45,7 @@ export class App implements OAuthClientProvider {
   private discovered: OAuthDiscoveryState | undefined
   private information: Awaited<ReturnType<OAuthClientProvider['clientInformation']>>
   private client: Client | null = null
+  private used: StreamableHTTPClientTransport | null = null
 
   private readonly url: URL
   private readonly mode: VersionNegotiationMode
@@ -87,12 +88,22 @@ export class App implements OAuthClientProvider {
     } catch (error) {
       if (!(error instanceof UnauthorizedError) && !this.asked) throw error
     }
+    return await this.finish(first, inBrowser)
+  }
+
+  /** After a call that needed more than the person has allowed: the client wants to ask them again. */
+  async askAgain(inBrowser: (address: URL) => Promise<URL>): Promise<Client> {
+    return await this.finish(this.used!, inBrowser)
+  }
+
+  private async finish(asking: StreamableHTTPClientTransport, inBrowser: (address: URL) => Promise<URL>): Promise<Client> {
     const back = await inBrowser(this.asked!)
     if (back.searchParams.get('state') !== this.expectedState) throw new Error(`not our answer: ${back.searchParams.get('error')}`)
-    await first.finishAuth(back.searchParams)
+    await asking.finishAuth(back.searchParams)
     this.asked = null
     this.client = this.newClient()
-    await this.client.connect(this.transport())
+    this.used = this.transport()
+    await this.client.connect(this.used)
     return this.client
   }
 
