@@ -276,7 +276,7 @@ async def test_frames_of_a_real_video(
         said = result["structuredContent"]["video"]
         image = pyvips.Image.new_from_buffer(base64.b64decode(picture["data"]), "")
         assert (image.width, image.height) == (said["width"], said["height"])
-        assert 700 < max(image.width, image.height) <= 1500
+        assert 640 <= max(image.width, image.height) <= 1500  # never larger than the video
         assert (said["file_name"], round(said["length_seconds"])) == ("noise.mp4", 20)
         return said["frame_times"]
 
