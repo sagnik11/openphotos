@@ -48,6 +48,8 @@ def test_expected_tables_exist() -> None:
         "smart_albums",
         "tags",
         "asset_tags",
+        "suggested_words",
+        "tag_refusals",
         "asset_vectors",
         "asset_texts",
         "people",

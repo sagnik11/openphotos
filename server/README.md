@@ -40,6 +40,7 @@ server/
     api/duplicates.py, library/similar.py, ml/shots.py   groups of photos that look alike, and the review (OP-066)
     api/smart_albums.py   saved filters (OP-066)
     api/tags.py, library/tags.py   the user's own tags
+    api/suggested_tags.py, ml/suggest.py, ml/tag_words.py   tags that are suggested for them
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -188,7 +189,8 @@ auth service's Better Auth tables, revision 0009, which also dropped `auth_throt
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
-0021), `asset_location_plans` (revision 0023), `tags` and `asset_tags` (revision 0030). Primary keys are UUIDv7 generated in Python
+0021), `asset_location_plans` (revision 0023), `tags` and `asset_tags` (revision 0030),
+`suggested_words` and `tag_refusals` (revision 0033). Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
@@ -3462,6 +3464,38 @@ The user's own words for their own photos. Code: `library/tags.py`, `api/tags.py
   index that depends on tags (`tagIds`, `q`) carries their state in its `ETag`.
 - **Deleting** a photo for good, a library or an account takes its tags along (foreign keys). A photo in the trash
   keeps them. Database backups contain them.
+
+### Suggested tags
+
+Words that smart search sees in the caller's own photos. A word becomes a tag only by the caller's answer. Code:
+`ml/suggest.py`, `ml/tag_words.py`, `api/suggested_tags.py` and the tables `suggested_words` and `tag_refusals`
+(migration 0033); in the client `src/tags/`, page `/tags/suggested/{word}`. How the words were chosen and how often
+they are right: [section 11 of the design](../docs/design/search-and-people.md#11-suggested-tags).
+
+| Route | |
+|---|---|
+| `GET /api/tags/suggested` | `{state, items: [{word, name, tag, count}], off: [{word, name, tag}]}`, the word with the most photos first. `state` is `ready`, `loading` (ask again in a few seconds; the counts are of what is in memory so far) or `off` (smart search is). `tag` is the one the caller has for the word, or null |
+| `GET /api/tags/suggested/{word}?limit=` | `{word, name, tag, state, count, assetIds}`, the likeliest photos first, up to `limit` (200, at most 1 000). 404 for a word that is not on the list |
+| `POST /api/tags/suggested/{word}` | `{yes, no, name?}`, up to 1 000 photos each. Those in `yes` get the tag, for those in `no` the word is not suggested again. `name` is for a new tag only. Answers `{count, tag}`; 422 `no_photos` or `yes_and_no`, 409 `too_many_tags` |
+| `PUT /api/tags/suggested/{word}` | `{off}`. 204. Switches the word off or on for the caller's library |
+| `GET /api/assets/{id}/suggested-tags` | `{items: [{word, name, tag}]}`, at most five, the likeliest first. Empty for a photo that is not the caller's |
+
+- **The words** are in `ml/tag_words.json`: a key, the names that count as this tag, what is looked for, and a
+  limit. `ml/tag_words.npy` (200 KB) has their vectors, so the text model is not loaded. Both belong to the pinned
+  search model: with another one nothing is suggested, and a unit test fails. `tests/ml/make_tag_words.py` makes the
+  vectors; the limits have to be measured anew then.
+- **Translating:** the client has the names in `src/i18n/locales/en.tagwords.json`, by key. A new tag gets the name
+  the client sends.
+- **No job, no request to the bucket, no table for the result.** `VectorIndex.from_each` keeps what was found
+  beside each block of vectors in memory, so only new vectors are compared. 100 000 photos took 0.9 s to compare and
+  0.24 s to sort on a laptop, in a thread. A list takes two statements once the vectors are in memory, a photo one.
+- **Which tag is meant:** the one the word has become (`suggested_words.tag_id`), so that a renamed or merged tag is
+  found, then any tag with one of the word's names, whatever its case, accents and hyphens. A photo with any of
+  them is not suggested.
+- **"No"** is a row in `tag_refusals` for a photo and a word, for both files of a RAW+JPEG pair. Taking the tag off a
+  photo counts as "no"; deleting the tag as a whole does not.
+- Switching smart search off hides all of it. "Delete" for the search removes the vectors and with them every
+  suggestion; tags and answers are the user's and stay.
 
 ## Smart search and people
 

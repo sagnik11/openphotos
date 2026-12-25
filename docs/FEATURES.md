@@ -107,7 +107,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Decoders run in a sandboxed subprocess with time and memory limits | Available |
 | Failed items show why, with a **Retry** button | Available |
 | Looking at what is in photos, on your own server, for the search by description. On by default; the owner sees progress and cost, can pause it, turn it off and delete what it stored | Available |
-| Automatic tags | Planned |
+| **Suggested tags**: 134 things, scenes and activities that smart search sees in your own photos. Nothing gets a tag until you say so, and a "no" is remembered. Not suggested: words about people, and words that were too often wrong, such as "beach" | Available |
 | **Text in photos** (OCR): signs, screenshots and documents are found by the words in them, and you can copy the text. Off until the owner turns it on; stored encrypted, and only for your own photos | Available |
 | Face grouping (experimental, on by default). Everyone can turn it off for their own photos and delete what it stored; the owner for the whole server | Available |
 

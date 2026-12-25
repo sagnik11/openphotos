@@ -7,7 +7,7 @@ This is the contract between the server and the client for smart search (OP-048,
 1. **Smart search and people are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental". **Text in photos is off** until the owner turns it on.
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
-4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), GPU support, drawing a box around a missed face, matching people between libraries (never).
+4. **Tags are only suggested** (section 11): nothing is tagged without the user saying so. **Not in this version:** GPU support, drawing a box around a missed face, matching people between libraries (never).
 5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
 
 ## 2. Switches
@@ -286,3 +286,41 @@ How often two photos of a group of similar shots are really the same scene, meas
 * Most photos without text give a few places that look like it. What is read there is dropped if the model is not sure (`sure`).
 
 **What it cannot do:** Cyrillic, Arabic, Korean and other scripts the model does not know; pages that lie upside down; most handwriting; screenshots that are many times longer than wide, for their preview is too narrow to read; and a server with `previews` set to `lazy`, where only a small picture is there, reads only large letters.
+
+## 11. Suggested tags
+
+With smart search on, the app suggests tags for the user's own photos: at most five in the info panel of a photo, and by word on the Tags page. The routes are in `server/README.md`, "Suggested tags". Nothing gets a tag without the user's yes.
+
+**How.** A photo shows a word when its stored vector is at least as much like the word's vector as the word's own limit says. The word's vector is what the text model says to the phrase, less the mean of all the words; that takes off what any word has in common with any picture. No picture is looked at again, no job runs, and the word vectors come with the code. The likeliest words for a photo are those that are furthest over their limits.
+
+**The words** are 134 things, scenes and activities (`ml/tag_words.json`). None is about people: no gender, age, origin, religion, health, body, relationship or occupation. Nor are weddings, birthdays, churches, hospitals, weapons and alcohol, and animals whose names are used as insults.
+
+**How they were chosen**, on CI runners in December 2026, with public pictures and the pinned model. 221 words were there to choose from; which pictures count for a word, and the phrases, were corrected in two rounds on the first pictures only.
+
+| Pictures | Used for |
+|---|---|
+| Open Images V7, validation and test, 71 619; COCO 2017, 6 000 | The phrase and the limit of each word: the lowest from which on at least 88 % of 25 or more suggestions are right, and 90 % on COCO |
+| Open Images V7, test, 30 000 others | Dropping words of the first pictures that are right less than 85 % of the time here |
+| Open Images V7, test, 30 000 others; COCO 2017, 6 000 others | The numbers below, and dropping ten more words by the same rule |
+
+In Open Images people were asked about some words for each picture only. A suggestion is **right** when somebody confirmed the word or a narrower one, **wrong** when somebody denied it, and otherwise nobody was asked. For choosing, "nobody was asked" counted as wrong; for dropping, as half right.
+
+| On pictures that had no part in choosing phrases and limits | Right | Wrong | Not asked | Right of those asked | Right if all not asked are wrong |
+|---|---|---|---|---|---|
+| Open Images, all suggestions | 16 591 | 578 | 1 136 | 96.6 % | 90.6 % |
+| The same without the six commonest words (flowers, food, car, dog, bird, vintage car) | 7 775 | 269 | 684 | 96.7 % | 89.1 % |
+| Mean of the 134 words | | | | 97.1 % | 89.3 % |
+| COCO, the 30 words that it has, everything labelled | 2 248 | 103 | | 95.6 % | |
+
+* **Half of the pictures get a suggestion**, 1.2 on average then. Of what people had confirmed, a third is found. That is on purpose: rather few and right.
+* **Ten words were dropped by the last pictures**, so the numbers of the list are a little flattering for that. Before, with 143 words, they were 96.4 % and 90.2 %.
+* **17 words were suggested fewer than 20 times** there (wind turbines 6 times, office 5), so their own numbers say little. The lowest shares, if all not asked are wrong, are about 79 %: waterfall, supermarket, starry sky.
+* **Left out, for they were not right often enough or too rare to tell:** among others beach, city, rainbow, autumn, forest, palm trees, castle, lighthouse, stairs, playground, train station, tent, hiking, kitchen, bathroom, book, map, sign, painting, toys, umbrella. For "beach", four phrases were tried, and of the 25 likeliest pictures about 18 were one; people often denied the word for pictures with sea and sand.
+* **Animals for people:** of 7 934 pictures with people in which nobody had noted an animal, 17 were given one (bird 7, cat 3, horse 3). Some of them may show one.
+* These are pictures from Flickr. Private libraries have more people, rooms and blurred pictures, and will do worse by an unknown amount. No private photo was used.
+* The 8 bit model rounds differently on processors with and without VNNI. Both kinds made the vectors of these pictures, and the shares were the same (90.6 % and 90.7 % if all not asked are wrong).
+* The labels of Open Images are by Google LLC, CC BY 4.0. Pictures and vectors stayed on the runners and in the artifacts of the measuring run, which were deleted.
+
+**What is kept.** Nothing that was computed. What the user says is: "no" for a photo and a word, a word that is switched off, and which tag a word has become. "Delete" for the search removes no answer and no tag.
+
+**Changing the words or the model** needs new limits: measure on pictures that were not used for choosing, as above. A unit test ties the file to the pinned model; the CI job "ML models" makes the word vectors again and compares them, and looks at what is suggested for a few NASA pictures.

@@ -18,7 +18,7 @@ import uuid
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Text, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     import numpy as np
     from numpy.typing import NDArray
+    from sqlalchemy import ColumnElement
 
 RECENT = 32  # series a photo is compared with
 AT_ONCE = 4096
@@ -53,24 +54,32 @@ class Series:
     size: int = 0
 
 
-async def read_stamp(db: AsyncSession, library_id: uuid.UUID) -> Stamp | None:
+def search_switch() -> "ColumnElement[Any]":
+    """What the owner has said about smart search: ``False`` is off."""
+    return select(Setting.value).where(Setting.key == SEARCH.setting).scalar_subquery()
+
+
+def stamp_columns(library_id: uuid.UUID) -> "tuple[ColumnElement[Any], ...]":
+    """What ``stamp_of`` wants, in a statement about the library's own row."""
+    mine = AssetVector.library_id == library_id
+    seqs = cast(func.coalesce(func.sum(AssetVector.seq), 0), Text)
+    return (
+        search_switch(),
+        select(func.count()).select_from(AssetVector).where(mine).scalar_subquery(),
+        select(seqs).where(mine).scalar_subquery(),
+        Library.key_version.expression,
+    )
+
+
+def stamp_of(switch: Any, rows: int, seqs: str, key_version: int) -> Stamp | None:
     """What the library's vectors look like, for ``VectorIndex.refresh``. None: the owner has
     switched smart search off."""
-    mine = AssetVector.library_id == library_id
-    row = (
-        await db.execute(
-            select(
-                select(Setting.value).where(Setting.key == SEARCH.setting).scalar_subquery(),
-                select(func.count()).select_from(AssetVector).where(mine).scalar_subquery(),
-                select(cast(func.coalesce(func.sum(AssetVector.seq), 0), Text))
-                .where(mine)
-                .scalar_subquery(),
-                Library.key_version,
-            ).where(Library.id == library_id)
-        )
-    ).one()
-    switch, rows, seqs, key_version = row
     return None if switch is False else Stamp(rows, int(seqs), key_version)
+
+
+async def read_stamp(db: AsyncSession, library_id: uuid.UUID) -> Stamp | None:
+    found = select(*stamp_columns(library_id)).where(Library.id == library_id)
+    return stamp_of(*(await db.execute(found)).one())
 
 
 def group_shots(

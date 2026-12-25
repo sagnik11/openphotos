@@ -35,7 +35,14 @@ from openphotos.backups import service as backups
 from openphotos.backups.pg import PgTools
 from openphotos.config import Settings
 from openphotos.crypto import Expect, Role, decrypt_object
-from openphotos.db.models import AssetText, AssetVector, StoredObject
+from openphotos.db.models import (
+    AssetText,
+    AssetVector,
+    StoredObject,
+    SuggestedWord,
+    Tag,
+    TagRefusal,
+)
 from openphotos.keys.sql import SqlKeyRepository
 from openphotos.ml import photo_text, vectors
 from openphotos.storage import runtime
@@ -361,6 +368,18 @@ async def check_library(site: Kept, start: str) -> None:
         assert await site.get(f"/api/assets/{BEACH}/tags", MEMBER) == {"items": []}
     if start >= "0031":
         await check_texts(site)
+    if start >= "0033":
+        await check_suggested(site)
+
+
+async def check_suggested(site: Kept) -> None:
+    """What was said about suggested tags."""
+    async with site.apps[0].state.sessionmaker() as db:
+        said = await db.execute(sa.select(TagRefusal.asset_id, TagRefusal.word))
+        assert (uuid.UUID(DINNER), "sea") in said.tuples().all()
+        words = await db.execute(sa.select(SuggestedWord.word, SuggestedWord.off, Tag.name)
+                                 .outerjoin(Tag, Tag.id == SuggestedWord.tag_id))  # fmt: skip
+        assert set(words.tuples()) == {("sea", False, "Strand, süd"), ("snow", True, None)}
 
 
 async def check_texts(site: Kept) -> None:
@@ -472,7 +491,7 @@ REMADE = {
 }
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031"])
+@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031", "0033"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,
