@@ -78,7 +78,9 @@ async def readable_objects(
             ),
         )
         .outerjoin(AssetVideo, AssetVideo.asset_id == Asset.id)
-        .options(load_only(Asset.library_id, Asset.mime, Asset.file_name, raiseload=True))
+        .options(
+            load_only(Asset.library_id, Asset.kind, Asset.mime, Asset.file_name, raiseload=True)
+        )
         .order_by(StoredObject.created_at, StoredObject.id)
     )
     rows: list[Any] = list(found.all())

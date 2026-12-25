@@ -188,6 +188,24 @@ async def decide(
     return out
 
 
+async def must_clean(
+    db: AsyncSession,
+    *,
+    viewer_library: uuid.UUID | None,
+    library_id: uuid.UUID,
+    asset_id: uuid.UUID,
+) -> bool:
+    """Whether what is cut out of this file (``openphotos.media.clips``) has to be without its
+    location for this viewer. The first two rules of ``decide``; no query for one's own file. That
+    the owner allows files that cannot be cleaned does not matter here: a cut can do without."""
+    if library_id == viewer_library:
+        return False
+    if viewer_library is None:
+        return True
+    granted = await granted_among(db, viewer_library, [asset_id])
+    return not granted - await withdrawn(db, granted) if granted else True
+
+
 async def _stored(db: AsyncSession, asset_ids: list[uuid.UUID]) -> dict[uuid.UUID, Plan]:
     if not asset_ids:
         return {}
