@@ -145,6 +145,11 @@ Your server looks at your photos, so you can find them by what is in them. This 
 
 - **Type what you see**, such as "birthday cake" or "red car in the snow", and press Enter or wait a moment. While you type, file names match at once.
 - The results come best first. Under **Weaker matches** are photos that may fit less well. The filters still work; their counts are for all your photos, not for the results.
+- **Names and dates work too:** "Anna at the beach last summer" finds photos of Anna, from last summer, at the beach. While you type, a panel under the search box shows what will become a filter; press Enter to use it.
+  - It knows the people you named, your albums, the places in your library, and dates such as "2024", "December 2025", "yesterday" or "last summer". Also "videos", "photos", "screenshots" and "favorites".
+  - The filters appear above the photos. Click **×** to remove one, or **as text** if the words meant something else, such as the city Paris and not a person.
+  - If two people have the same first name, choose the one you mean in the panel.
+  - This also works with smart search or people turned off; the rest of the text then matches file names.
 - **More like this:** open a photo and click **More like this** (on a phone it is in the info panel) to see photos that look like it. The browser's Back button returns to the photo.
 - **After you upload**, or when the feature is new on your server, it needs time. A line above the results says how far it is: "Still looking at your photos: 180 of 262." The others are found by name until then.
 - Smart albums and the map match names only.

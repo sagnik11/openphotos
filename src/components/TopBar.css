@@ -12,10 +12,15 @@
   border-block-end: 1px solid var(--color-rule);
 }
 
-.search {
+.search-box {
   position: relative;
   flex: 1;
+  min-width: 0;
   max-width: 34rem;
+}
+
+.search {
+  position: relative;
   height: var(--target-min);
   display: flex;
   align-items: center;

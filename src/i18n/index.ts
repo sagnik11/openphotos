@@ -3,6 +3,7 @@ import ICU from 'i18next-icu'
 import { initReactI18next } from 'react-i18next'
 import en from './locales/en.json'
 import type enMl from './locales/en.ml.json'
+import type enSearch from './locales/en.search.json'
 import { pseudoLocalize } from './pseudo'
 
 /**
@@ -22,7 +23,7 @@ const pseudoAvailable = import.meta.env.DEV || import.meta.env.MODE === 'test'
 declare module 'i18next' {
   interface CustomTypeOptions {
     defaultNS: 'translation'
-    resources: { translation: typeof en & typeof enMl }
+    resources: { translation: typeof en & typeof enMl & typeof enSearch }
   }
 }
 

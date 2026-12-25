@@ -123,6 +123,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Jump to a date from the keyboard | Available |
 | Search by file name or album with `/` or Ctrl+K | Available |
 | **Search by description** ("dog on a beach"): best matches first, weaker ones apart, with the filters | Available |
+| People, places, albums and dates in the search text ("Anna at the beach last summer") become filters on Enter, shown first and each easy to undo. English only | Available |
 | **More like this** in the viewer: photos that look like the open one | Available |
 | Favorites | Available |
 | **Live updates**: new uploads and changes from other devices or people appear without reloading | Available |

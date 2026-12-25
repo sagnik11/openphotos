@@ -7,7 +7,7 @@ This is the contract between the server and the client for smart search (OP-048,
 1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
-4. **Not in this version:** automatic tags, turning a sentence into filters, GPU support, drawing a box around a missed face, matching people between libraries (never).
+4. **Not in this version:** automatic tags, GPU support, drawing a box around a missed face, matching people between libraries (never).
 5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
 
 ## 2. Switches
@@ -200,12 +200,24 @@ The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default
 
 ## 8. Client
 
-* **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search`. Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."
+* **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search` (names and dates in the text: 8.1). Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."
 * **Viewer:** "More like this", and a People row with a chip per face; "Show faces" draws the boxes.
 * **People** in the navigation: `/people` (People, Suggestions, Hidden), `/people/:id`. With "Experimental" beside the title.
 * **Filters:** a People facet with "Any of" and "All together".
 * **Account:** the two switches with progress, and the delete buttons. The owner also sees cost, pause and "Continue".
 * All of it hidden when `available` is false, light and dark theme, phone sizes, keyboard and screen reader as in [ui-primitives](./ui-primitives.md).
+
+### 8.1 People, places and dates in the text
+
+"Anna at the beach last summer" becomes the filters Anna and Jun 1 to Aug 31, and "at the beach" for the model, which knows neither names nor dates. This happens in the browser (`src/search`); the server has no part in it.
+
+- **On Enter, never by itself.** While somebody types, a panel under the search box shows which filters Enter will set. They are the ordinary filters in the ordinary address, a new step in the history, and what is left of the text stays in the box. Nothing left: nothing is asked of the model.
+- **Each filter can be words again** ("as text" on its chip). Those words then stay text until the box is emptied. What was typed is kept in memory only; after a reload the filters are there without "as text".
+- **When in doubt it stays text.** A name counts as a whole word, without case and accents. Names that are also words or places (Rose, June, Paris) count only where the text around them says so. A first name that several people have, "in June" without a year and a place with other words around it are offered as a choice in the panel. "May" and "Christmas" are text.
+- **Dates** follow the calendar of the browser. "Last summer" is the last one that is over. Summer is June to August, and December to February where the browser's time zone is in the south. The filter shows its dates, so a wrong guess is seen.
+- What the text names (date, place, album, type) replaces that filter; people are added to those chosen, all together. "Favorites" goes to that page.
+- **The names** come from one `POST /api/facets` without a filter, sent when the search box is first used and never before the first pictures. Enter waits for it 1.5 seconds at most.
+- The parser is a pure function (`parse.ts`) with a table of examples (`parse.test.ts`). Its words are in `src/i18n/locales/words.en.json`. Another kind of name, such as tags, is one more `NameKind`.
 
 ## 9. How it is tested
 

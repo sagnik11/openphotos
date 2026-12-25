@@ -1,0 +1,11 @@
+{
+  "understood": {
+    "label": "What your search means",
+    "enter": "Press Enter to filter by",
+    "apply": "Filter",
+    "which": "“{words}”: did you mean",
+    "photos": "{count, plural, one {# photo} other {# photos}}",
+    "waiting": "Reading your search…",
+    "said": "Press Enter to filter by {filters}."
+  }
+}
