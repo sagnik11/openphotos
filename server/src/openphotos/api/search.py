@@ -71,7 +71,7 @@ class SearchHit(ApiModel):
 
 
 class SearchOut(ApiModel):
-    items: list[SearchHit]  # matches of the name first, of text in the photo, then the most alike
+    items: list[SearchHit]  # matches of the name, strong ones, text in the photo, weak ones
     indexed: int  # of the library, or of the albums in the filter
     total: int
     ready: bool = Field(description="False: only names were compared, or not all photos yet")

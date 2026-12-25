@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+import pyvips
 import tinysearch
 import tinytext
 from fastapi import FastAPI
@@ -20,7 +21,7 @@ from openphotos.db.models import AlbumShare, Asset, AssetText, Job, MlProgress
 from openphotos.ids import uuid7
 from openphotos.jobs.registry import NotWanted, load_handlers
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.ml import features, files, manifest
+from openphotos.ml import features, files, manifest, photo_text, vectors
 from openphotos.ml.features import TEXT
 from openphotos.ml.manifest import ModelFile
 from openphotos.ml.sessions import SESSIONS
@@ -277,6 +278,10 @@ async def test_the_cost_is_asked_about_like_that_of_the_others(
         await db.commit()
         assert not await features.wanted(db, TEXT, who.library())
     assert (await state(api))["state"] == "needs_ok"
+    # What the owner agrees to for another feature says nothing about this one.
+    assert (await put(api, **{"continue": "people"}))["text"]["state"] == "needs_ok"
+    assert (await put(api, **{"continue": "text"}))["text"]["state"] != "needs_ok"
+    assert (await api.put("/api/ml/server", json={"continue": "x"})).status_code == 422
 
 
 # --- Finding ------------------------------------------------------------------------------------
@@ -311,6 +316,28 @@ async def test_with_the_search_by_description_the_text_goes_before_what_is_alike
     found = await ask(api, "invoice")
     assert hits(found)[0] == (asset, "text")
     assert (found["indexed"], found["total"]) == (1, 1)
+
+
+async def test_what_shows_it_clearly_goes_first_also_with_a_limit(
+    on: FastAPI, api: httpx.AsyncClient, who: Who
+) -> None:
+    on.state.settings.smart_search = "on"
+    red = await photo(on, who.library(), taken=datetime(2020, 1, 1))
+    plain = (pyvips.Image.black(400, 300, bands=3) + [255, 0, 0]).cast("uchar")
+    image = plain.copy(interpretation="srgb").webpsave_buffer(lossless=True)
+    await store_picture(on, who.library(), red, image, role="thumb_m")
+    written = await photo(on, who.library())
+    await index(on)
+    await run_stage(on, "embed")
+    async with on.state.sessionmaker() as db:
+        sealer = await vectors.sealer(on.state.keyring, SqlKeyRepository(db), who.library())
+        sealed = photo_text.seal(sealer, written, tinytext.MODEL.model, ["red"])
+        await db.execute(
+            update(AssetText).where(AssetText.asset_id == written).values(text_enc=sealed)
+        )
+        await db.commit()
+    assert hits(await ask(api, "red")) == [(red, "strong"), (written, "text")]
+    assert hits(await ask(api, "red", limit=1)) == [(red, "strong")]
 
 
 async def test_what_is_new_is_found_and_what_is_gone_is_not(

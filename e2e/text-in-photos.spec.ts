@@ -51,6 +51,21 @@ test('it works without the search by description', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'More like this' })).toHaveCount(0)
 })
 
+test('once more text has been read, the search can be repeated', async ({ page }) => {
+  await page.clock.install()
+  const { ml } = await start(page, { text: { available: true, state: 'indexing', done: 2, total: 6 } })
+  ml.written.clear()
+  await page.goto('/?q=4711')
+  await expect(page.getByText('Still reading the text in your photos: 2 of 6.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Search again' })).toHaveCount(0)
+  ml.written.set(idOf(3), 'INVOICE 4711')
+  Object.assign(ml.text, { done: 6, state: 'idle' })
+  await page.clock.fastForward(16_000)
+  await page.getByRole('button', { name: 'Search again' }).click()
+  await expect(group(page, 'Text in photo')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Search again' })).toHaveCount(0)
+})
+
 test('the info panel shows the text of the own photos, to copy', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void ((window as unknown as { copied: string }).copied = text) } })
@@ -63,6 +78,9 @@ test('the info panel shows the text of the own photos, to copy', async ({ page }
   const text = page.getByRole('group', { name: 'Text in photo' })
   await expect(text).toHaveText(/INVOICE 4711\s+Total 12\.50/)
   await expectNoSeriousViolations(page)
+  await text.press('End') // its end, not the last photo
+  await expect(text).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(idOf(3)))
   await page.getByRole('button', { name: 'Copy text' }).click()
   await expect(page.getByText('Copied')).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe('INVOICE 4711\nTotal 12.50')

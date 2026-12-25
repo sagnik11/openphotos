@@ -56,7 +56,7 @@ async function change(send: () => Promise<unknown>, shown: (answer: MlAnswer) =>
 
 const put = (path: string, json: unknown) => apiRequest<unknown>(path, { method: 'PUT', json }).then((r) => r.data)
 
-export type ServerChange = { search?: boolean; people?: boolean; text?: boolean; paused?: boolean; continue?: true }
+export type ServerChange = { search?: boolean; people?: boolean; text?: boolean; paused?: boolean; continue?: MlWhat }
 
 /** Until the server has said more: that it is off, or no longer. */
 const stateAfter = (on: boolean): MlWork => (on ? 'waiting' : 'off')

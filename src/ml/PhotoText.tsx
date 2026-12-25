@@ -50,7 +50,15 @@ export default function PhotoText({ assetId }: { assetId: string }) {
       ) : (
         <>
           {/* A long text scrolls, so the keyboard has to reach it. */}
-          <p ref={words} className="photo-text__words" tabIndex={0} role="group" aria-labelledby="photo-text-title">
+          <p
+            ref={words}
+            className="photo-text__words"
+            tabIndex={0}
+            role="group"
+            aria-labelledby="photo-text-title"
+            // Its beginning and end, not the first and last photo.
+            onKeyDown={(e) => (e.key === 'Home' || e.key === 'End') && e.stopPropagation()}
+          >
             {text}
           </p>
           <div className="photo-text__copy">

@@ -6,6 +6,7 @@
 import { entryFromRow, TimelineIndexStore } from '../timeline/indexStore'
 import { keyFromIso } from '../timeline/format'
 import { TimelineIndexLoader, type TimelineFilter } from '../timeline/indexLoader'
+import { mlState } from './state'
 import type { SearchAnswer, SearchItem } from './types'
 
 export type ResultGroup = 'best' | 'text' | 'weaker'
@@ -41,6 +42,8 @@ export class ResultsLoader extends TimelineIndexLoader {
   readonly answer: Omit<SearchAnswer, 'items'>
   /** When the answer came. */
   readonly at = Date.now()
+  /** Of how many photos the text had been read by then. */
+  readonly textsRead = mlState.get().answer?.text?.done ?? 0
   /** Which group each photo is in. */
   readonly groups: ReadonlyMap<string, ResultGroup>
   private readonly items: SearchItem[]

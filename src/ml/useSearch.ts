@@ -102,7 +102,7 @@ export function useSearch(store: LibraryStore, ask: SearchAsk | null, filter: Ti
           setAsking(false)
           if (isApiError(error) && error.status === 404) {
             // Turned off since the page was opened: names it is.
-            if (error.code !== 'not_found') return mlState.searchOff()
+            if (error.code !== 'not_found') return mlState.searchOff('text' in JSON.parse(what))
             // The photo to compare with, or the album, is gone. Search itself goes on.
             setState({ ask: what, key: body, found: store.takeFound!(body, filter, NOTHING), error: null })
             return

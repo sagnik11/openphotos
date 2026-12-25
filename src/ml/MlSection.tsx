@@ -64,7 +64,7 @@ export function MlSection({ uploading }: { uploading: boolean }) {
       <div className="inline-alert">
         <p>{feature.costEstimateUsd === null ? t('ml.account.askUnknown') : t('ml.account.ask', { cost: dollars(feature.costEstimateUsd) })}</p>
         <div className="row-actions">
-          <Button variant="primary" onClick={() => void act.run(() => changeServer({ continue: true }), what)} {...act.button(what)}>
+          <Button variant="primary" onClick={() => void act.run(() => changeServer({ continue: what }), what)} {...act.button(what)}>
             {t('ml.account.continue')}
           </Button>
           <Button onClick={() => setStop({ what, scope: 'server' })} disabled={act.pending}>

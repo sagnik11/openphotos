@@ -37,7 +37,8 @@ export function SearchNote({ search, like }: { search: Search; like?: Photo }) {
   }, [working])
 
   const done = Math.max(answer?.indexed ?? 0, ml?.done ?? 0)
-  const more = unfinished && done > (answer?.indexed ?? 0)
+  const moreText = !like && !!found && !!written && written.done > found.textsRead
+  const more = (unfinished && done > (answer?.indexed ?? 0)) || moreText
   // A small text and no jump: the line has its height from the first letter on.
   let text: string
   if (slow) text = t('search.looking')

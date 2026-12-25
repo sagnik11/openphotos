@@ -554,7 +554,7 @@ export function Viewer({
                   )}
                   {texts && (
                     <Suspense fallback={null}>
-                      <PhotoText assetId={photo.id} />
+                      <PhotoText key={photo.id} assetId={photo.id} />
                     </Suspense>
                   )}
                 </>

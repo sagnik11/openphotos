@@ -77,7 +77,7 @@ export async function mockMl(page: Page, library: Mock, options: MlOptions = {})
       if (typeof body?.people === 'boolean') turn('people', body.people)
       if (typeof body?.text === 'boolean') turn('text', body.text)
       if (typeof body?.paused === 'boolean') for (const f of [m.search, m.people, m.text]) if (f.state !== 'off' && f.state !== 'idle') f.state = body.paused ? 'paused' : 'indexing'
-      if (body?.continue) for (const f of [m.search, m.people, m.text]) if (f.state === 'needs_ok') f.state = 'indexing'
+      if (body?.continue) Object.assign(m[body.continue as 'search' | 'people' | 'text'], { state: 'indexing' })
     }
     if (path === '/api/ml/me') Object.assign(m.people, { onForMe: body?.people, state: body?.people ? 'indexing' : 'off' })
     if (path === '/api/ml/notice') m.notice.answered = true

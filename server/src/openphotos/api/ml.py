@@ -98,7 +98,11 @@ class ServerSwitches(RequestModel):
     people: bool | None = None
     text: bool | None = None
     paused: bool | None = None
-    continue_: Literal[True] | None = Field(None, alias="continue")
+    continue_: Literal[True, "search", "people", "text"] | None = Field(
+        None,
+        alias="continue",
+        description="The owner agrees to the cost of this feature. True: of all that wait",
+    )
 
 
 class MySwitches(RequestModel):
@@ -243,6 +247,8 @@ async def put_server(
         found = features.available(settings)
         now = await features.overview(db, found, server=True)
         for feature in found:
+            if body.continue_ is not True and body.continue_ != feature.name:
+                continue
             row = now.progress.get(feature.name)
             if row is None or row["state"] != progress.NEEDS_OK:
                 continue

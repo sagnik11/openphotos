@@ -22,7 +22,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 `POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
 
-**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" is about that feature only (`true` instead of its name: all that wait) and allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
 
 ## 3. Models
 
@@ -140,7 +140,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 
 | Route | Body | Who |
 |---|---|---|
-| `PUT /api/ml/server` | `{ "search"?: bool, "people"?: bool, "text"?: bool, "paused"?: bool, "continue"?: true }` | owner |
+| `PUT /api/ml/server` | `{ "search"?: bool, "people"?: bool, "text"?: bool, "paused"?: bool, "continue"?: "search" \| "people" \| "text" }` | owner |
 | `PUT /api/ml/me` | `{ "people": bool }` | everybody, own library |
 | `POST /api/ml/notice` | `{ "version": 1 }` | everybody |
 | `POST /api/ml/search/delete` | | owner: all search data of the server |
@@ -160,7 +160,7 @@ The deletions answer `{ "faces": n, "people": n, "pictures": n, "vectors": n }` 
 
 → `{ "items": [ { "asset": <the row of /api/assets/query>, "match": "name" | "text" | "strong" | "weak" } ], "indexed": 180, "total": 262, "ready": true }`
 
-* Exact matches of the name or album come first, then photos with the text in them (section 10), then by similarity. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest. When nothing is `strong`, the first 12 weak ones are returned.
+* Exact matches of the name or album come first, then the `strong` ones by similarity, then photos with the text in them (section 10), then the `weak` ones. A photo that is found in two ways is in the list once, as `name` or else as `text`. Below a floor nothing is returned; `weak` lies between two thresholds kept in the manifest. When nothing is `strong`, the first 12 weak ones are returned.
 * How a text is compared (`ml/search.py`, `less`): its vector is the mean of three phrases ("a photo of {}", "{}", "this is a photo of {}"), without a "photo of" that the text itself begins with. From each score 1.5 times the mean score of the whole library is taken off (the mean counts from -0.02 to 0.03; with an album in the filter, the mean and the number are those of the photos in it, so that a partner learns nothing about the others): letters without a meaning are a little like every picture, words are not. The thresholds, 0.035 and 0.06, are for 150 photos and change by 0.006 times ln(n / 150), but do not fall below those for 55 photos, because the best of many chance matches is better than the best of a few.
 * Measured with random parts of 1 375 (the first three lines) and 3 962 public-domain pictures of NASA, 60 words that some of them show (by their captions) and 40 texts without a meaning:
 

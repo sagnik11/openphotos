@@ -47,11 +47,11 @@ export const mlState = {
   },
   know: (answer: MlAnswer) => set({ status: 'known', answer }),
   absent: () => set({ status: 'absent', answer: null }),
-  /** The server said so in another way: neither what photos show nor the text in them can be searched. People stay. */
-  searchOff: () => {
+  /** The server said so in another way. `text`: it would not look for a text either. People stay as they are. */
+  searchOff: (withText: boolean) => {
     if (!state.answer) return
     const { search, text, ...rest } = state.answer
-    set({ status: 'known', answer: { ...rest, search: { ...search, state: 'off' }, ...(text && { text: { ...text, state: 'off' } }) } })
+    set({ status: 'known', answer: { ...rest, search: { ...search, state: 'off' }, ...(text && { text: withText ? { ...text, state: 'off' } : text }) } })
   },
   /** What was known stays. */
   failed: () => state.status === 'unknown' && set({ status: 'failed', answer: null }),

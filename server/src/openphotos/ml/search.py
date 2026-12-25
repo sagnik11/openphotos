@@ -283,6 +283,10 @@ async def _rows(
     if read:
         mine = bindparam("read", read, ARRAY(UUID(as_uuid=True)))
         has_text = and_(Asset.library_id == library_id, Asset.id.in_(select(func.unnest(mine))))
+    # As the app shows them, and before the limit: a word that is written in hundreds of photos
+    # must not push out those that show it.
+    clearly = sum(score >= strong for _, score in ranked)
+    group = case((named, 0), (has_text, 2), (order.c.place <= clearly, 1), else_=3)
     statement = (
         row_select()
         .add_columns(named.label("named"), has_text.label("has_text"))
@@ -294,8 +298,7 @@ async def _rows(
             or_(named, has_text, order.c.id.is_not(None)),
         )
         .order_by(
-            named.desc(),
-            has_text.desc(),
+            group,
             case((or_(named, has_text), Asset.taken_at_sort)).desc().nulls_last(),
             order.c.place,
             Asset.id.desc(),
