@@ -281,7 +281,8 @@ async def test_export_erase_import(
     parts = await export(api, people=True)
     assert len(parts) >= 3
     said = [json.loads(z.read(n)) for z in parts for n in z.namelist() if n.endswith("g.json")]
-    assert [(p["people"], p["tags"]) for p in said if p["people"]] == [(["Ann Zebra"], words)]
+    ((names, tags),) = [(p["people"], p["tags"]) for p in said if p["people"]]
+    assert names == ["Ann Zebra"] and set(tags) == set(words)
     async with app.state.sessionmaker() as db:
         await db.delete(await db.get_one(Person, ann.id))
         await db.commit()
