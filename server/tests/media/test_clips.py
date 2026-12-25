@@ -206,7 +206,7 @@ async def test_pictures_are_those_of_the_whole_file(
 @pytest.mark.parametrize("name", INDEXED + WHOLE)
 async def test_a_clip_is_the_same_film(
     bucket: ck.LazyBucket, settings: Settings, tmp_path: Path,
-    made: Callable[[str], Path], name: str, capsys: pytest.CaptureFixture[str],
+    made: Callable[[str], Path], name: str,
 ) -> None:  # fmt: skip
     path = made(name)
     upright = (H, W) if name == "rotated" else (W, H)
@@ -232,10 +232,8 @@ async def test_a_clip_is_the_same_film(
     assert [s["codec_type"] for s in streams] == ["video", "audio"][: 1 if name == "silent" else 2]
     if name != "silent":
         lag = _lag(ck.sound(path), ck.sound(file), clip.start)
-        with capsys.disabled():
-            print(f"[sound of {name}: {lag * 1000:+.1f} ms]", end="")
-        # ffmpeg packs the sound of some files a little late. Nobody hears less than 60 ms.
-        assert abs(lag) <= (0.06 if name in WHOLE else 0.003)
+        # ffmpeg packs the sound of a fragmented file 45 ms late.
+        assert abs(lag) <= (0.05 if name == "fragments" else 0.003)
 
 
 def _lag(whole: np.ndarray, part: np.ndarray, start: float) -> float:

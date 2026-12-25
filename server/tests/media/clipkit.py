@@ -8,7 +8,6 @@ import subprocess
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +30,6 @@ from openphotos.storage.memory import MemoryStore
 from openphotos.storage.types import ByteRange
 
 TAG = 16
-__all__ = ["Fraction"]
 
 
 class LazyBucket(MemoryStore):
