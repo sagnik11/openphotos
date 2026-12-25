@@ -46,6 +46,7 @@ from openphotos.db.models import (
     Asset,
     AssetMetadata,
     Camera,
+    StoredObject,
 )
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.keys.sql import SqlKeyRepository
@@ -58,6 +59,7 @@ from openphotos.media.delivery import (
     VIDEO_ORIGINAL,
     Target,
     TilePack,
+    Variant,
     deliver,
     deliver_manifest,
     deliver_tile,
@@ -213,7 +215,33 @@ async def get_tile(
     )
 
 
-async def _without_location(
+def media_target(asset: Asset, stored: StoredObject, spec: Variant) -> Target:
+    """``access.readable_objects`` found it for this reader: what ``deliver`` needs."""
+    return Target(
+        asset_id=asset.id,
+        library_id=asset.library_id,
+        object_id=stored.id,
+        key=stored.key,
+        role=stored.role,
+        header=bytes(stored.crypto_header),
+        plaintext_bytes=stored.plaintext_bytes,
+        key_version=stored.library_key_version,
+        variant=spec,
+        mime=asset.mime,
+        file_name=asset.file_name,
+    )
+
+
+async def media_key(request: Request, db: Db, target: Target) -> Kek:
+    try:
+        return await request.app.state.keyring.library_kek(
+            SqlKeyRepository(db), target.library_id, target.key_version
+        )
+    except KeyLifecycleError as exc:
+        raise api_error(exc.status, exc.code, exc.message) from None
+
+
+async def without_location(
     request: Request, viewer_library: uuid.UUID, target: Target, kek: Kek
 ) -> Target:
     """Someone else's file as this reader may have it: unchanged if its owner included locations,
@@ -288,30 +316,13 @@ async def get_media(
         stored, spec = objects.get("original"), VIDEO_ORIGINAL  # no proxy: the original plays
     if stored is None:
         raise _not_found()  # not made yet (or not for this kind of file)
-    target = Target(
-        asset_id=asset.id,
-        library_id=asset.library_id,
-        object_id=stored.id,
-        key=stored.key,
-        role=stored.role,
-        header=bytes(stored.crypto_header),
-        plaintext_bytes=stored.plaintext_bytes,
-        key_version=stored.library_key_version,
-        variant=spec,
-        mime=asset.mime,
-        file_name=asset.file_name,
-    )
-    try:
-        kek = await request.app.state.keyring.library_kek(
-            SqlKeyRepository(db), target.library_id, target.key_version
-        )
-    except KeyLifecycleError as exc:
-        raise api_error(exc.status, exc.code, exc.message) from None
+    target = media_target(asset, stored, spec)
+    kek = await media_key(request, db, target)
     # Release the connection before streaming: a video can take minutes.
     await db.rollback()
     if target.role == "original" and target.library_id != lib.library_id:
         # Someone else's file goes out without its location.
-        target = await _without_location(request, lib.library_id, target, kek)
+        target = await without_location(request, lib.library_id, target, kek)
     estore = EncryptedStore(await require_store(request, db))
     return await deliver(
         request,

@@ -22,12 +22,20 @@ const recorded = JSON.parse((env as unknown as { CADDY_HEADERS: string }).CADDY_
 
 const PMTILES = new TextEncoder().encode('PMTiles parity stub: 64 bytes of a map archive, served in byte ranges.\n');
 
+const CHALLENGE = 'Bearer resource_metadata="https://photos.example.com/.well-known/oauth-protected-resource/mcp"';
+
 /** upstream.Caddyfile, as fake containers. */
 function stub(request: Request, service: Service): Response {
   const path = new URL(request.url).pathname;
   const server = { server: 'Caddy' };
   if (service === 'api' && path === '/api/health') {
     return new Response('{"status":"ok","version":"parity"}', { headers: { ...server, 'content-type': 'application/json' } });
+  }
+  if (service === 'api' && path === '/mcp') {
+    return new Response(null, { status: 401, headers: { ...server, 'www-authenticate': CHALLENGE, 'cache-control': 'no-store' } });
+  }
+  if (service === 'api' && path.startsWith('/.well-known/oauth-')) {
+    return new Response('{"stub":true}', { headers: { ...server, 'content-type': 'application/json', 'cache-control': 'public, max-age=300' } });
   }
   if (service === 'auth' && path === '/api/auth/health') {
     return new Response('{"status":"ok"}', { headers: { ...server, 'content-type': 'application/json' } });
@@ -46,7 +54,7 @@ function stub(request: Request, service: Service): Response {
   return new Response(null, { status: 404, headers: server });
 }
 
-const isStatic = (path: string) => !path.startsWith('/api/');
+const isStatic = (path: string) => !/^\/(api\/|mcp$|\.well-known\/(oauth-|openid-configuration))/.test(path);
 const POLICY: Record<string, string> = { ...DEFAULT_HEADERS, ...ENFORCED_HEADERS };
 
 describe('the Worker sends what Caddy sends', () => {

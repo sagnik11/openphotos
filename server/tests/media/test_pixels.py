@@ -6,7 +6,7 @@ import imagekit as ik
 import pytest
 import pyvips
 
-from openphotos.media.sandbox import SandboxError, SandboxLimits, fitted, pixels, webps
+from openphotos.media.sandbox import SandboxError, SandboxLimits, fitted, pixels, shrunk, webps
 
 pytestmark = pytest.mark.anyio
 
@@ -103,3 +103,38 @@ async def test_a_picture_fits_into_the_bytes_there_are(jpeg: bool) -> None:
     assert sizes[0] == 400 and sizes[-1] < 400
     with pytest.raises(SandboxError):
         await fitted(noise, SandboxLimits(), width=400, height=301, max_bytes=10_000)
+
+
+def _noise(width: int, height: int) -> bytes:
+    """What compresses worst."""
+    image = pyvips.Image.gaussnoise(width, height, mean=128, sigma=60).cast("uchar")
+    return image.copy(interpretation="b-w").webpsave_buffer(Q=95)
+
+
+async def test_pictures_are_made_to_fit_into_so_many_bytes() -> None:
+    wide, noise = _picture(2048, 1024, (200, 100, 50)), _noise(1600, 1200)
+    first, second, broken = await shrunk(
+        [wide, noise, b"no picture"], SandboxLimits(), side=900, max_bytes=30_000
+    )
+    assert first is not None and second is not None and broken is None
+    assert (first.width, first.height) == (900, 450)
+    assert max(second.width, second.height) <= 900
+    assert len(first.webp) <= 30_000 and len(second.webp) <= 30_000
+    back = await pixels(first.webp, SandboxLimits(), width=16, height=16)
+    assert ik.close(tuple(back.rgb[:3]), (200, 100, 50))
+    small = (
+        await shrunk([_picture(40, 30, (1, 2, 3))], SandboxLimits(), side=900, max_bytes=9000)
+    )[0]
+    assert small is not None and (small.width, small.height) == (40, 30)
+    assert await shrunk([], SandboxLimits(), side=900, max_bytes=9000) == []
+
+
+async def test_a_picture_that_was_made_to_fit_holds_nothing_but_pixels() -> None:
+    image = pyvips.Image.black(64, 48, bands=3).copy(interpretation="srgb")
+    image = image.copy()
+    image.set_type(pyvips.GValue.gstr_type, "exif-ifd3-GPSLatitude", "38/1 42/1 0/1")
+    data = image.jpegsave_buffer(Q=90)
+    assert b"Exif" in data
+    (made,) = await shrunk([data], SandboxLimits(), side=64, max_bytes=9000)
+    assert made is not None
+    assert b"EXIF" not in made.webp and b"Exif" not in made.webp and b"XMP" not in made.webp

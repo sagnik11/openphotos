@@ -1,8 +1,8 @@
-"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``), and small
-pictures made of pixels.
+"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``), small
+pictures made of pixels, and pictures that must not be larger than so many bytes.
 
-Runs in the decoder child (``openphotos.media.sandbox.pixels``, ``.webps`` and ``.fitted``), which
-imports libvips.
+Runs in the decoder child (``openphotos.media.sandbox.pixels``, ``.webps``, ``.fitted`` and
+``.shrunk``), which imports libvips.
 """
 
 from typing import Any
@@ -100,3 +100,11 @@ def fitted(rgb: bytes, *, width: int, height: int, max_bytes: int, jpeg: bool) -
     except vips.Error as exc:
         raise DeriveError("internal", f"encoding: {exc}"[:300]) from None
     raise DeriveError("unsupported", "no picture is that small")
+
+
+def shrunk(data: bytes, *, side: int, max_bytes: int, max_pixels: int) -> tuple[int, int, bytes]:
+    """An encoded picture as a WebP of at most ``max_bytes``, upright, its longer side at most
+    ``side``, with its width and height. Nothing but the pixels is kept."""
+    width, height, rgb = pixels(data, width=side, height=side, squash=False, max_pixels=max_pixels)
+    got, webp = fitted(rgb, width=width, height=height, max_bytes=max_bytes, jpeg=False)
+    return got, max(1, round(height * got / width)), webp

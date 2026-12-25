@@ -7,7 +7,9 @@
 //    carry `X-OpenPhotos-CSRF: 1`, and requests whose Sec-Fetch-Site is `cross-site` or
 //    `same-site` are refused. Better Auth's own origin check (trustedOrigins) still runs after
 //    this for requests that carry cookies. The header also protects the cookie-less routes
-//    (sign-in, setup, invite acceptance) against login CSRF.
+//    (sign-in, setup, invite acceptance) against login CSRF. The one exception is the token route
+//    of connected apps: another server calls it, and its cookies are thrown away before anything
+//    reads them.
 export const CSRF_HEADER = 'x-openphotos-csrf';
 export const CSRF_VALUE = '1';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -56,6 +58,9 @@ function json(status: number, code: string, message: string): Response {
   });
 }
 
+/** Called by other servers, with a code or a token in the body and never with a cookie (src/connect.ts). */
+const NO_COOKIE_ROUTES: ReadonlySet<string | null> = new Set(['/oauth2/token']);
+
 export function guardRequest(request: Request, basePath: string, routes: RouteTable): Response | null {
   const method = request.method.toUpperCase();
   const pathname = new URL(request.url).pathname;
@@ -65,7 +70,7 @@ export function guardRequest(request: Request, basePath: string, routes: RouteTa
   if (!allowed.has(method) && !(method === 'HEAD' && allowed.has('GET'))) {
     return json(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
   }
-  if (UNSAFE_METHODS.has(method)) {
+  if (UNSAFE_METHODS.has(method) && !NO_COOKIE_ROUTES.has(path)) {
     const site = request.headers.get('sec-fetch-site');
     if (site !== null && REFUSED_FETCH_SITES.has(site.toLowerCase())) {
       return json(403, 'CSRF_FAILED', 'Cross-site requests are not allowed.');

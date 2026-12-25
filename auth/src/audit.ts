@@ -27,7 +27,8 @@ export type AuditAction =
   | 'user.password_reset'
   | 'passkey.add'
   | 'passkey.rename'
-  | 'passkey.remove';
+  | 'passkey.remove'
+  | 'agent.connect';
 
 export interface AuditEntry {
   actorId?: string | null;

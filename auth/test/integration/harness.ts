@@ -6,6 +6,7 @@
 import pg from 'pg';
 import { describe } from 'vitest';
 import { checkSchema, createAuth, type Auth } from '../../src/auth.ts';
+import type { ConnectDeps } from '../../src/connect.ts';
 import { createPool } from '../../src/db.ts';
 import { PASSWORD, SETUP_TOKEN, send, testConfig, type Handler, type Reply, type RequestOptions } from '../helpers.ts';
 import { createHandler } from '../../src/server.ts';
@@ -20,7 +21,12 @@ if (!DATABASE_URL && process.env.OPENPHOTOS_REQUIRE_DB) {
 /** `describe` that skips without a database. */
 export const describeDb = DATABASE_URL ? describe : describe.skip;
 
-const TABLES = ['audit_log', 'invites', 'passkeys', 'rate_limits', 'verifications', 'sessions', 'accounts', 'libraries', 'users'];
+const TABLES = [
+  'oauth_clients',
+  'oauth_resources',
+  'jwks',
+  'audit_log', 'invites', 'passkeys', 'rate_limits', 'verifications', 'sessions', 'accounts', 'libraries', 'users',
+];
 
 export interface DbHarness {
   pool: pg.Pool;
@@ -37,12 +43,12 @@ export interface DbHarness {
   close(): Promise<void>;
 }
 
-export async function dbHarness(env: Record<string, string> = {}): Promise<DbHarness> {
+export async function dbHarness(env: Record<string, string> = {}, fetchClient?: ConnectDeps['fetchClient']): Promise<DbHarness> {
   const config = testConfig({ OPENPHOTOS_DATABASE_URL: DATABASE_URL, OPENPHOTOS_RATE_LIMIT_ENABLED: 'false', ...env });
   const pool = createPool(config.databaseUrl, 20);
   // TRUNCATE does not fire the row-level last-owner trigger.
   await pool.query(`TRUNCATE ${TABLES.join(', ')} CASCADE`);
-  const auth = createAuth({ config, pool, setupToken: config.setupToken ?? SETUP_TOKEN });
+  const auth = createAuth({ config, pool, setupToken: config.setupToken ?? SETUP_TOKEN, fetchClient });
   // Better Auth compares the tables and columns it needs with the database (read-only).
   await checkSchema(auth);
   const handler = createHandler(auth);

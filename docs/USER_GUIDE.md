@@ -420,11 +420,12 @@ Usually you don't need this step at all: sharing an album with a new email addre
 On **Account** you can:
 
 - Change your name.
-- Change your password. This signs you out everywhere else.
+- Change your password. This signs you out everywhere else and disconnects [connected apps](#connect-claude).
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
 - See what your server does to find photos by description or by the text in them and to group people, and turn it on or off: see [Smart search and people](#smart-search-and-people).
+- Connect Claude to your photos, and disconnect it: see [Connect Claude](#connect-claude).
 - Choose [light or dark](#light-and-dark).
 - **Export everything**: see [Exporting your library](#exporting-your-library).
 - **Import an export or a folder**: see [Importing an export or a folder](#importing-an-export-or-a-folder).
@@ -445,6 +446,21 @@ Under **Account > Smart search and people**:
 - **Delete what is stored** does the same later. No photo is ever deleted by this.
 
 Deleting people cannot reach everything: the daily and weekly backups keep names and where the faces are (never the numeric descriptions) until newer backups replace them; a storage bucket with versioning keeps deleted face pictures until its own rules remove them; and backups made outside OpenPhotos are up to whoever runs the server.
+
+### Connect Claude
+
+You can connect Claude to your photos and ask for them in your own words: "find the beach at sunset last summer". Under **Account > Connected apps** is the address to use; it ends in `/mcp`.
+
+- **Claude on the web or in the app:** open the connectors in the settings, add a custom connector and paste the address.
+- **Claude Code:** run `claude mcp add --transport http openphotos https://<your domain>/mcp`. Then start Claude Code, enter `/mcp` and choose openphotos to sign in.
+
+Claude then opens a page of your server. Sign in, read who asks and what it may do, and click **Connect**. Only do that if you have just started it yourself.
+
+- Claude sees what you see, also albums others share with you, and the text that was read in your photos. It can't delete or share anything.
+- **Pictures it looks at are sent to Anthropic**, the company behind Claude.
+- When you ask for a file, it gives you a link that works for ten minutes. Whoever has the link has the file.
+- To end it, click **Disconnect** under **Account > Connected apps**. It works at once. A new password ends it too, and so do 60 days without use.
+- **For the owner:** the switch **Connected apps on this server** turns it off for everybody.
 
 ## 15. Troubleshooting
 
@@ -468,6 +484,7 @@ Deleting people cannot reach everything: the daily and weekly backups keep names
 - **The server can read them.** The server holds the keys, so whoever runs the server can technically access every library on it. Only use a server run by someone you trust.
 - **Looking at your photos.** To find photos by description and to group people, the server looks at the photos itself; no photo is sent to anybody. Both are on by default. Reading the text in photos is off until the owner turns it on. How to turn them off and delete what they stored: [Smart search and people](#smart-search-and-people).
 - **No outside services.** The app makes no requests to outside services: no analytics, no ad trackers, no third-party fonts.
+- **Claude.** If you connect it, the pictures it looks at go to Anthropic. Nothing is sent as long as you connect nothing: see [Connect Claude](#connect-claude).
 - **Sharing.** Shared albums are visible only to signed-in people you shared them with. Once someone downloads a file, it is theirs; removing their access does not take it back.
 
 ---

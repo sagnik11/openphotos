@@ -11,6 +11,16 @@
 		header Content-Type application/json
 		respond `{"status":"ok","version":"parity"}` 200
 	}
+	handle /mcp {
+		header WWW-Authenticate `Bearer resource_metadata="https://photos.example.com/.well-known/oauth-protected-resource/mcp"`
+		header Cache-Control no-store
+		respond 401
+	}
+	handle /.well-known/oauth-* {
+		header Content-Type application/json
+		header Cache-Control "public, max-age=300"
+		respond `{"stub":true}` 200
+	}
 	# Byte ranges with 206, Accept-Ranges and an ETag, like the server's PMTiles route.
 	handle /api/maps/* {
 		root * /srv

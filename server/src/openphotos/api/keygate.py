@@ -2,10 +2,10 @@
 for a key that does not belong to the database, ``/api/admin/keys/repair``).
 
 When the startup checks end in a refusal (missing, damaged or wrong master key, stored keys
-that fail authentication), every ``/api/*`` request gets ``503`` with the machine-readable code
-and the explanation, so no route reads or writes user data. ``/api/health`` answers ``503`` with
-the same code, which the client shows with the fix. Paths outside ``/api`` (the static client)
-are not affected.
+that fail authentication), every request to ``/api/*`` or ``/mcp`` gets ``503`` with the
+machine-readable code and the explanation, so no route reads or writes user data. ``/api/health``
+answers ``503`` with the same code, which the client shows with the fix. Other paths (the static
+client) are not affected.
 
 The checks run in the lifespan. If the database was unreachable then, they are run again on
 the next API request (at most every few seconds) with a fresh database session. Until they reach
@@ -28,6 +28,8 @@ from openphotos.keys.sql import SqlKeyRepository
 log = logging.getLogger("openphotos.api")
 
 HEALTH = "/api/health"
+#: Connected apps (``openphotos.api.agents``): the only way to the library outside ``/api``.
+MCP = "/mcp"
 #: Answers only when the database may be an older copy of itself (``api.keys_repair``).
 REPAIR = "/api/admin/keys/repair"
 #: Seconds a check waits for its database connection. The next one is due soon after.
@@ -55,7 +57,9 @@ class KeyGateMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+        if scope["type"] != "http" or not (
+            scope["path"].startswith("/api/") or scope["path"] == MCP
+        ):
             await self.app(scope, receive, send)
             return
         application = scope.get("app")
