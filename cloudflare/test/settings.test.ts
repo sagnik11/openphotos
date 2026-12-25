@@ -47,6 +47,7 @@ const READERS: Record<string, Service[]> = {
   OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES: ['worker'],
   OPENPHOTOS_SMART_SEARCH: ['api', 'worker'],
   OPENPHOTOS_FACES: ['api', 'worker'],
+  OPENPHOTOS_TEXT: ['api', 'worker'],
   OPENPHOTOS_AGENTS: ['auth', 'api'],
   OPENPHOTOS_WORKER_MAX_CONCURRENCY: ['worker'],
   OPENPHOTOS_WORKER_IDLE_MINUTES: ['worker'],

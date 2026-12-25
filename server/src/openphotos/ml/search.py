@@ -3,6 +3,9 @@
 What may be found is decided by the same conditions as in a listing (``library.filters``) and,
 for the photo to compare with, by ``media.access``. The vectors only decide the order: every id that
 comes out of the comparison passes through those conditions before it is answered.
+
+Words written in a photo are looked for in the caller's own library only (``ml.photo_text``): what
+is written in a photo of somebody else is not found, however it was shared, nor counted.
 """
 
 import asyncio
@@ -15,11 +18,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import Text, bindparam, case, cast, exists, func, literal, or_, select
+from sqlalchemy import Text, and_, bindparam, case, cast, exists, func, literal, null, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openphotos.db.models import Album, AlbumAsset, Asset, AssetVector, Library, Setting
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    Asset,
+    AssetText,
+    AssetVector,
+    Library,
+    Setting,
+)
 from openphotos.library.filters import (
     Filter,
     base_conditions,
@@ -32,9 +43,10 @@ from openphotos.library.rows import AssetRow, Found, build_rows, row_select
 from openphotos.library.tags import has_tag_like
 from openphotos.media.access import can_read_filter
 from openphotos.ml import files, siglip
-from openphotos.ml.features import SEARCH
+from openphotos.ml.features import SEARCH, TEXT, switched_on
 from openphotos.ml.index import Stamp, VectorIndex
 from openphotos.ml.manifest import Model
+from openphotos.ml.photo_text import TextIndex
 from openphotos.ml.sessions import SESSIONS, Sessions, from_bucket
 from openphotos.sharing.access import visible_album_ids
 from openphotos.storage.protocol import ObjectStore
@@ -47,7 +59,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("openphotos.ml")
 
-Match = Literal["name", "strong", "weak"]
+Match = Literal["name", "text", "strong", "weak"]
 
 PATIENCE = 6.0  # seconds a request waits for the model and the vectors; then it says "not ready"
 CANDIDATES = 2000  # best ones that are checked against the database
@@ -71,6 +83,7 @@ class Scope:
     indexed: int
     stamps: dict[uuid.UUID, Stamp]  # of the libraries they are in
     source: uuid.UUID | None  # the library of the photo to compare with, if the user may see it
+    texts: Stamp | None = None  # of the user's library in ``asset_texts``; None: switched off
 
 
 async def look(
@@ -78,16 +91,22 @@ async def look(
     user_id: uuid.UUID,
     library_id: uuid.UUID,
     flt: Filter,
-    model: Model,
+    model: Model | None,
     similar_to: uuid.UUID | None,
+    *,
+    texts: bool = False,
 ) -> Scope:
+    """``model`` None: this server has no search by description. ``texts``: it reads text."""
     whole = Filter(albums=flt.albums, include_raw_pairs=flt.include_raw_pairs)
     shown = (
         scope_condition(library_id, whole),
         *base_conditions(library_id, whole),
         Asset.preview_status == "ready",
     )
-    has_vector = exists().where(AssetVector.asset_id == Asset.id, AssetVector.model == model.model)
+    has_vector = exists().where(
+        AssetVector.asset_id == Asset.id,
+        AssetVector.model == (model.model if model is not None else None),
+    )
     source = (
         select(Asset.library_id)
         .join(Library, Library.id == Asset.library_id)
@@ -124,6 +143,17 @@ async def look(
         .join(Library, Library.id == each.c.id)
     )
     count = select(func.count()).select_from(Asset).where(*shown)
+    read = (
+        select(
+            func.jsonb_build_array(
+                func.count(),
+                cast(func.coalesce(func.sum(AssetText.seq), 0), Text),
+                select(Library.key_version).where(Library.id == library_id).scalar_subquery(),
+            )
+        )
+        .where(AssetText.library_id == library_id, AssetText.text_enc.is_not(None))
+        .scalar_subquery()
+    )
     row = (
         await db.execute(
             select(
@@ -132,16 +162,18 @@ async def look(
                 count.where(has_vector).scalar_subquery(),
                 stamps.scalar_subquery(),
                 source.scalar_subquery(),
+                case((switched_on(TEXT, library_id), read)) if texts else null(),
             )
         )
     ).one()
-    switch, total, indexed, found, source_library = row
+    switch, total, indexed, found, source_library, words_read = row
     return Scope(
-        on=switch is not False,
+        on=model is not None and switch is not False,
         total=total,
         indexed=indexed,
         stamps={uuid.UUID(i): Stamp(n, int(seqs), key) for i, n, seqs, key in found or ()},
         source=source_library,
+        texts=Stamp(words_read[0], int(words_read[1]), words_read[2]) if words_read else None,
     )
 
 
@@ -237,6 +269,7 @@ async def _rows(
     library_id: uuid.UUID,
     flt: Filter,
     text: str | None,
+    read: list[uuid.UUID],
     ranked: list[tuple[uuid.UUID, float]],
     strong: float,
     limit: int,
@@ -246,31 +279,42 @@ async def _rows(
         func.unnest(ids).table_valued("id", with_ordinality="place").render_derived(name="ranked")
     )
     named = _named(user_id, library_id, text, tags=flt.tags_here) if text else literal(False)
+    has_text = literal(False)
+    if read:
+        mine = bindparam("read", read, ARRAY(UUID(as_uuid=True)))
+        has_text = and_(Asset.library_id == library_id, Asset.id.in_(select(func.unnest(mine))))
+    # As the app shows them, and before the limit: a word that is written in hundreds of photos
+    # must not push out those that show it.
+    clearly = sum(score >= strong for _, score in ranked)
+    group = case((named, 0), (has_text, 2), (order.c.place <= clearly, 1), else_=3)
     statement = (
         row_select()
-        .add_columns(named.label("named"))
+        .add_columns(named.label("named"), has_text.label("has_text"))
         .outerjoin(order, order.c.id == Asset.id)
         .where(
             *conditions(library_id, flt),
             # Asked again: a share may have ended while the model was loading.
             *(literal(album).in_(visible_album_ids(user_id)) for album in flt.albums),
-            or_(named, order.c.id.is_not(None)),
+            or_(named, has_text, order.c.id.is_not(None)),
         )
         .order_by(
-            named.desc(),
-            case((named, Asset.taken_at_sort)).desc().nulls_last(),
+            group,
+            case((or_(named, has_text), Asset.taken_at_sort)).desc().nulls_last(),
             order.c.place,
             Asset.id.desc(),
         )
         .limit(limit)
     )
     found = (await db.execute(statement)).tuples().all()
-    rows = await build_rows(db, [Found(*r[:-1]) for r in found], viewer_library=library_id)
-    scores, by_name = dict(ranked), {r[0].id for r in found if r[-1]}
+    rows = await build_rows(db, [Found(*r[:-2]) for r in found], viewer_library=library_id)
+    scores, by_name = dict(ranked), {r[0].id for r in found if r[-2]}
+    by_text = {r[0].id for r in found if r[-1]}
 
     def match(asset_id: uuid.UUID) -> Match:
         if asset_id in by_name:
             return "name"
+        if asset_id in by_text:
+            return "text"
         return "strong" if scores[asset_id] >= strong else "weak"
 
     return [Hit(row, match(row.id)) for row in rows]
@@ -284,13 +328,30 @@ class Answer:
     ready: bool
 
 
+async def _read(
+    db: AsyncSession,
+    keyring: "Keyring",
+    texts: TextIndex,
+    library_id: uuid.UUID,
+    stamp: Stamp,
+    text: str,
+    deadline: float,
+) -> tuple[list[uuid.UUID], bool]:
+    """The user's photos in which the words are written, and whether all were looked through."""
+    if not stamp.rows:
+        return [], True
+    complete = await texts.refresh(db, keyring, library_id, stamp, deadline=deadline)
+    return await texts.find(library_id, text), complete
+
+
 async def search(
     db: AsyncSession,
     *,
     index: VectorIndex,
+    texts: TextIndex | None = None,
     keyring: "Keyring",
     store: ObjectStore | None,
-    model: Model,
+    model: Model | None,
     user_id: uuid.UUID,
     library_id: uuid.UUID,
     flt: Filter,
@@ -298,12 +359,19 @@ async def search(
     similar_to: uuid.UUID | None,
     limit: int,
 ) -> Answer | Literal["no such photo"] | None:
-    """``flt`` has been through ``prepare_filter``. None: search is switched off."""
+    """``flt`` has been through ``prepare_filter``. ``model`` and ``texts`` are None where the
+    server does not have that feature. None: search is switched off."""
     deadline = time.monotonic() + PATIENCE
     await no_jit(db)
-    scope = await look(db, user_id, library_id, flt, model, similar_to)
-    if not scope.on:
-        return None
+    scope = await look(
+        db, user_id, library_id, flt, model, similar_to, texts=texts is not None and bool(text)
+    )
+    if not scope.on or model is None:
+        if scope.texts is None or texts is None or not text:
+            return None
+        read = await _read(db, keyring, texts, library_id, scope.texts, text, deadline)
+        hits = await _rows(db, user_id, library_id, flt, text, read[0], [], 0.0, limit)
+        return Answer(hits=hits, indexed=scope.total, total=scope.total, ready=read[1])
     if similar_to is not None and scope.source is None:
         return "no such photo"
 
@@ -315,6 +383,9 @@ async def search(
     complete = True
     for one, stamp in scope.stamps.items():
         complete &= await index.refresh(db, keyring, one, stamp, model, deadline=deadline)
+    written, all_read = list[uuid.UUID](), True
+    if texts is not None and scope.texts is not None and text:
+        written, all_read = await _read(db, keyring, texts, library_id, scope.texts, text, deadline)
     query = None
     if task is not None:
         if not task.done():
@@ -353,19 +424,19 @@ async def search(
                 less_from_all=not flt.albums,
             )
         hits: list[Hit] = []
-        if ranked or text:
+        if ranked or text:  # which finds names and what is written, too
             strong = limits["strong"]
-            hits = await _rows(db, user_id, library_id, flt, text, ranked, strong, limit)
+            hits = await _rows(db, user_id, library_id, flt, text, written, ranked, strong, limit)
         if first or len(ranked) < CANDIDATES or len(hits) >= limit:
             break
         first = True  # so many of the best are in the trash
     if text and not any(hit.match == "strong" for hit in hits):
-        named = sum(hit.match == "name" for hit in hits)  # they come first
+        named = sum(hit.match in ("name", "text") for hit in hits)  # they come first
         hits = hits[: named + FEW]
     complete &= all(index.holds(one) for one in scope.stamps)
     return Answer(
         hits=hits,
         indexed=scope.indexed,
         total=scope.total,
-        ready=not scope.total or (query is not None and complete),
+        ready=all_read and (not scope.total or (query is not None and complete)),
     )

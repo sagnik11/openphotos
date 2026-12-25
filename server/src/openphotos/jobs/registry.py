@@ -225,6 +225,7 @@ def load_handlers() -> dict[str, StageSpec]:
         metadata,
         ml,
         places,
+        text,
         thumbs,
         tiles,
         trash,

@@ -45,7 +45,7 @@ class Source:
 
 def test_every_file_is_pinned() -> None:
     models = manifest.pinned()
-    assert set(models) == {"search", "people"}
+    assert set(models) == {"search", "people", "text"}
     source = re.compile(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/.+")
     for model in models.values():
         for file in model.files.values():

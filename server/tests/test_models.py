@@ -58,6 +58,7 @@ def test_expected_tables_exist() -> None:
         "tags",
         "asset_tags",
         "asset_vectors",
+        "asset_texts",
         "people",
         "faces",
         "face_vectors",

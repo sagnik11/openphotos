@@ -26,6 +26,8 @@ type Props = {
   help?: { pathname: string; waiting: boolean; applied: number }
   /** Photos can be found by what is in them. */
   describes: boolean
+  /** The server is asked on Enter: for a description, or for the text in photos. */
+  asks?: boolean
   onFiles: (files: File[]) => void
   /**
    * Set when an OpenPhotos server is available: the button becomes an Upload menu (files, folder) and chosen
@@ -34,7 +36,7 @@ type Props = {
   uploads?: { onInputs: (inputs: UploadInput[]) => void }
 }
 
-export function TopBar({ query, inputRef, searchRef, onQueryChange, onSearch, help, describes, onFiles, uploads }: Props) {
+export function TopBar({ query, inputRef, searchRef, onQueryChange, onSearch, help, describes, asks = describes, onFiles, uploads }: Props) {
   const { t } = useTranslation()
   const folderRef = useRef<HTMLInputElement>(null)
   // The page's address follows the typing a little later: until it has, the box shows what was typed.
@@ -67,10 +69,10 @@ export function TopBar({ query, inputRef, searchRef, onQueryChange, onSearch, he
               if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
               onSearch(e.currentTarget.value)
               // The on-screen keyboard makes room for what is found.
-              if (describes && window.matchMedia?.('(pointer: coarse)').matches) e.currentTarget.blur()
+              if (asks && window.matchMedia?.('(pointer: coarse)').matches) e.currentTarget.blur()
             }}
             enterKeyHint="search"
-            placeholder={describes ? t('search.placeholderDescribe') : t('search.placeholder')}
+            placeholder={describes ? t('search.placeholderDescribe') : asks ? t('search.placeholderText') : t('search.placeholder')}
           />
           <kbd aria-hidden="true">{isMacPlatform() ? t('shortcut.mac') : t('shortcut.other')}</kbd>
         </label>

@@ -1,4 +1,4 @@
-"""The pinned model files themselves. Only in the CI job "ML models": this downloads 250 MB."""
+"""The pinned model files themselves. Only in the CI job "ML models": this downloads 280 MB."""
 
 import asyncio
 import hashlib
@@ -12,6 +12,7 @@ import pytest
 from openphotos.ml import files, manifest
 from openphotos.ml.manifest import ModelFile
 from openphotos.ml.sessions import Sessions
+from openphotos.ml.text_lines import letters
 
 pytestmark = [
     pytest.mark.anyio,
@@ -56,6 +57,14 @@ async def test_a_pinned_file_is_what_it_says_and_runs(feature: str, name: str) -
         async with sessions.tokenizer(file, obtain) as tokenizer:
             assert len(tokenizer.encode("a dog on a beach").ids) > 5
         return
+    if feature == "text":  # test_real_text.py uses them
+        if name == "letters":
+            async with sessions.use(file, obtain, letters) as known:
+                assert len(known) == 18708
+        else:
+            async with sessions.onnx(file, obtain) as session:
+                assert (len(session.inputs), len(session.outputs)) == (1, 1)
+        return
     inputs, outputs = EXPECTED[feature, name]
     async with sessions.onnx(file, obtain) as session:
         assert session.inputs == list(inputs)
@@ -74,7 +83,7 @@ import numpy as np
 
 import openphotos.worker
 from openphotos.media.sandbox import Picture
-from openphotos.ml import manifest, siglip
+from openphotos.ml import manifest, siglip, text_lines
 from openphotos.ml.faces_embed import embed, look_at
 from openphotos.ml.sessions import Sessions
 
@@ -90,10 +99,12 @@ def memory():
 
 async def main():
     before, sessions, models = memory()["VmRSS"], Sessions(), manifest.pinned()
-    search, people = models["search"].files, models["people"].files
+    search, people, text = (models[f].files for f in ("search", "people", "text"))
+    rules = text_lines.Rules.of(models["text"].settings)
+    lines = [text_lines.Place(1024, 10 + 7 * i, 90 + 6 * i, 14, 0) for i in range(280)]
     grain = np.random.default_rng(1)
     after = []
-    for _ in range(12):  # one job after the other, as the worker does it; both models stay
+    for _ in range(12):  # one job after the other, as the worker does it; all models stay
         async with sessions.onnx(search["image"], obtain) as image:
             small = Picture(224, 224, grain.bytes(224 * 224 * 3))
             for _ in range(3):
@@ -111,6 +122,19 @@ async def main():
                         embed(recogniser.raw, frame[:112, :112])
 
             await asyncio.to_thread(looks)
+            frames.clear()
+        async with (
+            sessions.onnx(text["find"], obtain) as finder,
+            sessions.onnx(text["read"], obtain) as reader,
+            sessions.use(text["letters"], obtain, text_lines.letters) as known,
+        ):
+            page = grain.integers(0, 256, (2048, 2048, 3), np.uint8)
+
+            def reads():
+                text_lines.find(finder.raw, page, rules)
+                text_lines.read(reader.raw, page, lines, known, rules)
+
+            await asyncio.to_thread(reads)
         after.append(memory()["VmRSS"])
     print(before, after[0], after[5], after[-1], memory()["VmHWM"])
 
@@ -119,10 +143,15 @@ asyncio.run(main())
 """
 
 
-async def test_what_both_features_take_of_the_memory_of_the_worker(tmp_path: Path) -> None:
-    """The largest there is: three frames of 2048 x 2048 with 20 faces in each, again and again."""
+async def test_what_the_features_take_of_the_memory_of_the_worker(tmp_path: Path) -> None:
+    """The largest there is: three frames of 2048 x 2048 with 20 faces in each, and a page
+    of 280 lines, again and again."""
     pinned = manifest.pinned()
-    for file in (pinned["search"].files["image"], *pinned["people"].files.values()):
+    for file in (
+        pinned["search"].files["image"],
+        *pinned["people"].files.values(),
+        *pinned["text"].files.values(),
+    ):
         (tmp_path / file.sha256).write_bytes(await files.fetch(file))
     child = await asyncio.create_subprocess_exec(
         sys.executable, "-c", WORKER, str(tmp_path), stdout=asyncio.subprocess.PIPE
@@ -131,8 +160,8 @@ async def test_what_both_features_take_of_the_memory_of_the_worker(tmp_path: Pat
     assert child.returncode == 0
     before, first, middle, last, most = map(int, out.split())
     print(
-        f"the worker: {before} MiB, with both models {first} MiB after the first photo, "
+        f"the worker: {before} MiB, with all models {first} MiB after the first photo, "
         f"{middle} MiB after six, {last} MiB after twelve, at most {most} MiB"
     )
-    assert most - before < 1024
+    assert most < 2048  # without the decoder, which is a process of its own
     assert last - middle < 64  # it does not grow with the photos

@@ -155,6 +155,16 @@ Your server looks at your photos, so you can find them by what is in them. This 
 - Smart albums and the map match names only.
 - To turn it off, or to delete what it stored, see [Smart search and people](#smart-search-and-people).
 
+### Text in photos
+
+Your server can read the words on signs, in screenshots and on documents, so that "invoice 4711" finds the photo of the invoice. **This is off until the owner of the server turns it on**, in [Account](#smart-search-and-people).
+
+- **Search for a word** as usual. Photos with it are listed under **Text in photo**, after those whose name matches. Capitals and accents do not matter, and the beginning of a word is enough: "inv" finds "Invoice". If you type several words, all of them must be in the photo.
+- **Copy the text:** open the photo and the info panel (press `i`), and click **Copy text**.
+- **Only you** find and see the text in your photos. Somebody you share an album with does not, also not by searching in the album.
+- It reads European languages in Latin letters, Greek, Chinese and Japanese. It does not read videos, handwriting only sometimes, and very long scrolling screenshots badly.
+- What it reads can be private, such as an account number. It is stored encrypted and is not in the backups. It is only in an [export](#exporting-your-library) if you ask for it.
+
 ### People
 
 Your server groups your photos by the people in them. This is on by default and experimental: it makes mistakes, and you can put them right. Only you see your people and their names; somebody you share an album with never does.
@@ -332,6 +342,8 @@ An export is a complete copy to keep or to take somewhere else: your files exact
 
 **Names of people.** Tick **Include the names of people** to have the names of the people in each photo written into its two files, where other photo programs can read them. It is off unless you tick it, and only there while People is on. Only people you have named are written, and nobody you have hidden. That includes photos the server put with a person by itself, so a mistake you have not corrected is written too. Where the faces are, their pictures, and what the server uses to compare them are never in an export. Importing an export does not bring people back: the names stay in the files, and the server looks for faces anew.
 
+**Text in photos.** Where your server reads it, tick **Include the text in photos** to have it written into the JSON file of each photo. It is off unless you tick it. The export is not encrypted, so think of what is on your documents.
+
 If one photo's file is damaged in your storage, its part says which one. You can leave that photo out and download the rest.
 
 **Not included:** photos that belong to other people (they can export their own), the Trash, names you gave to places, and who your albums are shared with.
@@ -412,7 +424,7 @@ On **Account** you can:
 - **Add a passkey** to sign in with Face ID, Touch ID, Windows Hello or a security key, with no password to type. You can rename or remove passkeys later.
 - See **Where you are signed in**, and sign out any device, or all other devices.
 - See your storage use.
-- See what your server does to find photos by description and to group people, and turn it off: see [Smart search and people](#smart-search-and-people).
+- See what your server does to find photos by description or by the text in them and to group people, and turn it on or off: see [Smart search and people](#smart-search-and-people).
 - Connect Claude to your photos, and disconnect it: see [Connect Claude](#connect-claude).
 - Choose [light or dark](#light-and-dark).
 - **Export everything**: see [Exporting your library](#exporting-your-library).
@@ -424,12 +436,12 @@ On **Account** you can:
 
 ### Smart search and people
 
-Both are on by default. The first time you open OpenPhotos with them, a notice says what they do. The people part is experimental: it stores a numeric description of each face, which is biometric data, and in some places you need the consent of the people in your photos.
+Search by description and people are on by default; [text in photos](#text-in-photos) is off. The first time you open OpenPhotos with them, a notice says what they do. The people part is experimental: it stores a numeric description of each face, which is biometric data, and in some places you need the consent of the people in your photos.
 
 Under **Account > Smart search and people**:
 
 - **People in my photos** turns people on or off for your own photos. Everyone can do this for themselves.
-- **For the owner:** **Search by description** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**. If it then turns out to cost much more than it said, it asks once more.
+- **For the owner:** **Search by description**, **Text in photos** and **People, for everybody on this server** are switches for the whole server. The owner also sees what the work has cost so far, where the server knows its price, and can **Pause** and **Resume** it. If the rest would cost more than about a dollar, the server stops and waits until the owner clicks **Continue** or **Turn off**. If it then turns out to cost much more than it said, it asks once more.
 - **Turning a feature off** gives you two choices. **Turn off and delete** removes everything it stored and says how much that was. **Turn off, keep the data** stops the work; what is stored stays on the server, unused and shown nowhere.
 - **Delete what is stored** does the same later. No photo is ever deleted by this.
 
@@ -444,7 +456,7 @@ You can connect Claude to your photos and ask for them in your own words: "find 
 
 Claude then opens a page of your server. Sign in, read who asks and what it may do, and click **Connect**. Only do that if you have just started it yourself.
 
-- Claude sees what you see, also albums others share with you. It can't delete or share anything.
+- Claude sees what you see, also albums others share with you, and the text that was read in your photos. It can't delete or share anything.
 - **Pictures it looks at are sent to Anthropic**, the company behind Claude.
 - When you ask for a file, it gives you a link that works for ten minutes. Whoever has the link has the file.
 - To end it, click **Disconnect** under **Account > Connected apps**. It works at once. A new password ends it too, and so do 60 days without use.
@@ -470,7 +482,7 @@ Claude then opens a page of your server. Sign in, read who asks and what it may 
 
 - **Encryption.** Your photos are encrypted in the bucket, so the storage provider cannot read them.
 - **The server can read them.** The server holds the keys, so whoever runs the server can technically access every library on it. Only use a server run by someone you trust.
-- **Looking at your photos.** To find photos by description and to group people, the server looks at the photos itself; no photo is sent to anybody. Both are on by default. How to turn them off and delete what they stored: [Smart search and people](#smart-search-and-people).
+- **Looking at your photos.** To find photos by description and to group people, the server looks at the photos itself; no photo is sent to anybody. Both are on by default. Reading the text in photos is off until the owner turns it on. How to turn them off and delete what they stored: [Smart search and people](#smart-search-and-people).
 - **No outside services.** The app makes no requests to outside services: no analytics, no ad trackers, no third-party fonts.
 - **Claude.** If you connect it, the pictures it looks at go to Anthropic. Nothing is sent as long as you connect nothing: see [Connect Claude](#connect-claude).
 - **Sharing.** Shared albums are visible only to signed-in people you shared them with. Once someone downloads a file, it is theirs; removing their access does not take it back.

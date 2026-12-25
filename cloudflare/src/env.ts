@@ -56,9 +56,11 @@ export interface Env {
   OPENPHOTOS_TILES_SECONDS_PER_MP?: string;
   OPENPHOTOS_TILES_BACKFILL_BATCH?: string;
   OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES?: string;
-  /** Smart search and people, api and worker: "on" (default) or "off" (then nothing of it exists). */
+  /** Smart search, people and text in photos, api and worker: "on" (default) or "off" (then nothing of it exists).
+   *  "on" lets the owner turn on text in photos; it is off until then. */
   OPENPHOTOS_SMART_SEARCH?: string;
   OPENPHOTOS_FACES?: string;
+  OPENPHOTOS_TEXT?: string;
   OPENPHOTOS_AGENTS?: string;
 
   // --- secrets ---
@@ -132,7 +134,7 @@ const TILES: readonly (keyof Env)[] = [
 ];
 
 /** The api answers for them and the worker computes for them: both, or they disagree. */
-const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES'];
+const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES', 'OPENPHOTOS_TEXT'];
 
 /** Connected apps: the auth service signs people in for them and the api answers them. */
 const AGENTS: readonly (keyof Env)[] = ['OPENPHOTOS_AGENTS'];

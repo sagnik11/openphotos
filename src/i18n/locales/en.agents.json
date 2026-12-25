@@ -17,7 +17,7 @@
     "permission": {
       "look": {
         "name": "Look.",
-        "body": "Find your photos, videos, albums, people and places, look at pictures, and get a file you ask for. This includes albums others share with you."
+        "body": "Find your photos, videos, albums, people and places, look at pictures, read the text found in your photos, such as on documents and screenshots, and get a file you ask for. This includes albums others share with you."
       },
       "organise": {
         "name": "Organise.",

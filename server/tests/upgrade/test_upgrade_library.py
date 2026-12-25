@@ -35,9 +35,9 @@ from openphotos.backups import service as backups
 from openphotos.backups.pg import PgTools
 from openphotos.config import Settings
 from openphotos.crypto import Expect, Role, decrypt_object
-from openphotos.db.models import AssetVector, StoredObject
+from openphotos.db.models import AssetText, AssetVector, StoredObject
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.ml import vectors
+from openphotos.ml import photo_text, vectors
 from openphotos.storage import runtime
 from openphotos.storage.connection import Credentials, StorageSettings
 from openphotos.storage.factory import StorageConfigError
@@ -365,6 +365,20 @@ async def check_library(site: Kept, start: str) -> None:
         assert app["lastUsedAt"] is not None
         (theirs,) = (await site.get("/api/agents", MEMBER))["connections"]
         assert (theirs["permissions"], theirs["lastUsedAt"]) == (["photos.read"], None)
+    if start >= "0031":
+        await check_texts(site)
+
+
+async def check_texts(site: Kept) -> None:
+    """What was read in a photo still opens. After a restore it is read again."""
+    state = site.apps[0].state
+    async with state.sessionmaker() as db:
+        rows = (await db.scalars(sa.select(AssetText).order_by(AssetText.seq))).all()
+        if rows:
+            assert [str(row.asset_id) for row in rows] == [DINNER, BEACH]
+            ids = [row.asset_id for row in rows]
+            found = await photo_text.texts_of(db, state.keyring, rows[0].library_id, ids)
+            assert found == {uuid.UUID(DINNER): "Trattoria Müller\nTisch 12"}
 
 
 async def check_vectors(site: Kept) -> None:
@@ -454,12 +468,17 @@ async def test_an_upgrade_keeps_the_library(
     assert [r.getMessage() for r in caplog.records if r.name.startswith("openphotos")] == []
 
 
-#: Backups have these without their rows, since these versions: vectors are made again from the
-#: photos, and a merge can be undone for a minute only.
-REMADE = {"asset_vectors": "0028", "face_vectors": "0028", "people_merges": "0029"}
+#: Backups have these without their rows, since these versions: vectors and texts are made again
+#: from the photos, and a merge can be undone for a minute only.
+REMADE = {
+    "asset_vectors": "0028",
+    "face_vectors": "0028",
+    "people_merges": "0029",
+    "asset_texts": "0031",
+}
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0032"])
+@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031", "0032"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,

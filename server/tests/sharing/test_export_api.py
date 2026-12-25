@@ -17,6 +17,7 @@ from sqlalchemy import func, select, update
 
 from openphotos.db.models import (
     Asset,
+    AssetText,
     DownloadLink,
     Face,
     Job,
@@ -26,6 +27,7 @@ from openphotos.db.models import (
 )
 from openphotos.ids import uuid7
 from openphotos.keys.sql import SqlKeyRepository
+from openphotos.ml import photo_text, vectors
 
 T0 = datetime(2024, 5, 1, 9, 0, 0)
 
@@ -258,6 +260,50 @@ async def test_names_of_people(app: FastAPI, who: Who, api: httpx.AsyncClient) -
         await db.commit()
     archive = zipfile.ZipFile(io.BytesIO((await api.get(made["url"])).content))
     assert not [n for n in archive.namelist() if b"Zebra" in archive.read(n)]
+
+
+@pytest.mark.anyio
+async def test_text_in_photos(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    app.state.settings.text = "on"
+    alice = who.library("alice")
+    jpeg, raw, _ = [
+        await add_asset(
+            app, alice, taken=T0, file_name=name, data=data_of(n), is_raw=name == "a.CR3"
+        )
+        for n, name in enumerate(("a.JPG", "a.CR3", "b.JPG"))
+    ]
+    async with app.state.sessionmaker() as db:
+        await db.execute(update(Asset).where(Asset.id == jpeg).values(paired_with=raw))
+        await db.execute(update(Asset).where(Asset.id == raw).values(paired_with=jpeg))
+        keys = SqlKeyRepository(db)
+        await keys.set_setting("ml.text", True)
+        sealer = await vectors.sealer(app.state.keyring, keys, alice)
+        sealed = photo_text.seal(sealer, jpeg, "m.1", ["IBAN 4711", "Müller"])
+        db.add(AssetText(asset_id=jpeg, library_id=alice, model="m.1", text_enc=sealed))
+        await db.commit()
+
+    planned = await plan(api)
+    for asked in ({}, {"includePeople": True}):
+        plain = await fetch(api, planned, **asked)
+        assert not [n for n, data in plain.items() if b"IBAN" in data]
+        assert "text" not in json.loads(plain["photos/2024-05/a.JPG.json"])
+
+    files = await fetch(api, planned, includeText=True)
+    for name in ("a.JPG", "a.CR3"):  # only the JPEG was looked at, and the RAW shows the same
+        assert json.loads(files[f"photos/2024-05/{name}.json"])["text"] == "IBAN 4711\nMüller"
+    assert json.loads(files["photos/2024-05/b.JPG.json"])["text"] == ""
+    assert {n for n, data in files.items() if b"IBAN" in data} == {
+        "photos/2024-05/a.JPG.json",
+        "photos/2024-05/a.CR3.json",
+    }
+
+    # Switched off, it is nowhere, however the link is asked for.
+    made = await link(api, planned, includeText=True)
+    async with app.state.sessionmaker() as db:
+        await SqlKeyRepository(db).set_setting("ml.text", False)
+        await db.commit()
+    archive = zipfile.ZipFile(io.BytesIO((await api.get(made["url"])).content))
+    assert not [n for n in archive.namelist() if b"IBAN" in archive.read(n)]
 
 
 @pytest.mark.anyio

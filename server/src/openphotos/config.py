@@ -179,10 +179,12 @@ class Settings(BaseSettings):
     # jobs at backfill priority, so a large library is worked through without flooding the queue.
     tiles_backfill_batch: int = Field(default=100, ge=1, le=10_000)
     tiles_backfill_interval_minutes: int = Field(default=10, ge=0)
-    # Smart search and people (docs/design/search-and-people.md): the operator's switches. "off":
-    # the feature is absent, with no job, no model file and no route. The owner has their own.
+    # Smart search, people and text in photos (docs/design/search-and-people.md): the operator's
+    # switches. "off": the feature is absent, with no job, no model file and no route. The owner
+    # has their own, and that of text is off until they turn it on (``openphotos.ml.features``).
     smart_search: Literal["on", "off"] = "on"
     faces: Literal["on", "off"] = "on"
+    text: Literal["on", "off"] = "on"
     # Connecting an app such as Claude (docs/design/connecting-agents.md): the operator's switch.
     # "off": there is no ``/mcp``. The owner has their own switch.
     agents: Literal["on", "off"] = "on"

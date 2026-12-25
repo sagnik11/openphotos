@@ -198,7 +198,7 @@ describe('a run of parts', () => {
     expect(vi.mocked(server.link).mock.calls.map((c) => c[2].part)).toEqual([1, 2, 3])
   })
 
-  it('asks for the names of people only when the user has ticked it, also after a reload', async () => {
+  it('asks for the names of people and the text in photos only when the user has ticked it, also after a reload', async () => {
     const server = api()
     const toFolder = vi.fn(async (_f: unknown, l: PartLink) => l.fileName)
     await idle(start(1, { api: server, toFolder }))
@@ -209,12 +209,16 @@ describe('a run of parts', () => {
       removeItem: (key: string) => void storage.delete(key),
     }
     const runner = new ExportRunner('names', { api: server, toFolder, storage: kept })
-    runner.begin({ kind: 'library' }, plan(1), handle(new FakeFolder()), true)
+    runner.begin({ kind: 'library' }, plan(1), handle(new FakeFolder()), { people: true })
     await idle(runner)
     const reloaded = new ExportRunner('names', { api: server, toFolder, storage: kept })
     reloaded.useFolder(handle(new FakeFolder()))
     await reloaded.download([1])
-    expect(vi.mocked(server.link).mock.calls.map((c) => c[3].people)).toEqual([false, true, true])
+    reloaded.begin({ kind: 'library' }, plan(1), handle(new FakeFolder()), { text: true })
+    await idle(reloaded)
+    const asked = vi.mocked(server.link).mock.calls.map((c) => c[3])
+    expect(asked.map((c) => c.people)).toEqual([false, true, true, false])
+    expect(asked.map((c) => c.text)).toEqual([false, false, false, true])
   })
 
   it('tries a broken part again, then goes on; only the failed one is downloaded later', async () => {

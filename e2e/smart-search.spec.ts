@@ -267,7 +267,7 @@ test.describe('the Account section', () => {
     await expect(section(page).getByText('would cost about')).toHaveCount(0)
     await section(page).getByRole('button', { name: 'Pause' }).click()
     await expect(section(page).getByRole('button', { name: 'Resume' })).toBeVisible()
-    expect(ml.sent.map((s) => s.body)).toEqual([{ continue: true }, { paused: true }])
+    expect(ml.sent.map((s) => s.body)).toEqual([{ continue: 'search' }, { paused: true }])
   })
 
   test('begins to move by itself when the uploads are through', async ({ page }) => {

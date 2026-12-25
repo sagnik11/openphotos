@@ -61,6 +61,7 @@ from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
 from openphotos.ml.index import VectorIndex
+from openphotos.ml.photo_text import TextIndex
 from openphotos.sharing import cleaning
 from openphotos.storage.ciphertext_cache import open_ciphertext_cache
 from openphotos.storage.runtime import StoreProvider
@@ -148,8 +149,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.uploads = UploadRuntime(settings)
     # Per-process limit on share creation (SHR-5), per user.
     app.state.share_limiter = RateLimiter()
-    # The vectors of the libraries that were searched lately, and the limit on searches, per user.
+    # The vectors and texts of the libraries that were searched lately, and the limit on searches,
+    # per user.
     app.state.vector_index = VectorIndex()
+    app.state.text_index = TextIndex()
     app.state.search_limiter = RateLimiter()
     # Connected apps: the public keys of their tokens, the limits per connection, and how many
     # answers with pictures are made at once.
@@ -200,6 +203,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(duplicates.router, prefix="/api")
     app.include_router(smart_albums.router, prefix="/api")
     app.include_router(ml.router, prefix="/api")
+    app.include_router(ml.photos, prefix="/api")  # before /api/assets/{id}/{variant}
     app.include_router(search.router, prefix="/api")
     app.include_router(events.router, prefix="/api")
     app.include_router(people.router, prefix="/api")  # before /api/assets/{id}/{variant}

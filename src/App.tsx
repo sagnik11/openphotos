@@ -26,7 +26,7 @@ import { useAuth, type Bootstrap } from './auth/session'
 import { Splash } from './pages/auth/StatusPages'
 import { MigrationPrompt } from './migrate/MigrationPrompt'
 import { LateMl } from './ml/LateMl'
-import { searchWorks, useMl } from './ml/state'
+import { searchWorks, textWorks, useMl } from './ml/state'
 import { parseFilters, writeFilters } from './filters/model'
 import type { Chosen } from './search/understand'
 import { createLibraryApi } from './store/api'
@@ -211,12 +211,14 @@ function Shell() {
 
   // Enter in the search box: the text as it was then.
   const [entered, setEntered] = useState<string | null>(null)
-  const describes = searchWorks(useMl())
+  const ml = useMl()
+  const describes = searchWorks(ml)
+  const asks = describes || textWorks(ml)
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const elsewhere = !SEARCHED.test(pathname)
   // Names and dates in the text become filters on Enter (`src/search`), where it searches photos.
-  const understands = store.mode === 'server' && (describes || !elsewhere)
+  const understands = store.mode === 'server' && (asks || !elsewhere)
   const now = useRef({ params, pathname })
   useEffect(() => {
     if (now.current.pathname !== pathname) {
@@ -229,7 +231,7 @@ function Shell() {
     const mine = ++searches.current
     const plain = () => {
       setEntered(text)
-      if (describes && text.trim() && elsewhere) void navigate({ pathname: '/', search: `?${new URLSearchParams({ q: text })}` })
+      if (asks && text.trim() && elsewhere) void navigate({ pathname: '/', search: `?${new URLSearchParams({ q: text })}` })
     }
     if (!understands || !text.trim()) return plain()
     setWaiting(true)
@@ -321,6 +323,7 @@ function Shell() {
           onSearch={search}
           help={understands ? { pathname, waiting, applied } : undefined}
           describes={describes}
+          asks={asks}
           onFiles={importFiles}
           uploads={serverUploads ? { onInputs: uploads.addFiles } : undefined}
         />

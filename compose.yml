@@ -134,10 +134,11 @@ services:
       OPENPHOTOS_SMTP_PASSWORD: ${OPENPHOTOS_SMTP_PASSWORD:-}
       OPENPHOTOS_SMTP_FROM: ${OPENPHOTOS_SMTP_FROM:-}
       OPENPHOTOS_SMTP_STARTTLS: ${OPENPHOTOS_SMTP_STARTTLS:-true}
-      # Smart search and people (docs/self-hosting.md, "Smart search and people"): on or off, the
-      # same for the api and the worker.
+      # Smart search, people and text in photos (docs/self-hosting.md, "Smart search and people"):
+      # on or off, the same for the api and the worker.
       OPENPHOTOS_SMART_SEARCH: ${OPENPHOTOS_SMART_SEARCH:-on}
       OPENPHOTOS_FACES: ${OPENPHOTOS_FACES:-on}
+      OPENPHOTOS_TEXT: ${OPENPHOTOS_TEXT:-on}
       OPENPHOTOS_AGENTS: ${OPENPHOTOS_AGENTS:-on}
       # Ciphertext cache for thumbnails and other small derivatives (docs/self-hosting.md,
       # "Thumbnail cache"). Size in bytes (2 GiB). Remove both settings to turn the cache off.
@@ -192,10 +193,11 @@ services:
       OPENPHOTOS_SMTP_PASSWORD: ${OPENPHOTOS_SMTP_PASSWORD:-}
       OPENPHOTOS_SMTP_FROM: ${OPENPHOTOS_SMTP_FROM:-}
       OPENPHOTOS_SMTP_STARTTLS: ${OPENPHOTOS_SMTP_STARTTLS:-true}
-      # Smart search and people (docs/self-hosting.md, "Smart search and people"): on or off, the
-      # same for the api and the worker.
+      # Smart search, people and text in photos (docs/self-hosting.md, "Smart search and people"):
+      # on or off, the same for the api and the worker.
       OPENPHOTOS_SMART_SEARCH: ${OPENPHOTOS_SMART_SEARCH:-on}
       OPENPHOTOS_FACES: ${OPENPHOTOS_FACES:-on}
+      OPENPHOTOS_TEXT: ${OPENPHOTOS_TEXT:-on}
       # The CPU limit below is not what os.cpu_count() reports; size the job slots to it.
       OPENPHOTOS_WORKER_MAX_CONCURRENCY: ${OPENPHOTOS_WORKER_MAX_CONCURRENCY:-2}
       # Decrypted video lives here while ffmpeg works (OP-028, encryption design 7.3): the tmpfs

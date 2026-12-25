@@ -997,6 +997,7 @@ def write_env(work: Path) -> tuple[Path, dict[str, str]]:
         # They would download the models. tests/ml and the CI job "ML models" are for that.
         "OPENPHOTOS_SMART_SEARCH": "off",
         "OPENPHOTOS_FACES": "off",
+        "OPENPHOTOS_TEXT": "off",
         "S3_KEY": "smoke" + secrets.token_hex(8),
         "S3_SECRET": secrets.token_urlsafe(32),
     }

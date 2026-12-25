@@ -215,7 +215,9 @@ Requirements:
 
 ## 9. OCR (later)
 
-Not in v1.0. Priority P2 ([02 CLS-8](./02-product-requirements.md#53-classification-and-smart-search)).
+Built as "Text in photos", off by default: [search-and-people, section 10](../design/search-and-people.md#10-text-in-photos) is what counts. It differs from the plan below: every photo is looked at (finding out whether there is text costs about half a second), the models are PP-OCRv6 and not Tesseract, and the text is encrypted, with no index in the database.
+
+The plan was: Not in v1.0. Priority P2 ([02 CLS-8](./02-product-requirements.md#53-classification-and-smart-search)).
 
 - Run only on assets typed Screenshot, Document, Receipt or Whiteboard, which keeps cost proportional to need.
 - Tesseract (Apache-2.0) on the server through a Python binding, with language data chosen by the owner (about 10–15 MB per language, verify).

@@ -60,5 +60,30 @@
         "min_group": 3
       }
     }
+  },
+  "text": {
+    "model": "pp-ocrv6-tiny-small.1",
+    "dim": 0,
+    "files": {
+      "find": {
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.onnx",
+        "size": 1780590,
+        "sha256": "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+        "licence": "Apache-2.0"
+      },
+      "read": {
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+        "size": 21159378,
+        "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+        "licence": "Apache-2.0"
+      },
+      "letters": {
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+        "size": 150579,
+        "sha256": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+        "licence": "Apache-2.0"
+      }
+    },
+    "settings": { "pixel": 0.2, "patch": 0.4, "grow": 1.4, "thinnest": 3, "most": 400, "sure": 0.5 }
   }
 }

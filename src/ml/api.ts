@@ -56,7 +56,7 @@ async function change(send: () => Promise<unknown>, shown: (answer: MlAnswer) =>
 
 const put = (path: string, json: unknown) => apiRequest<unknown>(path, { method: 'PUT', json }).then((r) => r.data)
 
-export type ServerChange = { search?: boolean; people?: boolean; paused?: boolean; continue?: true }
+export type ServerChange = { search?: boolean; people?: boolean; text?: boolean; paused?: boolean; continue?: MlWhat }
 
 /** Until the server has said more: that it is off, or no longer. */
 const stateAfter = (on: boolean): MlWork => (on ? 'waiting' : 'off')
@@ -69,6 +69,7 @@ export const changeServer = (body: ServerChange) =>
       ...a,
       ...(body.search !== undefined && { search: { ...a.search, on: body.search, state: stateAfter(body.search) } }),
       ...(body.people !== undefined && { people: { ...a.people, on: body.people, state: stateAfter(body.people) } }),
+      ...(body.text !== undefined && a.text && { text: { ...a.text, on: body.text, state: stateAfter(body.text) } }),
     }),
   )
 
@@ -86,9 +87,15 @@ export const answerNotice = (version: number) =>
   )
 
 export type DeleteScope = 'me' | 'server'
+/** What can be turned off and deleted on its own. */
+export type MlWhat = 'search' | 'people' | 'text'
+
+/** The words in the user's own photo, a line each. Null: there are none, or nobody has looked yet. */
+export const getPhotoText = (assetId: string, signal?: AbortSignal) =>
+  getJson<{ text: string | null }>(`/api/assets/${encodeURIComponent(assetId)}/text`, { signal }).then((r) => r.text)
 
 /** Deletes everything a feature stored, and turns it off at that level. */
-export async function deleteStored(what: 'search' | 'people', scope: DeleteScope): Promise<MlDeleted> {
+export async function deleteStored(what: MlWhat, scope: DeleteScope): Promise<MlDeleted> {
   const deleted = await postJson<MlDeleted>(`${PATH}/${what}/delete`, what === 'people' ? { scope } : undefined)
   changes++
   await refreshMl().catch(() => {})
@@ -121,7 +128,7 @@ export function useMlProgress(everyMs: number, idleMs: number | null = null, upl
     }
     const look = () => {
       const { answer } = mlState.get()
-      const states = answer ? [answer.search, answer.people].filter((f) => f.available).map((f) => f.state) : []
+      const states = answer ? [answer.search, answer.people, answer.text].filter((f) => !!f?.available).map((f) => f!.state) : []
       const due = states.some((s) => MOVING.includes(s)) || (idleMs !== null && states.includes('idle') && Date.now() - asked >= idleMs)
       if (!due || document.visibilityState === 'hidden') return next()
       asked = Date.now()

@@ -1,7 +1,8 @@
 """The model files, pinned (``manifest.json``): where they come from, their size and SHA-256.
 
-``model`` is the name under which vectors are stored. Change it when a file or the preparation of
-its input changes: vectors of another name are never compared, and ``ml-backfill`` makes them again.
+``model`` is the name under which vectors and texts are stored. Change it when a file or the
+preparation of its input changes: vectors of another name are never compared, and ``ml-backfill``
+makes both again.
 ``settings`` has the numbers that belong to a model, such as its thresholds.
 
 Tests put made-up models in place with ``using``.
@@ -35,7 +36,7 @@ class ModelFile:
 @dataclass(frozen=True)
 class Model:
     model: str
-    dim: int
+    dim: int  # of its vectors; 0: it makes none
     files: Mapping[str, ModelFile]
     settings: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
@@ -61,7 +62,7 @@ _instead: Mapping[str, Model] | None = None
 
 
 def model(feature: str) -> Model:
-    """The model of ``search`` or ``people``."""
+    """The model of ``search``, ``people`` or ``text``."""
     return (_instead if _instead is not None else pinned())[feature]
 
 

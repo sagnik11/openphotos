@@ -1,4 +1,4 @@
-"""Deleting what a feature has stored: vectors, faces, people and face pictures.
+"""Deleting what a feature has stored: vectors, faces, people, face pictures and texts.
 
 The switch goes off first and in its own transaction, so nothing is queued any more. Then, in one
 transaction, the jobs and the rows go. A job that is running at that moment either finished before
@@ -8,7 +8,7 @@ everything it wrote is rolled back.
 Face pictures go last: the object in the bucket, then its row in ``stored_objects``, in committed
 batches, so that a crash leaves the rows that say what is still to delete. A request does that for
 ``REQUEST_SECONDS``; the rest is ``ml-backfill``'s. The backups that exist already keep names and
-boxes until they are replaced; they never had vectors.
+boxes until they are replaced; they never had vectors or texts.
 """
 
 import time
@@ -33,7 +33,7 @@ class Erased:
     faces: int = 0
     people: int = 0
     pictures: int = 0
-    vectors: int = 0  # of search: the photos and videos that had some
+    vectors: int = 0  # of search: the photos and videos that had some; of text: the photos
 
 
 _MINE = "(CAST(:library AS uuid) IS NULL OR library_id = :library)"
@@ -47,6 +47,11 @@ _ROWS = {
 WITH v AS (DELETE FROM asset_vectors WHERE {_MINE} RETURNING asset_id)
 SELECT 0 AS faces, 0 AS people, 0 AS pictures,
        (SELECT count(DISTINCT asset_id) FROM v) AS vectors"""  # noqa: S608
+    ).bindparams(_LIBRARY),
+    "text": text(
+        f"""
+WITH t AS (DELETE FROM asset_texts WHERE {_MINE} RETURNING text_enc)
+SELECT 0 AS faces, 0 AS people, 0 AS pictures, (SELECT count(text_enc) FROM t) AS vectors"""  # noqa: S608
     ).bindparams(_LIBRARY),
     # Deleting the faces takes their vectors and the "not this person" rows along, and deleting the
     # people "not the same person" and the merges. The counts of vectors and pictures are those from

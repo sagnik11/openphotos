@@ -185,11 +185,12 @@ Instance level: `users`, `sessions`, `accounts`, `verifications`, `rate_limits`,
 auth service's Better Auth tables, revision 0009, which also dropped `auth_throttle`), `invites`
 (revision 0002 added the `admin` role and reset links), `storage_config`, `settings`, `audit_log`,
 `library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004), `places` (revision
-0021: the places photos are in, copied from the gazetteer). A trigger on
+0021: the places photos are in, copied from the gazetteer), `jwks`, `oauth_*` and `agent_links` (revision
+0032: connected apps). A trigger on
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
-0021), `asset_location_plans` (revision 0023), `tags` and `asset_tags` (revision 0030), `jwks`, `oauth_*` and `agent_links` (revision 0032). Primary keys are UUIDv7 generated in Python
+0021), `asset_location_plans` (revision 0023), `tags` and `asset_tags` (revision 0030). Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
@@ -3142,7 +3143,7 @@ archives anyone can open. Code: `export/` and `api/exports.py`; page: `src/expor
 | Route | What |
 |---|---|
 | `POST /api/exports/plan` | `{albumId}`, `{assetIds}` (up to 10 000) or neither (everything), and `partBytes` (default 1 GB, 1 MB to 1 TB). Answers `{exportId, started, parts: [{part, firstId, lastId, files, bytes}], files, bytes, albums, leftOut, missing}` |
-| `POST /api/exports/links` | The same scope, `exportId`, `started`, `part`, `parts`, `firstId`, `lastId`, `leaveOut` (damaged photos to go without) and `includePeople` (default false). 201 `{url, expiresAt, fileName, files, bytes}`; `bytes` is the archive's exact size |
+| `POST /api/exports/links` | The same scope, `exportId`, `started`, `part`, `parts`, `firstId`, `lastId`, `leaveOut` (damaged photos to go without), `includePeople` and `includeText` (default false). 201 `{url, expiresAt, fileName, files, bytes}`; `bytes` is the archive's exact size |
 | `GET /api/exports/{token}?...` | The part: `application/zip`, exact `Content-Length`, `no-store` |
 | `GET /api/exports/{token}/progress` | `{state, sent, total, problem}`; `state` is `waiting`, `sending`, `sent` or `stopped`, `problem` the file it stopped at |
 
@@ -3160,8 +3161,8 @@ is never cut, so one larger than `partBytes` is a part of its own. 1 GB takes ab
 section 19). 409 `export_changed` when a part has grown past twice the file limit.
 
 **Links** are download links (see "Downloads"): the caller's session only, five minutes to start.
-The rest of the URL labels the archive; `people` in it says whether the caller's names of people
-are written.
+The rest of the URL labels the archive; `people` and `text` in it say whether the caller's names of
+people and the text in their photos are written.
 
 **Memory and work.** Originals stream through the ZIP writer above. A part's rows and sidecars are
 held, a few KB per photo. `test_memory_is_flat_for_20_gb` sends 20 GB through reading, decrypting
@@ -3187,13 +3188,15 @@ openphotos-2026-12-22-part-01/
   `mime`, `kind`, `isRaw`, `pairedWith`, `favorite`, `takenAt` (`local`, `tzOffsetMin`, `utc`,
   `source`, `confidence`), `takenAtOriginal`, `location` (`lat`, `lon`, `alt`, `source`),
   `locationOriginal`, `locationRemoved`, `uploadedAt`, `width`, `height`, `durationMs`, `camera`,
-  `albums`, `tags` (names), and with `includePeople` `people` (names). `source: "user"` marks a correction; the `...Original` fields hold what the file says.
+  `albums`, `tags` (names), with `includePeople` `people` (names) and with `includeText` `text` (empty if there is none). `source: "user"` marks a correction; the `...Original` fields hold what the file says.
 - **XMP sidecar**: `exif:DateTimeOriginal`, `photoshop:DateCreated`, the `exif:GPS...` fields,
   `xmp:Rating="5"` for a favorite, `openphotos:Favorite` and `openphotos:LocationRemoved`, and the tags as
   `dc:subject`, where other programs keep their keywords. With `includePeople` also `Iptc4xmpExt:PersonInImage`.
 - **People** are in it only with `includePeople`, and only while the feature is on for the caller: the
   names of those who are named and not hidden (`library.people.names_in`), for a RAW those of its JPEG.
   Never vectors, boxes or face pictures. An import reads none of it and creates no people.
+- **Text in photos** is in the JSON file only, with `includeText` and while the feature is on; for a
+  RAW that of its JPEG.
 - **Album** (`format: "openphotos-album"`, `version: 1`): `id`, `name`, `createdAt`, `cover`
   (SHA-256), `photosInAlbum`, `photosOfOthers`, and this part's `photos` in the album's order, each
   with `path`, `sha256`, `position` (a decimal string, or null), `addedAt` and `tie`. Sorting the
@@ -3366,7 +3369,7 @@ A person can connect Claude to their own photos. The whole picture, with the sec
 ## Smart search and people
 
 The contract is [`docs/design/search-and-people.md`](../docs/design/search-and-people.md); how vectors
-are sealed is in [encryption.md, section 2.6](../docs/design/encryption.md#26-vectors-of-pictures-and-faces).
+are sealed is in [encryption.md, section 2.6](../docs/design/encryption.md#26-vectors-of-pictures-and-faces-and-text-in-photos).
 Everything lives in `openphotos.ml`; `onnxruntime` and `tokenizers` are imported only when a model
 is used, so nothing else starts slower.
 
@@ -3378,7 +3381,7 @@ is used, so nothing else starts slower.
 | `vectors.py` | Normalise, float16, seal and open |
 | `features.py` | The switches, what is still to do, and queueing it. Nothing is written down about what is missing: it is read from the rows that are there |
 | `progress.py`, `prices.json` | Time and cost, and when the owner is asked first |
-| `work.py` | The frame around one `embed` or `faces` job |
+| `work.py` | The frame around one `embed`, `faces` or `text` job |
 | `looking.py` | The pictures a job looks at, and their pixels from the sandboxed decoder |
 | `siglip.py` | The input of the search model: 224 x 224 pixels, 64 tokens |
 | `index.py` | The vectors of the libraries searched lately, in the api's memory, and the comparison |
@@ -3386,9 +3389,10 @@ is used, so nothing else starts slower.
 | `erase.py` | "Delete" |
 
 **Routes** (`/api/ml`, section 7.1 of the contract): `GET` for state and progress, `PUT /server` and
-`PUT /me` for the switches, `POST /notice`, `POST /search/delete`, `POST /people/delete`.
+`PUT /me` for the switches, `POST /notice`, `POST /search/delete`, `POST /people/delete`,
+`POST /text/delete`.
 
-**Stages.** `embed` and `faces` are registered with `quiet=True`: of all quiet stages six jobs run at
+**Stages.** `embed`, `faces` and `text` are registered with `quiet=True`: of all quiet stages six jobs run at
 a time (`limits.QUIET_AT_ONCE`), and none starts while an upload, thumbnail, preview, video or backup job is
 due (`stages.STAGES_AHEAD`). Only one of the six computes, inside `ctx.turn()`: the decoder, ffmpeg, the
 model. The others wait for the database and the bucket meanwhile, which is most of the time a photo
@@ -3433,6 +3437,21 @@ gets it: the api never asks the source.
   for a few pictures that anybody may use, and fails when a text no longer finds its picture. The
   vectors of the photos do not depend on these settings, so changing them makes nothing anew.
 
+**Text in photos** (section 10 of the contract, with what was measured):
+
+| Module | What |
+|---|---|
+| `jobs/text.py` | The `text` stage: one decode of the 2048 px preview, finding, and reading if something was found |
+| `ml/text_lines.py` | PP-OCR around its two models, in numpy: the input, the places of the lines, cutting them out upright, and the letters |
+| `ml/words.py` | How a text is cut into words that can be compared |
+| `ml/photo_text.py` | Sealing, and the texts of the libraries searched lately in the api's memory |
+
+* A photo without text gets a row, too (`text_enc` null), which says that it was looked at. A text is one
+  sealed value for a photo, its lines apart by a line break.
+* A search reads how many texts there are and the sum of their `seq` in the statement for the vectors, and
+  then only the texts that are new, as for vectors. The ids found go through the conditions of the listing.
+* Never put a text or a word of it into a log line, an error or an exception. `tests/library/test_text.py` looks.
+
 **People** (section 7.3 of the contract):
 
 | Module | What |
@@ -3447,9 +3466,10 @@ gets it: the api never asks the source.
   transaction; the new objects go again if it does not commit, and the old ones after it does.
 * Nothing is decoded twice for a photo: `embed` looks at the 400 px thumbnail, `faces` at the preview. Of a
   video each of the two takes its own three frames.
-* The worker keeps the models of both features in memory while there is work, and only one of these jobs
-  computes at a time. Together they take about 560 MiB, with the largest pictures there are, and no more after many
-  photos than after a few. The CI job "ML models" measures this and fails above 1 GiB.
+* The worker keeps the models of all features in memory while there is work, and only one of these jobs
+  computes at a time. Search and people together take about 560 MiB, with the largest pictures there are. With text
+  in photos the process takes at most 1.7 GiB, and no more after many photos than after a few. The CI job "ML models"
+  measures all three and fails above 2 GiB.
 * `people-group` has one job row for a library, which each `faces` job pushes back a little. It loads the
   vectors 5000 at a time (about 600 bytes for a face in memory), compares in a thread, and writes with one
   statement that only touches faces that still have nobody. A grouping that was not wanted when its time came
@@ -3465,6 +3485,7 @@ gets it: the api never asks the source.
 |---|---|---|
 | `OPENPHOTOS_SMART_SEARCH` | `on` | `off`: no routes, no jobs, no download |
 | `OPENPHOTOS_FACES` | `on` | the same for people |
+| `OPENPHOTOS_TEXT` | `on` | the same for text in photos. `on` only lets the owner turn it on (`features.TEXT_ON_BY_DEFAULT`) |
 | `OPENPHOTOS_WORKER_PRICE` | unset | An entry of `ml/prices.json`, such as `cloudflare/standard-4`. Set by the Cloudflare Worker. Unset: the cost is not known, and nobody is asked |
 
 ## Live updates

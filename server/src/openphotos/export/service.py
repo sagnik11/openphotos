@@ -34,6 +34,7 @@ from openphotos.library.pairs import album_scope, displayed, in_album
 from openphotos.library.people import names_in
 from openphotos.library.tags import of_photos as tags_of_photos
 from openphotos.media.delivery import Target
+from openphotos.ml.photo_text import texts_of
 from openphotos.sharing import downloads
 from openphotos.sharing.downloads import Planned
 from openphotos.sharing.zipstream import ZipEntry
@@ -376,9 +377,11 @@ async def build(
     labels: Labels,
     *,
     people: bool = False,
+    text: bool = False,
 ) -> Archive:
     """One archive with these photos of the library. Ids that are not the library's, or in the
-    trash by now, are not in it. ``people``: with the names of who is in them."""
+    trash by now, are not in it. ``people``: with the names of who is in them. ``text``: with what
+    was read in them."""
     assets = list(
         await db.scalars(
             select(Asset)
@@ -392,10 +395,15 @@ async def build(
     cameras = await _cameras(db, assets)
     partners = await _partners(db, assets)
     positions = await _positions(db, assets)
-    # Only the JPEG of a pair is looked at for faces: its RAW shows the same people.
+    # Only the JPEG of a pair is looked at for faces and text: its RAW shows the same.
     both = {a.id: [a.id, *([a.paired_with] if a.paired_with else [])] for a in assets}
     who = (
         await names_in(db, library_id, [i for ids in both.values() for i in ids]) if people else {}
+    )
+    written = (
+        await texts_of(db, keyring, library_id, [i for ids in both.values() for i in ids])
+        if text
+        else {}
     )
     albums = await _albums(
         db,
@@ -408,11 +416,11 @@ async def build(
     tags = await tags_of_photos(db, library_id, list(originals))
 
     root = labels.folder
-    written = datetime.combine(labels.started, time.min)
+    made = datetime.combine(labels.started, time.min)
     names = Names()
     entries: list[ZipEntry] = []
 
-    def add(path: str, data: bytes, modified: datetime = written) -> None:
+    def add(path: str, data: bytes, modified: datetime = made) -> None:
         entries.append(ZipEntry(f"{root}/{path}", len(data), modified, ref=data))
 
     in_albums: dict[uuid.UUID, list[dict[str, str]]] = defaultdict(list)
@@ -443,6 +451,7 @@ async def build(
             albums=in_albums[asset.id],
             tags=words,
             people=names_here if people else None,
+            text=next((written[i] for i in both[asset.id] if i in written), "") if text else None,
         )
         xmp = sidecars.xmp(asset, tags=words, people=names_here)
         photo_entries.append(replace(original, name=f"{root}/{path}"))
@@ -465,7 +474,7 @@ async def build(
     }
     add("openphotos-export.json", sidecars.to_json(manifest))
     about_it = {"started": labels.started, "part": labels.part, "parts": labels.parts}
-    add("README.txt", sidecars.readme(**about_it, people=people))
+    add("README.txt", sidecars.readme(**about_it, people=people, text=text))
     for part in albums:
         album = part.album
         here = [m for m in part.members if m.asset_id in paths]

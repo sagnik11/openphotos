@@ -23,15 +23,16 @@ const answer = (...items: SearchItem[]) => ({ items, indexed: 3, total: 3, ready
 const ids = (loader: ResultsLoader) => Array.from({ length: loader.index!.count }, (_, i) => loader.index!.idAt(i))
 
 describe('ResultsLoader', () => {
-  it('keeps the order of the answer, in two groups, and the capture times', () => {
-    const loader = new ResultsLoader({}, answer(item(2, 'name'), item(9, 'strong'), item(4, 'weak'), item(7, 'weak')))
-    expect(ids(loader)).toEqual([2, 9, 4, 7].map(id))
+  it('keeps the order of the answer, in three groups, and the capture times', () => {
+    const loader = new ResultsLoader({}, answer(item(2, 'name'), item(5, 'text'), item(9, 'strong'), item(4, 'weak'), item(7, 'weak')))
+    expect(ids(loader)).toEqual([2, 9, 5, 4, 7].map(id))
     const { keys } = loader.index!.layoutColumns()
     expect(keys[0]).toBe(keys[1])
-    expect(keys[2]).toBe(keys[3])
+    expect(keys[3]).toBe(keys[4])
     expect(keys[1]).toBeGreaterThan(keys[2]!)
+    expect(keys[2]).toBeGreaterThan(keys[3]!)
     expect(loader.index!.keys[0]).not.toBe(keys[0])
-    expect(loader.weak.has(id(4))).toBe(true)
+    expect([2, 9, 5, 4].map((n) => loader.groups.get(id(n)))).toEqual(['best', 'best', 'text', 'weaker'])
   })
 
   it('loses what leaves the library and takes it back in its place', () => {
