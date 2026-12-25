@@ -13,8 +13,8 @@ Conventions:
   written by the auth service (Better Auth, ``auth/``). Alembic still owns their schema; the
   field mapping is ``auth/src/schema.ts``, and the two must change together.
 
-Deliberately not here yet (later issues add them in their own migrations): tags, events, share
-links and graph edges. Vectors are sealed ``bytea`` columns: the ``vector`` extension is not used.
+Deliberately not here yet (later issues add them in their own migrations): events, share links and
+graph edges. Vectors are sealed ``bytea`` columns: the ``vector`` extension is not used.
 """
 
 import uuid
@@ -1068,6 +1068,39 @@ class SmartAlbum(Base):
     sort: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Tag(Base):
+    """A user's own word for some of their photos (``openphotos.library.tags``). A name is there
+    once, however it is written. It stays when it is on no photo any more, until it is deleted."""
+
+    __tablename__ = "tags"
+    __table_args__ = (
+        CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
+        Index("uq_tags_library_id_name", "library_id", text("lower(name)"), unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("libraries.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class AssetTag(Base):
+    """A tag on a photo. ``library_id`` is that of both: nobody tags the photos of others."""
+
+    __tablename__ = "asset_tags"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    tag_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    library_id: Mapped[uuid.UUID] = _library_fk()
+    added_at: Mapped[datetime] = _created_at()
 
 
 class AlbumAsset(Base):

@@ -9,7 +9,7 @@ import { fromSaved, smartAlbumLink, useSmartAlbums, type SmartAlbum } from './ap
 import './smart.css'
 
 /** Names that only the counts know: without them the card says which filter it is, not the value. */
-const NAMED_ELSEWHERE = ['place', 'uploadedBy', 'album']
+const NAMED_ELSEWHERE = ['place', 'uploadedBy', 'album', 'person', 'tag']
 /** Places that are no place. */
 const SPECIAL = ['none', 'unnamed']
 

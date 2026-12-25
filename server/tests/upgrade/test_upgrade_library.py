@@ -348,6 +348,17 @@ async def check_library(site: Kept, start: str) -> None:
         assert await site.index(**smart["filter"], sort=smart["sort"]) == [BEACH]
     if start >= "0028":
         await check_vectors(site)
+    if start >= "0030":
+        tags = (await site.get("/api/tags"))["items"]
+        assert [(t["name"], t["count"]) for t in tags] == [
+            ("100%", 0),
+            ("Strand, süd", 1),
+            ("To print", 3),
+        ]
+        to_print = tags[-1]["id"]
+        assert set(await site.index(tagIds=[to_print])) == {BEACH, CLIP, DSC_JPG}
+        assert [t["name"] for t in (await site.get("/api/tags", MEMBER))["items"]] == ["to print"]
+        assert await site.get(f"/api/assets/{BEACH}/tags", MEMBER) == {"items": []}
 
 
 async def check_vectors(site: Kept) -> None:
@@ -442,7 +453,7 @@ async def test_an_upgrade_keeps_the_library(
 REMADE = {"asset_vectors": "0028", "face_vectors": "0028", "people_merges": "0029"}
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029"])
+@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,

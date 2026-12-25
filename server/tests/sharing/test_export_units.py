@@ -172,6 +172,18 @@ def test_xmp_of_a_photo_with_nothing_known() -> None:
     assert not any("GPS" in name for name in fields)
 
 
+def test_xmp_has_the_tags_as_keywords() -> None:
+    words = ["Beach", "Tom & <Jerry>", 'a "b"', "süd, 海"]
+    text = sidecars.xmp(an_asset(), words).decode()
+    root = ET.fromstring(text)  # noqa: S314 - written by us
+    rdf = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+    subject = root.find(f"{rdf}RDF/{rdf}Description/{{http://purl.org/dc/elements/1.1/}}subject")
+    assert subject is not None
+    assert [li.text for li in subject.findall(f"{rdf}Bag/{rdf}li")] == words
+    assert "exif:DateTimeOriginal" in text  # the rest is as without tags
+    assert "dc:" not in sidecars.xmp(an_asset()).decode()
+
+
 def test_a_coordinate_never_rounds_to_sixty_minutes() -> None:
     fields = xmp_fields(an_asset(gps_lat=10.999999999999, gps_lon=-0.0000001))
     assert fields["exif:GPSLatitude"] == "11,00.0000000N"

@@ -194,7 +194,7 @@ describe('TimelineIndexLoader', () => {
     expect(ids(patched)).toEqual([3, 2, 6, 1].map(uuidFrom))
     expect(checkable.state.requests.length).toBe(1)
 
-    for (const filter of [{ kinds: ['raw' as const] }, { cameraMakes: ['Canon'] }, { hasLocation: false }, { sort: 'name-asc' as const }]) {
+    for (const filter of [{ kinds: ['raw' as const] }, { cameraMakes: ['Canon'] }, { hasLocation: false }, { tagIds: [uuidFrom(9)] }, { q: 'beach' }, { sort: 'name-asc' as const }]) {
       const server = indexServer(start)
       const loader = new TimelineIndexLoader({ filter, fetchImpl: server.fetchImpl, events: null, changes: async () => changed })
       await loader.load()

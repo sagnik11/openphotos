@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from uploadkit import Actor, TestStore, complete, create, send_all
 
-from openphotos.db.models import Album, AlbumAsset, Asset, StoredObject
+from openphotos.db.models import Album, AlbumAsset, Asset, AssetTag, StoredObject, Tag
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, load_handlers
 
@@ -127,7 +127,9 @@ async def import_part(api: httpx.AsyncClient, archive: zipfile.ZipFile) -> None:
             modified = datetime.fromisoformat(own["utc"]) if weak else datetime.now(UTC)
             asset_id = await send(api, about["fileName"], data, modified)
         ids[about["sha256"]] = asset_id
-        item: dict[str, Any] = {"assetId": asset_id, "favorite": about["favorite"]}
+        item: dict[str, Any] = {
+            "assetId": asset_id, "favorite": about["favorite"], "tags": about["tags"],
+        }  # fmt: skip
         if about["takenAt"] and about["takenAt"]["source"] == "user":
             item["takenAt"] = {k: about["takenAt"][k] for k in ("local", "tzOffsetMin", "utc")}
         if about["locationRemoved"]:
@@ -184,8 +186,15 @@ async def describe(app: FastAPI, api: httpx.AsyncClient, library_id: uuid.UUID) 
             "cover": sha.get(album["coverAssetId"] or ""),
             "created": album["createdAt"],
         }
+    tags = {
+        str(a.id): [
+            t["name"] for t in (await ok(await api.get(f"/api/assets/{a.id}/tags")))["items"]
+        ]
+        for a in assets
+    }
     photos = {
         a.sha256: {
+            "tags": tags[str(a.id)],
             "name": a.file_name,
             "favorite": a.favorite,
             "date": (a.taken_at_local, a.tz_offset_min, a.taken_at_utc),
@@ -229,6 +238,11 @@ async def test_export_erase_import(
     hidden = {"mode": "remove"}
     await ok(await api.patch(f"/api/assets/{ids['home.jpg']}/location", json=hidden))
 
+    words = ["Beach", "Zoë & Tom", "süd, 海"]
+    for name, some in (("IMG_1.jpg", words), ("scan.jpg", words[1:]), ("home.jpg", words[:1])):
+        tagging = {"assetIds": [ids[name]], "add": some}
+        await ok(await api.post("/api/tags/apply", json=tagging))
+
     everything = {"name": "Goa: day 1/2", "assetIds": list(ids.values())}
     goa = (await ok(await api.post("/api/albums", json=everything), 201))["id"]
     move = {"assetIds": [ids["home.jpg"], ids["scan.jpg"]], "beforeId": ids["IMG_1.jpg"]}
@@ -251,7 +265,12 @@ async def test_export_erase_import(
     for album in await ok(await api.get("/api/albums")):
         await ok(await api.delete(f"/api/albums/{album['id']}"), 204)
     async with app.state.sessionmaker() as db:
-        for table in (Asset, Album, StoredObject):
+        assert await db.scalar(select(func.count()).select_from(AssetTag)) == 0
+    for tag in (await ok(await api.get("/api/tags")))["items"]:
+        assert tag["count"] == 0
+        await ok(await api.delete(f"/api/tags/{tag['id']}"), 204)
+    async with app.state.sessionmaker() as db:
+        for table in (Asset, Album, StoredObject, Tag):
             assert await db.scalar(select(func.count()).select_from(table)) == 0
     empty = await describe(app, api, library_id)
     assert empty == {
@@ -273,6 +292,7 @@ async def test_export_erase_import(
     async with app.state.sessionmaker() as db:
         assert await db.scalar(select(func.count()).select_from(Asset)) == len(files)
         assert await db.scalar(select(func.count()).select_from(Album)) == 3
+        assert set(await db.scalars(select(Tag.name))) == set(words)
 
 
 async def test_an_import_only_adds(
@@ -289,6 +309,8 @@ async def test_an_import_only_adds(
     early = {"takenAt": {"local": "2001-01-01T00:00:00", "tzOffsetMin": 0}}
     await ok(await api.patch(f"/api/assets/{a}", json=early))
     await ok(await api.put(f"/api/assets/{b}/favorite"))
+    tagging = {"assetIds": [a, b], "add": ["Beach"]}
+    ((beach),) = (await ok(await api.post("/api/tags/apply", json=tagging)))["added"]
     placed = await order(api, album)
     (part,) = await export(api, 1_000_000_000)
 
@@ -296,6 +318,9 @@ async def test_an_import_only_adds(
     later = {"takenAt": {"local": "2002-02-02T00:00:00", "tzOffsetMin": 0}}
     await ok(await api.patch(f"/api/assets/{a}", json=later))
     await ok(await api.patch(f"/api/albums/{album}", json={"name": "New"}))
+    other = {"assetIds": [a], "add": ["Sand"], "remove": [beach["id"]]}
+    await ok(await api.post("/api/tags/apply", json=other))
+    await ok(await api.patch(f"/api/tags/{beach['id']}", json={"name": "BEACH"}))
     await ok(await api.put(f"/api/assets/{c}/favorite"))
     await ok(await api.post(f"/api/albums/{album}/assets/remove", json={"assetIds": [b]}))
     await ok(await api.post("/api/assets/trash", json={"assetIds": [c]}))
@@ -304,6 +329,8 @@ async def test_an_import_only_adds(
     albums = await ok(await api.get("/api/albums"))
     assert [(x["id"], x["name"], x["count"]) for x in albums] == [(album, "New", 3)]
     assert await order(api, album) == placed
+    tags = (await ok(await api.get("/api/tags")))["items"]
+    assert [(t["name"], t["count"]) for t in tags] == [("BEACH", 2), ("Sand", 1)]
     async with app.state.sessionmaker() as db:
         rows = {str(x.id): x for x in await db.scalars(select(Asset))}
     assert rows[a].taken_at_local == datetime(2002, 2, 2)
@@ -318,7 +345,7 @@ async def test_ids_of_others_are_skipped_and_never_told_apart(
         await ok(await api.post("/api/albums", json={"name": "Hers", "assetIds": [hers]}), 201)
     )["id"]  # noqa: E501
     actor.be("bob")
-    fact = {"assetId": hers, "favorite": True, "locationRemoved": True}
+    fact = {"assetId": hers, "favorite": True, "locationRemoved": True, "tags": ["Mine"]}
     done = await ok(await api.post("/api/imports/photos", json={"photos": [fact]}))
     assert done == {"found": 0}
     body = {"exportedId": album, "name": "Mine", "cover": hers, "photos": [{"assetId": hers}]}
@@ -330,6 +357,7 @@ async def test_ids_of_others_are_skipped_and_never_told_apart(
         asset = await db.get(Asset, uuid.UUID(hers))
         assert asset is not None and not asset.favorite and asset.gps_source is None
         assert await db.scalar(select(func.count()).select_from(AlbumAsset)) == 1
+        assert await db.scalar(select(func.count()).select_from(Tag)) == 0
 
 
 async def test_a_batch_is_checked(api: httpx.AsyncClient) -> None:
@@ -339,6 +367,9 @@ async def test_a_batch_is_checked(api: httpx.AsyncClient) -> None:
         {"takenAt": {"local": "2020-01-01T00:00:00Z"}},
         {"takenAt": {"local": "2020-01-01T00:00:00", "tzOffsetMin": 5000}},
         {"rating": 5},
+        {"tags": [" "]},
+        {"tags": ["x" * 201]},
+        {"tags": ["x"] * 201},
     ):
         r = await api.post("/api/imports/photos", json={"photos": [{"assetId": asset, **bad}]})
         assert r.status_code == 422, bad

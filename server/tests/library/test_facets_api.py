@@ -25,7 +25,16 @@ from sqlalchemy.exc import DBAPIError
 from timelinekit import decode
 
 from openphotos.config import DEFAULT_PLACES_DIR
-from openphotos.db.models import Album, AlbumAsset, AlbumShare, Asset, Camera, PersonalPlace
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    AlbumShare,
+    Asset,
+    AssetTag,
+    Camera,
+    PersonalPlace,
+    Tag,
+)
 from openphotos.ids import uuid7
 from openphotos.jobs.places import backfill
 from openphotos.library import filters
@@ -569,6 +578,19 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
                 update(Asset).where(Asset.id == raw.paired_with).values(paired_with=raw.id)
             )
         await db.commit()
+    # Tags on some photos, for a pair on one of its files or on both, and Bob's in his library.
+    words = [Tag(id=uuid7(), library_id=alice, name=n) for n in ("Beach", "beach hut", "img", "-")]
+    his = Tag(id=uuid7(), library_id=bob, name="Beach")
+    draw = random.Random(30)
+    async with app.state.sessionmaker() as db:
+        db.add_all([*words, his])
+        await db.flush()
+        for asset in (*assets, *raws):
+            tags = [t for t in words if draw.random() < 0.2] if asset.library_id == alice else [his]
+            db.add_all(
+                AssetTag(asset_id=asset.id, tag_id=t.id, library_id=asset.library_id) for t in tags
+            )
+        await db.commit()
     gazetteer = load_gazetteer(DEFAULT_PLACES_DIR)
     homes = (
         PersonalPlace(library_id=alice, name="Home", lat=48.86, lon=2.35, radius_m=12_000),
@@ -597,6 +619,7 @@ async def random_library(app: FastAPI, who: Who) -> dict[str, Any]:
             for q in ("france", "ile-de-france", "paris", "goa", "singapore")
         ],
         "personal": [h.id for h in homes],
+        "tags": [t.id for t in (*words, his)],
         "gazetteer": gazetteer,
         "alice": alice,
         "user": a_user,
@@ -633,6 +656,8 @@ def selecting(flt: Filter, facet: str, value: str) -> Filter:
         return replace(flt, albums=(uuid.UUID(value),))
     if facet == "uploadedBy":
         return replace(flt, uploaded_by=(uuid.UUID(value),))
+    if facet == "tags":
+        return replace(flt, tags=(uuid.UUID(value),))
     if facet == "year":
         return replace(flt, **{**NO_DATE, "years": (int(value),)})
     if facet == "month":
@@ -663,7 +688,7 @@ def random_filter(rng: random.Random, world: dict[str, Any]) -> Filter:
     flt = Filter(
         favorite=rng.random() < 0.1,
         albums=some(world["albums"], 0.15),
-        q=rng.choice(["img", "dsc", "photo", "_0"]) if rng.random() < 0.1 else None,
+        q=rng.choice(["img", "dsc", "photo", "_0", "beach"]) if rng.random() < 0.1 else None,
         include_raw_pairs=rng.random() < 0.15,
         kinds=some(filters.MEDIA_KINDS),
         camera_makes=some(MAKES),
@@ -678,6 +703,8 @@ def random_filter(rng: random.Random, world: dict[str, Any]) -> Filter:
         personal_places=some(world["personal"], 0.05),
         place_none=rng.random() < 0.05,
         place_unnamed=rng.random() < 0.05,
+        tags=some(world["tags"], 0.2),
+        tags_all=rng.random() < 0.5,
     )
     date = rng.random()
     if date < 0.1:
@@ -750,6 +777,9 @@ async def test_each_count_equals_selecting_it(app: FastAPI, who: Who) -> None:
                 add("album", str(a.id), a.count)
             for u in c.uploaded_by:
                 add("uploadedBy", str(u.id), u.count)
+            assert not [t for t in c.tags if t.id == world["tags"][-1]]  # Bob's
+            for tag in c.tags:
+                add("tags", str(tag.id), tag.count)
             months = [(m.month, m.count) for y in c.date.years for m in y.months]
             for month, count in rng.sample(months, min(5, len(months))):
                 add("month", month, count)

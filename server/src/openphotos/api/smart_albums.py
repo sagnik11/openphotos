@@ -23,7 +23,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
-from openphotos.api.filters import FilterBody, people_not_here
+from openphotos.api.filters import FilterBody, people_not_here, tags_not_here
 from openphotos.api.keys import require_keys_ready
 from openphotos.api.library import AlbumName, Lib
 from openphotos.api.schemas import ApiModel, RequestModel
@@ -131,14 +131,14 @@ async def _check_albums(db: AsyncSession, user_id: uuid.UUID, saved: SavedFilter
     wanted = set(saved.album_ids)
     if await _readable(db, user_id, wanted) != wanted:
         raise api_error(404, "not_found", "No such album.")
-    if wanted and saved.person_ids:
+    if wanted and (saved.person_ids or saved.tag_ids):
         own = await db.scalars(
             select(Album.id)
             .join(Library, Library.id == Album.library_id)
             .where(Album.id.in_(wanted), Library.owner_id == user_id)
         )
         if set(own) != wanted:
-            raise people_not_here()
+            raise people_not_here() if saved.person_ids else tags_not_here()
 
 
 def _not_found() -> HTTPException:

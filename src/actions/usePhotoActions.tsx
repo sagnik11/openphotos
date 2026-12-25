@@ -13,6 +13,7 @@ import type { ToastInput } from '../hooks/useToast'
 import type { LocationEdit } from '../locations/api'
 import { LazyLocationDialog } from '../locations/LazyLocationDialog'
 import type { LibraryStore } from '../store/types'
+import { LazyTagsDialog } from '../tags/LazyTagsDialog'
 
 type Done = () => void
 /** Actions that show as busy where they were started. */
@@ -23,6 +24,7 @@ type Dialog =
   | { kind: 'remove'; ids: string[]; done?: Done }
   | { kind: 'date'; ids: string[]; done?: Done }
   | { kind: 'location'; ids: string[]; done?: Done }
+  | { kind: 'tags'; ids: string[]; done?: Done }
   | null
 
 /**
@@ -193,6 +195,8 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
     editDate: (ids: string[], done?: Done) => void once('date', () => edit('date', ids, done)),
     /** Opens the "Set location" dialog for photos (server library only). */
     setLocation: (ids: string[], done?: Done) => void once('location', () => edit('location', ids, done)),
+    /** Opens the tags of photos (server library only). */
+    editTags: (ids: string[], done?: Done) => setDialog({ kind: 'tags', ids, done }),
     /** Gives photos without a location this one at once (a day's suggestion). Resolves with whether it worked. */
     async placeAt(ids: string[], at: { lat: number; lon: number }, place: string): Promise<boolean> {
       try {
@@ -238,6 +242,16 @@ export function usePhotoActions(store: LibraryStore, setToast: (toast: ToastInpu
               const before = dialog.ids.map((id) => store.photo(id))
               await applyLocation(dialog.ids, change, place, before.every((p) => p !== undefined && !p.server?.location))
               dialog.done?.()
+            }}
+          />
+        )}
+        {dialog?.kind === 'tags' && (
+          <LazyTagsDialog
+            ids={dialog.ids}
+            onClose={() => setDialog(null)}
+            onSaved={(message) => {
+              dialog.done?.()
+              setToast(message)
             }}
           />
         )}

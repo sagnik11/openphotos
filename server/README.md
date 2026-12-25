@@ -39,6 +39,7 @@ server/
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
     api/duplicates.py, library/similar.py   groups of photos that look alike, and the review (OP-066)
     api/smart_albums.py   saved filters (OP-066)
+    api/tags.py, library/tags.py   the user's own tags
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -187,7 +188,7 @@ auth service's Better Auth tables, revision 0009, which also dropped `auth_throt
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
-0021), `asset_location_plans` (revision 0023). Primary keys are UUIDv7 generated in Python
+0021), `asset_location_plans` (revision 0023), `tags` and `asset_tags` (revision 0030). Primary keys are UUIDv7 generated in Python
 (`openphotos.ids.uuid7`).
 
 ## Accounts and sign-in
@@ -2538,7 +2539,8 @@ comma) and `bbox` is `west,south,east,north`.
 | `albumIds` | album | Albums the user owns or has a share of (404 `not_found` for any other). Scope, see below |
 | `uploadedBy` | uploadedBy | User ids; the uploader of an asset in a shared album is its contributor |
 | `personIds`, `peopleMatch` | people | Ids of `GET /api/people`, and `any` (default) of them or `all` in one photo. The viewer's own photos and people only: 422 `people_not_here` with an album of somebody else. Matches nothing when people is switched off ("Smart search and people") |
-| `q` | none | Substring of the file name, case-insensitive, up to 200 characters. Not a facet: no counts |
+| `tagIds`, `tagsMatch` | tags | Ids of `GET /api/tags`, and `any` (default) of them or `all` on one photo. The viewer's own photos and tags only: 422 `tags_not_here` with an album of somebody else. A tag that is gone matches nothing ("Tags") |
+| `q` | none | Substring of the file name, or of the name of one of the viewer's own tags on it, case-insensitive, up to 200 characters. Not a facet: no counts |
 | `includeRawPairs` | none | Also list the RAW of each RAW+JPEG pair |
 
 `albumId` (one album) and `kind` (`photo` or `video`) from OP-034 are still accepted and merged
@@ -2618,7 +2620,8 @@ Body: the filter above (no sort, no paging). Answer:
     "orientation": [{"value": "landscape", "count": 4}],
     "favorite": 1,
     "album": [{"id": "...", "name": "Trip", "count": 2, "own": true}],
-    "uploadedBy": [{"id": "...", "name": "alice", "count": 6}]
+    "uploadedBy": [{"id": "...", "name": "alice", "count": 6}],
+    "tags": [{"id": "...", "name": "Beach", "count": 2}]
   }
 }
 ```
@@ -2640,6 +2643,8 @@ exactly its count. The tests check this for 200 random filters, every value. Con
   viewer's personal places, 0 included. Selected places nobody is in appear with 0.
 * `people` lists the viewer's own people that have items, without hidden ones and without groups that have
   no name and fewer than 3 photos; also a selected person nobody finds, with 0. Empty in somebody else's album.
+* `tags` lists the viewer's own tags that have items, most first, and also a selected one that has none, with 0. A
+  tag on either file of a pair counts for the pair. Empty in somebody else's album.
 * `album` lists every album the user can see (own, and shared with them: `own` false), with the
   members that match the other facets, 0 included. An item is in an album through itself or its
   RAW+JPEG partner and a pair counts once.
@@ -2674,8 +2679,8 @@ Migration 0019 (all partial on live assets, all led by `library_id`): `ix_assets
 `ix_assets_name` (`lower(file_name)`), `ix_assets_size` for the other orders (a backward scan
 serves the opposite direction), and `ix_assets_camera`, `ix_assets_mime`, `ix_assets_uploaded_by`,
 `ix_assets_gps` (latitude, longitude) for a selective facet, plus `ix_assets_paired_with` for the
-RAW+JPEG partner lookups. Migration 0021 adds `ix_assets_place`. Dates use `ix_assets_timeline`. There are
-no tag facets yet. People are found through `faces` (`ix_faces_library_id_person_id`).
+RAW+JPEG partner lookups. Migration 0021 adds `ix_assets_place`. Dates use `ix_assets_timeline`. People are
+found through `faces` (`ix_faces_library_id_person_id`), tags through `asset_tags`.
 
 No extension is needed (decision Q21: managed Postgres, no superuser): only plain btree, partial and
 expression indexes. File-name search (`q`) is a case-insensitive substring `ILIKE` evaluated over the
@@ -3180,9 +3185,10 @@ openphotos-2026-12-22-part-01/
   `mime`, `kind`, `isRaw`, `pairedWith`, `favorite`, `takenAt` (`local`, `tzOffsetMin`, `utc`,
   `source`, `confidence`), `takenAtOriginal`, `location` (`lat`, `lon`, `alt`, `source`),
   `locationOriginal`, `locationRemoved`, `uploadedAt`, `width`, `height`, `durationMs`, `camera`,
-  `albums`. `source: "user"` marks a correction; the `...Original` fields hold what the file says.
+  `albums`, `tags` (names). `source: "user"` marks a correction; the `...Original` fields hold what the file says.
 - **XMP sidecar**: `exif:DateTimeOriginal`, `photoshop:DateCreated`, the `exif:GPS...` fields,
-  `xmp:Rating="5"` for a favorite, and `openphotos:Favorite` and `openphotos:LocationRemoved`.
+  `xmp:Rating="5"` for a favorite, `openphotos:Favorite` and `openphotos:LocationRemoved`, and the tags as
+  `dc:subject`, where other programs keep their keywords.
 - **Album** (`format: "openphotos-album"`, `version: 1`): `id`, `name`, `createdAt`, `cover`
   (SHA-256), `photosInAlbum`, `photosOfOthers`, and this part's `photos` in the album's order, each
   with `path`, `sha256`, `position` (a decimal string, or null), `addedAt` and `tie`. Sorting the
@@ -3198,11 +3204,11 @@ done; their code is `library/restore.py`:
 
 | Route | What |
 |---|---|
-| `POST /api/imports/photos` | `{photos: [{assetId, favorite?, takenAt?: {local, tzOffsetMin, utc}, location?: {lat, lon, alt}, locationRemoved?}]}`, up to 500. Answers `{found}`, how many of them are in the library |
+| `POST /api/imports/photos` | `{photos: [{assetId, favorite?, takenAt?: {local, tzOffsetMin, utc}, location?: {lat, lon, alt}, locationRemoved?, tags?}]}`, up to 500, with up to 200 names of tags each. Answers `{found}`, how many of them are in the library |
 | `POST /api/imports/albums` | `{exportedId, name, createdAt?, cover?, photos: [{assetId, position?, addedAt?, tie?}]}`, up to 1 000 photos; a larger album is sent in several requests. Answers `{albumId, added}` |
 
 - **An import only adds**, so it can be interrupted and run again, and parts can come in any order.
-  Favorites are set, never cleared. A date or place is written only where the user has not set one
+  Favorites are set, never cleared, and tags are added, never taken off. A date or place is written only where the user has not set one
   here, and an equal one is not marked as edited. An album that is still there keeps its name, cover,
   members and order, and gets the photos back that are missing from it.
 - **Only what the user had set is sent.** Dates and places from the file (`source` other than `user`)
@@ -3213,11 +3219,16 @@ done; their code is `library/restore.py`:
   treated like one that does not exist.
 - Only the caller's own photos can be named; other ids, and photos in the trash, are skipped. (A photo
   in the trash that is imported comes out of it: see "Uploads".)
-- From XMP sidecars, which other programs write too, the client takes the date, the position and
-  `openphotos:Favorite`. They count as set by the user, since they may differ from the file.
+- From XMP sidecars, which other programs write too, the client takes the date, the position,
+  `openphotos:Favorite` and the keywords (`dc:subject`), which become tags. Dates and positions count as set
+  by the user, since they may differ from the file. Keywords inside a photo itself (IPTC, or XMP in a JPEG)
+  are not read, neither by an import nor by an upload.
+- A tag that is there already, whatever its case, is used as it is spelled here. Names over 200 characters are
+  left out by the client, and new tags beyond the limit of a library ("Tags") by the server; the rest of the
+  photo comes back.
 
 `tests/uploads/test_import_roundtrip.py` exports a library, deletes it from the database and the
-bucket, imports it, and compares counts, albums, order, covers, favorites, dates and places;
+bucket, imports it, and compares counts, albums, order, covers, favorites, tags, dates and places;
 `e2e-stack/tests/journey.spec.ts` does the same with a real browser against the whole stack.
 
 ## Similar photos
@@ -3269,12 +3280,43 @@ A filter with a name (OP-066). Code: `api/smart_albums.py` and the table `smart_
   Another user's id answers 404. To share the photos, add them to an album.
 - **An album in the filter that is gone** (deleted, or no longer shared with the user) is listed in
   `missingAlbums`. The timeline answers 404 for such a filter; the page says so and offers to show it
-  without that album. A personal place that was deleted matches nothing.
-- **Refused with 422:** no filter at all (`empty_filter`), and fields the filter bar cannot show
+  without that album. A personal place or a tag that was deleted matches nothing. When a tag is merged into
+  another, the saved filters that use it follow.
+- **Refused with 422:** no filter at all (`empty_filter`), tags or people together with an album of somebody else, and fields the filter bar cannot show
   (`filter_not_savable`: `bbox`, `includeRawPairs`, `albumId`, `kind`, a time of day in `takenFrom` or
   `takenTo`).
 - The list has no counts or covers: each would be a query over the whole library.
 - An export does not contain smart albums. A database backup does.
+
+## Tags
+
+The user's own words for their own photos. Code: `library/tags.py`, `api/tags.py` and the tables `tags` and
+`asset_tags` (migration 0030); in the client `src/tags/`, page `/tags`.
+
+| Route | What |
+|---|---|
+| `GET /api/tags` | `{items: [{id, name, count}]}`, by name. `count` is without the trash, and a RAW+JPEG pair counts once |
+| `POST /api/tags/apply` | `{assetIds, add?, remove?}`: up to 1 000 photos, up to 100 names to add and 100 ids to remove. A new name makes a tag. Answers `{count, added: [{id, name}]}`; 409 `too_many_tags` when the library would have more than 5 000, and then nothing is changed |
+| `POST /api/tags/selection` | `{assetIds}` (up to 1 000). Which tags are on them and on how many: `{photos, items: [{id, name, count}]}` |
+| `PATCH /api/tags/{id}` | `{name, merge?}`. 409 `name_taken` with `tagId` when another tag has the name. With `merge: true` the photos get that tag instead and this one is gone. Answers `{id, name}` of the tag that is left |
+| `DELETE /api/tags/{id}` | 204. The tag is taken off every photo |
+| `GET /api/assets/{id}/tags` | `{items: [{id, name}]}` |
+
+- **Private.** Tags belong to a library and only its owner sees them. They are in no row, detail, change or
+  event, so nothing that a shared album sends has to leave them out. For a photo of somebody else
+  `GET /api/assets/{id}/tags` answers an empty list, whether it has tags or not; `tagIds` with somebody
+  else's album is refused (422 `tags_not_here`), `q` there matches file names only, and the facet is empty.
+  Somebody else's tag answers 404. A person who may add photos to an album does not see their own tags in it either.
+- **Names** are kept in Unicode form NFC, in one line, without control characters and outer spaces, up to 200
+  characters. Two that differ only in case are the same tag, and the spelling that was there first stays. A
+  tag without photos stays until it is deleted.
+- **RAW+JPEG pairs** are one item: a tag is put on both files and taken off both, and one that is on either (they
+  were tagged before they were paired) counts for the pair.
+- **Changes are not in the change log**, because the feed of an album would tell others when somebody tags.
+  The page that made a change loads its lists again; other open pages see it when they load theirs. An
+  index that depends on tags (`tagIds`, `q`) carries their state in its `ETag`.
+- **Deleting** a photo for good, a library or an account takes its tags along (foreign keys). A photo in the trash
+  keeps them. Database backups contain them.
 
 ## Smart search and people
 

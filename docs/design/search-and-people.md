@@ -7,7 +7,7 @@ This is the contract between the server and the client for smart search (OP-048,
 1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
-4. **Not in this version:** automatic tags, turning a sentence into filters, GPU support, drawing a box around a missed face, matching people between libraries (never).
+4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), turning a sentence into filters, GPU support, drawing a box around a missed face, matching people between libraries (never).
 5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
 
 ## 2. Switches

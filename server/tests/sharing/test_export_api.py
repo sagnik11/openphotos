@@ -104,6 +104,9 @@ async def test_everything_with_sidecars_and_albums(
     assert (await api.patch(f"/api/assets/{a}", json=taken)).status_code == 200
     where = {"mode": "set", "lat": 15.5, "lon": 73.8}
     assert (await api.patch(f"/api/assets/{a}/location", json=where)).status_code == 200
+    for photo, words in ((a, ["Beach", "Tom & Jerry"]), (raw, ["Pair"]), (gone, ["Gone"])):
+        body = {"assetIds": [str(photo)], "add": words}
+        assert (await api.post("/api/tags/apply", json=body)).status_code == 200
     await api.post("/api/assets/trash", json={"assetIds": [str(gone)]})
     async with app.state.sessionmaker() as db:
         jobs = await db.scalar(select(func.count()).select_from(Job))
@@ -133,6 +136,11 @@ async def test_everything_with_sidecars_and_albums(
     assert about["location"]["source"] == "user"
     assert about["albums"] == [{"id": goa, "name": "Goa: 2024/25"}]
     assert b"2020-02-03T04:05:06+05:30" in files["photos/2020-02/IMG_0001.jpg.xmp"]
+    assert about["tags"] == ["Beach", "Tom & Jerry"]
+    assert b"<rdf:li>Tom &amp; Jerry</rdf:li>" in files["photos/2020-02/IMG_0001.jpg.xmp"]
+    for name in ("P7.JPG", "P7.CR3"):  # both files of a pair
+        assert json.loads(files[f"photos/2024-05/{name}.json"])["tags"] == ["Pair"]
+    assert json.loads(files["photos/2024-05/img_0001.JPG.json"])["tags"] == []
     assert json.loads(files["photos/no date/_nul.jpg.json"])["fileName"] == "nul.jpg"
     pair = json.loads(files["photos/2024-05/P7.JPG.json"])["pairedWith"]
     assert pair == {"fileName": "P7.CR3", "sha256": hashlib.sha256(raw.bytes).hexdigest()}

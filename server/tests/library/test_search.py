@@ -194,6 +194,22 @@ async def test_names_of_files_and_albums_come_first(
     assert hits(await ask(api, "red")) == [(member, "name"), (named, "name"), (red, "strong")]
     assert hits(await ask(api, "100%")) == []
 
+    # So do the words that the user gave a photo, and only theirs.
+    tag = {"assetIds": [str(red)], "add": ["Infrared"]}
+    assert (await api.post("/api/tags/apply", json=tag)).status_code == 200
+    assert (red, "name") in hits(await ask(api, "red"))
+    assert hits(await ask(api, "infra"))[0] == (red, "name")
+    (tag_id,) = [t["id"] for t in (await api.get("/api/tags")).json()["items"]]
+    assert hits(await ask(api, "red", filter={"tagIds": [tag_id]})) == [(red, "name")]
+    trip = await album(api, "Trip", red)
+    await share(on, who, trip)
+    who.be("bob")
+    seen = await ask(api, "infra", filter={"albumIds": [trip]})
+    assert (red, "name") not in hits(seen)
+    refused = {"text": "red", "filter": {"albumIds": [trip], "tagIds": [tag_id]}}
+    answer = await api.post("/api/search", json=refused)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (422, "tags_not_here")
+
 
 async def test_the_index_follows_the_library(on: FastAPI, api: httpx.AsyncClient, who: Who) -> None:
     alice = who.library()

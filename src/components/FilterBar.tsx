@@ -35,6 +35,7 @@ import { chipLabel, dayOfYearLabel } from './chipLabel'
 import { Icon } from './Icon'
 
 const PeopleFacet = lazy(() => import('../people/PeopleFacet'))
+const TagFacet = lazy(() => import('../tags/TagFacet'))
 
 type Props = {
   state: FilterState
@@ -49,6 +50,8 @@ type Props = {
   uploaders: boolean
   /** Offer People (a server that groups them, and not in somebody else's album). */
   people?: boolean
+  /** Offer Tags (a server's own library, not somebody else's album). */
+  tags?: boolean
   /** On the map (OP-045): no Location facet (every photo there has one) and no sort. */
   map?: boolean
   /** What a search found, best first: no sort. */
@@ -76,7 +79,7 @@ type Counts = { values: Data; failed: boolean; retry: () => void }
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, people = false, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, people = false, tags = false, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -93,7 +96,7 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   // The counts decide where values are: they wait while something is being pressed.
   const counts = useHeldWhilePressed(facets, open !== null || sheet)
   const data: Counts = { values: counts.data?.facets ?? null, failed: counts.error, retry: facets.retry }
-  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'people' || people) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
+  const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'people' || people) && (f !== 'tags' || tags) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
 
@@ -239,8 +242,8 @@ function FacetButton({ facet, selected, open, onOpenChange, tabIndex, onFocus, c
   }, [open])
   return (
     <Popover
-      // The last one stands at the right edge.
-      align={facet === 'people' ? 'end' : 'start'}
+      // The last ones stand at the right edge.
+      align={facet === 'people' || facet === 'tags' ? 'end' : 'start'}
       open={open}
       onOpenChange={onOpenChange}
       label={name}
@@ -434,6 +437,19 @@ function FacetValues({ facet, state, onChange, data, failed }: ContentProps) {
             match={state.peopleMatch}
             onChange={(next) => onChange({ ...state, ...next })}
             people={data?.people}
+            loaded={!!data}
+            waiting={empty}
+          />
+        </Suspense>
+      )
+    case 'tags':
+      return (
+        <Suspense fallback={<Waiting />}>
+          <TagFacet
+            selected={state.tagIds}
+            match={state.tagsMatch}
+            onChange={(next) => onChange({ ...state, ...next })}
+            tags={data?.tags}
             loaded={!!data}
             waiting={empty}
           />

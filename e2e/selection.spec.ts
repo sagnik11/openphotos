@@ -110,7 +110,7 @@ test('bulk actions: favorite, add to an album with the picker, and Move to Trash
   await expect(cell(page, 'IMG_0005')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select IMG_0005' }).click()
   await page.getByRole('checkbox', { name: 'Select IMG_0004' }).click({ modifiers: ['Shift'] })
-  await expect(bar(page).getByRole('button')).toHaveText(['Favorite', 'Add to album', 'Edit date', 'Set location', 'Download', 'Export', 'Move to Trash', ''])
+  await expect(bar(page).getByRole('button')).toHaveText(['Favorite', 'Add to album', 'Edit date', 'Set location', 'Tags', 'Download', 'Export', 'Move to Trash', ''])
 
   await bar(page).getByRole('button', { name: 'Favorite' }).click()
   await expect(bar(page).getByRole('button', { name: 'Unfavorite' })).toBeVisible()
@@ -317,10 +317,13 @@ test('on a phone the bar keeps Clear in sight, whatever else has to scroll', asy
   await cell(page, 'IMG_0002').getByRole('checkbox').click()
   const clear = bar(page).getByRole('button', { name: 'Clear selection' })
   await expect(clear).toBeInViewport({ ratio: 1 })
-  // The library's own actions all fit on a narrow phone, down to the last one.
+  // The library's own actions do not all fit on a narrow phone: the last one is a swipe away, and Clear stays.
   await page.setViewportSize({ width: 360, height: 760 })
-  await expect(bar(page).getByRole('button', { name: 'Export' })).toBeVisible()
-  for (const button of await bar(page).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 0.95 })
+  for (const name of ['Favorite', 'Add to album', 'Edit date', 'Set location', 'Tags', 'Download']) await expect(bar(page).getByRole('button', { name })).toBeInViewport({ ratio: 0.95 })
+  const trash = bar(page).getByRole('button', { name: 'Move to Trash' })
+  await trash.scrollIntoViewIfNeeded()
+  await expect(trash).toBeInViewport({ ratio: 0.95 })
+  await expect(clear).toBeInViewport({ ratio: 1 })
   await clear.click()
   await expect(clear).toHaveCount(0)
 })

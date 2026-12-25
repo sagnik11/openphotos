@@ -1,0 +1,63 @@
+{
+  "error": {
+    "code": {
+      "too_many_tags": "There are already 5,000 different tags. Delete or merge some of them first."
+    }
+  },
+  "tags": {
+    "title": "Tags",
+    "add": "Add a tag",
+    "new": "New tag “{name}”",
+    "found": "{count, plural, =0 {} one {# tag to choose from.} other {# tags to choose from.}}",
+    "photo": {
+      "none": "No tags yet.",
+      "failed": "The tags didn’t load.",
+      "added": "Added {name}.",
+      "removed": "Removed {name}."
+    },
+    "facet": {
+      "match": "Photos with",
+      "any": "Any of them",
+      "all": "All of them",
+      "find": "Find a tag",
+      "noMatch": "No tag with this name."
+    },
+    "dialog": {
+      "title": "Tags of {count, plural, one {# photo} other {# photos}}",
+      "loading": "Loading the tags…",
+      "failed": "The tags didn’t load.",
+      "none": "None of them has a tag yet.",
+      "list": "Tags of these photos",
+      "some": "on {count, number} of {total, number}",
+      "hint": "Untick a tag to take it off all of them.",
+      "saved": "{count, plural, one {Tags of # photo saved.} other {Tags of # photos saved.}}"
+    },
+    "page": {
+      "loading": "Loading your tags…",
+      "failed": "Your tags didn’t load.",
+      "private": "Only you see your tags, also in albums you share.",
+      "emptyTitle": "No tags yet",
+      "emptyBody": "Select some photos and choose Tags, or open a photo and add one in its info panel.",
+      "rename": "Rename",
+      "renameOf": "Rename {name}",
+      "delete": "Delete",
+      "deleteOf": "Delete {name}"
+    },
+    "rename": {
+      "title": "Rename “{name}”",
+      "label": "Name",
+      "required": "Enter a name.",
+      "done": "Renamed to {name}.",
+      "sameTitle": "There is already a tag “{name}”",
+      "sameBody": "Merge them? All photos with “{from}” get the tag “{name}”, and “{from}” is gone. This can’t be undone.",
+      "other": "Choose another name",
+      "merge": "Merge",
+      "merged": "Merged into {name}."
+    },
+    "delete": {
+      "title": "Delete the tag “{name}”?",
+      "body": "{count, plural, =0 {It is on no photo.} one {It is taken off # photo. The photo itself stays.} other {It is taken off # photos. The photos themselves stay.}}",
+      "done": "Deleted the tag {name}."
+    }
+  }
+}

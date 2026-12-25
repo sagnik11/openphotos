@@ -21,7 +21,7 @@ location the viewer may not know (another person's file in a shared album,
 else. Personal places are circles, counted by a statement of their own when the viewer has any.
 
 People are counted by a join of ``r`` with the viewer's own faces; if there are any, one more
-statement reads who they are.
+statement reads who they are. Tags are counted by a join with what the viewer has tagged.
 
 The albums facet is a membership join of its own (an item is in an album through itself or its
 RAW+JPEG partner), over the other facets' conditions.
@@ -59,6 +59,7 @@ from openphotos.db.models import (
     Person,
     PersonalPlace,
     PlaceName,
+    Tag,
     User,
 )
 from openphotos.library import filters
@@ -74,6 +75,7 @@ from openphotos.library.places import (
     personal_counts,
     personal_places,
 )
+from openphotos.library.tags import tagged
 from openphotos.ml import features
 from openphotos.places.gazetteer import Gazetteer
 from openphotos.sharing.access import visible_album_ids
@@ -161,6 +163,12 @@ class PersonCount(ApiModel):
     cover_face_id: uuid.UUID | None
 
 
+class TagCount(ApiModel):
+    id: uuid.UUID
+    name: str
+    count: int
+
+
 class DateFacet(ApiModel):
     years: list[YearCount]  # newest year first, months newest first
 
@@ -180,6 +188,8 @@ class FacetCounts(ApiModel):
     uploaded_by: list[UserCount]
     # The viewer's own, without hidden ones; empty in somebody else's album, or when it is off.
     people: list[PersonCount]
+    # The viewer's own that have items; empty in somebody else's album.
+    tags: list[TagCount]
 
 
 @dataclass
@@ -223,9 +233,9 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             filters.orientation_test("panorama").label("panorama"),
             and_(Asset.favorite.is_(True), Asset.library_id == viewer).label("fav"),
             Asset.uploaded_by.label("uploader"),
-            *([Asset.id.label("id")] if flt.people_here else []),
+            *([Asset.id.label("id")] if flt.people_here or flt.tags_here else []),
         )
-        .where(filters.scope_condition(viewer, flt), *filters.base_conditions(flt))
+        .where(filters.scope_condition(viewer, flt), *filters.base_conditions(viewer, flt))
         .cte("r")
     )
     c = r.c
@@ -351,6 +361,22 @@ def _statement(viewer: uuid.UUID, flt: Filter):
             )
             .group_by(Person.id)
         )
+    if flt.tags_here:
+        on = tagged(viewer)
+        branches.append(
+            select(literal("tags"), cast(Tag.id, Text), Tag.name, func.count())
+            .select_from(on)
+            .join(r, r.c.id == on.c.asset_id)
+            .join(Tag, Tag.id == on.c.tag_id)
+            .where(c.miss.in_((0, BIT["tags"])))
+            .group_by(Tag.id)
+        )
+        if flt.tags:  # a selected one that no item has now still appears
+            branches.append(
+                select(literal("tags"), cast(Tag.id, Text), Tag.name, literal(0)).where(
+                    Tag.library_id == viewer, Tag.id.in_(flt.tags)
+                )
+            )
     # What the answer needs besides counts, all as of the same moment.
     branches.append(
         select(
@@ -369,7 +395,7 @@ def _statement(viewer: uuid.UUID, flt: Filter):
 def _album_statement(viewer: uuid.UUID, user_id: uuid.UUID, flt: Filter):
     """Per visible album, its members that satisfy every other facet (and the search text)."""
     where = [
-        *filters.base_conditions(flt),
+        *filters.base_conditions(viewer, flt),
         *filters.facet_conditions(viewer, flt).values(),
     ]
     visible = visible_album_ids(user_id)
@@ -467,6 +493,7 @@ async def facet_counts(
     uploaders: dict[uuid.UUID, int] = {}
     names: dict[uuid.UUID, str] = {}
     people: dict[uuid.UUID, int] = {}
+    tags: dict[tuple[str, str], int] = defaultdict(int)
     placed: dict[int, Stats] = {}
     place_names: dict[int, str] = {}
     for facet, a, b, n in (await db.execute(_statement(viewer_library, flt))).tuples():
@@ -486,6 +513,8 @@ async def facet_counts(
             names[uuid.UUID(a)] = b
         elif facet == "people":
             people[uuid.UUID(a)] = count
+        elif facet == "tags":
+            tags[a, b] += count
         elif facet == "placeName":
             place_names[int(a)] = b
         elif facet == "placeId":
@@ -574,6 +603,10 @@ async def facet_counts(
             PersonCount(id=p.id, name=p.name, count=n, cover_face_id=p.cover_face_id)
             for p in known
             if ((n := people.get(p.id, 0)) and p.shown) or p.id in flt.people
+        ],
+        tags=[
+            TagCount(id=uuid.UUID(i), name=name, count=n)
+            for (i, name), n in sorted(tags.items(), key=lambda kv: (-kv[1], kv[0][1].lower()))
         ],
     )
     return Facets(total=flat.get(("total", ""), 0), counts=counts, sync_token=flat["seq", None])

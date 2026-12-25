@@ -31,6 +31,8 @@ describe('the saved filter', () => {
     albums: [GONE],
     personIds: [GONE, '018f0000-0000-7000-8000-000000000002'],
     peopleMatch: 'all',
+    tagIds: [GONE, '018f0000-0000-7000-8000-000000000002'],
+    tagsMatch: 'all',
     sort: 'size-desc',
   }
 
@@ -65,13 +67,13 @@ const serve = (list: () => { status?: number; body?: unknown }, more: Parameters
 describe('the list on the Albums page', () => {
   it('says what is in each one', async () => {
     serve(() => ({
-      body: [smart(), smart({ id: 's2', name: 'Loved', filter: { favorite: true, kinds: ['raw'], placeIds: ['12', 'none'], albumIds: [GONE] } })],
+      body: [smart(), smart({ id: 's2', name: 'Loved', filter: { favorite: true, kinds: ['raw'], placeIds: ['12', 'none'], albumIds: [GONE], tagIds: [GONE] } })],
     }))
     renderApp('/albums')
     const section = await screen.findByRole('region', { name: 'Smart albums' })
     expect(within(section).getByRole('link', { name: /Alps/ })).toHaveAttribute('href', '/albums/smart/s1?y=2024')
     // Without the counts there is no name for a place or an unknown album: the filter's name stands for it.
-    expect(within(section).getByRole('link', { name: /Loved/ })).toHaveTextContent('LovedFavorites · Type: RAW · Place · Place: No location · Album')
+    expect(within(section).getByRole('link', { name: /Loved/ })).toHaveTextContent('LovedFavorites · Type: RAW · Place · Place: No location · Album · Tags')
   })
 
   it('is not there without any, nor with a server that has none', async () => {

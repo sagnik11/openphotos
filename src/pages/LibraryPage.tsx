@@ -48,6 +48,7 @@ import { createSmartAlbum, smartAlbumLink, toSaved } from '../smart/api'
 import { SaveSmartAlbum } from '../smart/SaveSmartAlbum'
 import { SmartAlbumList } from '../smart/SmartAlbumList'
 import type { LibraryQuery, LibraryStore } from '../store/types'
+import { onTagsChanged } from '../tags/state'
 import { isoDay, type GroupMode } from '../timeline/groups'
 import { filterBody, type TimelineFilter } from '../timeline/indexLoader'
 import { moveInOrder, stepAnchor, type MoveStep } from '../timeline/reorder'
@@ -132,6 +133,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   const ml = useMl()
   const people = usePeopleShown() && view !== 'shared'
   const byPeople = view !== 'shared' && personId === null && (!(ml.answer || ml.status === 'absent') || peopleWork(ml))
+  // Tags too are the user's own.
+  const tags = store.mode === 'server' && view !== 'shared'
   // What the page itself decides. "Album order" and the Album filter: an album's own page has the order and not the
   // filter. On a place's page the place is not the user's to choose, and every photo has a location.
   const urlState = filters.state
@@ -142,8 +145,9 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
       albums: album === null ? urlState.albums : [],
       ...(placeId !== null && { places: [], location: null }),
       ...(!byPeople && { personIds: [], peopleMatch: 'any' as const }),
+      ...(!tags && { tagIds: [], tagsMatch: 'any' as const }),
     }),
-    [urlState, album, placeId, byPeople],
+    [urlState, album, placeId, byPeople, tags],
   )
   const serverFilterKey = JSON.stringify({ ...toServerFilter(filterState), ...(placeId !== null && { placeIds: [placeId] }), ...(personId !== null && { personIds: [personId] }) })
   const sort = filterState.sort
@@ -250,6 +254,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
     [timelineOn, loader, listQuery, view, album, query, ranked],
   )
   const facets = useFacets(facetBody)
+  const { retry: countAgain } = facets
+  useEffect(() => onTagsChanged(countAgain), [countAgain])
   // No pictures to wait for: a list that failed or is empty, or the album cards.
   const noPictures = albumList || (timelineOn ? timeline.status === 'error' || (!!timeline.layout && total === 0) : list.error)
   useEffect(() => {
@@ -398,6 +404,9 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
     if (mine && store.canEditDates) {
       barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', busy: photoActions.busy('location'), onSelect: () => photoActions.setLocation(selected, clear) })
     }
+    if (server && mine) {
+      barActions.push({ id: 'tags', label: t('selection.tags'), icon: 'tag', onSelect: () => photoActions.editTags(selected, clear) })
+    }
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', busy: photoActions.busy('download'), onSelect: () => void photoActions.download(selected) })
     }
@@ -509,8 +518,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
 
   // The map of the same photos: the library's or the album's own route, with the filters (there is none of Favorites).
   const showMap =
-    // It does not know people either.
-    view === 'favorites' || ranked || personId !== null || filterState.personIds.length > 0
+    // It does not know people and tags either.
+    view === 'favorites' || ranked || personId !== null || filterState.personIds.length > 0 || filterState.tagIds.length > 0
       ? undefined
       : () => {
           const pathname = album === null ? '/map' : `${view === 'shared' ? '/shared' : '/albums'}/${encodeURIComponent(album)}/map`
@@ -760,11 +769,17 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
             <Icon name="plus" />
             {t('albums.new')}
           </Button>
-          {/* On small screens this is the way to People: the bar at the bottom has no room for one more. */}
+          {/* On small screens this is the way to People and Tags: the bar at the bottom has no room for more. */}
           {people && (
             <Link className="btn btn--secondary albums-people" to="/people">
               <Icon name="people" />
               {t('nav.people')}
+            </Link>
+          )}
+          {server && (
+            <Link className="btn btn--secondary albums-people" to="/tags">
+              <Icon name="tag" />
+              {t('nav.tags')}
             </Link>
           )}
         </div>
@@ -852,6 +867,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
           ranked={ranked}
           hide={place && (place.person ? PERSON_FACETS : PLACE_FACETS)}
           people={people}
+          tags={tags}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
           onSave={server && album === null && !place && !ranked && (!smart || smart.changed) ? () => setDialog('smart') : undefined}
           views={

@@ -31,6 +31,7 @@ from openphotos.export.names import Names, safe_name
 from openphotos.export.progress import Problem
 from openphotos.keys.keyring import Keyring
 from openphotos.library.pairs import album_scope, displayed, in_album
+from openphotos.library.tags import of_photos as tags_of_photos
 from openphotos.media.delivery import Target
 from openphotos.sharing import downloads
 from openphotos.sharing.downloads import Planned
@@ -396,6 +397,8 @@ async def build(
         empty=labels.library and labels.part == 1,
     )
 
+    tags = await tags_of_photos(db, library_id, list(originals))
+
     root = labels.folder
     written = datetime.combine(labels.started, time.min)
     names = Names()
@@ -422,15 +425,18 @@ async def build(
         paths[asset.id] = path
         listed.append({"path": path, "sha256": asset.sha256, "bytes": original.size})
         partner = partners.get(asset.paired_with) if asset.paired_with is not None else None
+        words = [name for _, name in tags.get(asset.id, [])]
         about = sidecars.photo(
             asset,
             camera=cameras.get(asset.camera_id) if asset.camera_id is not None else None,
             location_original=positions.get(asset.id),
             paired_with=partner,
             albums=in_albums[asset.id],
+            tags=words,
         )
         photo_entries.append(replace(original, name=f"{root}/{path}"))
-        for ending, data in ((".json", sidecars.to_json(about)), (".xmp", sidecars.xmp(asset))):
+        sides = ((".json", sidecars.to_json(about)), (".xmp", sidecars.xmp(asset, words)))
+        for ending, data in sides:
             name = f"{root}/{path}{ending}"
             photo_entries.append(ZipEntry(name, len(data), original.modified, ref=data))
 

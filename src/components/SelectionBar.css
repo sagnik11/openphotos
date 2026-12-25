@@ -97,7 +97,19 @@
   }
 }
 
-/* Where the words do not all fit (SelectionBar measures it), icons only, each a 44px target. */
+/* Where the words do not all fit (SelectionBar measures it), icons only, each a 44px target and without gaps. */
+.selection-bar[data-icons] .selection-bar__actions {
+  gap: 0;
+}
+
+.selection-bar[data-icons] .selection-bar__actions > .btn--icon:last-child {
+  margin-inline-start: var(--space-1);
+}
+
+.selection-bar[data-icons] .selection-bar__count {
+  padding-inline: var(--space-2);
+}
+
 .selection-bar[data-icons] .btn {
   min-width: var(--target-min);
   padding-inline: 0;
@@ -116,8 +128,8 @@
   padding-inline: var(--space-3);
 }
 
-/* Small screens, up to where nine icons fit beside the count: the bar spans the column, with the count and Clear above the actions, so that most of those show. */
-@media (max-width: 43.99rem) {
+/* Small screens, up to where ten icons fit beside the count: the bar spans the column, with the count and Clear above the actions, so that most of those show. */
+@media (max-width: 46.99rem) {
   .selection-bar:not(.is-empty) {
     width: 100%;
     flex-wrap: wrap;

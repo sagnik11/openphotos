@@ -41,6 +41,7 @@ from openphotos.db.models import (
     AlbumAsset,
     AlbumShare,
     Asset,
+    AssetTag,
     Camera,
     Face,
     Library,
@@ -48,6 +49,7 @@ from openphotos.db.models import (
 )
 from openphotos.db.session import SCAN_SETTINGS, SCANS_READY
 from openphotos.library.pairs import displayed
+from openphotos.library.tags import has_tag_like, tagged
 from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
 from openphotos.sharing.location import granted_assets
 
@@ -84,6 +86,7 @@ FACETS = (
     "album",
     "uploadedBy",
     "people",
+    "tags",
 )
 
 # Shapes, in integer percent, so the predicates stay integer arithmetic on the dimension columns.
@@ -121,7 +124,8 @@ class Filter:
 
     favorite: bool = False
     albums: tuple[uuid.UUID, ...] = ()
-    q: str | None = None  # substring of the file name, case-insensitive
+    # Substring of the file name, or of a tag the viewer gave the photo. Case-insensitive.
+    q: str | None = None
     # The RAW of a RAW+JPEG pair is normally left out (the JPEG shows the pair).
     include_raw_pairs: bool = False
     # Date: ``taken_from`` inclusive and ``taken_to`` exclusive on the timeline key (wall clock),
@@ -157,6 +161,12 @@ class Filter:
     # Which photos the people are in, as a number: who is in a photo changes without a change in
     # the library's sequence.
     people_state: str | None = None
+    # Ids of the viewer's own tags, any of them or all on one photo. ``tags_here`` and
+    # ``tags_state`` are like those of the people; the state is also for ``q``.
+    tags: tuple[uuid.UUID, ...] = ()
+    tags_all: bool = False
+    tags_here: bool = True
+    tags_state: str | None = None
 
     @property
     def album_id(self) -> uuid.UUID | None:
@@ -192,6 +202,8 @@ class Filter:
                 sorted(str(u) for u in self.uploaded_by),
                 sorted(str(p) for p in self.people),
                 [self.people_all, self.people_here, self.people_state],
+                sorted(str(t) for t in self.tags),
+                [self.tags_all, self.tags_here, self.tags_state],
             ],
             separators=(",", ":"),
         )
@@ -199,6 +211,11 @@ class Filter:
 
 def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def name_pattern(text: str) -> str:
+    """The text anywhere in a name, for ``ILIKE`` with a backslash as the escape."""
+    return f"%{_like_escape(text)}%"
 
 
 # --- Facet conditions -------------------------------------------------------------------------
@@ -403,6 +420,18 @@ def people_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bo
     return and_(Asset.library_id == viewer_library, Asset.id.in_(photos))
 
 
+def tags_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool]:
+    """The tags are on the photo. Only ever a photo of the viewer: nobody tags those of others."""
+    ids = sorted(set(flt.tags))
+    if not flt.tags_here:
+        return false()
+    on = tagged(viewer_library, AssetTag.tag_id.in_(ids))
+    photos = select(on.c.asset_id)
+    if flt.tags_all and len(ids) > 1:
+        photos = photos.group_by(on.c.asset_id).having(func.count() == len(ids))
+    return and_(Asset.library_id == viewer_library, Asset.id.in_(photos))
+
+
 def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, ColumnElement[bool]]:
     """One condition per facet that has a selection (OR within the facet). The album facet is
     the scope, not a condition: see ``scope_condition``."""
@@ -434,6 +463,8 @@ def facet_conditions(viewer_library: uuid.UUID, flt: Filter) -> dict[str, Column
         out["uploadedBy"] = Asset.uploaded_by.in_(sorted(set(flt.uploaded_by)))
     if flt.people:
         out["people"] = people_condition(viewer_library, flt)
+    if flt.tags:
+        out["tags"] = tags_condition(viewer_library, flt)
     return out
 
 
@@ -465,8 +496,8 @@ def scope_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[boo
     return Asset.library_id == viewer_library
 
 
-def base_conditions(flt: Filter) -> list[ColumnElement[bool]]:
-    """What is never listed or counted, and the file-name search: not facets."""
+def base_conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[bool]]:
+    """What is never listed or counted, and the search by name: not facets."""
     where: list[ColumnElement[bool]] = [
         Asset.trashed_at.is_(None),
         # Purge applies to trashed assets only, so this is implied; it is said explicitly
@@ -476,7 +507,9 @@ def base_conditions(flt: Filter) -> list[ColumnElement[bool]]:
     if not flt.include_raw_pairs:
         where.append(displayed())
     if flt.q:
-        where.append(Asset.file_name.ilike(f"%{_like_escape(flt.q)}%", escape="\\"))
+        pattern = name_pattern(flt.q)
+        named = Asset.file_name.ilike(pattern, escape="\\")
+        where.append(or_(named, has_tag_like(viewer_library, pattern)))
     return where
 
 
@@ -485,7 +518,7 @@ def conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[boo
     recipient never sees or filters on the owner's favorite flags."""
     return [
         scope_condition(viewer_library, flt),
-        *base_conditions(flt),
+        *base_conditions(viewer_library, flt),
         *facet_conditions(viewer_library, flt).values(),
     ]
 
@@ -559,6 +592,7 @@ __all__ = [
     "has_gps",
     "kind_test",
     "location_visible",
+    "name_pattern",
     "no_jit",
     "orientation_test",
     "scope_condition",

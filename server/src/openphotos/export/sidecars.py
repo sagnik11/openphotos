@@ -2,14 +2,15 @@
 server/README.md, "Export".
 
 The JSON sidecar is the complete one and what an import trusts. The XMP sidecar says the date, the
-position and the favorite in terms other programs know. Neither holds anything about where or how
-the server stores the file: no object keys, no encryption keys, no tokens.
+position, the favorite and the tags in terms other programs know. Neither holds anything about where
+or how the server stores the file: no object keys, no encryption keys, no tokens.
 """
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 from openphotos.db.models import Asset
 from openphotos.library.dates import Stamp
@@ -57,6 +58,7 @@ def photo(
     location_original: dict[str, Any] | None,
     paired_with: dict[str, str] | None,
     albums: list[dict[str, str]],
+    tags: Sequence[str] = (),
 ) -> dict[str, Any]:
     return {
         "format": "openphotos-photo",
@@ -82,6 +84,7 @@ def photo(
         "durationMs": asset.duration_ms,
         "camera": camera,
         "albums": albums,
+        "tags": list(tags),
     }
 
 
@@ -99,8 +102,20 @@ def _offset(minutes: int | None) -> str:
     return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
-def xmp(asset: Asset) -> bytes:
-    """An XMP packet with the date, position and favorite as they are in OpenPhotos."""
+def _subject(tags: Sequence[str]) -> str:
+    """The end of the element: with the tags as ``dc:subject``, which programs call keywords."""
+    if not tags:
+        return "/>\n"
+    items = "".join(f"     <rdf:li>{escape(tag)}</rdf:li>\n" for tag in tags)
+    return (
+        '\n    xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
+        f"   <dc:subject>\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </dc:subject>\n"
+        "  </rdf:Description>\n"
+    )
+
+
+def xmp(asset: Asset, tags: Sequence[str] = ()) -> bytes:
+    """An XMP packet with the date, position, favorite and tags as they are in OpenPhotos."""
     fields: list[tuple[str, str]] = []
     if asset.taken_at_local is not None:
         local = asset.taken_at_local
@@ -133,7 +148,7 @@ def xmp(asset: Asset) -> bytes:
         '    xmlns:xmp="http://ns.adobe.com/xap/1.0/"\n'
         '    xmlns:exif="http://ns.adobe.com/exif/1.0/"\n'
         '    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"\n'
-        f'    xmlns:openphotos="{NAMESPACE}"{attributes}/>\n'
+        f'    xmlns:openphotos="{NAMESPACE}"{attributes}{_subject(tags)}'
         " </rdf:RDF>\n"
         "</x:xmpmeta>\n"
         '<?xpacket end="w"?>\n'
@@ -147,7 +162,8 @@ Made on {started}. {which}
 
 photos/   The files exactly as they were uploaded, in a folder per month. Next to
           each one: a .json file with everything OpenPhotos knows about it, and an
-          .xmp file with its date, place and favorite for other photo programs.
+          .xmp file with its date, place, favorite and tags for other photo
+          programs.
 albums/   One file per album: its name, cover, and photos in their order.
 openphotos-export.json
           What is in this part, with the SHA-256 of every file.

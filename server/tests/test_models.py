@@ -46,6 +46,8 @@ def test_expected_tables_exist() -> None:
         "personal_places",
         "similar_reviews",
         "smart_albums",
+        "tags",
+        "asset_tags",
         "asset_vectors",
         "people",
         "faces",

@@ -232,7 +232,7 @@ def _own_photos(library_id: uuid.UUID) -> list[ColumnElement[bool]]:
     return [
         Asset.library_id == library_id,
         filters.location_visible(library_id),
-        *filters.base_conditions(Filter()),
+        *filters.base_conditions(library_id, Filter()),
     ]
 
 
@@ -319,7 +319,7 @@ async def personal_counts(
     where = [
         filters.scope_condition(viewer_library, flt),
         filters.location_visible(viewer_library),
-        *filters.base_conditions(flt),
+        *filters.base_conditions(viewer_library, flt),
         *(condition for facet, condition in selected.items() if facet != "place"),
     ]
     branches = [
