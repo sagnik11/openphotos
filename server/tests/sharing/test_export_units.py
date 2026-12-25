@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -126,6 +127,7 @@ def an_asset(**columns: object) -> Asset:
     return Asset(**(fields | columns))
 
 
+NS_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 NS = {
     "exif": "http://ns.adobe.com/exif/1.0/",
     "xmp": "http://ns.adobe.com/xap/1.0/",
@@ -170,6 +172,22 @@ def test_xmp_of_a_photo_with_nothing_known() -> None:
     assert fields["openphotos:LocationRemoved"] == "True"
     assert fields["exif:DateTimeOriginal"] == "2024-05-01T09:03:07"
     assert not any("GPS" in name for name in fields)
+
+
+def test_names_of_people_are_there_only_when_asked_for() -> None:
+    names = ["Zoë <3", "Tom & Jerry\x0b"]
+    root = ET.fromstring(sidecars.xmp(an_asset(), names).decode())  # noqa: S314 - written by us
+    iptc, rdf = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", NS_RDF
+    found = root.findall(f".//{{{iptc}}}PersonInImage/{{{rdf}}}Bag/{{{rdf}}}li")
+    assert [li.text for li in found] == ["Zoë <3", "Tom & Jerry"]  # XML cannot hold the last sign
+    assert b"PersonInImage" not in sidecars.xmp(an_asset())
+    given: dict[str, Any] = {"camera": None, "location_original": None, "paired_with": None}
+    assert sidecars.photo(an_asset(), **given, albums=[], people=names)["people"] == names
+    assert sidecars.photo(an_asset(), **given, albums=[], people=[])["people"] == []
+    assert "people" not in sidecars.photo(an_asset(), **given, albums=[])
+    about = {"started": date(2026, 12, 22), "part": 1, "parts": 1}
+    assert b"says who is in your photos" in sidecars.readme(**about, people=True)
+    assert b"who is in" not in sidecars.readme(**about)
 
 
 def test_a_coordinate_never_rounds_to_sixty_minutes() -> None:

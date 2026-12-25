@@ -14,6 +14,7 @@ A run that finds nothing to do does not count as work, so a worker that may slee
 
 from functools import partial
 
+from openphotos.jobs import queue
 from openphotos.jobs.embed import FOR_THE_API
 from openphotos.jobs.registry import JobContext, register
 from openphotos.jobs.stages import STAGE_ML_BACKFILL
@@ -49,6 +50,7 @@ async def ml_backfill(ctx: JobContext) -> None:
     now = await features.overview(db, found, server=True)
     if now.paused:
         return
+    moment = queue.utcnow()  # the same for both: they take turns, whoever was queued first
     for feature in found:
         if not now.on(feature):
             continue
@@ -73,7 +75,7 @@ async def ml_backfill(ctx: JobContext) -> None:
             await progress.set_state(db, feature, progress.INDEXING)
         timed = row["items_timed"] if row is not None else 0
         batch = BATCH if timed >= progress.TRIAL else progress.TRIAL - timed
-        queued = await features.fill(db, feature, batch - live)
+        queued = await features.fill(db, feature, batch - live, now=moment)
         if queued:
             ctx.did_work()
             ctx.log.info("photos queued", extra={"feature": feature.name, "count": queued})

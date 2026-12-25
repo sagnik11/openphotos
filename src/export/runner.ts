@@ -28,7 +28,14 @@ export type PartState = {
 
 export type Method = 'folder' | 'browser'
 
-export type ExportRun = { scope: ExportScope; plan: ExportPlan; parts: PartState[]; method: Method }
+export type ExportRun = {
+  scope: ExportScope
+  plan: ExportPlan
+  parts: PartState[]
+  method: Method
+  /** Whether the names of people are written into the files. */
+  people?: boolean
+}
 
 export type RunnerSnapshot = {
   run: ExportRun | null
@@ -87,11 +94,11 @@ export class ExportRunner {
   }
 
   /** Starts a new export and downloads all its parts. */
-  begin(scope: ExportScope, plan: ExportPlan, folder: FileSystemDirectoryHandle | null) {
+  begin(scope: ExportScope, plan: ExportPlan, folder: FileSystemDirectoryHandle | null, people = false) {
     if (this.snapshot.running) return
     this.written.clear()
     this.folder = folder
-    this.set({ run: { scope, plan, parts: plan.parts.map(fresh), method: folder ? 'folder' : 'browser' } })
+    this.set({ run: { scope, plan, parts: plan.parts.map(fresh), method: folder ? 'folder' : 'browser', people } })
     void this.download()
   }
 
@@ -197,7 +204,7 @@ export class ExportRunner {
     const run = this.snapshot.run!
     const { leaveOut } = run.parts[index]!
     this.patch(index, { status: 'active', received: 0, total: 0, reason: undefined, problem: undefined })
-    const link = await api.link(run.scope, run.plan, run.plan.parts[index]!, leaveOut, signal)
+    const link = await api.link(run.scope, run.plan, run.plan.parts[index]!, { leaveOut, people: run.people === true }, signal)
     signal.throwIfAborted()
     this.patch(index, { total: link.bytes, fileName: link.fileName })
     let last = 0

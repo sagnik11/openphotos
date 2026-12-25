@@ -54,7 +54,9 @@ class FeatureOut(ApiModel):
     cost_estimate_usd: float | None = Field(
         None, description="What the rest of the server's photos will cost. Owner only"
     )
-    seconds_left: int | None = None
+    seconds_left: int | None = Field(
+        None, description="Of the worker's time, with the other feature's and everybody's photos"
+    )
 
 
 class PeopleOut(FeatureOut):
@@ -121,6 +123,25 @@ def _state(feature: Feature, now: Overview, library_id: uuid.UUID) -> State:
     return "indexing" if state == progress.INDEXING and row["age"] < INDEXING_FOR else "waiting"
 
 
+def _seconds_left(feature: Feature, now: Overview) -> int | None:
+    """Until the last photo of the caller is done. Both features take turns on one worker, for
+    everybody's photos, so for each photo that is left the other feature does one too, as long as it
+    has some."""
+    mine = now.mine[feature.name]
+    each = progress.pace(now.progress.get(feature.name))
+    if each is None or mine.missing <= mine.failed:
+        return None
+    left = max(mine.missing - mine.failed, now.left[feature.name])
+    seconds = left * each
+    for other in features.FEATURES:
+        row = now.progress.get(other.name)
+        if other is feature or not now.left.get(other.name) or not now.on(other):
+            continue
+        if row is None or row["state"] != progress.NEEDS_OK:
+            seconds += min(left, now.left[other.name]) * (progress.pace(row) or each)
+    return round(seconds)
+
+
 def _describe(
     feature: Feature, now: Overview, settings: Settings, lib: Lib, *, owner: bool
 ) -> dict[str, Any]:
@@ -136,9 +157,8 @@ def _describe(
         "total": mine.total,
         "failed": mine.failed,
     }
-    left = mine.missing - mine.failed
-    if row and row["items_timed"] and left and state in ("indexing", "waiting", "preparing"):
-        out["seconds_left"] = round(left * row["seconds"] / row["items_timed"])
+    if state in ("indexing", "waiting", "preparing"):
+        out["seconds_left"] = _seconds_left(feature, now)
     if owner:
         out["cost_so_far_usd"] = row["cost_usd"] if row else None
         if now.left[feature.name] and state != "off":
@@ -149,7 +169,7 @@ def _describe(
 async def _look(db: AsyncSession, settings: Settings, lib: Lib, *, owner: bool) -> MlOut:
     found = features.available(settings)
     now = await features.overview(
-        db, found, library_id=lib.library_id, user_id=lib.user_id, server=owner
+        db, found, library_id=lib.library_id, user_id=lib.user_id, server=True
     )
     people = _describe(PEOPLE, now, settings, lib, owner=owner)
     if people["available"]:

@@ -4,13 +4,14 @@
     async def faces(ctx: JobContext) -> None:
         async with work.item(ctx, PEOPLE) as item:
             ...  # read what is needed with ctx.reader(); if it is done already: item.skip(); return
-            async with item.onnx("detect") as session:
+            async with ctx.turn(), item.onnx("detect") as session:
                 out = await session.run({"input": picture})
             ...  # write with ctx.session
 
 It ends the job (``NotWanted``) when the feature was switched off or paused since it was queued,
 fetches the models, measures the time, and writes the progress together with the job's result: two
-statements more than the work itself.
+statements more than the work itself. The time is what passed since the job before it ended
+(``jobs.limits.Quiet``), so it says how long the next photos take and what they cost.
 """
 
 import contextlib
@@ -84,19 +85,21 @@ class Item:
 async def item(
     ctx: JobContext, feature: Feature, *, sessions: Sessions = SESSIONS
 ) -> AsyncIterator[Item]:
+    pace = ctx.limits.quiet
+    started = pace.now()
     async with ctx.reader() as db:
         if not feature.allowed(ctx.settings) or not await features.wanted(
             db, feature, ctx.job.library_id
         ):
             raise NotWanted
     this = Item(ctx, feature, sessions)
-    started = time.monotonic(), time.process_time()
     try:
         yield this
     except files.ModelUnavailable as exc:
         await _no_model(ctx, feature, exc)
         raise
-    seconds, cpu = time.monotonic() - started[0], time.process_time() - started[1]
+    # What was skipped is left to the next one: it says nothing about others.
+    seconds, cpu = (0.0, 0.0) if this.skipped else pace.took(started)
     if await progress.record(
         ctx.session,
         ctx.settings,

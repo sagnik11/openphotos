@@ -59,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from openphotos.config import Settings
 from openphotos.db.session import autocommit_session, engine_of, with_system_roots
 from openphotos.jobs import periodic, queue
-from openphotos.jobs.limits import Buffers, Decoders, Limits, jobs_at_once
+from openphotos.jobs.limits import QUIET_AT_ONCE, Buffers, Decoders, Limits, jobs_at_once
 from openphotos.jobs.queue import ClaimedJob
 from openphotos.jobs.registry import (
     REGISTRY,
@@ -191,6 +191,7 @@ class Worker:
         slots = max_concurrency or default_max_concurrency()
         self._cap = jobs_at_once(slots)
         self._limits = Limits(Decoders(slots), Buffers(settings.decode_max_original_bytes))
+        self._limits.quiet.busy = self._loud
         self._clock = clock
         self._store_factory = store_factory
         self._storage = storage
@@ -408,15 +409,22 @@ class Worker:
             log.info("queued recurring jobs", extra={"count": armed})
             self.wake()
 
+    def _loud(self) -> bool:
+        """Quiet stages wait for the others, but not for a transcode, which can take hours."""
+        return any(self._running.get(s) for s in STAGES_AHEAD - {STAGE_VIDEO})
+
     async def _claim_cycle(self) -> None:
-        free = self._cap - len(self._inflight)
-        # Quiet stages wait for the others, but not for a transcode, which can take hours.
-        loud = any(self._running.get(s) for s in STAGES_AHEAD - {STAGE_VIDEO})
-        quiet = any(self._running.get(s.stage) for s in self._registry.values() if s.quiet)
+        # The quiet jobs have places of their own: while they give way they must not be in the way.
+        quiet = sum(self._running.get(s.stage, 0) for s in self._registry.values() if s.quiet)
+        free = self._cap - (len(self._inflight) - quiet)
+        quiet_free = 0 if self._loud() else max(0, QUIET_AT_ONCE - quiet)
         wanted = [
             queue.Wanted(
                 stage=spec.stage,
-                free=min(free, spec.concurrency - self._running.get(spec.stage, 0)),
+                free=min(
+                    quiet_free if spec.quiet else free,
+                    spec.concurrency - self._running.get(spec.stage, 0),
+                ),
                 lease=spec.lease,
                 idle=not self._running.get(spec.stage),
                 decodes=spec.decodes,
@@ -425,7 +433,6 @@ class Worker:
             for spec in self._registry.values()
             # With a single slot, a transcode that runs holds up every thumbnail claimed now.
             if not (spec.decodes and self._limits.decoders.blocked)
-            and not (spec.quiet and (loud or quiet))
         ]
         wanted = [w for w in wanted if w.free > 0]
         if not wanted:
@@ -439,6 +446,7 @@ class Worker:
                 wanted=wanted,
                 batch=free,
                 decode_free=max(0, places - decoding),
+                quiet_free=quiet_free,
                 ahead=STAGES_AHEAD & self._registry.keys(),
                 now=self._clock(),
             )

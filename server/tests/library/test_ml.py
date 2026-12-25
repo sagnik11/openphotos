@@ -488,6 +488,39 @@ async def test_the_owner_is_asked_before_it_gets_expensive(
     assert await count(on, AssetVector) == [26]
 
 
+async def test_the_time_left_is_that_of_the_worker(
+    on: FastAPI, api: httpx.AsyncClient, who: Who
+) -> None:
+    for _ in range(10):
+        await photo(on, who.library("alice"))
+    assert (await state(api))["search"]["secondsLeft"] is None  # nothing was timed yet
+    async with on.state.sessionmaker() as db:
+        for name, seconds in (("search", 20.0), ("people", 30.0)):  # 4 s and 6 s for a photo
+            db.add(MlProgress(feature=name, state="indexing", items_timed=5, seconds=seconds))
+        await db.commit()
+
+    async def left() -> tuple[int | None, int | None]:
+        found = await state(api)
+        return found["search"]["secondsLeft"], found["people"]["secondsLeft"]
+
+    # They take turns: a photo for the one, a photo for the other.
+    assert await left() == (100, 100)
+    for _ in range(5):
+        await photo(on, who.library("bob"))
+    assert await left() == (150, 150)
+    be(who, "bob")  # everybody's photos are in the same queue
+    assert await left() == (150, 150)
+    be(who, "alice")
+    async with on.state.sessionmaker() as db:
+        await db.execute(
+            update(MlProgress).where(MlProgress.feature == "people").values(state="needs_ok")
+        )
+        await db.commit()
+    assert await left() == (60, None)
+    await put(api, "server", {"people": False})
+    assert await left() == (60, None)
+
+
 async def test_the_owner_can_pause(on: FastAPI, api: httpx.AsyncClient, who: Who) -> None:
     await photo(on, who.library())
     assert await look(on) == 2

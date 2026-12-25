@@ -13,21 +13,32 @@ a lot of memory take turns:
   or decoding. Forty phone photos fit; an original that is larger than the whole budget is handled
   alone.
 
-A job that needs both takes the buffer first and holds it while it waits for the slot. The other
-order would let two jobs wait for each other.
+* ``Quiet``: for smart search and people. Up to ``QUIET_AT_ONCE`` of their jobs run at the same
+  time, but only one of them computes (a decoder child, ffmpeg, a model): the others fetch the next
+  pictures and write the last results meanwhile. It lets nobody in while an upload is processed.
+
+A job that needs a slot and bytes takes the buffer first and holds it while it waits for the slot.
+The other order would let two jobs wait for each other.
 """
 
 import asyncio
 import contextlib
 import heapq
 import itertools
+import os
+import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 JOBS_PER_SLOT = 8  # enough to keep a core busy with the database 250 ms away (measured)
 MAX_JOBS = 24
 DEFAULT_BUFFER_BYTES = 256 * 1024 * 1024
+# Looking at a photo is one to two seconds of computing, and four to six of waiting for a database
+# and a bucket 250 ms away. Those who wait hold a preview each, a few megabytes together.
+QUIET_AT_ONCE = 6
+QUIET_PAUSE = 10.0  # seconds without a quiet job: longer, and it was no work but a break
+QUIET_LOOKS_AGAIN = 0.2
 
 
 def jobs_at_once(slots: int) -> int:
@@ -147,7 +158,48 @@ class Buffers:
             self._waiting.popleft()
 
 
+Moment = tuple[float, float]  # seconds, processor seconds
+
+
+def _moment() -> Moment:
+    """With the processor time of the children that have ended: the decoder is one."""
+    used = os.times()
+    return time.monotonic(), used.user + used.system + used.children_user + used.children_system
+
+
+class Quiet:
+    """The turns of the quiet jobs, and what a photo takes when several are under way."""
+
+    def __init__(self, now: Callable[[], Moment] = _moment) -> None:
+        self.busy: Callable[[], bool] = lambda: False  # work that goes first is running
+        self.now = now
+        self._turn = asyncio.Lock()
+        self._last: Moment | None = None  # the end of the last job, or of a wait for ``busy``
+
+    @contextlib.asynccontextmanager
+    async def turn(self) -> AsyncIterator[None]:
+        async with self._turn:
+            if self.busy():
+                while self.busy():  # noqa: ASYNC110 - the worker has no event for it
+                    await asyncio.sleep(QUIET_LOOKS_AGAIN)
+                self._last = self.now()
+            yield
+
+    def took(self, started: Moment) -> tuple[float, float]:
+        """Seconds and processor seconds for the job that ends now and began at ``started``. Each
+        second counts once, for the job that ends next, so the sum is the time that passed, with
+        what lies between two jobs. A break does not count."""
+        now, since = self.now(), started
+        if self._last is not None and started[0] - self._last[0] < QUIET_PAUSE:
+            since = self._last
+        self._last = now
+        seconds = max(0.0, now[0] - since[0])
+        # A transcode that ended just now was somebody else's: no more than the cores can do.
+        return seconds, min(max(0.0, now[1] - since[1]), seconds * (os.cpu_count() or 1))
+
+
 @dataclass
 class Limits:
     decoders: Decoders = field(default_factory=Decoders)
     buffers: Buffers = field(default_factory=Buffers)
+    quiet: Quiet = field(default_factory=Quiet)

@@ -198,6 +198,25 @@ describe('a run of parts', () => {
     expect(vi.mocked(server.link).mock.calls.map((c) => c[2].part)).toEqual([1, 2, 3])
   })
 
+  it('asks for the names of people only when the user has ticked it, also after a reload', async () => {
+    const server = api()
+    const toFolder = vi.fn(async (_f: unknown, l: PartLink) => l.fileName)
+    await idle(start(1, { api: server, toFolder }))
+    const storage = new Map<string, string>()
+    const kept = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    }
+    const runner = new ExportRunner('names', { api: server, toFolder, storage: kept })
+    runner.begin({ kind: 'library' }, plan(1), handle(new FakeFolder()), true)
+    await idle(runner)
+    const reloaded = new ExportRunner('names', { api: server, toFolder, storage: kept })
+    reloaded.useFolder(handle(new FakeFolder()))
+    await reloaded.download([1])
+    expect(vi.mocked(server.link).mock.calls.map((c) => c[3].people)).toEqual([false, true, true])
+  })
+
   it('tries a broken part again, then goes on; only the failed one is downloaded later', async () => {
     const failures = [new SaveError('network'), new SaveError('network'), new SaveError('network')]
     const seen: number[] = []
@@ -229,7 +248,7 @@ describe('a run of parts', () => {
   it('leaves a damaged photo out when asked to', async () => {
     const server = api()
     const toFolder = vi.fn(async () => {
-      if (vi.mocked(server.link).mock.lastCall![3].length === 0) throw new SaveError('file', { assetId: 'a1', fileName: 'bad.jpg' })
+      if (vi.mocked(server.link).mock.lastCall![3].leaveOut.length === 0) throw new SaveError('file', { assetId: 'a1', fileName: 'bad.jpg' })
       return 'x.zip'
     })
     const runner = start(1, { api: server, toFolder })
@@ -237,7 +256,7 @@ describe('a run of parts', () => {
     expect(toFolder).toHaveBeenCalledOnce() // trying the same again cannot help
     runner.withoutProblem(1)
     await vi.waitFor(() => expect(statuses(runner)).toEqual(['done']))
-    expect(vi.mocked(server.link).mock.lastCall![3]).toEqual(['a1'])
+    expect(vi.mocked(server.link).mock.lastCall![3].leaveOut).toEqual(['a1'])
     expect(runner.getSnapshot().run!.parts[0]!.leaveOut).toEqual(['a1'])
   })
 

@@ -69,10 +69,14 @@ def _name_taken(exc: NameTaken) -> HTTPException:
     return error
 
 
+def _available(settings: AppSettings) -> None:
+    if PEOPLE not in features.available(settings):
+        raise _off()
+
+
 async def _people_on(lib: Lib, db: Db, settings: AppSettings) -> None:
-    if PEOPLE not in features.available(settings) or not await db.scalar(
-        select(features.switched_on(PEOPLE, lib.library_id))
-    ):
+    _available(settings)
+    if not await db.scalar(select(features.switched_on(PEOPLE, lib.library_id))):
         raise _off()
 
 
@@ -240,7 +244,8 @@ async def list_people(lib: Lib, db: Db, hidden: bool = False) -> PeopleOut:
     return PeopleOut(items=[_out(p) for p in found if hidden or p.shown])
 
 
-@router.get("/people/suggestions", response_model=Suggestions, dependencies=[On])
+@router.get("/people/suggestions", response_model=Suggestions, dependencies=[Depends(_available)])
+@reads_only
 async def get_suggestions(request: Request, lib: Lib, db: Db) -> Suggestions:
     """At most 50, computed now from the people as they are."""
     try:
@@ -249,6 +254,8 @@ async def get_suggestions(request: Request, lib: Lib, db: Db) -> Suggestions:
         )
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
+    if found is None:
+        raise _off()
     return Suggestions(
         items=[
             FaceSuggestion(

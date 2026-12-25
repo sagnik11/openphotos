@@ -11,9 +11,9 @@ never logged.
 import asyncio
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from sqlalchemy import ARRAY, bindparam, select, text
@@ -21,15 +21,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.crypto.errors import AuthError, FormatError
-from openphotos.db.models import PeopleApart
 from openphotos.ids import uuid7
 from openphotos.jobs import queue
 from openphotos.jobs.stages import STAGE_PEOPLE_GROUP
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.library.people import Listed
-from openphotos.library.people import people as listed_people
+from openphotos.library.people import PEOPLE_PARAMS, PEOPLE_SQL, Listed
 from openphotos.ml import manifest, vectors
-from openphotos.ml.features import LISTED
+from openphotos.ml.features import LISTED, PEOPLE, switched_on
 from openphotos.ml.manifest import Model
 
 if TYPE_CHECKING:
@@ -131,7 +129,8 @@ async def load(db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, mode
             seen += len(batch)
         if len(batch) < BATCH:
             break
-    return await _loaded(db, library_id, model, parts, rows, seen)
+    refused = (await db.execute(_NOT_PEOPLE, {"library": library_id})).tuples()
+    return _loaded(library_id, model, parts, rows, seen, refused)
 
 
 async def load_best(
@@ -141,20 +140,30 @@ async def load_best(
     model: Model,
     people: Sequence[uuid.UUID],
     good: float,
+    *,
+    refused: Iterable[tuple[uuid.UUID, uuid.UUID]],
+    key_version: int,
 ) -> Loaded:
-    """Enough to say who may be who: not more than some thousand faces."""
+    """Enough to say who may be who: not more than some thousand faces. One statement:
+    ``key_version`` is the active one, and ``refused`` who is not whom, read before."""
     params = {"library": library_id, "model": model.model, "people": list(people), "good": good}
     batch = (await db.execute(_BEST_FACES, params)).all()
-    matrix, rows = await _open(db, keyring, library_id, model, batch)
-    return await _loaded(db, library_id, model, [matrix], rows, len(batch))
+    matrix, rows = await _open(db, keyring, library_id, model, batch, version=key_version)
+    return _loaded(library_id, model, [matrix], rows, len(batch), refused)
 
 
 async def _open(
-    db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, model: Model, rows: Sequence[Any]
+    db: AsyncSession,
+    keyring: "Keyring",
+    library_id: uuid.UUID,
+    model: Model,
+    rows: Sequence[Any],
+    *,
+    version: int | None = None,
 ) -> tuple[Any, list[Any]]:
     """The vectors, and the rows they belong to, without the sealed bytes."""
     sealer = await vectors.sealer(
-        keyring, SqlKeyRepository(db), library_id, [row.vector_enc for row in rows]
+        keyring, SqlKeyRepository(db), library_id, [r.vector_enc for r in rows], version=version
     )
 
     def opening() -> tuple[Any, list[Any]]:
@@ -177,13 +186,13 @@ async def _open(
     return await asyncio.to_thread(opening)
 
 
-async def _loaded(
-    db: AsyncSession,
+def _loaded(
     library_id: uuid.UUID,
     model: Model,
     parts: list[Any],
     kept: list[Any],
     seen: int,
+    refused: Iterable[tuple[uuid.UUID, uuid.UUID]],
 ) -> Loaded:
     import numpy as np
 
@@ -191,7 +200,7 @@ async def _loaded(
 
     at = {row[0]: i for i, row in enumerate(kept)}
     not_people: dict[int, set[uuid.UUID]] = {}
-    for face, person in (await db.execute(_NOT_PEOPLE, {"library": library_id})).tuples():
+    for face, person in refused:
         if face in at:
             not_people.setdefault(at[face], set()).add(person)
     empty = np.zeros((0, model.dim), dtype=np.float32)
@@ -352,28 +361,69 @@ class SamePerson:
 MOST_PEOPLE = 500  # that are compared
 SAME_FIRST = 20  # of the suggestions, if there are others too
 
+# All but the faces, in one statement: the database may be a quarter of a second away.
+_KNOWN = [
+    text("(SELECT key_version FROM libraries WHERE id = :library) AS key_version"),
+    text(f"(SELECT jsonb_agg(l) FROM ({PEOPLE_SQL}) l) AS people").bindparams(  # noqa: S608
+        *PEOPLE_PARAMS
+    ),
+    text(
+        "(SELECT jsonb_agg(jsonb_build_array(person_a, person_b)) FROM people_apart "
+        "WHERE library_id = :library) AS apart"
+    ),
+    text(
+        "(SELECT jsonb_agg(jsonb_build_array(face_id, person_id)) FROM face_not_person "
+        "WHERE library_id = :library) AS refused"
+    ),
+]
+
+
+def _pairs(found: list[list[str]] | None) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    return [(uuid.UUID(a), uuid.UUID(b)) for a, b in found or []]
+
+
+def _day(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
 
 async def suggestions(
     db: AsyncSession, keyring: "Keyring", library_id: uuid.UUID, limit: int
-) -> list[IsThis | SamePerson]:
+) -> list[IsThis | SamePerson] | None:
     """What the grouping was not sure about: people who may be one, and faces that may be somebody
-    who has a name. Never what the user has said no to. The transaction ends before comparing."""
-    known = {
-        p.id: p
-        for p in (await listed_people(db, library_id, hidden=False))[:MOST_PEOPLE]
-        if p.shown
-    }
+    who has a name. Never what the user has said no to. ``None``: people is switched off. Two
+    statements, and the connection is given back before comparing."""
+    asked = select(switched_on(PEOPLE, library_id).label("on"), *_KNOWN)
+    row = (await db.execute(asked, {"library": library_id, "hidden": False, "ids": None})).one()
+    if not row.on:
+        return None
+    listed = [
+        Listed(
+            id=uuid.UUID(p["id"]),
+            name=p["name"],
+            hidden=p["hidden"],
+            count=p["photos"],
+            cover_face_id=uuid.UUID(p["cover"]) if p["cover"] else None,
+            first=_day(p["first"]),
+            last=_day(p["last"]),
+        )
+        for p in (row.people or [])[:MOST_PEOPLE]
+    ]
+    known = {p.id: p for p in listed if p.shown}
     if not known:
         return []
     model = manifest.model("people")
     _, rules = rules_of(model)
-    rows = await db.execute(
-        select(PeopleApart.person_a, PeopleApart.person_b).where(
-            PeopleApart.library_id == library_id
-        )
+    apart = {frozenset(pair) for pair in _pairs(row.apart)}
+    loaded = await load_best(
+        db,
+        keyring,
+        library_id,
+        model,
+        list(known),
+        rules.good,
+        refused=_pairs(row.refused),
+        key_version=row.key_version,
     )
-    apart = {frozenset(pair) for pair in rows.tuples()}
-    loaded = await load_best(db, keyring, library_id, model, list(known), rules.good)
     await db.rollback()
 
     def compare(check: Callable[[], None]) -> tuple[list[Any], list[Any]]:
@@ -403,7 +453,8 @@ async def suggestions(
 # --- Queueing --------------------------------------------------------------------------------
 
 # One row for a library, used again and again. One that runs is left alone: what is new may come
-# too late for it.
+# too late for it. The id is made of the library: two jobs that find faces at the same time queue
+# one grouping, not two.
 _QUEUE = text(
     """
 WITH waiting AS (
@@ -423,9 +474,12 @@ WITH waiting AS (
 )
 INSERT INTO jobs (id, library_id, stage, status, priority, model_version, max_attempts, run_after,
                   created_at, updated_at)
-SELECT gen_random_uuid(), :library, :stage, 'queued', :priority, :version, :attempts,
+SELECT CAST(md5(:library || CAST(:stage AS text) || (
+           SELECT count(*) FROM jobs WHERE library_id = :library AND stage = :stage)) AS uuid),
+       :library, :stage, 'queued', :priority, :version, :attempts,
        CAST(:now AS timestamptz) + :settle, :now, :now
-WHERE NOT EXISTS (SELECT 1 FROM waiting)"""
+WHERE NOT EXISTS (SELECT 1 FROM waiting)
+ON CONFLICT (id) DO NOTHING"""
 ).bindparams(bindparam("library", type_=UUID(as_uuid=True)))
 
 

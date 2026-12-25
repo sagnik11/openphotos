@@ -22,7 +22,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 `POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
 
-**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
 
 ## 3. Models
 
@@ -68,7 +68,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 | `people-group` | Gives the faces that have nobody to the people there are, then makes new people of those left (pool only) | 45 seconds after the last `faces` job of the library, 15 minutes after the first at the latest |
 | `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
 
-* One item at a time, and only while no upload, thumbnail, preview, video or backup job waits. A new upload waits a second at most.
+* Six items are under way at the same time, and one of them computes: the others read what comes next and write what came last, which is most of an item when the database is 235 ms away. None starts while an upload, thumbnail, preview, video or backup job waits, and those under way stop computing while such a job runs (a video being converted does not stop them). A new upload waits for the computing of one item at most.
 * Work already done is not repeated: a job looks for its rows first. A new model version replaces the old rows.
 * The worker that sleeps when idle still sleeps: periodic checks that find nothing are not "work".
 * Few statements per job: the database can be 235 ms away.
@@ -131,7 +131,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 }
 ```
 
-`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library, with the photos that still wait for their preview in `total` (not those whose preview has failed for good), so the state right after an upload is `waiting` and not `idle`; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
+`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library, with the photos that still wait for their preview in `total` (not those whose preview has failed for good), so the state right after an upload is `waiting` and not `idle`; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `secondsLeft` is the worker's time until the last photo of the caller is done by this feature, with everybody's photos and with the other feature's turns. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
 
 | Route | Body | Who |
 |---|---|---|

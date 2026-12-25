@@ -21,6 +21,9 @@ export type ExportPlan = {
   missing: number
 }
 
+/** What the user chose about a part: damaged photos to go without, and whether the names of people are written. */
+export type PartChoice = { leaveOut: string[]; people: boolean }
+
 export type PartLink = { url: string; expiresAt: string; fileName: string; files: number; bytes: number }
 
 export type Problem = { assetId: string; fileName: string }
@@ -28,7 +31,7 @@ export type Progress = { state: 'waiting' | 'sending' | 'sent' | 'stopped'; sent
 
 export type ExportApi = {
   plan: (scope: ExportScope, partBytes: number, signal?: AbortSignal) => Promise<ExportPlan>
-  link: (scope: ExportScope, plan: ExportPlan, part: PlanPart, leaveOut: string[], signal?: AbortSignal) => Promise<PartLink>
+  link: (scope: ExportScope, plan: ExportPlan, part: PlanPart, choice: PartChoice, signal?: AbortSignal) => Promise<PartLink>
   progress: (link: PartLink, signal?: AbortSignal) => Promise<Progress>
 }
 
@@ -40,7 +43,7 @@ const scopeBody = (scope: ExportScope) =>
 
 export const exportApi: ExportApi = {
   plan: (scope, partBytes, signal) => postJson<ExportPlan>('/api/exports/plan', { ...scopeBody(scope), partBytes }, { signal }),
-  link: (scope, plan, part, leaveOut, signal) =>
+  link: (scope, plan, part, { leaveOut, people }, signal) =>
     postJson<PartLink>(
       '/api/exports/links',
       {
@@ -52,6 +55,7 @@ export const exportApi: ExportApi = {
         firstId: part.firstId,
         lastId: part.lastId,
         leaveOut,
+        includePeople: people,
       },
       { signal },
     ),

@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { expectNoSeriousViolations } from './a11y'
 import { idOf, makeRow, mockLibrary } from './libraryMock'
+import { mockMl } from './mlMock'
 
 // Exporting (OP-064) against a mocked server: what the page says before it starts, parts saved into a folder and
 // through the browser, and failures halfway. The contract is server/README.md, "Export".
@@ -8,7 +9,7 @@ import { idOf, makeRow, mockLibrary } from './libraryMock'
 type Part = { part: number; firstId: string; lastId: string; files: number; bytes: number }
 type Mocked = {
   plans: Record<string, unknown>[]
-  links: { part: number; leaveOut: string[]; assetIds?: string[]; albumId?: string }[]
+  links: { part: number; leaveOut: string[]; includePeople: boolean; assetIds?: string[]; albumId?: string }[]
   /** What the next downloads of a part send: how many of its 1000 bytes. Default: all. */
   cut: Map<number, number[]>
   /** The photo that stops a part until it is left out. */
@@ -93,6 +94,30 @@ test('from the Account page: what is included, the size, the privacy note and an
   await page.getByLabel('Size of each part').selectOption('4000000000')
   await expect(page.getByText('a part that breaks off starts again')).toBeVisible()
   await expect.poll(() => m.plans.map((p) => p.partBytes)).toEqual([1_000_000_000, 4_000_000_000])
+})
+
+test('names of people: off by default, and only offered while people is on', async ({ page }) => {
+  await withoutFolder(page)
+  const library = await mockLibrary(page, [makeRow(1)])
+  const ml = await mockMl(page, library, { people: { available: true } })
+  const m = await mockExports(page, 1)
+  await page.goto('/export')
+  const names = page.getByRole('checkbox', { name: 'Include the names of people' })
+  await expect(names).not.toBeChecked()
+  await expect(names).toHaveAccessibleDescription(/only people you have named and not hidden/)
+  await expectNoSeriousViolations(page)
+  await page.getByRole('button', { name: 'Start downloading' }).click()
+  await expect.poll(() => m.links.map((l) => l.includePeople)).toEqual([false])
+  await page.getByRole('button', { name: 'New export' }).click()
+  await names.check()
+  await page.getByRole('button', { name: 'Start downloading' }).click()
+  await expect.poll(() => m.links.map((l) => l.includePeople)).toEqual([false, true])
+
+  Object.assign(ml.people, { on: false, state: 'off' })
+  await page.goto('/export')
+  await page.getByRole('button', { name: 'New export' }).click()
+  await expect(page.getByRole('button', { name: 'Start downloading' })).toBeVisible()
+  await expect(names).toHaveCount(0)
 })
 
 test.describe('into a folder', () => {

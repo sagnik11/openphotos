@@ -232,7 +232,7 @@ Deletion is verified by an automated test that enables faces, indexes fixtures, 
 
 | Channel | Default | Opt-in |
 |---|---|---|
-| Library export (ZIP) | Includes person **names per photo** only if "Include people names" is ticked (default off). Never includes embeddings or landmarks. | "Include face regions" writes bbox + name in the XMP sidecar using the MWG regions schema (verify), so other software can read them. Embeddings are never exported in v1.0. |
+| Library export (ZIP) | Includes person **names per photo** only if "Include the names of people" is ticked (default off): only people who are named and not hidden. Never includes embeddings, landmarks, boxes or face pictures. An import does not create people from them. | Not built: "Include face regions" writes bbox + name in the XMP sidecar using the MWG regions schema (verify), so other software can read them. Embeddings are never exported in v1.0. |
 | Shared album | No people names, no face regions, no embeddings, no People facet. Not configurable in v1.0. | None |
 | System share of a file | The original file's own metadata only (plus location stripping per [07](./07-map-and-places.md#8-privacy)). OpenPhotos does not write face data into originals. | None |
 | Bucket recovery tool | Originals only. | None |

@@ -39,6 +39,7 @@ from openphotos.export.service import Archive, Labels, Reader, Scope
 from openphotos.ids import uuid7
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.media.delivery import SECURITY_HEADERS, content_disposition
+from openphotos.ml.features import PEOPLE, switched_on
 from openphotos.sharing import downloads
 from openphotos.sharing.zipstream import ZipSizeError, archive_size, stream_zip
 from openphotos.storage.errors import StorageError
@@ -110,6 +111,11 @@ class LinkIn(ScopeIn):
     parts: int = Field(ge=1, le=MAX_PARTS)
     first_id: uuid.UUID
     last_id: uuid.UUID
+    include_people: bool = Field(
+        False,
+        description="Write the names of the people in each photo into its files: only people the "
+        "user has named and not hidden, and none while people is switched off",
+    )
     leave_out: list[uuid.UUID] = Field(
         default_factory=list,
         max_length=1000,
@@ -126,7 +132,8 @@ class LinkOut(ApiModel):
 
 
 class PartLabels(RequestModel):
-    """The rest of a link: what the archive says about itself (``service.Labels``)."""
+    """The rest of a link: what the archive says about itself (``service.Labels``), and whether the
+    names of people are in it, which are the caller's own."""
 
     export: uuid.UUID
     started: date
@@ -135,6 +142,7 @@ class PartLabels(RequestModel):
     album: uuid.UUID | None = None
     library: bool = False
     left_out: int = Field(default=0, ge=0, le=1000)
+    people: bool = False
 
     def labels(self) -> Labels:
         return Labels(
@@ -181,10 +189,14 @@ async def _own_album(db: AsyncSession, lib: LibraryRef, scope: Scope) -> None:
 
 
 async def _build(
-    request: Request, db: AsyncSession, lib: LibraryRef, ids: list[uuid.UUID], labels: Labels
+    request: Request, db: AsyncSession, lib: LibraryRef, ids: list[uuid.UUID], part: PartLabels
 ) -> Archive:
+    keyring = request.app.state.keyring
+    people = part.people and lib.people
+    if people:
+        people = bool(await db.scalar(select(switched_on(PEOPLE, lib.library_id))))
     try:
-        return await service.build(db, request.app.state.keyring, lib.library_id, ids, labels)
+        return await service.build(db, keyring, lib.library_id, ids, part.labels(), people=people)
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
 
@@ -235,8 +247,9 @@ async def create_export_link(
         album=scope.album_id,
         library=scope.kind == "library",
         left_out=left_out,
+        people=body.include_people,
     )
-    archive = await _build(request, db, lib, ids, rest.labels())
+    archive = await _build(request, db, lib, ids, rest)
     size = archive_size(archive.planned.entries)
     token, expires = await downloads.create_link(
         db,
@@ -293,7 +306,7 @@ async def download_export(
     link = await downloads.find_link(db, user_id=lib.user_id, token=token)
     if link is None or link.asset_ids is None:
         raise _not_found("This download link is not valid any more.")
-    archive = await _build(request, db, lib, link.asset_ids, labels.labels())
+    archive = await _build(request, db, lib, link.asset_ids, labels)
     await db.rollback()  # no pooled connection is held while the archive streams
     reader = Reader(EncryptedStore(await require_store(request, db)), archive.planned)
     entries = archive.planned.entries
