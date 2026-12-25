@@ -12,8 +12,8 @@ statement at a time; the few that write take ``ctx.writer()``. What the person o
 right is a ``ToolError`` whose text says how.
 
 Import the module with the tools in ``load`` and they are listed, checked for permission and
-limited like all others. Pictures are given back with ``Result.pictures``; for frames and clips of
-a video there is ``CLIPS`` as a limit, and ``links`` for a file that is to be downloaded.
+limited like all others. Pictures are given back with ``Result.pictures``; ``links`` is for a file
+that is to be downloaded.
 """
 
 import base64
@@ -59,6 +59,7 @@ class Limit:
 ANY = Limit("any", 120)
 PICTURES = Limit("pictures", 20)
 LINKS = Limit("links", 20)
+FRAMES = Limit("frames", 12)
 CLIPS = Limit("clips", 6)
 
 
@@ -151,7 +152,7 @@ class Tool:
 
 
 _TOOLS: dict[str, Tool] = {}
-_MODULES = ("openphotos.agents.look",)
+_MODULES = ("openphotos.agents.look", "openphotos.agents.video")
 
 
 def tool(

@@ -114,7 +114,7 @@ function PasswordSection() {
 
 type SessionRow = { id: string; token: string; userAgent?: string | null; ipAddress?: string | null; createdAt: string | Date }
 
-function SessionsSection() {
+function SessionsSection({ apps }: { apps: boolean }) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<SessionRow[] | null>(null)
   const [currentId, setCurrentId] = useState<string | null>(null)
@@ -202,6 +202,11 @@ function SessionsSection() {
           {t('account.sessions.revokeOthers')}
         </Button>
       )}
+      {apps && (
+        <p className="field-hint">
+          {t('account.sessions.appsStay')} <a href="#account-agents">{t('account.sessions.toApps')}</a>
+        </p>
+      )}
       <p role="status" className="sr-only">
         {status}
       </p>
@@ -214,6 +219,7 @@ export function AccountPage({ uploading = false }: { uploading?: boolean }) {
   const user = useUser()
   const { signOut } = useAuth()
   const [leaving, setLeaving] = useState(false)
+  const [apps, setApps] = useState(false)
   const admin = user.role === 'owner' || user.role === 'admin'
   return (
     <section className="content settings-page">
@@ -236,10 +242,10 @@ export function AccountPage({ uploading = false }: { uploading?: boolean }) {
       <ProfileSection />
       <PasswordSection />
       <PasskeysSection />
-      <SessionsSection />
+      <SessionsSection apps={apps} />
       <StorageSection />
       <Suspense fallback={null}>
-        <AgentsSection key={user.id} />
+        <AgentsSection key={user.id} onShown={setApps} />
         <MlSection uploading={uploading} />
       </Suspense>
       <AppearanceSection />

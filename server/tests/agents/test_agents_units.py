@@ -348,6 +348,8 @@ LOOK_TOOLS = [
     "get_photo_details",
     "view_photos",
     "get_download_link",
+    "view_video",
+    "get_video_clip",
 ]
 
 

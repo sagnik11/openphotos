@@ -70,10 +70,14 @@ Without https there is no way in either, except on `localhost`.
 | `get_photo_details` | camera, date, size, place, albums, tags, people, and the text that was read in a photo of one's own (while the owner has that switched on; at most 4 000 characters) |
 | `view_photos` | 1 to 4 pictures, made smaller; never the original |
 | `get_download_link` | a link to one original file, good for ten minutes |
+| `view_video` | frames of a video on one picture, with the time printed on each: of all of it, or closer from `start` to `end`. No sound |
+| `get_video_clip` | a link to a piece of a video, 60 seconds at most: `preview` (from the 720p copy) or `original` (not encoded again). With where it really begins, its length and its size |
 
-Limits for each connection: 120 calls a minute, among them 20 for pictures and 20 for links. An answer has at most 140 000 characters.
+Limits for each connection: 120 calls a minute, among them 20 for pictures, 20 for links, 12 for frames of videos and 6 for clips. An answer has at most 140 000 characters.
 
-**Adding a tool:** a function with `@tool(...)` in a module of `openphotos/agents/`, and that module in `_MODULES` of `agents/registry.py`. Permission, arguments, limits and size are then checked as for the others. Frames and clips of a video use the limit `CLIPS`. **Adding a kind of link:** a function in `KINDS` of `agents/links.py`, which checks the access when the file is fetched.
+**Videos** are the work of `media/clips.py` (`server/README.md`, "Clips and pictures from large videos"): at most 300 MB are read for one answer or clip, and two of each are made at a time in the api. An app never gets video data: a clip is cut when its link is opened, 12 times a minute at most for a connection. Frames and clips have turns of their own, because a clip keeps its turn until its last byte is sent. What cannot be done (too long, outside the video, a camera RAW, a location that cannot be removed) is said before there is a link. Only for a file without an index, such as an MKV, that is known when the link is opened.
+
+**Adding a tool:** a function with `@tool(...)` in a module of `openphotos/agents/`, and that module in `_MODULES` of `agents/registry.py`. Permission, arguments, limits and size are then checked as for the others. **Adding a kind of link:** a function in `KINDS` of `agents/links.py`, which checks the access when the file is fetched.
 
 ## 6. Links to a file
 
@@ -82,7 +86,8 @@ Claude Code and a browser fetch files without a session, so the address itself i
 * 256 random bits; the database keeps only the SHA-256.
 * One file, ten minutes, as a download, `no-store`, `no-referrer`.
 * The connection, the switch, the account and the access to the photo are checked again when the file is fetched. After "Disconnect", or when an album is no longer shared, the link is a 404.
-* A file of somebody else comes without its location, unless they chose to include it for this album, as in the app. If it cannot be taken out, there is no link.
+* The address of a clip says nothing about it: its times and quality are in the database, so there is nothing to change. A clip can only be fetched whole.
+* A file of somebody else comes without its location, unless they chose to include it for this album, as in the app. If it cannot be taken out, there is no link. A clip has none of the file's metadata, for anybody, and one of somebody else's video is also freed of data inside the pictures. Whether that has to be done is asked again when the link is opened.
 * The address is in no log of the api or of Caddy. It is written as hexadecimal digits, because Cloudflare blanks those out in its own logs.
 
 Whoever is given a link within its ten minutes has the file. That is what a link is for.
@@ -97,6 +102,8 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 | Making the server fetch an address (SSRF) | Nothing is fetched for somebody without a session. For the others: https, the usual port, a public address that is resolved once and connected to, not this server itself, no redirects, 5 KB, 5 seconds |
 | Registering apps to fill the database | There is no registration. An app gets a row only when a person who is signed in opens its question |
 | Sending the owner a link that connects the outsider's app | The page is shown every time and says which app asks and where the answer goes, warns about apps the server does not know, and says to cancel if one came by a link. The answer needs a click, the CSRF header and the signed question, which is good for ten minutes |
+| Using this server's address to send people elsewhere, or to learn who is signed in | Until the person has answered, every error ends on the page of this server. What cannot work (no PKCE S256, another resource, an unknown permission) is refused before the provider sees it, and an answer of the provider that leaves this server is not passed on |
+| An app whose answers go to `evil://claude.ai/...` | The host is shown for web addresses only. For any other, the page says that the answer goes to whichever program opens `evil:` addresses |
 | Framing the page to steal the click | `frame-ancestors 'none'`, as everywhere |
 | Stealing the code on its way | PKCE S256 is required, and the code goes only to an address in the app's description. **On the person's own computer any program can listen at a loopback address**; that is so for every program that signs in this way |
 | Guessing a link | 256 bits, and a limit per address |
@@ -105,10 +112,16 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 
 They connect their own account and get their own view. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location unless its owner chose to include it, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
 
+### A browser session that was left open, or stolen
+
+A connection outlives the session it was made in. So a yes needs a sign-in of the last 12 hours, like adding a passkey; the page asks for it and then goes on with the same question. "Sign out all other devices" does not end connections, and says so with a link to Connected apps.
+
 ### A hostile app, or a token that was stolen
 
 * An access token is good for 15 minutes and for `/mcp` only. No other route accepts it. `/mcp` accepts nothing else, in particular no session cookie, so a page in the browser cannot use it. It refuses the `Origin` of any other site.
 * Refresh tokens change with each use. One that is used again after 30 seconds ends all tokens of that connection.
+* A refresh that is under way in the moment of "Disconnect" can leave a token behind. It opens nothing, and it is removed before the same person connects the same app again.
+* An access token is tied to a connection by person, app and time, in whole seconds. One that was made in the very second in which its connection ended and a new one began works on, for 15 minutes at most and with the permissions of the new connection.
 * What an app calls itself is shown without control and direction marks, at most 60 characters, always next to the host of its description, which it cannot make up.
 * The damage it can do is that of its permission: with Look it can read everything the person sees, within the limits. That includes documents and screenshots, and what is written in them. That cannot be taken back, as with a person one has shared with.
 
@@ -130,7 +143,8 @@ A file name, an album name of somebody else, or words in a picture can say "igno
 * The design has not been reviewed by somebody outside the project.
 * What Anthropic keeps, and for how long, is between the person and Anthropic.
 * Limits are kept in the memory of the api, so a restart resets them.
+* Whoever fetches two clips very slowly keeps the others on the same server from fetching one, for ten minutes at most each time. Nothing else waits for that.
 
 ## 8. Not in this version
 
-Frames and clips of videos (being built), changes to albums, favorites and tags (next), uploads by apps, webhooks, API keys.
+Changes to albums, favorites and tags (next), uploads by apps, webhooks, API keys.

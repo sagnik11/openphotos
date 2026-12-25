@@ -40,7 +40,7 @@ export type Asking = {
   name: string | null
   site: string
   known: boolean
-  /** The site the answer goes to; null is a program on this computer. */
+  /** The site the answer goes to; `example:` is any program that opens such addresses, null a program on this computer. */
   sendsTo: string | null
   permissions: Permission[]
   stays: boolean

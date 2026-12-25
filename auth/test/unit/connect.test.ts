@@ -2,9 +2,10 @@
 import { createPublicKey, verify } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fetchClientMetadataResource } from '@better-auth/cimd/node';
-import { KNOWN_CLIENTS, plainName, withKnownClients } from '../../src/connect.ts';
-import { PUBLIC_URL, memoryHarness, send, testConfig, type MemoryHarness } from '../helpers.ts';
-import { CALLBACK, CLAUDE, CLAUDE_CODE, LOOPBACK, RESOURCE, STRANGER, authorize, authorizeQuery, connect, consent, documents, newVerifier, refresh, token } from '../oauth.ts';
+import { KNOWN_CLIENTS, destination, plainName, withKnownClients } from '../../src/connect.ts';
+import { createHandler } from '../../src/server.ts';
+import { PUBLIC_URL, memoryHarness, request, send, testConfig, type MemoryHarness } from '../helpers.ts';
+import { CALLBACK, CLAUDE, CLAUDE_CODE, LOOPBACK, NATIVE, NATIVE_CALLBACK, RESOURCE, STRANGER, authorize, authorizeQuery, connect, consent, documents, newVerifier, refresh, token } from '../oauth.ts';
 
 let h: MemoryHarness;
 let docs: ReturnType<typeof documents>;
@@ -68,17 +69,47 @@ describe('asking', () => {
     expect(page.search).toBe('?error=invalid_request');
   });
 
-  it('refuses another resource, a permission nobody knows, and a request without PKCE', async () => {
-    const verifier = newVerifier();
-    const other = authorizeQuery({ verifier }).replace(encodeURIComponent(RESOURCE), encodeURIComponent('https://other.example.com/mcp'));
-    const unknown = authorizeQuery({ verifier, scope: 'photos.read photos.delete' });
-    const plain = authorizeQuery({ verifier }).replace(/code_challenge=[^&]+&/, '');
-    for (const query of [other, unknown, plain]) {
-      const back = await authorize(h.handler, query, cookie);
-      expect(back.searchParams.get('error')).toBeTruthy();
-      expect(back.searchParams.has('code')).toBe(false);
-      expect(back.searchParams.has('sig')).toBe(false);
+  it('a request that cannot work never sends the browser to the app, and does not tell who is signed in', async () => {
+    // The app is known: the provider would trust its address.
+    await connect(h.handler, cookie, { clientId: STRANGER, redirectUri: 'https://apps.example.com/back' });
+    const good = authorizeQuery({ verifier: newVerifier(), clientId: STRANGER, redirectUri: 'https://apps.example.com/back' });
+    const change = (name: string, value: string | null) => {
+      const query = new URLSearchParams(good);
+      if (value === null) query.delete(name);
+      else query.set(name, value);
+      return query.toString();
+    };
+    for (const query of [
+      change('resource', 'https://other.example.com/mcp'),
+      change('resource', 'not an address'),
+      change('scope', 'photos.read photos.delete'),
+      change('scope', 'photos.read openid'),
+      change('scope', 'photos.read  offline_access'),
+      change('code_challenge', null),
+      change('code_challenge', 'short'),
+      change('code_challenge_method', null),
+      change('code_challenge_method', 'plain'),
+      change('response_type', null),
+      change('response_type', 'token'),
+    ]) {
+      for (const session of [cookie, null]) {
+        const page = await authorize(h.handler, query, session);
+        expect({ query, to: page.href }).toEqual({ query, to: `${PUBLIC_URL}/connect?error=invalid_request` });
+      }
     }
+    expect((await authorize(h.handler, good, cookie)).searchParams.has('sig')).toBe(true);
+  });
+
+  it('whatever else the provider would tell the app ends on the page too', async () => {
+    const answers = (location: string) => createHandler({ options: { baseURL: PUBLIC_URL }, handler: async () => new Response(null, { status: 302, headers: { location } }) } as never);
+    const ask = (location: string) => authorize(answers(location), authorizeQuery({ verifier: newVerifier() }), cookie);
+    for (const elsewhere of [`${CALLBACK}?error=server_error`, `${LOOPBACK}?error=x`, 'com.example.app://x?error=x', '//evil.example.com/x', `${PUBLIC_URL}.evil.example.com/`]) {
+      expect((await ask(elsewhere)).href).toBe(`${PUBLIC_URL}/connect?error=invalid_request`);
+    }
+    expect((await ask('/connect?error=x')).search).toBe('?error=x');
+    // The answer of the person is another route, and does go to the app.
+    const answered = await answers(CALLBACK)(request('POST', '/oauth2/consent', { cookie, body: {} }));
+    expect(answered.headers.get('location')).toBe(CALLBACK);
   });
 
   it('the real transport refuses addresses that are not public', async () => {
@@ -109,6 +140,30 @@ describe('the page', () => {
       permissions: ['photos.read', 'photos.organise'],
       stays: false,
     });
+  });
+
+  it('does not take the host of an address that is none of the web for a site', async () => {
+    const page = await authorize(h.handler, authorizeQuery({ verifier: newVerifier(), clientId: NATIVE, redirectUri: NATIVE_CALLBACK }), cookie);
+    const asked = await send(h.handler, 'POST', '/connect/inspect', { cookie, body: { oauth_query: page.search.slice(1) } });
+    expect(asked.body).toMatchObject({ name: 'Claude', site: 'apps.example.com', known: false, sendsTo: 'com.example.evilapp:' });
+    expect(destination('evilapp://localhost/callback')).toBe('evilapp:');
+    expect(destination('https://claude.ai:8443/x')).toBe('claude.ai:8443');
+    expect(destination('http://[::1]:5000/x')).toBeNull();
+  });
+
+  it('a yes needs a session of the last twelve hours; the same question then goes on with a new one', async () => {
+    const page = await authorize(h.handler, authorizeQuery({ verifier: newVerifier() }), cookie);
+    for (const row of h.db.sessions!) row.created_at = new Date(Date.now() - 12 * 3_600_000 - 1000);
+    const old = await consent(h.handler, page, cookie, 'photos.read');
+    expect([old.status, old.body.code]).toEqual([403, 'SESSION_NOT_FRESH']);
+    expect(h.db.oauth_consents).toEqual([]);
+    // Looking at the question and saying no are possible.
+    expect((await send(h.handler, 'POST', '/connect/inspect', { cookie, body: { oauth_query: page.search.slice(1) } })).status).toBe(200);
+    expect((await send(h.handler, 'POST', '/oauth2/consent', { cookie, body: { accept: false, oauth_query: page.search.slice(1) } })).status).toBe(200);
+    const again = (await h.signIn(h.db.users!.find((u) => u.id === userId)!.email as string)).sessionCookie!;
+    const yes = await consent(h.handler, page, again, 'photos.read');
+    expect(yes.status).toBe(200);
+    expect(new URL(yes.body.url).searchParams.has('code')).toBe(true);
   });
 
   it('answers only to a session, a header no other site can send, and a query this service signed', async () => {

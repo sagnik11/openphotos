@@ -13,8 +13,8 @@ import { Toggle } from '../ui/Toggle'
 import { disconnect, getAgents, switchAgents, wordOf, type Agents, type Connection } from './api'
 import './agents.css'
 
-/** "Connected apps" on the Account page: how to connect Claude, what is connected, and for the owner the switch. */
-export function AgentsSection() {
+/** "Connected apps" on the Account page: how to connect Claude, what is connected, and for the owner the switch. `onShown` learns whether there is anything to see. */
+export function AgentsSection({ onShown }: { onShown?: (shown: boolean) => void }) {
   const { t } = useTranslation()
   const owner = useUser().role === 'owner'
   const act = useAction()
@@ -36,6 +36,8 @@ export function AgentsSection() {
   useEffect(() => {
     void load()
   }, [load])
+  const shown = !!failed || !!agents?.available
+  useEffect(() => onShown?.(shown), [onShown, shown])
 
   if (failed) {
     return (

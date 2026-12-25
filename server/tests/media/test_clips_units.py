@@ -249,6 +249,50 @@ async def test_the_index_in_front_and_the_files_order_keep_requests_few(
     assert (clip.mime, clip.extension) == ("video/quicktime", ".mov")
 
 
+async def test_the_plan_is_what_the_clip_will_be_and_reads_the_index_only(
+    bucket: ck.LazyBucket, settings: Settings, tmp_path: Path
+) -> None:
+    video = stored(bucket, tmp_path, ck.Handmade().build())
+    cuts, store = VideoCuts(settings, at_once=1, wait_seconds=0.05), EncryptedStore(bucket)
+    for start, end in ((0, 60), (2.5, 4), (9.9, 12)):
+        for clean in (False, True):
+            bucket.requests = 0
+            plan = await cuts.plan(
+                store, video, start, end, quality="original", remove_location=clean
+            )
+            assert plan is not None and bucket.requests == 1
+            clip = await cuts.clip(
+                store, video, start, end, quality="original", remove_location=clean
+            )
+            assert {k: getattr(clip, k) for k in vars(plan)} == vars(plan)
+            assert len(await body(clip)) == plan.size
+
+
+async def test_the_plan_is_refused_as_the_clip_would_be(
+    bucket: ck.LazyBucket, settings: Settings, tmp_path: Path
+) -> None:
+    cuts, store = VideoCuts(settings, at_once=1, wait_seconds=0.05), EncryptedStore(bucket)
+    odd = stored(bucket, tmp_path, ck.Handmade(codec=b"av01").build())
+    for start, end, clean, error in (
+        (0, 61, False, clips.TooLong),
+        (5, 5, False, clips.OutsideVideo),
+        (10, 11, False, clips.OutsideVideo),
+        (1, 5, True, clips.LocationNotRemovable),
+    ):
+        with pytest.raises(error):
+            await cuts.plan(store, odd, start, end, quality="original", remove_location=clean)
+    # A file without an index: only reading all of it would say more, which a plan does not do.
+    path = tmp_path / "clip.mkv"
+    path.write_bytes(b"\x1a\x45\xdf\xa3" + bytes(5_000_000))
+    unknown = ck.video(bucket.add(path, mime="video/x-matroska"))
+    bucket.sent = 0
+    assert await cuts.plan(store, unknown, 0, 5, quality="original", remove_location=True) is None
+    assert bucket.sent < 2_000_000
+    small = VideoCuts(settings, max_read=4_000_000)
+    with pytest.raises(clips.TooMuch):
+        await small.plan(store, unknown, 0, 5, quality="original", remove_location=True)
+
+
 async def test_a_clip_without_location_has_nothing_that_was_not_asked_for(
     bucket: ck.LazyBucket, settings: Settings, tmp_path: Path
 ) -> None:

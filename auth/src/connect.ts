@@ -6,7 +6,10 @@
 // - Nothing happens without a session: a request from nobody goes to the page, which asks for the
 //   sign-in, before the app is looked at. So an outsider cannot make this server fetch anything.
 // - The person is asked every time. A consent given before is never used silently.
-// - Only the parameters this server knows are read (`cleanAuthorize`).
+// - Only the parameters this server knows are read (`cleanAuthorize`). A request that cannot work
+//   ends on our own page: until the person has answered, nothing sends the browser to the app
+//   (`staysHere`), or this server's address would lead anywhere.
+// - Saying yes needs a session of the last hours, like adding a passkey: it outlives the session.
 // - Only public clients (PKCE, no secret), authorization code and refresh token, `/mcp` only.
 // - The token endpoint takes no cookie, and knows only apps that a person has seen.
 //
@@ -24,7 +27,7 @@ import { audit } from './audit.ts';
 import { clientIp } from './client-ip.ts';
 import type { Config } from './config.ts';
 import type { Queryable } from './db.ts';
-import { apiError } from './errors.ts';
+import { apiError, errors } from './errors.ts';
 import { jwksSchema, oauthSchema } from './schema.ts';
 
 export const LOOK = 'photos.read';
@@ -32,6 +35,7 @@ export const ORGANISE = 'photos.organise';
 /** Lets the app stay connected: without it there is no refresh token. */
 const STAY = 'offline_access';
 const PERMISSIONS: readonly string[] = [LOOK, ORGANISE];
+const SCOPES: readonly string[] = [...PERMISSIONS, STAY];
 
 export const AUTHORIZE_PATH = '/oauth2/authorize';
 export const TOKEN_PATH = '/oauth2/token';
@@ -127,7 +131,10 @@ const AUTHORIZE_PARAMS = ['response_type', 'client_id', 'redirect_uri', 'scope',
 
 /**
  * The request to `/oauth2/authorize` as Better Auth gets to see it: known parameters only, each
- * once, and always with `prompt=consent`. Null when a parameter is there twice.
+ * once, and always with `prompt=consent`. Null when a parameter is there twice, and for everything
+ * that Better Auth would answer by sending the browser to the app with an error: another kind of
+ * answer, no PKCE, another resource, a permission nobody knows. (Claude asks for exactly what
+ * `/mcp` names in its 401, and for `offline_access`.)
  */
 export function cleanAuthorize(request: Request, config: Pick<Config, 'publicUrl'>): Request | null {
   const url = new URL(request.url);
@@ -139,9 +146,25 @@ export function cleanAuthorize(request: Request, config: Pick<Config, 'publicUrl
   }
   if (!params.has('scope')) params.set('scope', `${LOOK} ${STAY}`);
   if (!params.has('resource')) params.set('resource', mcpUrl(config));
+  const works =
+    params.get('response_type') === 'code' &&
+    params.get('code_challenge_method') === 'S256' &&
+    /^[A-Za-z0-9_-]{43}$/.test(params.get('code_challenge') ?? '') &&
+    params.get('resource') === mcpUrl(config) &&
+    params
+      .get('scope')!
+      .split(' ')
+      .every((scope) => SCOPES.includes(scope));
+  if (!works) return null;
   params.set('prompt', 'consent');
   url.search = params.toString();
   return new Request(url, { method: request.method, headers: request.headers });
+}
+
+/** Whether an answer of `/oauth2/authorize` leaves the browser on this server. */
+export function staysHere(response: Response, config: Pick<Config, 'publicUrl'>): boolean {
+  const target = response.headers.get('location');
+  return target === null || new URL(target, config.publicUrl).origin === new URL(config.publicUrl).origin;
 }
 
 /** The request to `/oauth2/token` without anything a browser adds, or that a public client has not. */
@@ -175,6 +198,29 @@ export async function endConnections(db: Queryable, userId: string): Promise<num
   return result.rowCount ?? 0;
 }
 
+/**
+ * What is left of an earlier connection of this person and app, before there is a new one. A
+ * refresh or a code that is exchanged in the moment of "Disconnect" can write its token after the
+ * others were removed. It opens nothing, but would come to life with the new connection.
+ */
+async function forgetEarlier(db: Queryable, userId: string, clientId: string): Promise<void> {
+  await db.query(
+    `WITH earlier AS (
+       SELECT $1::text::uuid AS user_id, $2::text AS client_id
+       WHERE NOT EXISTS (SELECT 1 FROM oauth_consents WHERE user_id = $1::text::uuid AND client_id = $2::text)
+     ), codes AS (
+       DELETE FROM verifications v USING earlier e
+       WHERE v.value LIKE '{"type":"authorization_code"%'
+         AND strpos(v.value, '"userId":"' || e.user_id || '"') > 0
+         AND strpos(v.value, to_json(e.client_id)::text) > 0
+     ), access AS (
+       DELETE FROM oauth_access_tokens t USING earlier e WHERE t.user_id = e.user_id AND t.client_id = e.client_id
+     )
+     DELETE FROM oauth_refresh_tokens t USING earlier e WHERE t.user_id = e.user_id AND t.client_id = e.client_id`,
+    [userId, clientId],
+  );
+}
+
 function oauthError(status: 'BAD_REQUEST' | 'UNAUTHORIZED', error: string, description: string): APIError {
   return new APIError(status, { error, error_description: description });
 }
@@ -191,6 +237,17 @@ export function plainName(name: unknown): string | null {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/**
+ * Where an answer goes, as the page tells it: a site, a program on this computer (null), or the
+ * kind of address (`example:`) that some program there opens. Only a web address has a host that
+ * means anything: `evil://claude.ai/callback` goes nowhere near claude.ai.
+ */
+export function destination(address: string): string | null {
+  const target = new URL(address);
+  if (target.protocol !== 'https:' && target.protocol !== 'http:') return target.protocol;
+  return LOOPBACK.has(target.hostname) ? null : target.host;
+}
+
 interface ClientRow {
   clientId: string;
   name?: string | null;
@@ -198,6 +255,7 @@ interface ClientRow {
 
 /** The rules above, the page's question and the audit entries. Comes before `mcp()` in the list. */
 export function connectRules({ config, pool }: { config: Config; pool: pg.Pool }) {
+  const freshMs = config.elevatedSessionHours * 3600 * 1000;
   return {
     id: 'openphotos-connect',
     rateLimit: [{ pathMatcher: (path: string) => path === INSPECT_PATH || path === CONSENT_PATH, window: 60, max: 20 }],
@@ -216,7 +274,6 @@ export function connectRules({ config, pool }: { config: Config; pool: pg.Pool }
             where: [{ field: 'clientId', value: query.get('client_id') ?? '' }],
           });
           if (!client) throw apiError('NOT_FOUND', 'APP_NOT_FOUND', 'This app is not known.');
-          const target = new URL(query.get('redirect_uri') ?? '');
           const scopes = (query.get('scope') ?? '').split(' ');
           ctx.setHeader('cache-control', 'no-store');
           return ctx.json({
@@ -224,8 +281,7 @@ export function connectRules({ config, pool }: { config: Config; pool: pg.Pool }
             /** Who describes the app: the host of its description. */
             site: new URL(client.clientId).host,
             known: KNOWN_CLIENTS.has(client.clientId),
-            /** Where the answer goes: a site, or a program on this computer (null). */
-            sendsTo: LOOPBACK.has(target.hostname) ? null : target.host || target.protocol,
+            sendsTo: destination(query.get('redirect_uri') ?? ''),
             permissions: PERMISSIONS.filter((scope) => scopes.includes(scope)),
             stays: scopes.includes(STAY),
           });
@@ -254,6 +310,12 @@ export function connectRules({ config, pool }: { config: Config; pool: pg.Pool }
             if (!given.some((scope) => PERMISSIONS.includes(scope))) {
               throw apiError('BAD_REQUEST', 'NO_PERMISSION_CHOSEN', 'Choose at least one permission.');
             }
+            const session = (await getSessionFromCtx(ctx as never)) as { session: { createdAt: Date | string }; user: { id: string } } | null;
+            if (!session) throw errors.unauthorized();
+            if (Date.now() - new Date(session.session.createdAt).getTime() >= freshMs) throw errors.notFresh();
+            // Whether this question was really asked is looked at after this. It does not matter
+            // here: what is removed was of no use to anybody.
+            await forgetEarlier(pool, session.user.id, new URLSearchParams(body.oauth_query).get('client_id') ?? '');
           }),
         },
         {
