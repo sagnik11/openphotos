@@ -71,7 +71,9 @@
     "ok": "OK"
   },
   "chip": {
-    "remove": "Remove {label}"
+    "remove": "Remove {label}",
+    "asText": "as text",
+    "asTextOf": "Use “{words}” as text"
   },
   "empty": {
     "noResults": {

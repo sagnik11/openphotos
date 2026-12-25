@@ -850,6 +850,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
           count={timeline.layout && !timeline.pending && !looked.pending ? snapshot.count : null}
           pending={timeline.pending || looked.pending}
           ranked={ranked}
+          onLeaveFavorites={view === 'favorites' ? (next) => void navigate({ pathname: '/', search: writeFilters(new URLSearchParams(), next).toString() }) : undefined}
           hide={place && (place.person ? PERSON_FACETS : PLACE_FACETS)}
           people={people}
           uploaders={view === 'shared' || (facets.data?.facets.uploadedBy.length ?? 0) > 1}
