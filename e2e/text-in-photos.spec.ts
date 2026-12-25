@@ -20,6 +20,8 @@ async function start(page: Page, options: Parameters<typeof mockMl>[2] = {}) {
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: 'Search photos' })
+// Open by default on a screen as wide as these. The key `i` would close it, if the viewer is there already to hear it.
+const panel = (page: Page) => page.getByRole('dialog').getByRole('region', { name: 'Info' })
 const group = (page: Page, name: string) => page.getByRole('rowheader', { name })
 
 test('text in a photo is found between the best and the weaker matches', async ({ page }) => {
@@ -46,8 +48,7 @@ test('it works without the search by description', async ({ page }) => {
   expect(ml.searches).toEqual([{ text: '4711', filter: {}, limit: 200 }])
   // Nothing is compared, so nothing can be alike.
   await tiles(page).first().click()
-  await page.keyboard.press('i')
-  await expect(page.getByRole('heading', { name: 'Text in photo' })).toBeVisible()
+  await expect(panel(page).getByRole('heading', { name: 'Text in photo' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'More like this' })).toHaveCount(0)
 })
 
@@ -74,7 +75,7 @@ test('the info panel shows the text of the own photos, to copy', async ({ page }
   const asked: string[] = []
   page.on('request', (r) => r.url().endsWith('/text') && asked.push(r.url().split('/').at(-2)!))
   await page.goto(`/?open=${idOf(3)}`)
-  await page.keyboard.press('i')
+  await expect(panel(page)).toBeVisible()
   const text = page.getByRole('group', { name: 'Text in photo' })
   await expect(text).toHaveText(/INVOICE 4711\s+Total 12\.50/)
   await expectNoSeriousViolations(page)
@@ -87,12 +88,11 @@ test('the info panel shows the text of the own photos, to copy', async ({ page }
 
   // A photo without text says nothing about it, and that of somebody else is not asked about.
   await page.goto(`/?open=${idOf(4)}`)
-  await page.keyboard.press('i')
+  await expect(panel(page)).toBeVisible()
   await expect.poll(() => asked).toContain(idOf(4))
   await expect(page.getByRole('heading', { name: 'Text in photo' })).toHaveCount(0)
   await page.goto(`/?open=${idOf(6)}`)
-  await page.keyboard.press('i')
-  await expect(page.getByText('Ben').first()).toBeVisible()
+  await expect(panel(page).getByText('Ben').first()).toBeVisible()
   expect(asked).not.toContain(idOf(6))
 })
 
