@@ -361,6 +361,37 @@ async def webps(
     return parts
 
 
+async def fitted(
+    rgb: bytes,
+    limits: SandboxLimits,
+    *,
+    width: int,
+    height: int,
+    max_bytes: int,
+    jpeg: bool = False,
+    command: Sequence[str] | None = None,
+) -> tuple[int, bytes]:
+    """RGB rows as a WebP (or JPEG) of at most ``max_bytes``, with less quality and then smaller
+    if it has to be, and the width it got. Raises ``SandboxError`` like ``decode``."""
+    header, parts = await _ask(
+        {
+            "task": "fitted",
+            "max_pixels": limits.max_pixels,
+            "width": width,
+            "height": height,
+            "max_bytes": max_bytes,
+            "jpeg": jpeg,
+        },
+        rgb,
+        limits,
+        command,
+    )
+    got = header.get("width")
+    if len(parts) != 1 or len(parts[0]) > max_bytes or not isinstance(got, int):
+        raise SandboxError("output", "the decoder made another picture")
+    return got, parts[0]
+
+
 async def _ask(
     request: Mapping[str, object],
     data: bytes | bytearray,

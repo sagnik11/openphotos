@@ -1,8 +1,8 @@
 """The bare pixels of a picture, for the models that look at it (``openphotos.ml``), and small
 pictures made of pixels.
 
-Runs in the decoder child (``openphotos.media.sandbox.pixels`` and ``.webps``), which imports
-libvips.
+Runs in the decoder child (``openphotos.media.sandbox.pixels``, ``.webps`` and ``.fitted``), which
+imports libvips.
 """
 
 from typing import Any
@@ -76,3 +76,27 @@ def webps(rgb: bytes, *, width: int, height: int, count: int) -> list[bytes]:
     except vips.Error as exc:
         raise DeriveError("internal", f"webp: {exc}"[:300]) from None
     return out
+
+
+def fitted(rgb: bytes, *, width: int, height: int, max_bytes: int, jpeg: bool) -> tuple[int, bytes]:
+    """One picture as a WebP or JPEG of at most ``max_bytes``: first with less and less quality,
+    then smaller. Returns its width too."""
+    if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE) or len(rgb) != width * height * 3:
+        raise DeriveError("unsupported", "pixels that do not fit the size")
+    vips = _vips()
+    configure()
+    try:
+        image = vips.Image.new_from_memory(rgb, width, height, 3, "uchar")
+        image = image.copy(interpretation="srgb")
+        for _ in range(8):
+            for quality in (82, 70, 55, 40):
+                if jpeg:
+                    data = image.jpegsave_buffer(Q=quality, strip=True, optimize_coding=True)
+                else:
+                    data = image.webpsave_buffer(Q=quality, strip=True)
+                if len(data) <= max_bytes:
+                    return image.width, data
+            image = image.resize(0.75).copy_memory()
+    except vips.Error as exc:
+        raise DeriveError("internal", f"encoding: {exc}"[:300]) from None
+    raise DeriveError("unsupported", "no picture is that small")

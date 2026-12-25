@@ -1,10 +1,12 @@
 """The bare pixels of a picture, from the decoder child (``openphotos.media.pixels``)."""
 
+import random
+
 import imagekit as ik
 import pytest
 import pyvips
 
-from openphotos.media.sandbox import SandboxError, SandboxLimits, pixels, webps
+from openphotos.media.sandbox import SandboxError, SandboxLimits, fitted, pixels, webps
 
 pytestmark = pytest.mark.anyio
 
@@ -85,3 +87,19 @@ async def test_pixels_of_another_size_are_refused() -> None:
     with pytest.raises(SandboxError) as caught:
         await webps([b"\0" * 100], SandboxLimits(), width=8, height=8)
     assert caught.value.code == "unsupported"
+
+
+@pytest.mark.parametrize("jpeg", [False, True])
+async def test_a_picture_fits_into_the_bytes_there_are(jpeg: bool) -> None:
+    noise = random.Random(3).randbytes(400 * 300 * 3)  # noqa: S311
+    sizes: list[int] = []
+    for room in (500_000, 60_000, 10_000):
+        width, data = await fitted(
+            noise, SandboxLimits(), width=400, height=300, max_bytes=room, jpeg=jpeg
+        )
+        assert len(data) <= room
+        assert data.startswith(b"\xff\xd8\xff" if jpeg else b"RIFF")
+        sizes.append(width)
+    assert sizes[0] == 400 and sizes[-1] < 400
+    with pytest.raises(SandboxError):
+        await fitted(noise, SandboxLimits(), width=400, height=301, max_bytes=10_000)
