@@ -60,6 +60,7 @@ from openphotos.jobs.wake import WakeHeaderMiddleware
 from openphotos.keys.keyring import Keyring
 from openphotos.library.events import ChangeHub
 from openphotos.logging import configure_logging
+from openphotos.media.clips import VideoCuts
 from openphotos.ml.index import VectorIndex
 from openphotos.ml.photo_text import TextIndex
 from openphotos.sharing import cleaning
@@ -159,6 +160,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.agent_keys = KeyCache()
     app.state.agent_limiter = RateLimiter()
     app.state.agent_pictures = asyncio.Semaphore(AGENT_PICTURES_AT_ONCE)
+    # Two that count: a clip keeps its turn until its last byte is sent, and a slow download must
+    # not stand in the way of somebody who only wants to look.
+    app.state.agent_looks = VideoCuts(settings)
+    app.state.agent_clips = VideoCuts(settings)
     # How many originals may be checked for a location at once while a download waits (OP-063).
     app.state.location_checks = asyncio.Semaphore(cleaning.AT_ONCE)
     # How far this process got with sending each part of an export (OP-064).

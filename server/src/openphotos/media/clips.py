@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -211,14 +211,20 @@ class Sheet:
 
 
 @dataclass(frozen=True)
-class Clip:
+class Plan:
+    """What a clip will be, known from the index of the file."""
+
     start: float  # where it really begins: at the key picture before the time that was asked for
     length: float
-    size: int  # bytes; ``body`` gives exactly as many
+    size: int  # bytes, exactly
     mime: str
     extension: str  # .mp4 or .mov
     quality: Quality  # ``original`` also when ``preview`` was asked for and the original plays
     video_length: float
+
+
+@dataclass(frozen=True)
+class Clip(Plan):
     body: "ClipBody"  # read it to its end or ``aclose`` it: until then it takes one of the turns
 
 
@@ -334,6 +340,33 @@ class _Open:
 
     movie: Movie
     reader: ranges.Reader
+
+
+@dataclass
+class _Cutting:
+    """A clip that can be made, and how."""
+
+    cut: mp4cut.Cut
+    movie: Movie
+    reader: ranges.Reader
+    fetches: list[ranges.Fetch]
+    cleaner: mp4cut.SeiCleaner | None
+
+    def facts(self, quality: Quality) -> dict[str, Any]:
+        """The fields of ``Plan``."""
+        return {
+            "start": _ms(self.cut.start),
+            "length": _ms(self.cut.length),
+            "size": self.cut.size,
+            "mime": "video/quicktime" if self.movie.quicktime else "video/mp4",
+            "extension": ".mov" if self.movie.quicktime else ".mp4",
+            "quality": quality,
+            "video_length": _ms(self.movie.length),
+        }
+
+
+class _MustPack(Exception):  # noqa: N818
+    """Only the file as a whole could say more."""
 
 
 class VideoCuts:
@@ -561,51 +594,17 @@ class VideoCuts:
         """The video from ``start`` to ``end`` (seconds), not encoded again. It begins at the key
         picture before ``start``: ``Clip.start`` says where. ``preview`` is cut from the 720p copy,
         or from the original when that plays as it is."""
-        begin, until = _times(start, end)
-        if until <= begin:
-            raise OutsideVideo("The end must be after the start.")
-        if until - begin > MAX_SECONDS:
-            raise TooLong(f"A clip can be at most {MAX_SECONDS} seconds long.")
+        begin, until = _stretch(start, end)
         source, got = video.for_clip(quality)
         budget = ranges.Budget(self._max_read)
-
-        async def work(opened: _Open) -> tuple[mp4cut.Cut, Movie, AsyncIterator[bytes]]:
-            movie = opened.movie
-            _inside(begin, movie.length)
-            if movie.audio_problem is not None:
-                raise Unindexed(movie.audio_problem)
-            cleaner: mp4cut.SeiCleaner | None = None
-            if remove_location:
-                cleaner = _cleaner(movie)
-            cut = await asyncio.to_thread(
-                mp4cut.clip, movie, begin, min(until, movie.length), clean=remove_location
-            )
-            if cut.length > MAX_SECONDS + MAX_LEAD:
-                raise TooMuch(
-                    "This video has its key pictures too far apart to cut it here without "
-                    "encoding it again."
-                )
-            fetches = await asyncio.to_thread(
-                ranges.plan, cut.offsets, cut.sizes, whole=cleaner is not None
-            )
-            cost = ranges.total_cost(opened.reader, fetches)
-            if cost > budget.left:
-                seconds = int(cut.length * budget.left / cost)
-                raise TooMuch(
-                    f"That is {cost // 1_000_000} MB, more than the {MAX_READ // 1_000_000} MB a "
-                    f"clip may have. About {seconds} seconds would do.",
-                    seconds,
-                )
-            if not ranges.affordable(opened.reader, fetches, cost):
-                raise TooMuch("The pieces of this clip are too far apart in the file.")
-            return cut, movie, _clip_bytes(opened.reader, cut, fetches, cleaner)
-
+        work = _cutting(begin, until, budget, remove_location)
         held = AsyncExitStack[bool | None]()
         await held.__aenter__()
         try:
             await held.enter_async_context(self._turn())
             async with _in_time():
-                cut, movie, pieces = await self._opened(store, source, budget, held, work)
+                made = await self._opened(store, source, budget, held, work)
+                pieces = _clip_bytes(made.reader, made.cut, made.fetches, made.cleaner)
                 try:
                     first = await anext(pieces)  # a missing file is an error, not half a clip
                 except BaseException:
@@ -615,16 +614,31 @@ class VideoCuts:
             with anyio.CancelScope(shield=True):
                 await held.aclose()
             raise
-        return Clip(
-            start=_ms(cut.start),
-            length=_ms(cut.length),
-            size=cut.size,
-            mime="video/quicktime" if movie.quicktime else "video/mp4",
-            extension=".mov" if movie.quicktime else ".mp4",
-            quality=got,
-            video_length=_ms(movie.length),
-            body=ClipBody(_chain(first, pieces), held, self._lifetime),
-        )
+        body = ClipBody(_chain(first, pieces), held, self._lifetime)
+        return Clip(**made.facts(got), body=body)
+
+    async def plan(
+        self,
+        store: EncryptedStore,
+        video: Video,
+        start: float,
+        end: float,
+        *,
+        quality: Quality,
+        remove_location: bool,
+    ) -> Plan | None:
+        """What ``clip`` would give, or its refusal, from the index of the file alone. ``None``: the
+        file has none that will do, so that only ``clip`` itself, which packs it, can say."""
+        begin, until = _stretch(start, end)
+        source, got = video.for_clip(quality)
+        budget = ranges.Budget(self._max_read)
+        work = _cutting(begin, until, budget, remove_location)
+        async with self._turn(), _in_time():
+            try:
+                made = await self._opened(store, source, budget, None, work)
+            except _MustPack:
+                return None
+        return Plan(**made.facts(got))
 
     # --- Common -------------------------------------------------------------------------------
 
@@ -645,11 +659,12 @@ class VideoCuts:
         store: EncryptedStore,
         source: Source,
         budget: ranges.Budget,
-        held: AsyncExitStack[bool | None],
+        held: AsyncExitStack[bool | None] | None,
         work: Callable[[_Open], Awaitable[T]],
     ) -> T:
         """``work`` with the index of the file. If the file has none that will do, the whole file is
-        read, when it is small enough, and packed again; ``held`` then keeps the copy."""
+        read, when it is small enough, and packed again; ``held`` then keeps the copy. Without
+        ``held`` that ends in ``_MustPack`` instead."""
         reader = ranges.BucketReader(store, source.target, source.kek, budget)
         try:
             try:
@@ -662,6 +677,8 @@ class VideoCuts:
                 raise TooMuch(
                     "This file would have to be read whole, and it is too large for that."
                 )
+            if held is None:
+                raise _MustPack
             plain = await held.enter_async_context(self._packed(reader, whole, source.target.mime))
             try:
                 return await work(_Open(await read_index(plain.read, plain.size), plain))
@@ -812,6 +829,45 @@ def _refusal(exc: ff.ToolError) -> ClipError:
     return CannotDecode("This video cannot be decoded here.")
 
 
+def _cutting(
+    begin: Fraction, until: Fraction, budget: ranges.Budget, remove_location: bool
+) -> Callable[[_Open], Awaitable[_Cutting]]:
+    """Works out a clip. Nothing but the index has been read then."""
+
+    async def work(opened: _Open) -> _Cutting:
+        movie = opened.movie
+        _inside(begin, movie.length)
+        if movie.audio_problem is not None:
+            raise Unindexed(movie.audio_problem)
+        cleaner: mp4cut.SeiCleaner | None = None
+        if remove_location:
+            cleaner = _cleaner(movie)
+        cut = await asyncio.to_thread(
+            mp4cut.clip, movie, begin, min(until, movie.length), clean=remove_location
+        )
+        if cut.length > MAX_SECONDS + MAX_LEAD:
+            raise TooMuch(
+                "This video has its key pictures too far apart to cut it here without "
+                "encoding it again."
+            )
+        fetches = await asyncio.to_thread(
+            ranges.plan, cut.offsets, cut.sizes, whole=cleaner is not None
+        )
+        cost = ranges.total_cost(opened.reader, fetches)
+        if cost > budget.left:
+            seconds = int(cut.length * budget.left / cost)
+            raise TooMuch(
+                f"That is {cost // 1_000_000} MB, more than the {MAX_READ // 1_000_000} MB a "
+                f"clip may have. About {seconds} seconds would do.",
+                seconds,
+            )
+        if not ranges.affordable(opened.reader, fetches, cost):
+            raise TooMuch("The pieces of this clip are too far apart in the file.")
+        return _Cutting(cut, movie, opened.reader, fetches, cleaner)
+
+    return work
+
+
 def _cleaner(movie: Movie) -> mp4cut.SeiCleaner | None:
     codec = movie.video.codec
     refused = LocationNotRemovable(
@@ -884,6 +940,16 @@ def _times(start: float, end: float) -> tuple[Fraction, Fraction]:
     if start < 0:
         raise OutsideVideo("The start is before the beginning of the video.")
     return Fraction(start), Fraction(end)
+
+
+def _stretch(start: float, end: float) -> tuple[Fraction, Fraction]:
+    """The times of a clip."""
+    begin, until = _times(start, end)
+    if until <= begin:
+        raise OutsideVideo("The end must be after the start.")
+    if until - begin > MAX_SECONDS:
+        raise TooLong(f"A clip can be at most {MAX_SECONDS} seconds long.")
+    return begin, until
 
 
 def _inside(start: Fraction, length: Fraction) -> None:

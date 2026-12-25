@@ -482,7 +482,7 @@ for (const [version, mode] of [
     expect(client.getNegotiatedProtocolVersion()).toBe(version)
 
     const { tools } = await client.listTools()
-    expect(tools.map((t) => t.name)).toEqual(['search_photos', 'list_albums', 'list_people', 'library_overview', 'get_photo_details', 'view_photos', 'get_download_link'])
+    expect(tools.map((t) => t.name)).toEqual(['search_photos', 'list_albums', 'list_people', 'library_overview', 'get_photo_details', 'view_photos', 'get_download_link', 'view_video', 'get_video_clip'])
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true)
 
     const found = await app.call<Found>('search_photos', { date_from: '2023-07-15', date_to: '2023-07-15' })
@@ -505,6 +505,33 @@ for (const [version, mode] of [
     expect(file.headers()).toMatchObject({ 'cache-control': 'private, no-store, no-transform', 'referrer-policy': 'no-referrer' })
     expect(file.headers()['content-disposition']).toMatch(/^attachment;/)
 
+    // A video: moments of all of it, then closer, then a clip that the app gets as a link and never as data.
+    const film = assetIds.get('clip')!
+    for (const part of [{}, { start: 0.2, end: 0.8, frames: 4 }]) {
+      const look = await app.result('view_video', { id: film, ...part })
+      expect(look.isError, JSON.stringify(look.content).slice(0, 500)).toBeFalsy()
+      expect(JSON.stringify(look).length).toBeLessThan(140_000)
+      expect(look.content.map((c) => c.type)).toEqual(['text', 'image'])
+      const { video } = look.structuredContent as { video: { frame_times: number[]; length_seconds: number } }
+      expect(video.frame_times.length).toBeGreaterThan(2)
+      expect(Math.max(...video.frame_times)).toBeLessThanOrEqual('end' in part ? 0.9 : video.length_seconds)
+    }
+    const clips = []
+    for (const quality of ['preview', 'original']) {
+      const clip = await app.call<{ url: string; bytes: number }>('get_video_clip', { id: film, start: 0.2, end: 1, quality })
+      expect(clip).toMatchObject({ type: 'video/mp4', quality })
+      const cut = await http.get(clip.url)
+      expect(cut.status()).toBe(200)
+      const bytes = await cut.body()
+      expect([bytes.length, bytes.subarray(4, 8).toString()]).toEqual([clip.bytes, 'ftyp'])
+      expect(cut.headers()).toMatchObject({ 'content-type': 'video/mp4', 'cache-control': 'private, no-store, no-transform', 'referrer-policy': 'no-referrer' })
+      expect(cut.headers()['content-disposition']).toMatch(/^attachment;/)
+      clips.push(clip)
+    }
+    // Times and quality are not in the address: whatever is changed in it, there is nothing behind it.
+    expect((await http.get(clips[0]!.url.replace(/.$/, (last) => (last === '0' ? '1' : '0')))).status()).toBe(404)
+    expect((await app.result('get_video_clip', { id: film, start: 0, end: 61 })).isError).toBe(true)
+
     // The token opens /mcp and nothing else, and the session does not open /mcp.
     const headers = { Authorization: `Bearer ${app.current!.access_token}` }
     for (const path of ['/api/me', '/api/assets', `/api/assets/${id}/original`]) expect((await http.get(path, { headers })).status(), path).toBe(401)
@@ -526,7 +553,7 @@ for (const [version, mode] of [
     await expect(app.call('search_photos')).rejects.toThrow(/.+/)
     expect(app.current, 'its refresh token is worth nothing either').toBeUndefined()
     expect(app.asked, 'it would have to ask the person again').not.toBeNull()
-    expect((await http.get(link.url)).status()).toBe(404)
+    for (const { url } of [link, ...clips]) expect((await http.get(url)).status()).toBe(404)
     await window.close()
     await http.dispose()
   })
@@ -545,6 +572,8 @@ test('connected apps: the member signs in on the way, and the app sees only what
     ['get_photo_details', { id: assetIds.get('big-scan') }],
     ['get_download_link', { id: assetIds.get('big-scan') }],
     ['view_photos', { ids: [assetIds.get('big-scan')] }],
+    ['view_video', { id: assetIds.get('clip') }],
+    ['get_video_clip', { id: assetIds.get('clip'), start: 0, end: 1 }],
   ] as const) {
     expect((await app.result(tool, args)).isError, tool).toBe(true)
   }

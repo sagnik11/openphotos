@@ -195,10 +195,10 @@ Everyone needs an account to see anything. There are no public links.
 |---|---|
 | Connect Claude (web, desktop, phone or Claude Code) to your own photos, by signing in to your server. No keys to copy | Available |
 | Claude can search by description, people, albums, places, dates and tags, look at pictures, and give you a link to an original that works for ten minutes. It sees what you see, and nothing of other people's libraries | Available |
+| Claude can look into a video, first at moments of all of it and then closer, and give you a clip of up to a minute, small or in the original quality, as a link that works for ten minutes. Only the needed part of a large video is read | Available |
 | It can't delete, share, upload, or change accounts and settings | Available |
 | See what is connected and when it was last used, and disconnect it at once. The owner can switch it off for everybody | Available |
 | Let Claude make albums and set favorites and tags, if you allow it | Planned |
-| Let Claude look into videos and cut out a clip | Planned |
 
 Pictures that Claude looks at are sent to Anthropic, the company behind it. How it is kept safe: [docs/design/connecting-agents.md](./design/connecting-agents.md).
 

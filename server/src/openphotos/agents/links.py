@@ -19,22 +19,36 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from fastapi import Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.agents.connections import Caller, scopes_of, switched_on
-from openphotos.agents.registry import LOOK
+from openphotos.agents.registry import LOOK, Limit
 from openphotos.api.assets import media_key, media_target, without_location
 from openphotos.api.errors import api_error
 from openphotos.api.keys import require_store
 from openphotos.api.library import LibraryRef
 from openphotos.auth.session import is_disabled, library_id_of, utcnow
+from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.keks import Kek
 from openphotos.crypto.store import EncryptedStore
 from openphotos.db.models import AgentLink, Asset, OauthConsent, User
 from openphotos.ids import uuid7
+from openphotos.keys.errors import KeyLifecycleError
 from openphotos.media import access
-from openphotos.media.delivery import VARIANTS, Target, deliver
+from openphotos.media.clips import Clip, ClipError, Plan, Video, VideoCuts, load_video
+from openphotos.media.delivery import (
+    SECURITY_HEADERS,
+    VARIANTS,
+    DecryptedStream,
+    Target,
+    content_disposition,
+    deliver,
+    storage_failure,
+)
+from openphotos.sharing.cleaning import must_clean
+from openphotos.storage.errors import StorageError
 
 #: Everything after this is the secret of a link. Whatever writes addresses down leaves it out
 #: (``openphotos.logging``, ``deploy/Caddyfile``).
@@ -46,6 +60,10 @@ _TOKEN_BYTES = 32
 _TOKEN_LENGTH = 2 * _TOKEN_BYTES
 
 ORIGINAL: Final = "original"
+CLIP: Final = "clip"  # options: start, end and quality, as ``VideoCuts.clip`` takes them
+
+#: A clip is cut again each time its link is opened. For each connection.
+CLIP_FILES: Final = Limit("clip files", 12)
 
 
 @dataclass(frozen=True)
@@ -60,6 +78,7 @@ class Link:
     options: dict[str, Any]
     asset_id: uuid.UUID
     lib: LibraryRef  # whose link it is
+    connection_id: uuid.UUID
 
 
 def path_of(token: str) -> str:
@@ -127,6 +146,7 @@ async def find(db: AsyncSession, token: str, now: datetime) -> Link | None:
         options=link.options or {},
         asset_id=link.asset_id,
         lib=LibraryRef(row.User.id, row.library_id),
+        connection_id=link.connection_id,
     )
 
 
@@ -135,6 +155,11 @@ async def find(db: AsyncSession, token: str, now: datetime) -> Link | None:
 
 def _gone() -> Exception:
     return api_error(404, "not_found", "No such file.")
+
+
+async def _in_trash(db: AsyncSession, asset_id: uuid.UUID) -> bool:
+    """The owner may read what is in the trash; an app may not."""
+    return bool(await db.scalar(select(Asset.trashed_at.is_not(None)).where(Asset.id == asset_id)))
 
 
 async def _original(
@@ -146,8 +171,7 @@ async def _original(
     found = await access.readable_objects(db, lib.user_id, asset_id, (spec.role,))
     if found is None or spec.role not in found[1]:
         raise _gone()
-    # The owner may read what is in the trash; an app may not.
-    if await db.scalar(select(Asset.trashed_at.is_not(None)).where(Asset.id == asset_id)):
+    if await _in_trash(db, asset_id):
         raise _gone()
     target = media_target(found[0], found[1][spec.role], spec)
     kek = await media_key(request, db, target)
@@ -171,8 +195,77 @@ async def _send_original(request: Request, db: AsyncSession, link: Link) -> Resp
     return await deliver(request, target, store, kek, download=True)
 
 
+# --- A clip of a video ------------------------------------------------------------------------
+
+
+async def video_of(
+    request: Request, db: AsyncSession, lib: LibraryRef, asset_id: uuid.UUID
+) -> tuple[Video, bool] | None:
+    """A video as this person may look into it, and whether a clip has to be without its location
+    (as in ``_original``). None: there is none that they can see. ``NotAVideo`` for a photo."""
+    if await _in_trash(db, asset_id):
+        return None
+    try:
+        video = await load_video(db, request.app.state.keyring, lib.user_id, asset_id)
+    except KeyLifecycleError as exc:
+        raise api_error(exc.status, exc.code, exc.message) from None
+    if video is None:
+        return None
+    clean = await must_clean(
+        db, viewer_library=lib.library_id, library_id=video.library_id, asset_id=asset_id
+    )
+    return video, clean
+
+
+def clip_name(video: Video, plan: Plan) -> str:
+    """The name of the video, with the second at which the clip begins."""
+    stem = video.file_name.rsplit(".", 1)[0] or video.file_name
+    return f"{stem} {int(plan.start)}s{plan.extension}"
+
+
+#: What cannot be done, for the browser of whoever opens the link; else 422.
+_STATUS = {"busy": 503, "no_room": 503, "not_ready": 409, "location_not_removable": 403}
+
+
+async def _send_clip(request: Request, db: AsyncSession, link: Link) -> Response:
+    state = request.app.state
+    wait = state.agent_limiter.take(CLIP_FILES.name, link.connection_id, CLIP_FILES.per_minute)
+    if wait > 0:
+        raise api_error(
+            429, "rate_limited", "Too many clips.", {"Retry-After": str(max(1, round(wait)))}
+        )
+    found = await video_of(request, db, link.lib, link.asset_id)
+    if found is None:
+        raise _gone()
+    video, clean = found
+    store = EncryptedStore(await require_store(request, db))
+    await db.rollback()
+    start, end, quality = (link.options[key] for key in ("start", "end", "quality"))
+    looking = request.method == "HEAD"
+    cuts: VideoCuts = state.agent_looks if looking else state.agent_clips
+    make = cuts.plan if looking else cuts.clip
+    try:
+        plan = await make(store, video, start, end, quality=quality, remove_location=clean)
+    except ClipError as exc:
+        headers = {"Retry-After": "60"} if exc.code == "busy" else None
+        raise api_error(_STATUS.get(exc.code, 422), exc.code, exc.message, headers) from None
+    except (CryptoError, StorageError) as exc:
+        raise storage_failure(exc, video.for_clip(quality)[0].target) from None
+    headers = {"Accept-Ranges": "none", **SECURITY_HEADERS}
+    if plan is None:  # HEAD, and only making it would say more
+        return StreamingResponse(iter(()), headers=headers)
+    headers |= {
+        "Content-Type": plan.mime,
+        "Content-Length": str(plan.size),
+        "Content-Disposition": content_disposition("attachment", clip_name(video, plan)),
+    }
+    if not isinstance(plan, Clip):
+        return Response(headers=headers)
+    return DecryptedStream(plan.body, plan.body, status_code=200, headers=headers)
+
+
 Send = Callable[[Request, AsyncSession, Link], Awaitable[Response]]
-KINDS: Final[dict[str, Send]] = {ORIGINAL: _send_original}
+KINDS: Final[dict[str, Send]] = {ORIGINAL: _send_original, CLIP: _send_clip}
 
 
 async def send(request: Request, db: AsyncSession, link: Link) -> Response:

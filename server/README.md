@@ -1838,8 +1838,9 @@ the "one hour of 1080p in one hour" target has not been measured on the referenc
 ## Clips and pictures from large videos
 
 `media/clips.py` takes single moments and short clips out of a video without fetching all of it. An
-original can have tens of gigabytes, the bucket is far away and the disk is small. There is no route
-and no page for this: it is a Python interface for other parts of the server.
+original can have tens of gigabytes, the bucket is far away and the disk is small. It is a
+Python interface for other parts of the server; connected apps use it (`agents/video.py`,
+`agents/links.py`).
 
 ```python
 cuts = VideoCuts(settings)  # one for the whole process, for example on app.state
@@ -1862,6 +1863,8 @@ response = DecryptedStream(clip.body, clip.body, status_code=200, headers={...})
   `clip.start` and `clip.length` are the real ones. `clip.size` is exact and known before the first
   byte. `preview` is cut from the 720p copy (or from the original where that is what plays),
   `original` from the original.
+* `plan` takes what `clip` takes and says from the index alone what the clip will be, or refuses it
+  in the same words. `None` for a file that would have to be packed first.
 * Somebody has to end `clip.body`: read it to its end or `aclose` it. `DecryptedStream` of
   `media/delivery.py` does that when the client goes away too; Starlette's own `StreamingResponse`
   does not, and the turn would be taken until the 10 minutes are over.
@@ -3475,14 +3478,16 @@ A person can connect Claude to their own photos. The whole picture, with the sec
 |---|---|
 | `POST /mcp` | The MCP server. Takes an access token of the auth service and nothing else. 401 with `WWW-Authenticate` says where to sign in |
 | `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server/api/auth` | Discovery |
-| `GET`, `HEAD /api/agents/files/{token}` | The file of a link: ten minutes, no session, `Range` works |
+| `GET`, `HEAD /api/agents/files/{token}` | The file of a link: ten minutes, no session. `Range` works, but not for a clip |
 | `GET /api/agents` | With a session: the address for the app, the owner's switch and one's own connections |
 | `DELETE /api/agents/connections/{id}` | Disconnect. The next request of the app is refused |
 | `PUT /api/agents/server` | `{on}`, the owner only |
 
-- **Tools** are registered in `agents/registry.py` (`_MODULES`); `agents/look.py` has those that read. They call
-  the functions behind the ordinary routes. Do not write a query with access rules of its own there.
-- **Links** to something other than the original are a new entry in `agents/links.py` (`KINDS`).
+- **Tools** are registered in `agents/registry.py` (`_MODULES`); `agents/look.py` and `agents/video.py` have those
+  that read. They call the functions behind the ordinary routes. Do not write a query with access rules of its own there.
+- **Links** to something other than the original are a new entry in `agents/links.py` (`KINDS`); a clip of a video is one.
+- **Two `VideoCuts`** are on `app.state`: `agent_looks` for frames and plans, and `agent_clips` for clips, which
+  keep their turn until they are sent.
 - **Each request costs one statement** before the tool runs: person, connection, switch and key in one.
 
 | Variable | Default | |

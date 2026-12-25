@@ -457,8 +457,9 @@ You can connect Claude to your photos and ask for them in your own words: "find 
 Claude then opens a page of your server. Sign in, read who asks and what it may do, and click **Connect**. Only do that if you have just started it yourself.
 
 - Claude sees what you see, also albums others share with you, and the text that was read in your photos. It can't delete or share anything.
-- **Pictures it looks at are sent to Anthropic**, the company behind Claude.
-- When you ask for a file, it gives you a link that works for ten minutes. Whoever has the link has the file.
+- **Pictures and frames it looks at are sent to Anthropic**, the company behind Claude.
+- It can look into videos: "when does she blow out the candles?" It sees single frames, without the sound. Ask for a clip of up to a minute, and say so if you want it in the original quality; else you get a small one. A clip begins a little before the moment you name. Your video stays as it is.
+- When you ask for a file or a clip, it gives you a link that works for ten minutes. Whoever has the link has the file.
 - To end it, click **Disconnect** under **Account > Connected apps**. It works at once. A new password ends it too, and so do 60 days without use.
 - **For the owner:** the switch **Connected apps on this server** turns it off for everybody.
 

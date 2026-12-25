@@ -70,10 +70,14 @@ Without https there is no way in either, except on `localhost`.
 | `get_photo_details` | camera, date, size, place, albums, tags, people, and the text that was read in a photo of one's own (while the owner has that switched on; at most 4 000 characters) |
 | `view_photos` | 1 to 4 pictures, made smaller; never the original |
 | `get_download_link` | a link to one original file, good for ten minutes |
+| `view_video` | frames of a video on one picture, with the time printed on each: of all of it, or closer from `start` to `end`. No sound |
+| `get_video_clip` | a link to a piece of a video, 60 seconds at most: `preview` (from the 720p copy) or `original` (not encoded again). With where it really begins, its length and its size |
 
-Limits for each connection: 120 calls a minute, among them 20 for pictures and 20 for links. An answer has at most 140 000 characters.
+Limits for each connection: 120 calls a minute, among them 20 for pictures, 20 for links, 12 for frames of videos and 6 for clips. An answer has at most 140 000 characters.
 
-**Adding a tool:** a function with `@tool(...)` in a module of `openphotos/agents/`, and that module in `_MODULES` of `agents/registry.py`. Permission, arguments, limits and size are then checked as for the others. Frames and clips of a video use the limit `CLIPS`. **Adding a kind of link:** a function in `KINDS` of `agents/links.py`, which checks the access when the file is fetched.
+**Videos** are the work of `media/clips.py` (`server/README.md`, "Clips and pictures from large videos"): at most 300 MB are read for one answer or clip, and two of each are made at a time in the api. An app never gets video data: a clip is cut when its link is opened, 12 times a minute at most for a connection. Frames and clips have turns of their own, because a clip keeps its turn until its last byte is sent. What cannot be done (too long, outside the video, a camera RAW, a location that cannot be removed) is said before there is a link. Only for a file without an index, such as an MKV, that is known when the link is opened.
+
+**Adding a tool:** a function with `@tool(...)` in a module of `openphotos/agents/`, and that module in `_MODULES` of `agents/registry.py`. Permission, arguments, limits and size are then checked as for the others. **Adding a kind of link:** a function in `KINDS` of `agents/links.py`, which checks the access when the file is fetched.
 
 ## 6. Links to a file
 
@@ -82,7 +86,8 @@ Claude Code and a browser fetch files without a session, so the address itself i
 * 256 random bits; the database keeps only the SHA-256.
 * One file, ten minutes, as a download, `no-store`, `no-referrer`.
 * The connection, the switch, the account and the access to the photo are checked again when the file is fetched. After "Disconnect", or when an album is no longer shared, the link is a 404.
-* A file of somebody else comes without its location, unless they chose to include it for this album, as in the app. If it cannot be taken out, there is no link.
+* The address of a clip says nothing about it: its times and quality are in the database, so there is nothing to change. A clip can only be fetched whole.
+* A file of somebody else comes without its location, unless they chose to include it for this album, as in the app. If it cannot be taken out, there is no link. A clip has none of the file's metadata, for anybody, and one of somebody else's video is also freed of data inside the pictures. Whether that has to be done is asked again when the link is opened.
 * The address is in no log of the api or of Caddy. It is written as hexadecimal digits, because Cloudflare blanks those out in its own logs.
 
 Whoever is given a link within its ten minutes has the file. That is what a link is for.
@@ -138,7 +143,8 @@ A file name, an album name of somebody else, or words in a picture can say "igno
 * The design has not been reviewed by somebody outside the project.
 * What Anthropic keeps, and for how long, is between the person and Anthropic.
 * Limits are kept in the memory of the api, so a restart resets them.
+* Whoever fetches two clips very slowly keeps the others on the same server from fetching one, for ten minutes at most each time. Nothing else waits for that.
 
 ## 8. Not in this version
 
-Frames and clips of videos (being built), changes to albums, favorites and tags (next), uploads by apps, webhooks, API keys.
+Changes to albums, favorites and tags (next), uploads by apps, webhooks, API keys.
