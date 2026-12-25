@@ -1749,7 +1749,7 @@ then the old ones are deleted).
 ffmpeg and ffprobe parse hostile files with a large C code base, so they run like the image
 decoder: in a child process, never in the server (`media/ffmpeg.py`, `media/_tool_child.py`).
 
-* **No shell, clean environment, no stdin**: an argument list; only `PATH`, `LANG` and the like
+* **No shell, clean environment, no stdin** (or a pipe that brings the video, for clips): an argument list; only `PATH`, `LANG` and the like
   are passed, no database URL, keys or proxy variables; the working directory is the job's scratch
   directory and `TMPDIR` points there.
 * **Limits** (Linux, macOS): `RLIMIT_AS` (`OPENPHOTOS_VIDEO_MEMORY_MB`, 4096), `RLIMIT_CPU`,
@@ -1834,6 +1834,129 @@ and motion photos (the still and the clip are two assets), no anamorphic (non-sq
 correction, no Dolby Vision profile 5 handling (it is tone mapped as HDR10 and may look off), and
 the "one hour of 1080p in one hour" target has not been measured on the reference server (OP-033);
 `veryfast` is chosen to leave room.
+
+## Clips and pictures from large videos
+
+`media/clips.py` takes single moments and short clips out of a video without fetching all of it. An
+original can have tens of gigabytes, the bucket is far away and the disk is small. There is no route
+and no page for this: it is a Python interface for other parts of the server.
+
+```python
+cuts = VideoCuts(settings)  # one for the whole process, for example on app.state
+video = await load_video(db, keyring, user_id, asset_id)  # None: not theirs
+clean = await must_clean(db, viewer_library=..., library_id=video.library_id, asset_id=asset_id)
+
+sheet = await cuts.contact_sheet(store, video, max_bytes=100_000, count=16)
+sheet = await cuts.frames(store, video, 61.5, 64, count=9, max_bytes=100_000)
+clip = await cuts.clip(store, video, 60, 90, quality="preview", remove_location=clean)
+response = DecryptedStream(clip.body, clip.body, status_code=200, headers={...})
+```
+
+* `contact_sheet` and `frames` give one picture (WebP, or JPEG with `jpeg=True`) of at most
+  `max_bytes`, with several moments in reading order. The time is printed on each and is in
+  `sheet.times`: it is that of the picture, not the one asked for, and rounded up, so that asking for
+  it again gives the same picture. A contact sheet takes a key picture where one is close, because
+  that is cheap. `frames` gives the exact moments; if everything in between would be too much to
+  read or decode, it falls back to key pictures too.
+* `clip` cuts without encoding, so a clip begins at the key picture before `start`:
+  `clip.start` and `clip.length` are the real ones. `clip.size` is exact and known before the first
+  byte. `preview` is cut from the 720p copy (or from the original where that is what plays),
+  `original` from the original.
+* Somebody has to end `clip.body`: read it to its end or `aclose` it. `DecryptedStream` of
+  `media/delivery.py` does that when the client goes away too; Starlette's own `StreamingResponse`
+  does not, and the turn would be taken until the 10 minutes are over.
+* Release the database connection before the calls that read (`load_video` and `must_clean` are the
+  only ones that need it).
+
+### How it works
+
+The index (`moov`) of the file is read with one to three ranged requests, wherever it is
+(`mp4index.py`). It says which bytes hold which moment. Those are fetched in a few large ranges, up
+to six at once (`ranges.py`). They become a new small file with an index of its own (`mp4cut.py`):
+
+* for pictures it goes to ffmpeg through a pipe, bare pixels come back through another, and the
+  decoder child makes the WebP. **No file is written**;
+* for a clip that small file is the clip. No ffmpeg and no file: it is sent while it is read.
+
+Files without such an index (Matroska, AVI, MPEG-TS, MPEG-PS, MXF, fragmented MP4, a clip across a
+cut in an edit list) are read whole if that stays within the limit. ffmpeg packs them into a MOV or
+MP4 in a scratch directory (rules: "Where the decrypted video lives") without encoding, and the
+steps above go on with that. The directory goes when the call ends, or the clip has been sent or
+closed.
+
+**Why not a sparse file** with the index and the needed ranges filled in, for ffmpeg to read as if it
+were all there? That was tried in CI
+(ffmpeg 6.1, ext4, a file of 43 GB) and works: twelve pictures came out right, and the file took 74 MB
+on the disk. It was not chosen because
+* ffmpeg reads ahead into the holes and reports broken pictures every time, so a real fault cannot be
+  told from the way it is done;
+* it needs a file system with holes, and Cloudflare's documentation does not say which one its
+  containers have. Without holes the first large video fills the disk;
+* decrypted video lies on a disk for every call, and the original's metadata goes to ffmpeg and has to
+  be kept out of the clip afterwards;
+* each picture is a new start of ffmpeg (3.3 s for twelve, before anything is read).
+
+### Limits
+
+| | |
+|---|---|
+| Read from the bucket for one call | 300 MB of ciphertext, worked out before the pictures are read |
+| Calls at a time in one process | 2; the third waits up to 20 s, then `Busy`. A clip counts until its last byte is sent or it is closed, at most 10 minutes |
+| A clip | 60 s, plus what comes before `start` up to the key picture (at most 30 s) |
+| Pictures on a sheet | 64, and 6 billion pixels to decode for all of them |
+| ffmpeg | 2 GiB of address space, 90 s, `nice`, `OPENPHOTOS_VIDEO_THREADS` |
+| An index | 32 MiB |
+
+Everything that is refused is a `ClipError` with a `code` and a sentence that may be shown:
+`not_a_video`, `not_ready`, `outside_video` (with the length), `too_long`, `too_much` (with a length
+that would do, for a clip), `cannot_decode` (cinema RAW too), `location_not_removable`, `busy`,
+`no_room`, `expired` (a clip that was not fetched in time), `failed`. Errors of the bucket and of decryption
+come through as they are.
+
+### Location
+
+A clip never has anything of the file's metadata, for anyone: the new index is written from nothing
+and takes over only the decoder's settings, the rotation, the size and the language. So `udta`,
+Apple's keys, XMP, chapters and timed metadata tracks have no way into it; only the first picture and
+the first sound track are taken. With `remove_location=True` user data inside H.264 and HEVC pictures
+(some cameras keep a position there), units of an unknown kind and unknown boxes in the sample
+description go too. ProRes, VP8 and VP9 have no place for such data. For every other codec the clip is
+refused (`location_not_removable`). The sound itself is not looked into. `must_clean` in
+`sharing/cleaning.py` says whether it has to be done for a viewer.
+
+### What it costs
+
+Measured in CI (a GitHub runner, faster than a small container; the bucket answers after 260 ms, and
+then as fast as the test can encrypt):
+
+| | Time | Read | Requests | ffmpeg's memory |
+|---|---|---|---|---|
+| 43 GB, 4K H.264 of 80 Mbit/s: contact sheet of 12 | 3.0 s | 77 MB | 16 | 149 MB |
+| 9 pictures within 2 s | 1.8 s | 19 MB | 6 | 151 MB |
+| clip of 5 s from the original | 1.1 s | 57 MB | 10 | none |
+| two calls for 9 pictures at once | 2.0 s | 38 MB | 12 | 299 MB |
+| 720p copy, 3 min: contact sheet of 16 | 1.8 s | 11 MB | 18 | 80 MB |
+| 16 pictures within 60 s | 1.6 s | 20 MB | 7 | 79 MB |
+| clip of 60 s | 0.6 s | 25 MB | 4 | none |
+
+The server itself holds up to 48 MB of a clip that is being sent (86 MB more than before in the 4K
+case above). None of these wrote to the disk. `test_clips.py` prints the table's numbers again in
+every run.
+
+It runs in the api container: that one always answers, and the work is small. Playback and uploads
+go first: ffmpeg runs with `nice`, and at most two calls work at a time. When self-hosting, the
+api's `OPENPHOTOS_API_MEMORY` (1 GB by default) has to hold ffmpeg as well: about 150 MB a
+call for 4K H.264. 8K and 10-bit HEVC in 4K were not measured and need more. Files that
+have to be packed again need twice their size in the api's scratch space, which is its 64 MB `/tmp`
+in the production `compose.yml`; larger ones are refused with `no_room` there.
+
+### What it does not do
+
+No encoding, so no smaller clip from an original and no exact start. No clip across a cut in an edit
+list of a large file. The sound of a clip from a fragmented MP4 was 45 ms late in the tests (ffmpeg
+packs it that way); from all other kinds it was exact to 1 ms. Pictures of anamorphic video come out as they are stored. A video of which
+the index says something else than its pictures is refused or gives a strange picture, never more
+than the limits.
 
 ## Uploads
 

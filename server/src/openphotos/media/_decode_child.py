@@ -22,8 +22,9 @@ a RAW with ranged reads, decoded with the RAW's orientation and size in ``hint``
 With ``"task": "tiles"`` (OP-039) the child makes a deep-zoom pyramid instead
 (``openphotos.media.tiles``, parameters in ``"tiles"``) and the parts are the tiles. With
 ``"task": "pixels"`` it only decodes, to ``width`` x ``height`` (``openphotos.media.pixels``), and
-with ``"task": "webps"`` it encodes ``count`` pictures of that size, whose pixels it is sent. With
-``"task": "fitted"`` it makes each of the pictures, whose ``lengths`` it is told, smaller.
+with ``"task": "webps"`` it encodes ``count`` pictures of that size, whose pixels it is sent;
+``"task": "fitted"`` does it for one that may take ``max_bytes``. With ``"task": "shrunk"`` it makes
+each of the encoded pictures, whose ``lengths`` it is told, smaller.
 
 Response on the saved stdout: one JSON line, then the binary parts
 whose lengths the line lists (``parts``), in order.
@@ -155,6 +156,8 @@ def main(argv: list[str]) -> int:
         return _webps(out, network, data, request)
     if request.get("task") == "fitted":
         return _fitted(out, network, data, request)
+    if request.get("task") == "shrunk":
+        return _shrunk(out, network, data, request)
     want_preview = bool(request.get("want_preview", True))
     try:
         if mode == "raw":
@@ -236,8 +239,8 @@ def _webps(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int:
     return 0
 
 
-def _fitted(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int:
-    """The ``fitted`` task: a part for each picture, empty for one that cannot be opened."""
+def _shrunk(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int:
+    """The ``shrunk`` task: a part for each picture, empty for one that cannot be opened."""
     from openphotos.media import derive, pixels
 
     parts: list[bytes] = []
@@ -247,7 +250,7 @@ def _fitted(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int
         one = data[start : start + int(length)]
         start += int(length)
         try:
-            width, height, encoded = pixels.fitted(
+            width, height, encoded = pixels.shrunk(
                 one,
                 side=int(request["side"]),
                 max_bytes=int(request["max_bytes"]),
@@ -258,6 +261,28 @@ def _fitted(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int
         parts.append(encoded)
         sizes.append((width, height))
     _respond(out, {"ok": True, "network": network, "sizes": sizes}, parts)
+    return 0
+
+
+def _fitted(out: Any, network: str, data: bytes, request: dict[str, Any]) -> int:
+    """The ``fitted`` task: one part, the picture (``openphotos.media.pixels``)."""
+    from openphotos.media import derive, pixels
+
+    try:
+        width, picture = pixels.fitted(
+            data,
+            width=int(request["width"]),
+            height=int(request["height"]),
+            max_bytes=int(request["max_bytes"]),
+            jpeg=bool(request["jpeg"]),
+        )
+    except derive.DeriveError as exc:
+        _respond(out, {"ok": False, "code": exc.code, "message": exc.message}, [])
+        return 0
+    except MemoryError:
+        _respond(out, {"ok": False, "code": "memory", "message": "out of memory"}, [])
+        return 0
+    _respond(out, {"ok": True, "network": network, "width": width}, [picture])
     return 0
 
 

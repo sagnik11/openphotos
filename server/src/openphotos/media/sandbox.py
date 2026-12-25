@@ -361,23 +361,54 @@ async def webps(
     return parts
 
 
+async def fitted(
+    rgb: bytes,
+    limits: SandboxLimits,
+    *,
+    width: int,
+    height: int,
+    max_bytes: int,
+    jpeg: bool = False,
+    command: Sequence[str] | None = None,
+) -> tuple[int, bytes]:
+    """RGB rows as a WebP (or JPEG) of at most ``max_bytes``, with less quality and then smaller
+    if it has to be, and the width it got. Raises ``SandboxError`` like ``decode``."""
+    header, parts = await _ask(
+        {
+            "task": "fitted",
+            "max_pixels": limits.max_pixels,
+            "width": width,
+            "height": height,
+            "max_bytes": max_bytes,
+            "jpeg": jpeg,
+        },
+        rgb,
+        limits,
+        command,
+    )
+    got = header.get("width")
+    if len(parts) != 1 or len(parts[0]) > max_bytes or not isinstance(got, int):
+        raise SandboxError("output", "the decoder made another picture")
+    return got, parts[0]
+
+
 @dataclass(frozen=True)
-class Fitted:
-    """A picture made to fit (``fitted``)."""
+class Shrunk:
+    """A picture made smaller (``shrunk``)."""
 
     width: int
     height: int
     webp: bytes
 
 
-async def fitted(
+async def shrunk(
     encoded: Sequence[bytes],
     limits: SandboxLimits,
     *,
     side: int,
     max_bytes: int,
     command: Sequence[str] | None = None,
-) -> list[Fitted | None]:
+) -> list[Shrunk | None]:
     """Each picture as a WebP of at most ``max_bytes``, its longer side at most ``side`` (2048 at
     most), without any metadata. None for one that cannot be opened. One child makes them all.
     Raises ``SandboxError`` like ``decode``."""
@@ -385,7 +416,7 @@ async def fitted(
         return []
     header, parts = await _ask(
         {
-            "task": "fitted",
+            "task": "shrunk",
             "max_pixels": limits.max_pixels,
             "lengths": [len(one) for one in encoded],
             "side": side,
@@ -401,7 +432,7 @@ async def fitted(
         raise SandboxError("output", "the decoder's response is incomplete") from None
     if len(parts) != len(encoded) or len(sizes) != len(encoded):
         raise SandboxError("output", "the decoder made other pictures")
-    out: list[Fitted | None] = []
+    out: list[Shrunk | None] = []
     for part, (width, height) in zip(parts, sizes, strict=True):
         if not part:
             out.append(None)
@@ -409,7 +440,7 @@ async def fitted(
         webp = part[:4] == b"RIFF" and part[8:12] == b"WEBP"
         if not webp or len(part) > max_bytes or not (0 < width <= side and 0 < height <= side):
             raise SandboxError("output", "the decoder made other pictures")
-        out.append(Fitted(width, height, part))
+        out.append(Shrunk(width, height, part))
     return out
 
 

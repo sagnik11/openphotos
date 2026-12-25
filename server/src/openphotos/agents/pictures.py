@@ -14,7 +14,7 @@ from openphotos.crypto.errors import CryptoError
 from openphotos.crypto.store import EncryptedStore
 from openphotos.media import access
 from openphotos.media.delivery import VARIANTS, storage_failure
-from openphotos.media.sandbox import Fitted, SandboxError, SandboxLimits, fitted
+from openphotos.media.sandbox import SandboxError, SandboxLimits, Shrunk, shrunk
 from openphotos.storage.errors import StorageError
 
 log = logging.getLogger("openphotos.agents")
@@ -31,7 +31,7 @@ AT_ONCE = 2
 MIB = 1024 * 1024
 
 
-async def of(ctx: Context, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Fitted]:
+async def of(ctx: Context, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Shrunk]:
     """The pictures of these photos, which the person may see. One is missing when there is no
     picture of it (yet)."""
     if not ids:
@@ -52,7 +52,7 @@ async def of(ctx: Context, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Fitted]:
             max_pixels=settings.decode_max_pixels,
         )
         try:
-            made = await fitted(
+            made = await shrunk(
                 [data for _, data in there],
                 limits,
                 side=SIDES[len(there)],

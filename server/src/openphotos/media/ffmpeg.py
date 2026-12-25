@@ -4,9 +4,10 @@ The server never parses a video itself and never links ffmpeg: it starts the ``f
 ``ffmpeg`` executables, one process per call, and reads their output. This module holds
 
 * ``run_tool``: how a tool is started. No shell (an argument list), a clean environment, ``stdin``
-  closed, a wall-clock deadline that kills the whole process group, capped output, and, through
-  ``openphotos.media._tool_child`` on Linux and macOS, ``RLIMIT_AS``, ``RLIMIT_CPU`` and
-  ``RLIMIT_FSIZE``, ``no_new_privs`` and a new network namespace where the kernel allows it;
+  closed (or a pipe that brings the video, for ``openphotos.media.clips``), a wall-clock deadline
+  that kills the whole process group, capped output, and, through ``openphotos.media._tool_child``
+  on Linux and macOS, ``RLIMIT_AS``, ``RLIMIT_CPU`` and ``RLIMIT_FSIZE``, ``no_new_privs`` and a
+  new network namespace where the kernel allows it;
 * input hardening, in two layers. ``detect_demuxer`` looks at the first bytes and names the one
   demuxer allowed (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS, and for a file that is named as one
   MPEG-PS or MXF); the command line forces it with
@@ -28,7 +29,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -140,6 +141,19 @@ async def _read_lines(
     return b"".join(kept), total > cap
 
 
+async def _feed(stdin: asyncio.StreamWriter, source: AsyncIterator[bytes]) -> None:
+    """Sends ``source`` as fast as the tool reads. A tool may have enough before the end."""
+    try:
+        async for piece in source:
+            stdin.write(piece)
+            await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            stdin.close()
+
+
 async def run_tool(
     argv: Sequence[str],
     *,
@@ -150,8 +164,10 @@ async def run_tool(
     threads: int = 1,
     stdout_cap: int = MAX_PROBE_BYTES,
     on_stdout_line: Callable[[str], None] | None = None,
+    stdin: AsyncIterator[bytes] | None = None,
 ) -> ToolResult:
-    """Run one tool to completion in ``cwd``. Raises ``ToolError("timeout")`` after killing it
+    """Run one tool to completion in ``cwd``. What ``stdin`` raises is raised here, once the tool is
+    gone; closing it stays with the caller. Raises ``ToolError("timeout")`` after killing it
     and its children. A non-zero exit is returned, not raised: the caller knows what it means."""
     command = wrap_command(
         argv,
@@ -161,7 +177,7 @@ async def run_tool(
     )
     proc = await asyncio.create_subprocess_exec(
         *command,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=_env(cwd),
@@ -175,10 +191,14 @@ async def run_tool(
         asyncio.ensure_future(_read_capped(proc.stderr, MAX_STDERR_BYTES)),
         asyncio.ensure_future(proc.wait()),
     ]
+    if stdin is not None and proc.stdin is not None:
+        tasks.append(asyncio.ensure_future(_feed(proc.stdin, stdin)))
     try:
         await asyncio.wait_for(asyncio.shield(asyncio.gather(*tasks)), timeout)
     except BaseException as exc:
         _kill(proc)  # timeout, cancellation or error: no child may outlive the job
+        for task in tasks[3:]:
+            task.cancel()  # nobody reads what the pipe would still bring
         with contextlib.suppress(Exception):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
         for task in tasks:
