@@ -39,7 +39,7 @@ from openphotos.export.service import Archive, Labels, Reader, Scope
 from openphotos.ids import uuid7
 from openphotos.keys.errors import KeyLifecycleError
 from openphotos.media.delivery import SECURITY_HEADERS, content_disposition
-from openphotos.ml.features import PEOPLE, switched_on
+from openphotos.ml.features import PEOPLE, TEXT, switched_on
 from openphotos.sharing import downloads
 from openphotos.sharing.zipstream import ZipSizeError, archive_size, stream_zip
 from openphotos.storage.errors import StorageError
@@ -116,6 +116,11 @@ class LinkIn(ScopeIn):
         description="Write the names of the people in each photo into its files: only people the "
         "user has named and not hidden, and none while people is switched off",
     )
+    include_text: bool = Field(
+        False,
+        description="Write the text that was read in each photo into its JSON file. None while "
+        "text in photos is switched off",
+    )
     leave_out: list[uuid.UUID] = Field(
         default_factory=list,
         max_length=1000,
@@ -133,7 +138,7 @@ class LinkOut(ApiModel):
 
 class PartLabels(RequestModel):
     """The rest of a link: what the archive says about itself (``service.Labels``), and whether the
-    names of people are in it, which are the caller's own."""
+    names of people and the text in the photos are in it, which are the caller's own."""
 
     export: uuid.UUID
     started: date
@@ -143,6 +148,7 @@ class PartLabels(RequestModel):
     library: bool = False
     left_out: int = Field(default=0, ge=0, le=1000)
     people: bool = False
+    text: bool = False
 
     def labels(self) -> Labels:
         return Labels(
@@ -195,8 +201,13 @@ async def _build(
     people = part.people and lib.people
     if people:
         people = bool(await db.scalar(select(switched_on(PEOPLE, lib.library_id))))
+    text = part.text and TEXT.allowed(request.app.state.settings)
+    if text:
+        text = bool(await db.scalar(select(switched_on(TEXT, lib.library_id))))
     try:
-        return await service.build(db, keyring, lib.library_id, ids, part.labels(), people=people)
+        return await service.build(
+            db, keyring, lib.library_id, ids, part.labels(), people=people, text=text
+        )
     except KeyLifecycleError as exc:
         raise api_error(exc.status, exc.code, exc.message) from None
 
@@ -248,6 +259,7 @@ async def create_export_link(
         library=scope.kind == "library",
         left_out=left_out,
         people=body.include_people,
+        text=body.include_text,
     )
     archive = await _build(request, db, lib, ids, rest)
     size = archive_size(archive.planned.entries)

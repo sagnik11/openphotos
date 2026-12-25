@@ -1,4 +1,4 @@
-"""The frame around one ``embed`` or ``faces`` job::
+"""The frame around one ``embed``, ``faces`` or ``text`` job::
 
     @register(STAGE_FACES, version="1", quiet=True, timeout=300)
     async def faces(ctx: JobContext) -> None:
@@ -16,8 +16,8 @@ statements more than the work itself. The time is what passed since the job befo
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Awaitable
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, TypeVar
 
 from sqlalchemy import text
 
@@ -29,6 +29,8 @@ from openphotos.ml.features import Feature
 from openphotos.ml.sessions import SESSIONS, Session, Sessions
 
 RETRY_MODEL_SECONDS = 600
+
+T = TypeVar("T")
 
 
 @contextlib.asynccontextmanager
@@ -73,6 +75,12 @@ class Item:
     def onnx(self, name: str) -> contextlib.AbstractAsyncContextManager[Session]:
         """The model file ``name`` of the manifest, ready to run."""
         return self._timed(self._sessions.onnx(self.model.files[name], self._obtain))
+
+    def opened(
+        self, name: str, open_: Callable[[bytes], T]
+    ) -> contextlib.AbstractAsyncContextManager[T]:
+        """A file of the manifest that is no model, as ``open_`` makes it of its bytes."""
+        return self._timed(self._sessions.use(self.model.files[name], self._obtain, open_))
 
     async def keep(self, *names: str) -> None:
         """Have these files of the model in the bucket too, for the api."""

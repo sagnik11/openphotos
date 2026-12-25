@@ -1,11 +1,13 @@
-"""Smart search and people: state, switches, the notice and deletion
+"""Smart search, people and text in photos: state, switches, the notice and deletion
 (docs/design/search-and-people.md, sections 2, 6 and 7.1).
 
 * ``GET /api/ml``: what there is, whether it is on, and how far it is with the caller's library.
 * ``PUT /api/ml/server``: the owner's switches, pause, and "Continue" when the cost was asked about.
 * ``PUT /api/ml/me``: people for the caller's own library.
 * ``POST /api/ml/notice``: the caller has read the notice.
-* ``POST /api/ml/search/delete``, ``POST /api/ml/people/delete``: switch off and delete.
+* ``POST /api/ml/search/delete``, ``POST /api/ml/people/delete``, ``POST /api/ml/text/delete``:
+  switch off and delete.
+* ``GET /api/assets/{id}/text``: what was read in a photo of the caller's own.
 
 A feature the operator switched off does not exist here: ``available`` is false and its routes
 answer 404.
@@ -16,6 +18,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
@@ -23,15 +26,30 @@ from openphotos.api.keys import get_store, require_keys_ready
 from openphotos.api.library import Lib
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.audit import audit
-from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, Owner
+from openphotos.auth.deps import AppSettings, CurrentPrincipal, Db, Owner, reads_only
 from openphotos.config import Settings
+from openphotos.db.models import Asset
 from openphotos.keys.sql import SqlKeyRepository
-from openphotos.ml import erase, features, progress
-from openphotos.ml.features import NOTICE_VERSION, PEOPLE, SEARCH, SETTING_PAUSED, Feature, Overview
+from openphotos.media import access
+from openphotos.ml import erase, features, photo_text, progress
+from openphotos.ml.features import (
+    NOTICE_VERSION,
+    PEOPLE,
+    SEARCH,
+    SETTING_PAUSED,
+    TEXT,
+    Feature,
+    Overview,
+)
 from openphotos.storage.protocol import ObjectStore
 
 router = APIRouter(
     prefix="/ml",
+    tags=["smart search and people"],
+    dependencies=[Depends(require_keys_ready)],
+    responses=error_responses(401, 403, 404, 409),
+)
+photos = APIRouter(
     tags=["smart search and people"],
     dependencies=[Depends(require_keys_ready)],
     responses=error_responses(401, 403, 404, 409),
@@ -71,12 +89,14 @@ class NoticeOut(ApiModel):
 class MlOut(ApiModel):
     search: FeatureOut
     people: PeopleOut
+    text: FeatureOut
     notice: NoticeOut
 
 
 class ServerSwitches(RequestModel):
     search: bool | None = None
     people: bool | None = None
+    text: bool | None = None
     paused: bool | None = None
     continue_: Literal[True] | None = Field(None, alias="continue")
 
@@ -98,7 +118,8 @@ class ErasedOut(ApiModel):
     people: int
     pictures: int
     vectors: int = Field(
-        description="Of faces. For search: the photos and videos (a video has up to three)"
+        description="Of faces. For search: the photos and videos (a video has up to three). For "
+        "text: the photos with text"
     )
 
 
@@ -178,6 +199,7 @@ async def _look(db: AsyncSession, settings: Settings, lib: Lib, *, owner: bool) 
     return MlOut(
         search=FeatureOut(**_describe(SEARCH, now, settings, lib, owner=owner)),
         people=PeopleOut(**people),
+        text=FeatureOut(**_describe(TEXT, now, settings, lib, owner=owner)),
         notice=NoticeOut(
             version=NOTICE_VERSION,
             answered=isinstance(answered, int) and answered >= NOTICE_VERSION,
@@ -202,7 +224,7 @@ async def put_server(
     if not features.available(settings):
         raise api_error(404, "not_found", "This server does not have this feature.")
     repo, look = SqlKeyRepository(db), False
-    for feature, on in ((SEARCH, body.search), (PEOPLE, body.people)):
+    for feature, on in ((SEARCH, body.search), (PEOPLE, body.people), (TEXT, body.text)):
         if on is None:
             continue
         _require(feature, settings)
@@ -317,6 +339,41 @@ async def delete_search(request: Request, owner: Owner, db: Db, settings: AppSet
     erased = await _erase(request, db, SEARCH, actor_id=owner.user.id, library_id=None)
     request.app.state.vector_index.clear()
     return erased
+
+
+@router.post("/text/delete", response_model=ErasedOut)
+async def delete_text(request: Request, owner: Owner, db: Db, settings: AppSettings) -> ErasedOut:
+    _require(TEXT, settings)
+    erased = await _erase(request, db, TEXT, actor_id=owner.user.id, library_id=None)
+    request.app.state.text_index.clear()
+    return erased
+
+
+class TextOut(ApiModel):
+    text: str | None = Field(description="A line each. Null: none was found, or nobody looked yet")
+
+
+@photos.get("/assets/{asset_id}/text", response_model=TextOut)
+@reads_only
+async def text_in_photo(
+    asset_id: uuid.UUID, request: Request, lib: Lib, db: Db, settings: AppSettings
+) -> TextOut:
+    """Always null for a photo somebody shared with the caller."""
+    _require(TEXT, settings)
+    mine = await db.scalar(
+        select(features.switched_on(TEXT, lib.library_id)).where(
+            Asset.id == asset_id,
+            Asset.library_id == lib.library_id,
+            Asset.purge_requested_at.is_(None),
+        )
+    )
+    if mine is None and await access.readable_asset(db, lib.user_id, asset_id) is None:
+        raise api_error(404, "not_found", "No such file.")
+    if not mine:
+        return TextOut(text=None)
+    keyring = request.app.state.keyring
+    found = await photo_text.texts_of(db, keyring, lib.library_id, [asset_id])
+    return TextOut(text=found.get(asset_id))
 
 
 @router.post("/people/delete", response_model=ErasedOut)

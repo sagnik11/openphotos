@@ -1,8 +1,10 @@
 """``POST /api/search``: photos by what they show, or like another photo
 (docs/design/search-and-people.md, section 7.2).
 
-It finds what a listing with the same filter would show, in another order, and nothing else. The
-text is in the body, so that it is in no address and no access log, and it is not kept.
+It finds what a listing with the same filter would show, in another order, and nothing else. Words
+written in a photo are found in the caller's own photos only.
+
+The text is in the body, so that it is in no address and no access log, and it is not kept.
 """
 
 import uuid
@@ -69,7 +71,7 @@ class SearchHit(ApiModel):
 
 
 class SearchOut(ApiModel):
-    items: list[SearchHit]  # name matches first, then the most alike
+    items: list[SearchHit]  # matches of the name first, of text in the photo, then the most alike
     indexed: int  # of the library, or of the albums in the filter
     total: int
     ready: bool = Field(description="False: only names were compared, or not all photos yet")
@@ -81,7 +83,8 @@ class SearchOut(ApiModel):
 async def search(
     body: SearchIn, request: Request, lib: Lib, db: Db, settings: AppSettings
 ) -> SearchOut:
-    if features.SEARCH not in features.available(settings):
+    here = features.available(settings)
+    if features.SEARCH not in here and features.TEXT not in here:
         raise api_error(404, "search_off", "This server does not have this feature.")
     flt = await prepare_filter(
         db, lib.user_id, lib.library_id, body.filter.to_filter(), people=lib.people
@@ -89,9 +92,10 @@ async def search(
     answer = await service.search(
         db,
         index=request.app.state.vector_index,
+        texts=request.app.state.text_index if features.TEXT in here else None,
         keyring=request.app.state.keyring,
         store=await get_store(request, db),
-        model=manifest.model(features.SEARCH.name),
+        model=manifest.model(features.SEARCH.name) if features.SEARCH in here else None,
         user_id=lib.user_id,
         library_id=lib.library_id,
         flt=flt,

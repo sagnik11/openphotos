@@ -27,10 +27,12 @@ STAGE_TILES_BACKFILL = "tiles-backfill"
 # Photos in shared albums (OP-063, ``openphotos.jobs.location``): how to send them without their
 # location. Per library, no payload.
 STAGE_LOCATION_CHECK = "location-check"
-# Smart search and people (``openphotos.ml``). ``embed`` and ``faces`` belong to an asset and have
-# no payload; ``people-group`` is per library; ``ml-backfill`` is periodic and instance wide.
+# Smart search and people (``openphotos.ml``). ``embed``, ``faces`` and ``text`` belong to an asset
+# and have no payload; ``people-group`` is per library; ``ml-backfill`` is periodic and instance
+# wide.
 STAGE_EMBED = "embed"
 STAGE_FACES = "faces"
+STAGE_TEXT = "text"
 STAGE_PEOPLE_GROUP = "people-group"
 STAGE_ML_BACKFILL = "ml-backfill"
 STAGE_UPLOAD_VERIFY = "upload-verify"  # payload: {"uploadId": str}

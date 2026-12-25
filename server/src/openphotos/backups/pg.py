@@ -46,9 +46,10 @@ _LIBPQ_QUERY = {
 }
 _STDERR_LIMIT = 8 * 1024
 READ_SIZE = 64 * 1024
-# Vectors of pictures and faces: large, and what a backup should not carry around. And what is kept
+# Vectors of pictures and faces: large, and what a backup should not carry around. What was read in
+# photos: deleting it has to reach it, and it can be read again. And what is kept
 # for a minute only, to undo a merge of two people.
-REMADE_TABLES = ("asset_vectors", "face_vectors", "people_merges")
+REMADE_TABLES = ("asset_vectors", "face_vectors", "asset_texts", "people_merges")
 
 
 MAJOR = "{major}"

@@ -1,4 +1,5 @@
-"""Vectors of pictures and faces, sealed for a database column (design section 2.6).
+"""Vectors of pictures and faces, and the text in photos, sealed for a database column (design
+section 2.6).
 
 ::
 
@@ -15,6 +16,8 @@ authenticated: a value moved to another photo, face, library, part or model does
 rows that exist. A new master key only wraps the library keys anew.
 
 The bytes of the vector itself (float16, little endian) are the business of ``openphotos.ml``.
+The text in a photo is sealed in the same way, as a kind of its own, in place of a vector (UTF-8,
+a line each).
 """
 
 import struct
@@ -38,6 +41,7 @@ OVERHEAD = _PREFIX.size + p.NONCE_LEN + p.TAG_LEN  # 33 bytes more than the vect
 class VectorKind(IntEnum):
     ASSET = 0x01  # row id = asset id, part = the frame of a video (0 for a photo)
     FACE = 0x02  # row id = face id, part = 0
+    TEXT = 0x03  # row id = asset id, part = 0
 
 
 def key_version(sealed: bytes) -> int:
