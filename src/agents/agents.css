@@ -1,0 +1,34 @@
+/* Connected apps: the question at /connect and the section on the Account page. Tokens only. */
+.auth-card h2 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.connect-facts,
+.connect-how ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.connect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block-start: var(--space-5);
+}
+
+/* A name an app gave itself, or a long address, never widens the page. */
+.auth-card h1,
+.auth-card p,
+.connect-facts li,
+.connect-how code {
+  overflow-wrap: anywhere;
+}
+
+.connect-how summary {
+  min-height: var(--target-min);
+  align-content: center;
+  cursor: pointer;
+}

@@ -20,6 +20,7 @@ import { describeAgent, formatDate } from './format'
 import { Panel, ReauthPrompt } from './shared'
 
 const MlSection = lazy(() => import('../../ml/MlSection').then((m) => ({ default: m.MlSection })))
+const AgentsSection = lazy(() => import('../../agents/AgentsSection').then((m) => ({ default: m.AgentsSection })))
 
 function ProfileSection() {
   const { t } = useTranslation()
@@ -238,6 +239,7 @@ export function AccountPage({ uploading = false }: { uploading?: boolean }) {
       <SessionsSection />
       <StorageSection />
       <Suspense fallback={null}>
+        <AgentsSection />
         <MlSection uploading={uploading} />
       </Suspense>
       <AppearanceSection />

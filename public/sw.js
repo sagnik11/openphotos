@@ -4,7 +4,8 @@
 // It keeps only the files of that page. The app itself (index.html and /assets/) is never stored or answered
 // here, so after a deploy no tab or installed app can be held on old files or get a mix of old and new ones.
 // It never touches /api: sign-in, uploads, video ranges, the live event stream and downloads go to the network as if
-// there were no worker, and no photo, thumbnail, name or answer of the server is ever stored.
+// there were no worker, and no photo, thumbnail, name or answer of the server is ever stored. The same goes for /mcp
+// and /.well-known/, where connected apps ask.
 //
 // TO SWITCH THE WORKER OFF FOR EVERYONE: set ENABLED to false and deploy. Browsers fetch this file again on the next
 // visit; it then removes its cache and unregisters itself. Never delete this file instead: a browser that gets a 404
@@ -39,7 +40,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event
   if (!ENABLED || request.method !== 'GET') return
   const url = new URL(request.url)
-  if (url.origin !== self.location.origin || /^\/api(\/|$)/i.test(url.pathname)) return
+  if (url.origin !== self.location.origin || /^\/(api|mcp|\.well-known)(\/|$)/i.test(url.pathname)) return
   if (request.mode === 'navigate') event.respondWith(fromNetwork(request, '/offline.html'))
   else if (FILES.includes(url.pathname)) event.respondWith(fromNetwork(request, url.pathname))
 })

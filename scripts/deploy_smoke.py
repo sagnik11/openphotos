@@ -409,6 +409,16 @@ def check_web(client: Client) -> None:
     check((spa.header("Content-Type") or "").startswith("text/html"), "SPA fallback is not HTML")
     expect(client.request("GET", "/assets/does-not-exist.js"), 404, "missing asset")
     expect(client.request("GET", "/api/internal/anything"), 404, "/api/internal")
+    # Connected apps: the api answers, not the web client (docs/design/connecting-agents.md).
+    door = expect(client.request("GET", "/mcp"), 401, "/mcp")
+    check("resource_metadata=" in (door.header("WWW-Authenticate") or ""), "/mcp: no challenge")
+    for path, status in (
+        ("oauth-protected-resource/mcp", 200),
+        ("oauth-authorization-server/api/auth", 200),
+        ("openid-configuration", 404),
+    ):
+        found = expect(client.request("GET", f"/.well-known/{path}"), status, path)
+        check((found.header("Content-Type") or "").startswith("application/json"), path)
 
     health = expect(
         client.request("GET", "/api/health", headers={"Accept-Encoding": "gzip"}),

@@ -189,7 +189,20 @@ Everyone needs an account to see anything. There are no public links.
 | **Export** everything, an album or a selection: your untouched originals, with a JSON and an XMP file for each photo (date, place, favorite, tags, your corrections, and the names of people if you ask for them) and a file per album, in ZIP parts of a size you pick. Each part works on its own and can be downloaded again | Available |
 | **Import** an OpenPhotos export, or a folder of photos with XMP files: favorites, tags (also the keywords other programs put into XMP files), corrected dates and places, and albums with their order and cover come back. Photos you already have are not uploaded again, and an interrupted import can be run again | Available |
 
-## 10. Privacy and quality
+## 10. Connecting Claude
+
+| Feature | Status |
+|---|---|
+| Connect Claude (web, desktop, phone or Claude Code) to your own photos, by signing in to your server. No keys to copy | Available |
+| Claude can search by description, people, albums, places, dates and tags, look at pictures, and give you a link to an original that works for ten minutes. It sees what you see, and nothing of other people's libraries | Available |
+| It can't delete, share, upload, or change accounts and settings | Available |
+| See what is connected and when it was last used, and disconnect it at once. The owner can switch it off for everybody | Available |
+| Let Claude make albums and set favorites and tags, if you allow it | Planned |
+| Let Claude look into videos and cut out a clip | Planned |
+
+Pictures that Claude looks at are sent to Anthropic, the company behind it. How it is kept safe: [docs/design/connecting-agents.md](./design/connecting-agents.md).
+
+## 11. Privacy and quality
 
 | Feature | Status |
 |---|---|

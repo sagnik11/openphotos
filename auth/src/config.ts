@@ -34,6 +34,8 @@ export interface Config {
   passkeyRpId: string;
   /** Origins a passkey ceremony may come from (default: the public URL). */
   passkeyOrigins: string[];
+  /** Whether apps such as Claude may be connected (`OPENPHOTOS_AGENTS`; src/connect.ts). */
+  agents: boolean;
 }
 
 export class ConfigError extends Error {}
@@ -122,6 +124,9 @@ export function loadConfig(env: Env = process.env): Config {
   if (setupToken !== null && (setupToken.length < 16 || setupToken.length > 256)) {
     throw new ConfigError('OPENPHOTOS_SETUP_TOKEN must be 16 to 256 characters');
   }
+  // OAuth needs https, or a server on the same computer.
+  const { protocol, hostname } = new URL(publicUrl);
+  const secureOrLocal = protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
   return {
     environment,
     host: str(env, 'OPENPHOTOS_AUTH_HOST', '127.0.0.1'),
@@ -143,5 +148,6 @@ export function loadConfig(env: Env = process.env): Config {
     rateLimitEnabled: bool(env, 'OPENPHOTOS_RATE_LIMIT_ENABLED', true),
     passkeyRpId,
     passkeyOrigins,
+    agents: bool(env, 'OPENPHOTOS_AGENTS', true) && secureOrLocal,
   };
 }

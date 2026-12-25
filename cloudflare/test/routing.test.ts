@@ -19,6 +19,17 @@ describe('classify (the routes of deploy/Caddyfile)', () => {
     ['GET', '/', 'static'],
     ['GET', '/settings/keys', 'static'],
     ['GET', '/assets/index-abc.js', 'static'],
+    // Connected apps: the endpoint and the documents for the sign-in.
+    ['POST', '/mcp', 'api'],
+    ['GET', '/mcp', 'api'],
+    ['GET', '/.well-known/oauth-protected-resource', 'api'],
+    ['GET', '/.well-known/oauth-protected-resource/mcp', 'api'],
+    ['GET', '/.well-known/oauth-authorization-server/api/auth', 'api'],
+    ['GET', '/.well-known/openid-configuration/api/auth', 'api'],
+    ['GET', '/mcp/', 'static'],
+    ['GET', '/mcpx', 'static'],
+    ['GET', '/connect', 'static'],
+    ['GET', '/.well-known/security.txt', 'static'],
     // Not under /api/: the web client (SPA fallback), as with Caddy.
     ['GET', '/api', 'static'],
   ])('%s %s goes to %s', (method, path, kind) => {

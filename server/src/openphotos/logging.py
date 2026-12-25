@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
@@ -40,6 +41,19 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+#: Addresses that open a file by themselves (``openphotos.agents.links``).
+_SECRET_PATHS = re.compile(r"(/api/agents/files/)[^/?\s]+")
+
+
+def hide_secret_paths(record: logging.LogRecord) -> bool:
+    """A filter for the access log, which has the path of every request."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            _SECRET_PATHS.sub(r"\1...", a) if isinstance(a, str) else a for a in record.args
+        )
+    return True
+
+
 class ContextLogger(logging.LoggerAdapter[logging.Logger]):
     """Adds its own fields to those of a line. (``LoggerAdapter`` drops the line's.)"""
 
@@ -57,5 +71,8 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    access = logging.getLogger("uvicorn.access")
+    if hide_secret_paths not in access.filters:
+        access.addFilter(hide_secret_paths)
     for name in QUIET_LIBRARIES:
         logging.getLogger(name).setLevel(max(root.level, logging.INFO))

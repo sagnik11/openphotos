@@ -12,10 +12,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from openphotos import __version__
+from openphotos.agents.connections import KeyCache
+from openphotos.agents.pictures import AT_ONCE as AGENT_PICTURES_AT_ONCE
 from openphotos.api import (
     admin,
     admin_jobs,
     admin_storage,
+    agents,
     assets,
     dates,
     downloads,
@@ -74,6 +77,8 @@ Sign-in, sessions, invites and user management are handled by the auth service u
 
 Every `POST`, `PUT`, `PATCH` and `DELETE` request must send the header
 `{CSRF_HEADER}: 1`, or it is refused with 403 `csrf_failed`.
+
+Connected apps talk to `/mcp` with a token of their own (docs/design/connecting-agents.md).
 """
 
 
@@ -146,6 +151,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # The vectors of the libraries that were searched lately, and the limit on searches, per user.
     app.state.vector_index = VectorIndex()
     app.state.search_limiter = RateLimiter()
+    # Connected apps: the public keys of their tokens, the limits per connection, and how many
+    # answers with pictures are made at once.
+    app.state.agent_keys = KeyCache()
+    app.state.agent_limiter = RateLimiter()
+    app.state.agent_pictures = asyncio.Semaphore(AGENT_PICTURES_AT_ONCE)
     # How many originals may be checked for a location at once while a download waits (OP-063).
     app.state.location_checks = asyncio.Semaphore(cleaning.AT_ONCE)
     # How far this process got with sending each part of an export (OP-064).
@@ -162,6 +172,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(CSRFMiddleware)
     if settings.worker_sleep == "on":
         app.add_middleware(WakeHeaderMiddleware)
+    app.include_router(agents.root)  # /mcp and /.well-known/oauth-...
+    app.include_router(agents.router, prefix="/api")
     app.include_router(health.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")

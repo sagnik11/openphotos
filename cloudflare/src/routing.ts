@@ -7,6 +7,9 @@
 //   PUT /api/uploads/file            the same (a small file as a whole)
 //   /api/events, /api/events/*       api container, server-sent events
 //   /api/*                           api container, 1 MiB bodies
+//   /mcp                             api container, 1 MiB bodies: connected apps such as Claude
+//   /.well-known/oauth-*,            the same: where such an app finds the sign-in. What the api does not
+//   /.well-known/openid-config...    know is a 404 there, never the web client's index.html
 //   everything else                  the web client (static assets, SPA fallback)
 //
 // Like Caddy's path matcher, matching is on the percent-decoded, lower-cased path, so
@@ -23,6 +26,7 @@ export type Route =
   | { kind: 'static'; hashedAsset: boolean };
 
 const UPLOAD_BODY = /^\/api\/uploads\/(?:file|[^/]+\/parts\/[0-9]+)$/;
+const CONNECT = /^\/(?:mcp|\.well-known\/(?:oauth-|openid-configuration).*)$/s;
 const PMTILES = /^\/api\/maps\/[^/]+\.pmtiles$/;
 
 /** The path as matchers see it, or null if it is not valid percent-encoding. */
@@ -50,5 +54,6 @@ export function classify(method: string, pathname: string): Route {
   if (path.startsWith('/api/')) {
     return { kind: 'api', bodyLimit: BODY_LIMITS.default, stream: PMTILES.test(path) ? 'pmtiles' : 'default' };
   }
+  if (CONNECT.test(path)) return { kind: 'api', bodyLimit: BODY_LIMITS.default, stream: 'default' };
   return { kind: 'static', hashedAsset: path.startsWith('/assets/') };
 }

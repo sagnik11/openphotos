@@ -10,6 +10,7 @@ import { toNodeHandler } from 'better-auth/node';
 import { BASE_PATH, type Auth } from './auth.ts';
 import { setClientIpHeader } from './client-ip.ts';
 import type { Config } from './config.ts';
+import { AUTHORIZE_PATH, CONNECT_ROUTES, TOKEN_PATH, cleanAuthorize, cleanToken } from './connect.ts';
 import { isDatabaseUnavailable, pingDatabase, type Pingable } from './db.ts';
 import { BASE_ROUTES, guardRequest, routeTable, type RouteTable } from './guard.ts';
 import { log } from './log.ts';
@@ -30,6 +31,10 @@ function internalError(): Response {
   return new Response(JSON.stringify(body), { status: 500, headers: JSON_HEADERS });
 }
 
+function toConnectPage(error: string): Response {
+  return new Response(null, { status: 302, headers: { location: `/connect?error=${error}`, 'cache-control': 'no-store' } });
+}
+
 /**
  * Better Auth's handler behind the guard. Tests call this directly with `Request` objects.
  *
@@ -37,10 +42,19 @@ function internalError(): Response {
  * instead of dropping the connection or taking the process down. Better Auth turns most errors
  * into its own 500, so a 5xx is checked against the database (`SELECT 1`) before it is passed on.
  */
-export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...BASE_ROUTES, ...PASSKEY_ROUTES }), database?: Pingable) {
-  return async (request: Request): Promise<Response> => {
-    const refused = guardRequest(request, BASE_PATH, routes);
+export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...BASE_ROUTES, ...PASSKEY_ROUTES, ...CONNECT_ROUTES }), database?: Pingable) {
+  return async (received: Request): Promise<Response> => {
+    const refused = guardRequest(received, BASE_PATH, routes);
     if (refused) return refused;
+    let request = received;
+    const { pathname } = new URL(received.url);
+    if (pathname === `${BASE_PATH}${TOKEN_PATH}`) request = cleanToken(received);
+    const authorizing = pathname === `${BASE_PATH}${AUTHORIZE_PATH}`;
+    if (authorizing) {
+      const clean = cleanAuthorize(received, { publicUrl: auth.options.baseURL });
+      if (!clean) return toConnectPage('invalid_request');
+      request = clean;
+    }
     let response: Response;
     try {
       response = await auth.handler(request);
@@ -55,6 +69,10 @@ export function createHandler(auth: Auth, routes: RouteTable = routeTable({ ...B
     if (response.status >= 500 && database && !(await pingDatabase(database))) {
       log.warn('request failed: database unavailable', { status: response.status });
       return databaseUnavailable();
+    }
+    // A person looks at this one: the page, not JSON (404: the feature is off).
+    if (authorizing && response.status >= 400 && response.status < 500) {
+      return toConnectPage(response.status === 429 ? 'busy' : response.status === 404 ? 'off' : 'invalid_client');
     }
     // Auth responses carry session state; never let a cache keep them.
     const headers = new Headers(response.headers);

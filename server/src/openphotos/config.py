@@ -183,6 +183,9 @@ class Settings(BaseSettings):
     # the feature is absent, with no job, no model file and no route. The owner has their own.
     smart_search: Literal["on", "off"] = "on"
     faces: Literal["on", "off"] = "on"
+    # Connecting an app such as Claude (docs/design/connecting-agents.md): the operator's switch.
+    # "off": there is no ``/mcp``. The owner has their own switch.
+    agents: Literal["on", "off"] = "on"
     # What the worker costs (``openphotos.ml.prices``), for example "cloudflare/standard-4".
     worker_price: str | None = None
     # Video (OP-028); see server/README.md "Video". ffmpeg and ffprobe run as sandboxed children.

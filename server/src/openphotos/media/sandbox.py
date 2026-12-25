@@ -361,6 +361,58 @@ async def webps(
     return parts
 
 
+@dataclass(frozen=True)
+class Fitted:
+    """A picture made to fit (``fitted``)."""
+
+    width: int
+    height: int
+    webp: bytes
+
+
+async def fitted(
+    encoded: Sequence[bytes],
+    limits: SandboxLimits,
+    *,
+    side: int,
+    max_bytes: int,
+    command: Sequence[str] | None = None,
+) -> list[Fitted | None]:
+    """Each picture as a WebP of at most ``max_bytes``, its longer side at most ``side`` (2048 at
+    most), without any metadata. None for one that cannot be opened. One child makes them all.
+    Raises ``SandboxError`` like ``decode``."""
+    if not encoded:
+        return []
+    header, parts = await _ask(
+        {
+            "task": "fitted",
+            "max_pixels": limits.max_pixels,
+            "lengths": [len(one) for one in encoded],
+            "side": side,
+            "max_bytes": max_bytes,
+        },
+        b"".join(encoded),
+        limits,
+        command,
+    )
+    try:
+        sizes = [(int(w), int(h)) for w, h in header["sizes"]]  # type: ignore[attr-defined]
+    except (KeyError, TypeError, ValueError):
+        raise SandboxError("output", "the decoder's response is incomplete") from None
+    if len(parts) != len(encoded) or len(sizes) != len(encoded):
+        raise SandboxError("output", "the decoder made other pictures")
+    out: list[Fitted | None] = []
+    for part, (width, height) in zip(parts, sizes, strict=True):
+        if not part:
+            out.append(None)
+            continue
+        webp = part[:4] == b"RIFF" and part[8:12] == b"WEBP"
+        if not webp or len(part) > max_bytes or not (0 < width <= side and 0 < height <= side):
+            raise SandboxError("output", "the decoder made other pictures")
+        out.append(Fitted(width, height, part))
+    return out
+
+
 async def _ask(
     request: Mapping[str, object],
     data: bytes | bytearray,

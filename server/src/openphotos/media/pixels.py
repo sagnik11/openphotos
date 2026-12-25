@@ -1,8 +1,8 @@
-"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``), and small
-pictures made of pixels.
+"""The bare pixels of a picture, for the models that look at it (``openphotos.ml``), small
+pictures made of pixels, and pictures that must not be larger than so many bytes.
 
-Runs in the decoder child (``openphotos.media.sandbox.pixels`` and ``.webps``), which imports
-libvips.
+Runs in the decoder child (``openphotos.media.sandbox.pixels``, ``.webps`` and ``.fitted``), which
+imports libvips.
 """
 
 from typing import Any
@@ -58,6 +58,8 @@ def pixels(
 
 
 WEBP_QUALITY = 80
+MIN_FIT_BYTES = 4096
+MIN_FIT_SIDE = 64
 
 
 def webps(rgb: bytes, *, width: int, height: int, count: int) -> list[bytes]:
@@ -76,3 +78,29 @@ def webps(rgb: bytes, *, width: int, height: int, count: int) -> list[bytes]:
     except vips.Error as exc:
         raise DeriveError("internal", f"webp: {exc}"[:300]) from None
     return out
+
+
+FIT_QUALITIES = (82, 70, 58, 46)
+
+
+def fitted(data: bytes, *, side: int, max_bytes: int, max_pixels: int) -> tuple[int, int, bytes]:
+    """Width, height and the picture as a WebP of at most ``max_bytes``, upright, its longer side at
+    most ``side``. First the quality goes down, then the size. Nothing but the pixels is kept."""
+    if max_bytes < MIN_FIT_BYTES:
+        raise DeriveError("unsupported", "a size out of range")
+    vips = _vips()
+    while side >= MIN_FIT_SIDE:
+        width, height, rgb = pixels(
+            data, width=side, height=side, squash=False, max_pixels=max_pixels
+        )
+        image = vips.Image.new_from_memory(rgb, width, height, 3, "uchar")
+        image = image.copy(interpretation="srgb")
+        try:
+            for quality in FIT_QUALITIES:
+                encoded = image.webpsave_buffer(Q=quality, strip=True)
+                if len(encoded) <= max_bytes:
+                    return width, height, encoded
+        except vips.Error as exc:
+            raise DeriveError("internal", f"webp: {exc}"[:300]) from None
+        side = min(side, max(width, height)) * 3 // 4
+    raise DeriveError("unsupported", "the picture does not get small enough")

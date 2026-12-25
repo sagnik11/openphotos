@@ -11,5 +11,10 @@
   { "path": "/api/health", "why": "API" },
   { "path": "/api/auth/health", "why": "auth service" },
   { "path": "/api/maps/world.pmtiles", "headers": { "range": "bytes=0-15" }, "why": "PMTiles byte range" },
+  { "path": "/mcp", "why": "connected apps: the api, never index.html" },
+  { "path": "/.well-known/oauth-protected-resource/mcp", "why": "where an app finds the sign-in" },
+  { "path": "/.well-known/oauth-authorization-server/api/auth", "why": "the same" },
+  { "path": "/.well-known/openid-configuration", "why": "not there: a 404 of the api, never index.html" },
+  { "path": "/connect", "why": "the consent page: the web client, not to be framed" },
   { "path": "/api/internal/anything", "why": "reserved, never forwarded" }
 ]

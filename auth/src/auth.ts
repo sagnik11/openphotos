@@ -7,6 +7,7 @@ import type pg from 'pg';
 import { ac, roles } from './access.ts';
 import { CLIENT_IP_HEADER } from './client-ip.ts';
 import type { Config } from './config.ts';
+import { connectPlugins, type ConnectDeps } from './connect.ts';
 import { uuidv7 } from './ids.ts';
 import { hashPassword, verifyPassword } from './password.ts';
 import { passkeyPlugins } from './passkeys.ts';
@@ -33,9 +34,10 @@ export interface AuthDeps {
   setupToken: string;
   /** Extra plugins (tests). */
   plugins?: BetterAuthPlugin[];
+  fetchClient?: ConnectDeps['fetchClient'];
 }
 
-export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps) {
+export function authOptions({ config, pool, setupToken, plugins = [], fetchClient }: AuthDeps) {
   const day = 24 * 60 * 60;
   return {
     appName: 'OpenPhotos',
@@ -116,7 +118,9 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       disableOriginCheck: false,
     },
     // Belt and braces: the HTTP allowlist (src/guard.ts) already makes these unreachable.
-    disabledPaths: ['/sign-up/email', '/request-password-reset', '/reset-password', '/verify-password', '/delete-user', '/change-email'],
+    disabledPaths: ['/sign-up/email', '/request-password-reset', '/reset-password', '/verify-password', '/delete-user', '/change-email', '/token'],
+    // Where a request to connect an app ends when it cannot be answered to the app (src/connect.ts).
+    onAPIError: { errorURL: `${config.publicUrl}/connect` },
     databaseHooks: {
       session: {
         create: {
@@ -151,6 +155,7 @@ export function authOptions({ config, pool, setupToken, plugins = [] }: AuthDeps
       }),
       openphotos({ config, pool, setupToken }),
       ...passkeyPlugins({ config, pool }),
+      ...connectPlugins({ config, pool, fetchClient }),
       readLimit({ basePath: BASE_PATH, enabled: config.rateLimitEnabled }),
       ...plugins,
     ],

@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/root/.npm \
     for pkg in vitest vite rolldown lightningcss typescript oxlint; do \
         test ! -e "node_modules/$pkg" || { echo "$pkg is still installed" >&2; exit 1; }; \
     done; \
-    node -e "Promise.all(['better-auth','better-auth/node','@better-auth/passkey','@node-rs/argon2','pg','zod'].map((m) => import(m))).then(() => console.log('runtime imports ok'))"
+    node -e "Promise.all(['better-auth','better-auth/node','@better-auth/passkey','@better-auth/mcp','@better-auth/cimd','@better-auth/cimd/node','@better-auth/oauth-provider','@node-rs/argon2','pg','zod'].map((m) => import(m))).then(() => console.log('runtime imports ok'))"
 
 FROM ${NODE_IMAGE} AS runtime
 # npm, npx, corepack and yarn are not used at run time; remove them (and their bundled packages).

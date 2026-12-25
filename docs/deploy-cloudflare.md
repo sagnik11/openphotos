@@ -452,6 +452,7 @@ with the next deploy. Leave one unset to keep the default; a value outside what
 | `OPENPHOTOS_TILES_BACKFILL_INTERVAL_MINUTES` | `10` | How often that queue is topped up; `0`: existing photos are not tiled |
 | `OPENPHOTOS_SMART_SEARCH` | `on` | Finding photos by what they show, computed by your own worker ([design](design/search-and-people.md)). `off`: nothing is computed, stored or downloaded for it, and the app does not show it. You can also switch it in the app |
 | `OPENPHOTOS_FACES` | `on` | The same for people: finding faces and grouping them. `off`: no face data is ever made. Everybody can also switch it for their own library in the app |
+| `OPENPHOTOS_AGENTS` | `on` | Connected apps: people may connect Claude to their own photos, each for themselves ([design](design/connecting-agents.md)). `off`: there is no way in, `/mcp` answers 404. You can also switch it in the app |
 
 **Sizing the worker for RAW and video.** The worker decodes RAW and TIFF files in memory and
 writes videos being transcoded to its scratch directory (`/var/lib/openphotos/scratch` on the

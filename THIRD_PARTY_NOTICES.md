@@ -134,6 +134,8 @@ Runtime dependencies of the auth service, declared in `auth/package.json` (`depe
 | `@node-rs/argon2` (argon2id password hashing; prebuilt native packages such as `@node-rs/argon2-linux-x64-gnu`, MIT, built from the RustCrypto `argon2` crate, MIT OR Apache-2.0, verify) | ^2.2.2 | MIT | https://github.com/napi-rs/node-rs |
 | `zod` (request validation) | ^4.6.7 | MIT | https://zod.dev/ |
 | `@better-auth/passkey` (passkeys; brings `@simplewebauthn/server` and `@simplewebauthn/browser`, MIT, which bring `@peculiar/x509` and the `@peculiar/asn1-*` packages, `@levischuck/tiny-cbor`, `@hexagon/base64`, `tsyringe`, `pvtsutils`, `pvutils`, all MIT, `asn1js`, BSD-3-Clause, `reflect-metadata`, Apache-2.0, and `tslib`, 0BSD) | ^1.7.31 | MIT | https://better-auth.com/docs/plugins/passkey |
+| `@better-auth/mcp`, `@better-auth/oauth-provider` (the sign-in for connected apps: OAuth 2.1 with PKCE) | ^1.7.31 | MIT | https://better-auth.com/docs/plugins/mcp |
+| `@better-auth/cimd` (reads the description an app gives of itself) | ^1.7.31 | MIT | https://better-auth.com/ |
 
 Development-only tools in the auth service's `devDependencies` (TypeScript, Vitest, oxlint, `@types/*`) are not used at run time and are not in the image. Vitest is also an optional peer dependency of `better-auth`, so npm marks it `devOptional` and a plain `npm ci --omit=dev` install would still contain `vitest`, `vite` and their dependencies (among them `lightningcss`, MPL-2.0); `auth/Dockerfile` removes them with `auth/scripts/prune-production.mjs`, and the build fails if they are still present.
 

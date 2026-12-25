@@ -680,6 +680,22 @@ default limit of 1 GB is enough for some ten thousand photos; for many more, rai
 Grouping people stores a numeric description of each face. That is biometric data, and in some
 places you need the consent of the people in your photos.
 
+### Connected apps
+
+People can connect Claude to their own photos: it then finds and shows what they ask for, through
+`https://<your domain>/mcp`. Nobody is connected until they sign in and say yes on a page of this
+server, and everybody can end it under Account > Connected apps. What it can and cannot do is in
+[connecting-agents.md](./design/connecting-agents.md). The owner can switch it off in the app; to
+not have it at all, put `OPENPHOTOS_AGENTS=off` in `.env` and run `docker compose up -d`.
+
+Claude on the web and on the phone reaches your server from Anthropic's network, so your domain has
+to be reachable from the internet. Claude Code runs on your own computer and needs only that
+computer to reach it.
+
+The `auth` service has no way out to the internet, so it knows the two apps of Anthropic from a
+copy of their descriptions. To connect other apps, it must be able to fetch theirs: give `auth` the
+`egress` network in a `compose.override.yml`.
+
 ## 16. Behind Cloudflare (VPS)
 
 This section is for running the Compose stack on your own host while using Cloudflare for DNS,

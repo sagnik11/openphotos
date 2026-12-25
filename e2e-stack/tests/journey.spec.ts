@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { expect, test, request as apiRequest, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { loadState } from '../lib/stack'
 import { makeCameraFiles, makeMedia, renderJpeg, sha256, type Media } from '../lib/media'
+import { App, fetchOver } from '../lib/mcp'
 import { readZip } from '../lib/zip'
 
 // One story on the real production stack, in order: the owner sets the server up, uploads, views and downloads
@@ -437,6 +438,117 @@ test('share an album with the member by email (API): it is listed under shared a
   // Only what the album holds: the rest of the owner's library stays closed to the member.
   expect((await mp.request.get(`/api/assets/${assetIds.get('big-scan')}/original`)).status()).toBe(404)
   expect(await listAssets(mp)).toEqual([])
+})
+
+// --- 5c. connected apps ---------------------------------------------------------------------------------------
+
+/** Opens the address an app asks for, says yes on the page of the server, and returns where the browser is sent. */
+async function sayYes(context: BrowserContext, address: URL, who?: { email: string; password: string }): Promise<URL> {
+  const page = await context.newPage()
+  let back: URL | null = null
+  await page.route('http://127.0.0.1:41234/**', (route) => {
+    back = new URL(route.request().url())
+    return route.fulfill({ body: 'Back in the app.' })
+  })
+  await page.goto(address.href)
+  if (who) {
+    await expect(page).toHaveURL(/\/sign-in\?next=/)
+    await page.locator('#signin-email').fill(who.email)
+    await page.locator('#signin-password').fill(who.password)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  }
+  await expect(page.getByRole('heading', { name: 'Connect Claude Code to your photos?' })).toBeVisible()
+  await expect(page.getByText('sent to Anthropic, the company behind Claude')).toBeVisible()
+  await expect(page.getByText('Your answer goes to a program on this computer.')).toBeVisible()
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect.poll(() => back?.pathname).toBe('/callback')
+  await page.close()
+  return back!
+}
+
+type Found = { photos: { id: string; file_name: string; link: string }[]; total: number }
+
+for (const [version, mode] of [
+  ['2026-07-28', { pin: '2026-07-28' }],
+  ['2025-11-25', 'legacy'],
+] as const) {
+  test(`connected apps: the official MCP client (${version}) signs in, searches, looks, downloads, refreshes and is disconnected`, async ({ browser }) => {
+    const { page, context } = ownerSession
+    const http = await apiRequest.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true })
+    // The same person in a browser window of its own: the callback of the app is another origin on purpose.
+    const window = await browser.newContext({ ignoreHTTPSErrors: true, storageState: await context.storageState() })
+    const app = new App(new URL('/mcp', ORIGIN), mode, fetchOver(http))
+    const client = await app.connect((address) => sayYes(window, address))
+    expect(client.getNegotiatedProtocolVersion()).toBe(version)
+
+    const { tools } = await client.listTools()
+    expect(tools.map((t) => t.name)).toEqual(['search_photos', 'list_albums', 'list_people', 'library_overview', 'get_photo_details', 'view_photos', 'get_download_link'])
+    expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true)
+
+    const found = await app.call<Found>('search_photos', { date_from: '2023-07-15', date_to: '2023-07-15' })
+    expect(found.photos.map((p) => p.file_name)).toEqual([media.exifJpeg.name])
+    const id = assetIds.get('sunset-exif')!
+    expect(found.photos[0]).toMatchObject({ id, link: `${ORIGIN}/?open=${id}` })
+    expect((await app.call<{ total: number }>('library_overview')).total).toBe(5)
+
+    const seen = await app.result('view_photos', { ids: [id, assetIds.get('big-scan')!] })
+    expect(JSON.stringify(seen).length).toBeLessThan(140_000)
+    const pictures = seen.content.filter((c) => c.type === 'image')
+    expect(pictures).toHaveLength(2)
+    for (const picture of pictures) expect(Buffer.from(picture.data, 'base64').subarray(8, 12).toString()).toBe('WEBP')
+
+    // Without a session, but the very file; and it is never written down or shown to other pages.
+    const link = await app.call<{ url: string }>('get_download_link', { id })
+    const file = await http.get(link.url)
+    expect(file.status()).toBe(200)
+    expect(sha256(await file.body())).toBe(media.exifJpeg.sha256)
+    expect(file.headers()).toMatchObject({ 'cache-control': 'private, no-store, no-transform', 'referrer-policy': 'no-referrer' })
+    expect(file.headers()['content-disposition']).toMatch(/^attachment;/)
+
+    // The token opens /mcp and nothing else, and the session does not open /mcp.
+    const headers = { Authorization: `Bearer ${app.current!.access_token}` }
+    for (const path of ['/api/me', '/api/assets', `/api/assets/${id}/original`]) expect((await http.get(path, { headers })).status(), path).toBe(401)
+    expect((await page.request.post('/mcp', { headers: { 'X-OpenPhotos-CSRF': '1' }, data: {} })).status()).toBe(401)
+    expect((await http.post('/mcp', { headers: { ...headers, Origin: 'https://evil.example' }, data: {} })).status()).toBe(403)
+
+    // A token that no longer works is exchanged for a new one, without the person.
+    const before = app.current!
+    app.current = { ...before, access_token: 'over' }
+    expect((await app.call<Found>('search_photos')).total).toBe(5)
+    expect(app.current.access_token).not.toBe(before.access_token)
+    expect(app.current.refresh_token).not.toBe(before.refresh_token)
+    expect(app.asked).toBeNull()
+
+    await page.goto('/account')
+    const section = page.getByRole('region', { name: 'Connected apps' })
+    await section.getByRole('button', { name: 'Disconnect Claude Code' }).click()
+    await expect(section.getByText('Claude Code is disconnected.')).toBeAttached()
+    await expect(app.call('search_photos')).rejects.toThrow(/.+/)
+    expect(app.asked, 'it would have to ask the person again').not.toBeNull()
+    expect((await http.get(link.url)).status()).toBe(404)
+    await window.close()
+    await http.dispose()
+  })
+}
+
+test('connected apps: the member signs in on the way, and the app sees only what the member sees', async ({ browser }) => {
+  const http = await apiRequest.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true })
+  const window = await browser.newContext({ ignoreHTTPSErrors: true })
+  const app = new App(new URL('/mcp', ORIGIN), 'auto', fetchOver(http))
+  await app.connect((address) => sayYes(window, address, member))
+
+  expect((await app.call<Found>('search_photos')).total).toBe(0)
+  const shared = await app.call<Found>('search_photos', { albums: ['Holiday'] })
+  expect(shared.photos.map((p) => p.id).sort()).toEqual([assetIds.get('sunset-exif')!, assetIds.get(media.rawPair.stem)!].sort())
+  for (const [tool, args] of [
+    ['get_photo_details', { id: assetIds.get('big-scan') }],
+    ['get_download_link', { id: assetIds.get('big-scan') }],
+    ['view_photos', { ids: [assetIds.get('big-scan')] }],
+  ] as const) {
+    expect((await app.result(tool, args)).isError, tool).toBe(true)
+  }
+  await window.close()
+  await http.dispose()
 })
 
 // --- 6. sign out and in again -----------------------------------------------------------------------

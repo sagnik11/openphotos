@@ -2,6 +2,7 @@
 import { createHmac } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
+import type { ConnectDeps } from '../src/connect.ts';
 import type pg from 'pg';
 import { authOptions, sessionCookieName, type Auth } from '../src/auth.ts';
 import { CLIENT_IP_HEADER } from '../src/client-ip.ts';
@@ -133,11 +134,26 @@ export interface MemoryHarness {
 let counter = 0;
 
 /** Better Auth with the production options, but an in-memory database instead of Postgres. */
-export async function memoryHarness(env: Record<string, string> = {}): Promise<MemoryHarness> {
+export async function memoryHarness(env: Record<string, string> = {}, fetchClient?: ConnectDeps['fetchClient']): Promise<MemoryHarness> {
   const config = testConfig(env);
   const { pool, audits } = recordingPool();
-  const db: MemoryHarness['db'] = { users: [], sessions: [], accounts: [], verifications: [], rate_limits: [], passkeys: [] };
-  const options = authOptions({ config, pool, setupToken: SETUP_TOKEN });
+  const db: MemoryHarness['db'] = {
+    users: [],
+    sessions: [],
+    accounts: [],
+    verifications: [],
+    rate_limits: [],
+    passkeys: [],
+    jwks: [],
+    oauth_clients: [],
+    oauth_resources: [],
+    oauth_client_resources: [],
+    oauth_refresh_tokens: [],
+    oauth_access_tokens: [],
+    oauth_consents: [],
+    oauth_client_assertions: [],
+  };
+  const options = authOptions({ config, pool, setupToken: SETUP_TOKEN, fetchClient });
   const auth = betterAuth({ ...options, database: memoryAdapter(db) }) as unknown as Auth;
   const handler = createHandler(auth);
   const context = await auth.$context;

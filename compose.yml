@@ -91,6 +91,9 @@ services:
       OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
       # Empty: a token is generated and logged at start while no owner exists.
       OPENPHOTOS_SETUP_TOKEN: ${OPENPHOTOS_SETUP_TOKEN:-}
+      # Connected apps such as Claude (docs/self-hosting.md, "Connected apps"): on or off, the same
+      # for auth and api.
+      OPENPHOTOS_AGENTS: ${OPENPHOTOS_AGENTS:-on}
       # Only the proxy's X-Forwarded-For is trusted for the client address (rate limits, audit).
       OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
       OPENPHOTOS_LOG_FORMAT: json
@@ -135,6 +138,7 @@ services:
       # same for the api and the worker.
       OPENPHOTOS_SMART_SEARCH: ${OPENPHOTOS_SMART_SEARCH:-on}
       OPENPHOTOS_FACES: ${OPENPHOTOS_FACES:-on}
+      OPENPHOTOS_AGENTS: ${OPENPHOTOS_AGENTS:-on}
       # Ciphertext cache for thumbnails and other small derivatives (docs/self-hosting.md,
       # "Thumbnail cache"). Size in bytes (2 GiB). Remove both settings to turn the cache off.
       OPENPHOTOS_CIPHERTEXT_CACHE_DIR: /var/cache/openphotos
