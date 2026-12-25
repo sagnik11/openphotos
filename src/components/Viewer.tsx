@@ -8,7 +8,7 @@ import { Button } from '../ui/Button'
 import { cx } from '../ui/cx'
 import { Dialog } from '../ui/Dialog'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { peopleWork, useMl } from '../ml/state'
+import { peopleWork, textWorks, useMl } from '../ml/state'
 import { mediaOf, useAssetDetail, type AssetDetail } from '../viewer/assetDetail'
 import { InfoPanel } from '../viewer/InfoPanel'
 import { togglePlay } from '../viewer/videoKeys'
@@ -21,6 +21,7 @@ const ZoomStage = lazy(() => import('../viewer/ZoomStage'))
 // Who is in the photo, where the server knows.
 const PhotoPeople = lazy(() => import('../people/PhotoPeople'))
 const PhotoTags = lazy(() => import('../tags/PhotoTags'))
+const PhotoText = lazy(() => import('../ml/PhotoText'))
 const FaceBoxes = lazy(() => import('../people/FaceBoxes'))
 
 type Props = {
@@ -187,8 +188,10 @@ export function Viewer({
   const showOther = canToggle && other.id === photo.id && other.on
   const shown = media && media.kind === 'photo' ? shownMedia(photo, media, detail, pairDetail, showOther) : null
   // Who is in the user's own photos. Boxes only where they fit: over the photo itself, not the other file of a pair.
+  const ml = useMl()
   const own = media !== undefined && media.ownerName === null && !inTrash
-  const people = peopleWork(useMl()) && own
+  const people = peopleWork(ml) && own
+  const texts = textWorks(ml) && own && media.kind === 'photo'
   const [showFaces, setShowFaces] = useState(false)
   const boxes = people && showFaces && !showOther
   const viewing = shown?.isRaw ? viewingKey(manifestSource?.key === shown.key ? manifestSource.source : shown.previewSource) : null
@@ -547,6 +550,11 @@ export function Viewer({
                   {own && (
                     <Suspense fallback={null}>
                       <PhotoTags key={photo.id} assetId={photo.id} />
+                    </Suspense>
+                  )}
+                  {texts && (
+                    <Suspense fallback={null}>
+                      <PhotoText assetId={photo.id} />
                     </Suspense>
                   )}
                 </>

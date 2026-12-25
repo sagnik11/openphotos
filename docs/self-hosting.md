@@ -673,6 +673,13 @@ first.
 
 You can switch both off, or delete what they have stored, in the app. To never have them at all, put
 `OPENPHOTOS_SMART_SEARCH=off` or `OPENPHOTOS_FACES=off` in `.env` and run `docker compose up -d`.
+
+The owner can also have the text in photos read (signs, screenshots, documents), so that a search finds
+the words. That is off until the owner turns it on in the app; the worker then fetches 23 MB of models and
+takes about 1.3 GB of memory for all three. What it reads can hold bank details and the like: it is stored
+encrypted, only the owner of a photo finds or sees it, and it is not in backups. `OPENPHOTOS_TEXT=off`
+removes the feature.
+
 A search needs about 350 MB of memory in the `api` for a few minutes, and 1.5 KB for each photo. The
 default limit of 1 GB is enough for some ten thousand photos; for many more, raise
 `OPENPHOTOS_API_MEMORY`.

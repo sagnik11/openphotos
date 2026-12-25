@@ -7,21 +7,27 @@ import { Button } from '../ui/Button'
 import { useDelayed } from '../ui/useDelayed'
 import { refreshMl } from './api'
 import { useMl } from './state'
+import type { MlWork } from './types'
 import type { Search } from './useSearch'
 import './ml.css'
 
 /** While photos are still being looked at, how far that is gets asked for this often. */
 const PROGRESS_MS = 15_000
+const READING: readonly MlWork[] = ['waiting', 'preparing', 'indexing']
 
 /** The line above what a search by description found: that it is under way, how much it could look at, or what went wrong. */
 export function SearchNote({ search, like }: { search: Search; like?: Photo }) {
   const { t } = useTranslation()
   const { found, asking, error, again } = search
   const slow = useDelayed(asking)
-  const ml = useMl().answer?.search
+  const features = useMl().answer
+  const ml = features?.search
+  const written = features?.text
   const answer = found?.answer
   const unfinished = !!answer && (!answer.ready || answer.indexed < answer.total)
-  const working = unfinished && ml?.state !== 'idle'
+  // A search for text: some of it has not been read yet.
+  const reading = !like && !!written && READING.includes(written.state) && written.done < written.total
+  const working = (unfinished && ml?.state !== 'idle') || (!!answer && reading)
   useEffect(() => {
     if (!working) return
     const timer = setInterval(() => {
@@ -40,6 +46,7 @@ export function SearchNote({ search, like }: { search: Search; like?: Photo }) {
   else if (!answer.ready) text = t('ml.search.notReady')
   else if (unfinished && ml && (ml.state === 'paused' || ml.state === 'needs_ok')) text = t('ml.search.paused', { done, total: answer.total })
   else if (unfinished) text = t('ml.search.unfinished', { done, total: answer.total })
+  else if (reading) text = t('ml.search.reading', { done: written.done, total: written.total })
   else text = like ? t('ml.search.like', { name: like.name }) : t('ml.search.order')
 
   return (

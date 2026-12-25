@@ -9,7 +9,7 @@ import { mockMl } from './mlMock'
 type Part = { part: number; firstId: string; lastId: string; files: number; bytes: number }
 type Mocked = {
   plans: Record<string, unknown>[]
-  links: { part: number; leaveOut: string[]; includePeople: boolean; assetIds?: string[]; albumId?: string }[]
+  links: { part: number; leaveOut: string[]; includePeople: boolean; includeText: boolean; assetIds?: string[]; albumId?: string }[]
   /** What the next downloads of a part send: how many of its 1000 bytes. Default: all. */
   cut: Map<number, number[]>
   /** The photo that stops a part until it is left out. */
@@ -118,6 +118,20 @@ test('names of people: off by default, and only offered while people is on', asy
   await page.getByRole('button', { name: 'New export' }).click()
   await expect(page.getByRole('button', { name: 'Start downloading' })).toBeVisible()
   await expect(names).toHaveCount(0)
+})
+
+test('text in photos: off by default, and only offered while it is read', async ({ page }) => {
+  await withoutFolder(page)
+  const library = await mockLibrary(page, [makeRow(1)])
+  await mockMl(page, library, { text: { available: true } })
+  const m = await mockExports(page, 1)
+  await page.goto('/export')
+  const text = page.getByRole('checkbox', { name: 'Include the text in photos' })
+  await expect(text).not.toBeChecked()
+  await expect(text).toHaveAccessibleDescription(/bank details/)
+  await text.check()
+  await page.getByRole('button', { name: 'Start downloading' }).click()
+  await expect.poll(() => m.links.map((l) => [l.includePeople, l.includeText])).toEqual([[false, true]])
 })
 
 test.describe('into a folder', () => {

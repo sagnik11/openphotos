@@ -31,7 +31,7 @@ import { useViewerParam } from '../hooks/useViewerParam'
 import { spotName } from '../locations/api'
 import { DayLocation } from '../locations/DayLocation'
 import { NO_RESULTS, ResultsLoader } from '../ml/results'
-import { peopleWork, searchWorks, useMl, usePeopleShown } from '../ml/state'
+import { peopleWork, searchWorks, textWorks, useMl, usePeopleShown } from '../ml/state'
 import { useSearch, type SearchAsk } from '../ml/useSearch'
 import { useDaySuggestions } from '../locations/useDaySuggestions'
 import { useFacets } from '../filters/facets'
@@ -167,8 +167,11 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   const liked = params.get('like')
   const like = view === 'photos' && !place && !smart && !query && names && liked && PHOTO_ID.test(liked) ? liked : null
   const text = query.trim().replace(/\s+/g, ' ')
-  const canDescribe = names !== null && !smart && !!store.takeFound && searchWorks(ml)
-  const ask = useMemo<SearchAsk | null>(() => (!canDescribe ? null : like ? { similarTo: like } : text ? { text } : null), [canDescribe, like, text])
+  const canAsk = names !== null && !smart && !!store.takeFound
+  const canDescribe = canAsk && searchWorks(ml)
+  // The text in photos can be searched without that, too.
+  const canSearch = canDescribe || (canAsk && textWorks(ml))
+  const ask = useMemo<SearchAsk | null>(() => (like ? (canDescribe ? { similarTo: like } : null) : canSearch && text ? { text } : null), [canDescribe, canSearch, like, text])
   const scope = useMemo<TimelineFilter>(() => ({ ...listQuery.filter, favorite: view === 'favorites', albumId: album }), [listQuery, view, album])
   const [openedWith] = useState(text)
   const looked = useSearch(store, ask, scope, entered || text === openedWith)
@@ -182,7 +185,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   // Timeline, list or bento (OP-038), from the URL or what this kind of page showed last. The list has no groups;
   // bento groups by month.
   const [chosenView, setViewMode] = useViewMode(albumList ? 'albumList' : view)
-  // What a search found is in the usual grid, in two groups. While it is being typed the names are listed as ever.
+  // What a search found is in the usual grid, in groups. While it is being typed the names are listed as ever.
   const inGroups = loader instanceof ResultsLoader
   const viewMode = ranked ? 'timeline' : chosenView
   const [listPrefs, setListPrefs] = useListPrefs()
@@ -195,7 +198,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
   const snapshot = timeline.snapshot
   const shownResults = timeline.source instanceof ResultsLoader ? timeline.source : null
   const groups = useMemo(
-    () => (shownResults ? { name: (id: string) => (shownResults.weak.has(id) ? t('search.weaker') : t('search.best')), select: t('search.selectGroup') } : undefined),
+    () => (shownResults ? { name: (id: string) => t(`search.${shownResults.groups.get(id) ?? 'best'}`), select: t('search.selectGroup') } : undefined),
     [shownResults, t],
   )
   // Another search starts at its top, unless it is the one the page opened with.

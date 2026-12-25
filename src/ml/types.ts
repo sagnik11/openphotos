@@ -1,4 +1,4 @@
-/** The answers of the routes for smart search and people (docs/design/search-and-people.md, section 7). */
+/** The answers of the routes for smart search, people and text in photos (docs/design/search-and-people.md, section 7). */
 import type { AssetRow } from '../store/api'
 
 export type MlWork = 'off' | 'waiting' | 'preparing' | 'indexing' | 'idle' | 'paused' | 'needs_ok' | 'failed'
@@ -23,12 +23,14 @@ export type MlAnswer = {
   search: MlFeature
   /** `onForMe`: the user's switch for their own library. */
   people: MlFeature & { onForMe: boolean }
+  /** Text in photos. An older server says nothing about it. */
+  text?: MlFeature
   notice: { version: number; answered: boolean }
 }
 
 export type MlDeleted = { faces: number; people: number; pictures: number; vectors: number }
 
-export type SearchItem = { asset: AssetRow; match: 'name' | 'strong' | 'weak' }
+export type SearchItem = { asset: AssetRow; match: 'name' | 'text' | 'strong' | 'weak' }
 
 export type SearchAnswer = {
   items: SearchItem[]

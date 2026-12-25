@@ -8,7 +8,7 @@ import { Panel, ReauthPrompt } from '../pages/account/shared'
 import { Button } from '../ui/Button'
 import { LoadFailed } from '../ui/Loading'
 import { Toggle } from '../ui/Toggle'
-import { changeMine, changeServer, refreshMl, useMlProgress, type DeleteScope } from './api'
+import { changeMine, changeServer, refreshMl, useMlProgress, type DeleteScope, type MlWhat } from './api'
 import { mlState, useMl } from './state'
 import { StopDialog } from './StopDialog'
 import type { MlFeature } from './types'
@@ -22,9 +22,9 @@ const IDLE_MS = 25_000
 const dollars = (usd: number) => formatNumber(usd, { style: 'currency', currency: 'USD' })
 
 /** What is being asked about: which feature, for whom, and whether only to delete. */
-type Stop = { what: 'search' | 'people'; scope: DeleteScope; deleteOnly?: boolean }
+type Stop = { what: MlWhat; scope: DeleteScope; deleteOnly?: boolean }
 
-/** Smart search and people on the Account page: the switches, how far the server is, what it costs, and deleting it all. */
+/** Smart search, people and text in photos on the Account page: the switches, how far the server is, what it costs, and deleting it all. */
 export function MlSection({ uploading }: { uploading: boolean }) {
   const { t } = useTranslation()
   const owner = useUser().role === 'owner'
@@ -44,12 +44,13 @@ export function MlSection({ uploading }: { uploading: boolean }) {
       </Panel>
     )
   }
-  if (!answer || !(answer.search.available || answer.people.available)) return null
-  const { search, people } = answer
+  if (!answer || !(answer.search.available || answer.people.available || answer.text?.available)) return null
+  const { search, people, text } = answer
   const searchOn = search.on ?? search.state !== 'off'
   // Without the owner's switch in the answer: off although the user has it on means that the owner turned it off.
   const peopleOn = people.on ?? (people.state !== 'off' || !people.onForMe)
-  const running = [search.available && searchOn && search, people.available && peopleOn && people].filter((f) => !!f)
+  const textOn = !!text && (text.on ?? text.state !== 'off')
+  const running = [search.available && searchOn && search, people.available && peopleOn && people, text?.available && textOn && text].filter((f) => !!f)
   const paused = running.some((f) => f.state === 'paused')
   const pausable = running.some((f) => f.state === 'waiting' || f.state === 'preparing' || f.state === 'indexing')
 
@@ -57,7 +58,7 @@ export function MlSection({ uploading }: { uploading: boolean }) {
   const turnOn = (key: string, send: () => Promise<void>) => {
     if (!act.pending) void act.run(send, key)
   }
-  const needsOk = (feature: MlFeature, what: 'search' | 'people') =>
+  const needsOk = (feature: MlFeature, what: MlWhat) =>
     owner &&
     feature.state === 'needs_ok' && (
       <div className="inline-alert">
@@ -99,6 +100,26 @@ export function MlSection({ uploading }: { uploading: boolean }) {
         >
           {searchOn && <Status feature={search} owner={owner} />}
           {needsOk(search, 'search')}
+        </Feature>
+      )}
+      {/* Off until the owner turns it on, so a member hears of it only then. */}
+      {text?.available && (owner || textOn) && (
+        <Feature
+          control={
+            owner ? (
+              <Toggle
+                label={t('ml.account.text')}
+                checked={textOn}
+                onChange={(on) => (on ? turnOn('text', () => changeServer({ text: true })) : setStop({ what: 'text', scope: 'server' }))}
+              />
+            ) : (
+              <h3>{t('ml.account.text')}</h3>
+            )
+          }
+          hint={t('ml.account.textHint')}
+        >
+          {textOn && <Status feature={text} owner={owner} />}
+          {needsOk(text, 'text')}
         </Feature>
       )}
       {people.available && owner && (
@@ -152,6 +173,9 @@ export function MlSection({ uploading }: { uploading: boolean }) {
           <div className="panel-actions">
             {owner && search.available && (
               <Button onClick={() => setStop({ what: 'search', scope: 'server', deleteOnly: true })}>{t('ml.account.deleteSearch')}</Button>
+            )}
+            {owner && text?.available && (
+              <Button onClick={() => setStop({ what: 'text', scope: 'server', deleteOnly: true })}>{t('ml.account.deleteText')}</Button>
             )}
             {people.available && (
               <Button onClick={() => setStop({ what: 'people', scope: 'me', deleteOnly: true })}>{t('ml.account.deletePeopleMine')}</Button>

@@ -330,4 +330,4 @@ No telemetry exists, so metrics are measured in CI, on public evaluation sets, a
 - A shared household library (album sharing by email, SHR-5, is in scope).
 - Multi-tenant hosting features: quotas, billing, organization management.
 - Importing directly from other services' APIs.
-- OCR (P2) and "memories"-style automatic slideshows.
+- "Memories"-style automatic slideshows. (OCR, P2, is built: [search-and-people, section 10](../design/search-and-people.md#10-text-in-photos).)

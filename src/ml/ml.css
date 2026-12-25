@@ -153,3 +153,34 @@
 .ml-status progress::-moz-progress-bar {
   background: var(--color-accent);
 }
+
+/* The words read in a photo, in the viewer's info panel. */
+.photo-text {
+  margin-block: var(--space-2) var(--space-3);
+  padding-block-end: var(--space-3);
+  border-block-end: 1px solid var(--color-rule);
+}
+
+.photo-text h4 {
+  margin: 0 0 var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.photo-text__words {
+  max-block-size: 12rem;
+  margin: 0 0 var(--space-2);
+  overflow: auto;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.photo-text__copy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}

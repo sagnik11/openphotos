@@ -106,6 +106,7 @@ def hits(answer: dict[str, Any]) -> list[tuple[uuid.UUID, str]]:
 async def text_of(api: httpx.AsyncClient, asset: uuid.UUID) -> Any:
     answer = await api.get(f"/api/assets/{asset}/text")
     assert answer.status_code == 200, answer.text
+    assert answer.headers["cache-control"] == "private, no-store"
     return answer.json()["text"]
 
 

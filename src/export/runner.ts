@@ -35,6 +35,8 @@ export type ExportRun = {
   method: Method
   /** Whether the names of people are written into the files. */
   people?: boolean
+  /** Whether the text in photos is. */
+  text?: boolean
 }
 
 export type RunnerSnapshot = {
@@ -94,11 +96,11 @@ export class ExportRunner {
   }
 
   /** Starts a new export and downloads all its parts. */
-  begin(scope: ExportScope, plan: ExportPlan, folder: FileSystemDirectoryHandle | null, people = false) {
+  begin(scope: ExportScope, plan: ExportPlan, folder: FileSystemDirectoryHandle | null, { people = false, text = false } = {}) {
     if (this.snapshot.running) return
     this.written.clear()
     this.folder = folder
-    this.set({ run: { scope, plan, parts: plan.parts.map(fresh), method: folder ? 'folder' : 'browser', people } })
+    this.set({ run: { scope, plan, parts: plan.parts.map(fresh), method: folder ? 'folder' : 'browser', people, text } })
     void this.download()
   }
 
@@ -204,7 +206,7 @@ export class ExportRunner {
     const run = this.snapshot.run!
     const { leaveOut } = run.parts[index]!
     this.patch(index, { status: 'active', received: 0, total: 0, reason: undefined, problem: undefined })
-    const link = await api.link(run.scope, run.plan, run.plan.parts[index]!, { leaveOut, people: run.people === true }, signal)
+    const link = await api.link(run.scope, run.plan, run.plan.parts[index]!, { leaveOut, people: run.people === true, text: run.text === true }, signal)
     signal.throwIfAborted()
     this.patch(index, { total: link.bytes, fileName: link.fileName })
     let last = 0

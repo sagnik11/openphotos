@@ -1,7 +1,7 @@
 """Text in photos: what was read, sealed.
 
 Revision ID: 0031
-Revises: 0029
+Revises: 0030
 Create Date: 2027-01-11
 
 docs/design/search-and-people.md, section 4. One new table. ``ml_progress`` may have a row for the
@@ -16,12 +16,12 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0031"
-down_revision: str | None = "0029"
+down_revision: str | None = "0030"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 UUID = postgresql.UUID(as_uuid=True)
-CHECK = op.f("ck_ml_progress_feature")
+CHECK = "ck_ml_progress_feature"
 
 
 def upgrade() -> None:
@@ -47,12 +47,14 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("asset_id", name=op.f("pk_asset_texts")),
     )
     op.create_index("ix_asset_texts_library_id_seq", "asset_texts", ["library_id", "seq"])
-    op.drop_constraint(CHECK, "ml_progress", type_="check")
-    op.create_check_constraint(CHECK, "ml_progress", "feature IN ('search', 'people', 'text')")
+    op.drop_constraint(op.f(CHECK), "ml_progress", type_="check")
+    op.create_check_constraint(
+        op.f(CHECK), "ml_progress", "feature IN ('search', 'people', 'text')"
+    )
 
 
 def downgrade() -> None:
     op.execute("DELETE FROM ml_progress WHERE feature = 'text'")
-    op.drop_constraint(CHECK, "ml_progress", type_="check")
-    op.create_check_constraint(CHECK, "ml_progress", "feature IN ('search', 'people')")
+    op.drop_constraint(op.f(CHECK), "ml_progress", type_="check")
+    op.create_check_constraint(op.f(CHECK), "ml_progress", "feature IN ('search', 'people')")
     op.drop_table("asset_texts")

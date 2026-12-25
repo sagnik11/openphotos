@@ -60,17 +60,19 @@ Runtime dependencies of the self-hosted server, declared in `server/pyproject.to
 | `pyvips` (thumbnails, previews and perceptual hashes, OP-026; binds the libvips shared library, which the Docker image installs from Debian; see below and `docs/design/codecs.md`) | MIT | https://github.com/libvips/pyvips |
 | `rawpy` (RAW development and embedded-preview extraction, OP-027; the wheel bundles LibRaw, see below and `docs/design/codecs.md` section 7) | MIT | https://github.com/letmaik/rawpy |
 | `numpy` (arrays: pixels for `rawpy`, vectors and their comparison for people) | BSD-3-Clause (the wheel also bundles OpenBLAS and libgfortran under their own permissive licences; see its `LICENSES_bundled.txt`) | https://numpy.org/ |
-| `onnxruntime` (runs the models of smart search and people on the processor; brings `flatbuffers`, Apache-2.0, and `protobuf`, BSD-3-Clause; the wheel's own `ThirdPartyNotices.txt` lists what it bundles) | MIT | https://onnxruntime.ai/ |
+| `onnxruntime` (runs the models of smart search, people and text in photos on the processor; brings `flatbuffers`, Apache-2.0, and `protobuf`, BSD-3-Clause; the wheel's own `ThirdPartyNotices.txt` lists what it bundles) | MIT | https://onnxruntime.ai/ |
 | `tokenizers` (splits a search text into tokens; its declared dependency `huggingface-hub`, for downloads, is not installed) | Apache-2.0 | https://github.com/huggingface/tokenizers |
 | `pyvips-binary` (Windows development only, in the `dev` group; wheel that bundles libvips 8.18 and its codecs; never installed in the image) | LGPL-3.0-or-later | https://github.com/kleisauke/pyvips-binary |
 
-Model files of smart search and people. They are not part of this repository or of an image: a server that uses the features fetches them once from the address pinned in `server/src/openphotos/ml/manifest.json`, checks size and SHA-256, and keeps them in its own bucket.
+Model files of smart search, people and text in photos. They are not part of this repository or of an image: a server that uses the features fetches them once from the address pinned in `server/src/openphotos/ml/manifest.json`, checks size and SHA-256, and keeps them in its own bucket.
 
 | Model | License | Used for | What is publicly known about its training data | Homepage |
 |---|---|---|---|---|
 | SigLIP base patch16-224 (Google; ONNX conversion and int8 version by Xenova) with its tokenizer | Apache-2.0 | comparing pictures with a text | Pictures with their captions from the web, the English part of the WebLI dataset. Google has not published the dataset | https://huggingface.co/google/siglip-base-patch16-224 |
 | YuNet `face_detection_yunet_2023mar` (OpenCV Zoo, Shiqi Yu and others) | MIT | finding faces | The authors' [training code](https://github.com/ShiqiYu/libfacedetection.train) uses WIDER FACE: photos from the web with the faces marked, published for research | https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet |
 | SFace `face_recognition_sface_2021dec` (OpenCV Zoo, Yaoyao Zhong and others) | Apache-2.0 | comparing faces | The OpenCV Zoo does not say. The authors' [training code](https://github.com/zhongyy/SFace) names three public collections of faces from the web; one, MS1MV2, derives from MS-Celeb-1M, which Microsoft took offline in 2019 after criticism that the people in it had not agreed | https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface |
+| PP-OCRv6 tiny detection (`PP-OCRv6_tiny_det_onnx`, PaddlePaddle Authors) | Apache-2.0 | finding the lines of text in a photo | The model's page does not say | https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx |
+| PP-OCRv6 small recognition (`PP-OCRv6_small_rec_onnx`, PaddlePaddle Authors) with its list of letters | Apache-2.0 | reading a line of text | The same | https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx |
 
 Native components of the server image (Debian packages, dynamically linked, not Python packages). Versions are written to `/usr/share/openphotos-native-components.txt` in the image. Findings and patent notes: `docs/design/codecs.md`.
 

@@ -1,6 +1,6 @@
 name: ML models
 
-# The real model files of smart search and people, from the addresses pinned in
+# The real model files of smart search, people and text in photos, from the addresses pinned in
 # server/src/openphotos/ml/manifest.json: size, SHA-256, and that they run. The normal tests use tiny
 # made-up models and download nothing. The files stay on the runner and are not kept.
 on:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   real-models:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: server
@@ -31,6 +31,13 @@ jobs:
           python-version: "3.12"
       - run: uv sync --frozen
       - run: uv run pytest -q -rA tests/ml/test_real_models.py tests/ml/test_real_search.py
+        env:
+          OPENPHOTOS_TEST_REAL_MODELS: "1"
+      # Text on made-up pages: the fonts are free ones, installed here only.
+      - run: >
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-extra
+          fonts-liberation2 fonts-noto-core fonts-open-sans fonts-roboto-unhinted
+      - run: uv run pytest -q -s tests/ml/test_real_text.py
         env:
           OPENPHOTOS_TEST_REAL_MODELS: "1"
       # Real faces, beside OpenCV's own use of the same two models. The pictures are NASA portraits

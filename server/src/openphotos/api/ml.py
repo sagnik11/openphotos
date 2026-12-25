@@ -16,7 +16,7 @@ answer 404.
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -356,9 +356,15 @@ class TextOut(ApiModel):
 @photos.get("/assets/{asset_id}/text", response_model=TextOut)
 @reads_only
 async def text_in_photo(
-    asset_id: uuid.UUID, request: Request, lib: Lib, db: Db, settings: AppSettings
+    asset_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    lib: Lib,
+    db: Db,
+    settings: AppSettings,
 ) -> TextOut:
     """Always null for a photo somebody shared with the caller."""
+    response.headers["Cache-Control"] = "private, no-store"
     _require(TEXT, settings)
     mine = await db.scalar(
         select(features.switched_on(TEXT, lib.library_id)).where(

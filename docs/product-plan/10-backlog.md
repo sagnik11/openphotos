@@ -972,10 +972,10 @@ True end-to-end encryption is a possible later mode ([11 Q3](./11-decisions.md))
 Per [05 section 9](./05-classification-and-search.md#9-ocr-later).
 
 **Acceptance criteria**
-- [ ] OCR runs only on assets typed Screenshot, Document, Receipt or Whiteboard, behind its own owner switch.
-- [ ] Text is stored with a full-text index and matched in search as "Text in image".
-- [ ] Recognized text is excluded from exports by default and deleted by one switch.
-- [ ] Word-level recall ≥ 0.85 on a 50-screenshot fixture set.
+- [x] It has its own owner switch, off by default. Instead of only on assets typed Screenshot or Document (types do not exist yet) it runs on every photo: finding out that there is no text takes about half a second ([search-and-people, section 10](../design/search-and-people.md#10-text-in-photos)).
+- [x] Matched in search as "Text in photo", for the owner of the photo only. The text is stored encrypted, without a full-text index.
+- [x] Recognized text is excluded from exports by default and deleted by one switch.
+- [x] Word-level recall ≥ 0.85 on a 50-screenshot fixture set: 0.99, checked in the CI job "ML models".
 
 #### OP-071 · Replace the system key
 

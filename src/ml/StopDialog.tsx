@@ -5,12 +5,12 @@ import { useAction } from '../auth/useAction'
 import { useAuth } from '../auth/session'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
-import { changeMine, changeServer, deleteStored, type DeleteScope } from './api'
+import { changeMine, changeServer, deleteStored, type DeleteScope, type MlWhat } from './api'
 import type { MlDeleted } from './types'
 import './ml.css'
 
 type Props = {
-  what: 'search' | 'people'
+  what: MlWhat
   /** Everybody on the server (the owner's switch), or the user's own library. */
   scope: DeleteScope
   /** Only deletes: the feature is off already, or the user asked for the deletion itself. */
@@ -44,7 +44,7 @@ export function StopDialog({ what, scope, deleteOnly = false, onClose, onStopped
   const { requireReauth } = useAuth()
   const act = useAction()
   const [deleted, setDeleted] = useState<MlDeleted | null>(null)
-  const which = what === 'search' ? 'search' : scope === 'me' ? 'mine' : 'everybody'
+  const which = what !== 'people' ? what : scope === 'me' ? 'mine' : 'everybody'
   const finish = () => {
     onStopped?.()
     onClose()
@@ -65,7 +65,7 @@ export function StopDialog({ what, scope, deleteOnly = false, onClose, onStopped
               <p>{t('ml.stop.deleted')}</p>
               <ul className="ml-deleted">
                 {parts.map((part) => (
-                  <li key={part}>{t(`ml.stop.count.${what === 'search' ? 'photoVectors' : part}`, { count: deleted[part] })}</li>
+                  <li key={part}>{t(`ml.stop.count.${what === 'search' ? 'photoVectors' : what === 'text' ? 'texts' : part}`, { count: deleted[part] })}</li>
                 ))}
               </ul>
             </>
