@@ -65,6 +65,12 @@ describe('sidecars', () => {
     expect(photo({ location: null, locationRemoved: true })!.facts.locationRemoved).toBe(true)
   })
 
+  it('leaves the names of people alone', () => {
+    expect(photo({ people: ['Ann'] })).toEqual(photo({}))
+    const names = '<e:PersonInImage xmlns:e="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"><rdf:Bag><rdf:li>Ann</rdf:li></rdf:Bag></e:PersonInImage>'
+    expect(parseXmp(xmp(names))).toEqual(NO_FACTS)
+  })
+
   it('keeps the time that stood in for a missing date, also behind a corrected one', () => {
     const weak = { local: '2019-03-04T05:06:07', tzOffsetMin: null, utc: '2019-03-04T05:06:07Z', source: 'file-mtime' }
     expect(photo({ takenAt: weak })!.modified).toBe(Date.UTC(2019, 2, 4, 5, 6, 7))
@@ -120,6 +126,9 @@ describe('sidecars', () => {
     const list = '<dc:subject><rdf:Bag><rdf:li>Beach</rdf:li><rdf:li>R&amp;B &lt;live&gt;</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></dc:subject>'
     expect(parseXmp(xmp(list, dc))).toEqual({ ...NO_FACTS, tags: ['Beach', 'R&B <live>'] })
     expect(parseXmp(xmp('<dc:subject>Beach</dc:subject>', dc)).tags).toEqual(['Beach'])
+    // As an export with the names of people has it: a name is not a keyword.
+    const people = '<Iptc4xmpExt:PersonInImage xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"><rdf:Bag><rdf:li>Anna</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage>'
+    expect(parseXmp(xmp(`<dc:subject xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Bag><rdf:li>Beach</rdf:li></rdf:Bag></dc:subject>${people}`)).tags).toEqual(['Beach'])
     expect(parseXmp(xmp('<dc:subject><rdf:Bag/></dc:subject><dc:title>Not a tag</dc:title>', dc)).tags).toEqual([])
   })
 

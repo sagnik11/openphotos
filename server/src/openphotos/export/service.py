@@ -31,6 +31,7 @@ from openphotos.export.names import Names, safe_name
 from openphotos.export.progress import Problem
 from openphotos.keys.keyring import Keyring
 from openphotos.library.pairs import album_scope, displayed, in_album
+from openphotos.library.people import names_in
 from openphotos.library.tags import of_photos as tags_of_photos
 from openphotos.media.delivery import Target
 from openphotos.sharing import downloads
@@ -373,9 +374,11 @@ async def build(
     library_id: uuid.UUID,
     asset_ids: Sequence[uuid.UUID],
     labels: Labels,
+    *,
+    people: bool = False,
 ) -> Archive:
     """One archive with these photos of the library. Ids that are not the library's, or in the
-    trash by now, are not in it."""
+    trash by now, are not in it. ``people``: with the names of who is in them."""
     assets = list(
         await db.scalars(
             select(Asset)
@@ -389,6 +392,11 @@ async def build(
     cameras = await _cameras(db, assets)
     partners = await _partners(db, assets)
     positions = await _positions(db, assets)
+    # Only the JPEG of a pair is looked at for faces: its RAW shows the same people.
+    both = {a.id: [a.id, *([a.paired_with] if a.paired_with else [])] for a in assets}
+    who = (
+        await names_in(db, library_id, [i for ids in both.values() for i in ids]) if people else {}
+    )
     albums = await _albums(
         db,
         library_id,
@@ -426,6 +434,7 @@ async def build(
         listed.append({"path": path, "sha256": asset.sha256, "bytes": original.size})
         partner = partners.get(asset.paired_with) if asset.paired_with is not None else None
         words = [name for _, name in tags.get(asset.id, [])]
+        names_here = sorted({name for i in both[asset.id] for name in who.get(i, [])})
         about = sidecars.photo(
             asset,
             camera=cameras.get(asset.camera_id) if asset.camera_id is not None else None,
@@ -433,10 +442,11 @@ async def build(
             paired_with=partner,
             albums=in_albums[asset.id],
             tags=words,
+            people=names_here if people else None,
         )
+        xmp = sidecars.xmp(asset, tags=words, people=names_here)
         photo_entries.append(replace(original, name=f"{root}/{path}"))
-        sides = ((".json", sidecars.to_json(about)), (".xmp", sidecars.xmp(asset, words)))
-        for ending, data in sides:
+        for ending, data in ((".json", sidecars.to_json(about)), (".xmp", xmp)):
             name = f"{root}/{path}{ending}"
             photo_entries.append(ZipEntry(name, len(data), original.modified, ref=data))
 
@@ -454,7 +464,8 @@ async def build(
         "leftOutDamaged": labels.left_out,
     }
     add("openphotos-export.json", sidecars.to_json(manifest))
-    add("README.txt", sidecars.readme(started=labels.started, part=labels.part, parts=labels.parts))
+    about_it = {"started": labels.started, "part": labels.part, "parts": labels.parts}
+    add("README.txt", sidecars.readme(**about_it, people=people))
     for part in albums:
         album = part.album
         here = [m for m in part.members if m.asset_id in paths]

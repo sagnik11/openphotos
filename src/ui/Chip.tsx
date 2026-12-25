@@ -9,16 +9,23 @@ type Props = {
   icon?: ReactNode
   /** When given, the chip shows a remove button named "Remove <label>". */
   onRemove?: () => void
+  /** The filter was words of a search: what turns it back into them. */
+  asText?: { words: string; onClick: () => void }
   className?: string
 }
 
 /** A compact tag, e.g. an active filter. Removable chips expose one clear, named button. */
-export function Chip({ label, icon, onRemove, className }: Props) {
+export function Chip({ label, icon, onRemove, asText, className }: Props) {
   const { t } = useTranslation()
   return (
     <span className={cx('chip', className)}>
       {icon}
       <span className="chip__label">{label}</span>
+      {asText && (
+        <button type="button" className="chip__text" aria-label={t('chip.asTextOf', { words: asText.words })} onClick={asText.onClick}>
+          {t('chip.asText')}
+        </button>
+      )}
       {onRemove && (
         <button type="button" className="chip__remove" aria-label={t('chip.remove', { label })} onClick={onRemove}>
           <Icon name="close" />

@@ -16,8 +16,10 @@ Many jobs run at once. The parts that need a core or much memory take turns: ``c
 around a decoder child or ffmpeg, ``ctx.buffer(size)`` around an original held in memory
 (``openphotos.jobs.limits``). A stage that uses the decoder says so with ``decodes=True``: such
 stages are claimed strictly by priority, so deep-zoom tiles wait for the last thumbnail. A stage
-that nobody waits for says ``quiet=True`` (smart search, faces): of all quiet stages together one
-job runs at a time, and none starts while an upload, a picture, a video or a backup waits.
+that nobody waits for says ``quiet=True`` (smart search, faces): of all quiet stages together
+``limits.QUIET_AT_ONCE`` jobs run at a time, and none starts while an upload, a picture, a video or
+a backup waits. What needs a core in them goes in ``ctx.turn()``: one of them computes at a time,
+and none while such work runs.
 
 Raise ``NotWanted`` when the feature was switched off meanwhile: the job ends ``cancelled``.
 
@@ -127,6 +129,15 @@ class JobContext:
             yield
 
     @contextlib.asynccontextmanager
+    async def turn(self) -> AsyncIterator[None]:
+        """For the computing of a quiet stage. Waiting for it does not count towards the timeout.
+        Hold no transaction."""
+        async with contextlib.AsyncExitStack() as stack:
+            async with self._off_the_clock():
+                await stack.enter_async_context(self.limits.quiet.turn())
+            yield
+
+    @contextlib.asynccontextmanager
     async def _off_the_clock(self) -> AsyncIterator[None]:
         when = self.deadline.when() if self.deadline is not None else None
         if self.deadline is None or when is None:
@@ -166,7 +177,7 @@ class StageSpec:
     lease: timedelta  # crash-recovery lease, extended by heartbeats while the job runs
     max_attempts: int
     decodes: bool = False  # it takes a decoder slot
-    quiet: bool = False  # one at a time with the other quiet stages, and only when nobody waits
+    quiet: bool = False  # few at a time with the other quiet stages, and only if nobody waits
 
 
 REGISTRY: dict[str, StageSpec] = {}

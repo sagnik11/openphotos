@@ -165,7 +165,7 @@ class DistantDatabase:
             task.add_done_callback(self._tasks.discard)
 
 
-@dataclass
+@dataclass(eq=False)  # a store is itself, and can be a key
 class DistantStore(MemoryStore):
     """``first_byte`` or ``write`` seconds until a request answers, and ``bandwidth`` bytes a
     second."""
@@ -323,10 +323,16 @@ class PipelineWorker(Worker):
 
 @contextlib.asynccontextmanager
 async def running_worker(
-    database_url: str, store: MemoryStore, kek: Kek, *, slots: int = 2, listen: bool = True
+    database_url: str,
+    store: MemoryStore,
+    kek: Kek,
+    *,
+    slots: int = 2,
+    listen: bool = True,
+    **more: Any,
 ) -> AsyncIterator[Worker]:
     settings = Settings(
-        database_url=database_url, worker_max_concurrency=slots, log_format="console"
+        database_url=database_url, worker_max_concurrency=slots, log_format="console", **more
     )
     engine = worker_engine(settings, slots=slots)
     worker = PipelineWorker(

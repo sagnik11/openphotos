@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -126,6 +127,7 @@ def an_asset(**columns: object) -> Asset:
     return Asset(**(fields | columns))
 
 
+NS_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 NS = {
     "exif": "http://ns.adobe.com/exif/1.0/",
     "xmp": "http://ns.adobe.com/xap/1.0/",
@@ -174,7 +176,7 @@ def test_xmp_of_a_photo_with_nothing_known() -> None:
 
 def test_xmp_has_the_tags_as_keywords() -> None:
     words = ["Beach", "Tom & <Jerry>", 'a "b"', "süd, 海"]
-    text = sidecars.xmp(an_asset(), words).decode()
+    text = sidecars.xmp(an_asset(), tags=words).decode()
     root = ET.fromstring(text)  # noqa: S314 - written by us
     rdf = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
     subject = root.find(f"{rdf}RDF/{rdf}Description/{{http://purl.org/dc/elements/1.1/}}subject")
@@ -182,6 +184,26 @@ def test_xmp_has_the_tags_as_keywords() -> None:
     assert [li.text for li in subject.findall(f"{rdf}Bag/{rdf}li")] == words
     assert "exif:DateTimeOriginal" in text  # the rest is as without tags
     assert "dc:" not in sidecars.xmp(an_asset()).decode()
+
+
+def test_names_of_people_are_there_only_when_asked_for() -> None:
+    names = ["Zoë <3", "Tom & Jerry\x0b"]
+    both = sidecars.xmp(an_asset(), tags=["Beach"], people=names).decode()
+    root = ET.fromstring(both)  # noqa: S314 - written by us
+    iptc, rdf = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", NS_RDF
+    found = root.findall(f".//{{{iptc}}}PersonInImage/{{{rdf}}}Bag/{{{rdf}}}li")
+    dc = "http://purl.org/dc/elements/1.1/"
+    keywords = root.findall(f".//{{{dc}}}subject/{{{rdf}}}Bag/{{{rdf}}}li")
+    assert [li.text for li in keywords] == ["Beach"]
+    assert [li.text for li in found] == ["Zoë <3", "Tom & Jerry"]  # XML cannot hold the last sign
+    assert b"PersonInImage" not in sidecars.xmp(an_asset())
+    given: dict[str, Any] = {"camera": None, "location_original": None, "paired_with": None}
+    assert sidecars.photo(an_asset(), **given, albums=[], people=names)["people"] == names
+    assert sidecars.photo(an_asset(), **given, albums=[], people=[])["people"] == []
+    assert "people" not in sidecars.photo(an_asset(), **given, albums=[])
+    about = {"started": date(2026, 12, 22), "part": 1, "parts": 1}
+    assert b"says who is in your photos" in sidecars.readme(**about, people=True)
+    assert b"who is in" not in sidecars.readme(**about)
 
 
 def test_a_coordinate_never_rounds_to_sixty_minutes() -> None:

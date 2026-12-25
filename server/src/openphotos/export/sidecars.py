@@ -7,6 +7,7 @@ or how the server stores the file: no object keys, no encryption keys, no tokens
 """
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
@@ -59,7 +60,9 @@ def photo(
     paired_with: dict[str, str] | None,
     albums: list[dict[str, str]],
     tags: Sequence[str] = (),
+    people: list[str] | None = None,
 ) -> dict[str, Any]:
+    """``people``: the names of those in it; ``None`` when the user has not asked for them."""
     return {
         "format": "openphotos-photo",
         "version": VERSION,
@@ -85,6 +88,7 @@ def photo(
         "camera": camera,
         "albums": albums,
         "tags": list(tags),
+        **({} if people is None else {"people": people}),
     }
 
 
@@ -102,20 +106,35 @@ def _offset(minutes: int | None) -> str:
     return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
-def _subject(tags: Sequence[str]) -> str:
-    """The end of the element: with the tags as ``dc:subject``, which programs call keywords."""
-    if not tags:
-        return "/>\n"
-    items = "".join(f"     <rdf:li>{escape(tag)}</rdf:li>\n" for tag in tags)
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _bag(field: str, namespace: str, values: Sequence[str]) -> str:
+    """A list of texts as a property, or nothing without any."""
+    if not values:
+        return ""
+    items = "".join(
+        f"     <rdf:li>{escape(_NOT_XML.sub('', value))}</rdf:li>\n" for value in values
+    )
     return (
-        '\n    xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
-        f"   <dc:subject>\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </dc:subject>\n"
-        "  </rdf:Description>\n"
+        f'   <{field} xmlns:{field.split(":")[0]}="{namespace}">'
+        f"\n    <rdf:Bag>\n{items}    </rdf:Bag>\n   </{field}>\n"
     )
 
 
-def xmp(asset: Asset, tags: Sequence[str] = ()) -> bytes:
-    """An XMP packet with the date, position, favorite and tags as they are in OpenPhotos."""
+def _people(names: Sequence[str]) -> str:
+    """IPTC's field for who is in a picture: names, and nothing about where in it."""
+    return _bag("Iptc4xmpExt:PersonInImage", "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", names)
+
+
+def _subject(tags: Sequence[str]) -> str:
+    """The field that programs call keywords."""
+    return _bag("dc:subject", "http://purl.org/dc/elements/1.1/", tags)
+
+
+def xmp(asset: Asset, *, tags: Sequence[str] = (), people: Sequence[str] = ()) -> bytes:
+    """An XMP packet with the date, position, favorite and tags as they are in OpenPhotos, and the
+    names of ``people``."""
     fields: list[tuple[str, str]] = []
     if asset.taken_at_local is not None:
         local = asset.taken_at_local
@@ -148,13 +167,16 @@ def xmp(asset: Asset, tags: Sequence[str] = ()) -> bytes:
         '    xmlns:xmp="http://ns.adobe.com/xap/1.0/"\n'
         '    xmlns:exif="http://ns.adobe.com/exif/1.0/"\n'
         '    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"\n'
-        f'    xmlns:openphotos="{NAMESPACE}"{attributes}{_subject(tags)}'
+        f'    xmlns:openphotos="{NAMESPACE}"{attributes}>\n'
+        f"{_subject(tags)}{_people(people)}"
+        "  </rdf:Description>\n"
         " </rdf:RDF>\n"
         "</x:xmpmeta>\n"
         '<?xpacket end="w"?>\n'
     ).encode()
 
 
+_SAYS = "says when and where your photos"
 _README = """OpenPhotos export
 =================
 
@@ -176,7 +198,8 @@ Keep it somewhere safe.
 """
 
 
-def readme(*, started: date, part: int, parts: int) -> bytes:
+def readme(*, started: date, part: int, parts: int, people: bool = False) -> bytes:
     which = f"Part {part} of {parts}; each can be used without the others." if parts > 1 else ""
-    text = _README.format(started=started.isoformat(), which=which)
+    says = "says who is in your photos, and when and where they" if people else _SAYS
+    text = _README.format(started=started.isoformat(), which=which).replace(_SAYS, says)
     return "\r\n".join(line.rstrip() for line in text.splitlines()).encode() + b"\r\n"

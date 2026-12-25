@@ -145,6 +145,11 @@ Your server looks at your photos, so you can find them by what is in them. This 
 
 - **Type what you see**, such as "birthday cake" or "red car in the snow", and press Enter or wait a moment. While you type, file names and your own tags match at once.
 - The results come best first. Under **Weaker matches** are photos that may fit less well. The filters still work; their counts are for all your photos, not for the results.
+- **Names and dates work too:** "Anna at the beach last summer" finds photos of Anna, from last summer, at the beach. While you type, a panel under the search box shows what will become a filter; press Enter to use it.
+  - It knows the people you named, your albums, your tags (write "tagged garden"), the places in your library, and dates such as "2024", "December 2025", "yesterday" or "last summer". Also "videos", "photos", "screenshots" and "favorites".
+  - The filters appear above the photos. Click **×** to remove one, or **as text** if the words meant something else, such as the city Paris and not a person.
+  - If two people have the same first name, choose the one you mean in the panel.
+  - This also works with smart search or people turned off; the rest of the text then matches file names.
 - **More like this:** open a photo and click **More like this** (on a phone it is in the info panel) to see photos that look like it. The browser's Back button returns to the photo.
 - **After you upload**, or when the feature is new on your server, it needs time. A line above the results says how far it is: "Still looking at your photos: 180 of 262." The others are found by name until then.
 - Smart albums and the map match names only.
@@ -170,7 +175,7 @@ Tags are your own words for your photos, such as "Garden" or "To print". A photo
 
 - **One photo:** open it and look at **Tags** in the info panel (press `i`). Type into **Add a tag** and choose one of your tags from the list, or press Enter for a new one. The cross takes a tag off, and a click on a tag shows all photos that have it.
 - **Several photos:** select them and click **Tags** in the bar. A tick means that all of them have the tag, a dash that some do. Tick a tag to put it on all of them, untick it to take it off all of them, and click **Save**.
-- **Find photos by tag:** the **Tags** filter shows photos with **Any of them** or only those with **All of them**. A smart album can keep it. The map does not have this filter. Typing a tag's name in the search box finds its photos too.
+- **Find photos by tag:** the **Tags** filter shows photos with **Any of them** or only those with **All of them**. A smart album can keep it. The map does not have this filter. Typing a tag's name in the search box finds its photos too, among others that match; "tagged garden" shows only those.
 - **The Tags page**, in the sidebar (on a phone, a button on the **Albums** page), lists all your tags with the number of photos. **Rename** a tag there, or **Delete** it, which takes it off its photos and leaves the photos alone. To merge two tags, give one the name of the other: you are asked first.
 - "beach" and "Beach" are the same tag.
 
@@ -324,6 +329,8 @@ An export is a complete copy to keep or to take somewhere else: your files exact
 2. Check what is included and how big it is, and choose the **size of each part**. Large libraries are split into several ZIP files. Each works on its own. With 1 GB, a part takes about 7 minutes at 20 Mbit/s; bigger parts are more likely to break off.
 3. In Chrome and Edge on a computer, click **Choose a folder and start**. OpenPhotos saves the parts there one after another, checks that each is complete, and tries again when the connection drops. In other browsers, click **Start downloading**; the parts go to your browser's downloads.
 4. Keep the tab open. The list shows which parts are done, which failed and why, and you can download any part again without the others, also after a reload.
+
+**Names of people.** Tick **Include the names of people** to have the names of the people in each photo written into its two files, where other photo programs can read them. It is off unless you tick it, and only there while People is on. Only people you have named are written, and nobody you have hidden. That includes photos the server put with a person by itself, so a mistake you have not corrected is written too. Where the faces are, their pictures, and what the server uses to compare them are never in an export. Importing an export does not bring people back: the names stay in the files, and the server looks for faces anew.
 
 If one photo's file is damaged in your storage, its part says which one. You can leave that photo out and download the rest.
 

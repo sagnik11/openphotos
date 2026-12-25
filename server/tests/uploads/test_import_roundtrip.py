@@ -19,7 +19,16 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from uploadkit import Actor, TestStore, complete, create, send_all
 
-from openphotos.db.models import Album, AlbumAsset, Asset, AssetTag, StoredObject, Tag
+from openphotos.db.models import (
+    Album,
+    AlbumAsset,
+    Asset,
+    AssetTag,
+    Face,
+    Person,
+    StoredObject,
+    Tag,
+)
 from openphotos.jobs import queue
 from openphotos.jobs.registry import JobContext, load_handlers
 
@@ -90,13 +99,16 @@ async def send(api: httpx.AsyncClient, name: str, data: bytes, modified: datetim
     return (await ok(await complete(api, upload)))["assetId"]
 
 
-async def export(api: httpx.AsyncClient, part_bytes: int = 1_000_000) -> list[zipfile.ZipFile]:
+async def export(
+    api: httpx.AsyncClient, part_bytes: int = 1_000_000, *, people: bool = False
+) -> list[zipfile.ZipFile]:
     plan = await ok(await api.post("/api/exports/plan", json={"partBytes": part_bytes}))
     out = []
     for p in plan["parts"]:
         body = {
             "exportId": plan["exportId"], "started": plan["started"], "part": p["part"],
             "parts": len(plan["parts"]), "firstId": p["firstId"], "lastId": p["lastId"],
+            "includePeople": people,
         }  # fmt: skip
         link = await ok(await api.post("/api/exports/links", json=body), 201)
         r = await api.get(link["url"])
@@ -255,8 +267,24 @@ async def test_export_erase_import(
     library_id = actor.library("alice")
     before = await describe(app, api, library_id)
     assert before["counts"] == {"assets": len(files), "favorites": 1, "albums": 3}
-    parts = await export(api)
+    # With the names of people ticked: they are in the files next to the tags, and an import, which
+    # makes no people, takes the tags and not the names.
+    app.state.settings.faces = "on"
+    async with app.state.sessionmaker() as db:
+        ann = Person(library_id=library_id, name="Ann Zebra")
+        db.add(ann)
+        await db.flush()
+        face = {"box": [0.1, 0.2, 0.3, 0.4], "score": 0.9, "quality": 0.8, "assigned_by": "user"}
+        asset_id = uuid.UUID(ids["IMG_1.jpg"])
+        db.add(Face(library_id=library_id, asset_id=asset_id, person_id=ann.id, **face))
+        await db.commit()
+    parts = await export(api, people=True)
     assert len(parts) >= 3
+    said = [json.loads(z.read(n)) for z in parts for n in z.namelist() if n.endswith("g.json")]
+    assert [(p["people"], p["tags"]) for p in said if p["people"]] == [(["Ann Zebra"], words)]
+    async with app.state.sessionmaker() as db:
+        await db.delete(await db.get_one(Person, ann.id))
+        await db.commit()
 
     # Erase: the photos for good, bucket included, and the albums.
     await ok(await api.post("/api/assets/trash", json={"assetIds": list(ids.values())}))
@@ -293,6 +321,7 @@ async def test_export_erase_import(
         assert await db.scalar(select(func.count()).select_from(Asset)) == len(files)
         assert await db.scalar(select(func.count()).select_from(Album)) == 3
         assert set(await db.scalars(select(Tag.name))) == set(words)
+        assert await db.scalar(select(func.count()).select_from(Person)) == 0
 
 
 async def test_an_import_only_adds(

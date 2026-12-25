@@ -372,7 +372,7 @@ class Wanted:
     lease: timedelta
     idle: bool = False  # it runs none of this stage
     decodes: bool = False  # these stages share ``decode_free`` places
-    quiet: bool = False  # these start one at a time, and only when nothing of ``ahead`` waits
+    quiet: bool = False  # these share ``quiet_free``, and start only if nothing ``ahead`` waits
 
 
 _CLAIM_DUE = text(
@@ -386,8 +386,6 @@ WITH wanted AS (
     )
 ), due AS (
     SELECT c.*, w.lease, w.idle, w.decodes, w.quiet,
-           row_number() OVER (PARTITION BY w.quiet
-                              ORDER BY c.priority, c.run_after, c.id) AS in_quiet,
            row_number() OVER (PARTITION BY w.stage
                               ORDER BY c.priority, c.run_after, c.id) AS in_stage,
            row_number() OVER (PARTITION BY w.decodes
@@ -400,10 +398,13 @@ WITH wanted AS (
         FOR UPDATE SKIP LOCKED
     ) c
 ), picked AS MATERIALIZED (
-    SELECT id, lease FROM due
-    WHERE (NOT decodes OR in_group <= :decode_free) AND (NOT quiet OR in_quiet = 1)
-    ORDER BY (idle AND in_stage = 1 AND NOT decodes AND NOT quiet) DESC, priority, run_after, id
-    LIMIT :batch
+    SELECT id, lease FROM (
+        SELECT id, lease, quiet, row_number() OVER (
+            PARTITION BY quiet
+            ORDER BY (idle AND in_stage = 1 AND NOT decodes AND NOT quiet) DESC,
+                     priority, run_after, id) AS place
+        FROM due WHERE NOT decodes OR in_group <= :decode_free
+    ) d WHERE place <= CASE WHEN quiet THEN :quiet_free ELSE :batch END
 )
 UPDATE jobs SET status = 'running', attempts = jobs.attempts + 1, locked_by = :worker,
                 lease_expires_at = :now + make_interval(secs => picked.lease), updated_at = :now
@@ -431,22 +432,24 @@ async def claim_due(
     wanted: Iterable[Wanted],
     batch: int,
     decode_free: int,
+    quiet_free: int = 1,
     ahead: Collection[str] = (),
     now: datetime | None = None,
 ) -> list[ClaimedJob]:
-    """Atomically take up to ``batch`` due jobs of several stages, the most urgent first.
+    """Atomically take up to ``batch`` due jobs of several stages, the most urgent first, and
+    ``quiet_free`` of the quiet ones besides.
 
     * A stage that is ``idle`` gets its first job before anything else, so a long backlog of one
       stage never keeps another from running at all.
     * The stages that decode pictures or video share ``decode_free`` places, strictly by priority:
       deep-zoom tiles are taken only when fewer thumbnails wait than there are places.
-    * Of the ``quiet`` stages together at most one job is taken, and none while a due job of a
-      stage in ``ahead`` waits.
+    * Of the ``quiet`` stages together at most ``quiet_free`` jobs are taken, and none while a due
+      job of a stage in ``ahead`` waits.
 
     Commit right after, to publish the leases (or run it in an autocommit session).
     """
     rows = [w for w in wanted if w.free > 0]
-    if batch < 1 or not rows:
+    if not rows:
         return []
     found = (
         await db.execute(
@@ -460,7 +463,8 @@ async def claim_due(
                 "quiet": [w.quiet for w in rows],
                 "ahead": sorted(ahead),
                 "decode_free": decode_free,
-                "batch": batch,
+                "quiet_free": quiet_free,
+                "batch": max(0, batch),
                 "worker": worker_id,
                 "now": now or utcnow(),
             },

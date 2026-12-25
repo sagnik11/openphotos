@@ -305,6 +305,8 @@ Rules:
 
 ## 7. Natural-language query parsing
 
+> Built in a smaller and more careful form: see [search-and-people, section 8.1](../design/search-and-people.md#81-people-places-and-dates-in-the-text), which wins where the two differ. Not built: operators (`key:value`, `-term`) and cameras.
+
 The search box accepts free text and turns recognizable parts into the same facet chips as the filter bar. The remainder becomes a semantic "Looks like" term (Phase 5) or, while smart search is off, a file-name, caption and tag substring match.
 
 Parsing runs in the browser so chips appear as the user types. The vocabulary it needs (person names, places present in the library, album names, cameras, tags) comes from `GET /api/search/vocab`, cached and refreshed on change events.

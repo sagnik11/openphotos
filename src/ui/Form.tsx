@@ -150,7 +150,7 @@ export function CheckField({ id: given, label, error, ...rest }: CheckFieldProps
         id={id}
         type="checkbox"
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
+        aria-describedby={error ? `${id}-error` : rest['aria-describedby']}
       />
       <label htmlFor={id}>{label}</label>
       {error && (

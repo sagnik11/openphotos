@@ -19,6 +19,8 @@ import {
   type SortKey,
 } from '../filters/model'
 import { formatDate, formatNumber } from '../i18n/format'
+import { useUnderstood } from '../search/understood'
+import { returnFocus } from '../ui/returnFocus'
 import { matchCommand } from '../keys/shortcuts'
 import { Button, IconButton } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -56,6 +58,8 @@ type Props = {
   map?: boolean
   /** What a search found, best first: no sort. */
   ranked?: boolean
+  /** On Favorites: leaves it for all photos, with these filters. A search that said "favorites" came from there. */
+  onLeaveFavorites?: (next: FilterState) => void
   /** Facets the page itself decides (the place, on a place's page). */
   hide?: readonly FacetId[]
   /** Offer the Album facet (not on an album's own page, where it would widen the page's scope). */
@@ -79,7 +83,7 @@ type Counts = { values: Data; failed: boolean; retry: () => void }
  * each active filter with "Clear all", and the result count as a polite live region. Changes apply at once. On small
  * screens the facet buttons collapse into one "Filters (n)" button that opens a bottom sheet with the same groups.
  */
-export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, people = false, tags = false, views, map = false, ranked = false, hide, albumFacet = true, albumSort = false, onSave }: Props) {
+export function FilterBar({ state: urlState, onChange: commit, facets, count, pending = false, uploaders, people = false, tags = false, views, map = false, ranked = false, onLeaveFavorites, hide, albumFacet = true, albumSort = false, onSave }: Props) {
   const { t } = useTranslation()
   // A change shows at once (a checkbox is checked the moment it is clicked); the URL, which the navigation updates a
   // moment later, then takes over again.
@@ -99,6 +103,27 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
   const shown = FACETS.filter((f) => (f !== 'uploadedBy' || uploaders) && (f !== 'people' || people) && (f !== 'tags' || tags) && (f !== 'location' || !map) && (f !== 'album' || albumFacet) && !hide?.includes(f))
   const filtered = activeFilterCount(state)
   const chips = chipsOf(state)
+  const { words, back } = useUnderstood()
+  const favorites = onLeaveFavorites && words.get('favorites')
+  // The chip that had focus is gone with it.
+  const turned = useRef(false)
+  useEffect(() => {
+    if (!turned.current) return
+    turned.current = false
+    returnFocus()
+  })
+  /** For a filter that was words of a search: makes them words again. */
+  const asText = (key: string, turn: (next: FilterState) => void, without: (s: FilterState) => FilterState = (s) => s) => {
+    const said = words.get(key)
+    if (said === undefined) return undefined
+    return {
+      words: said,
+      onClick: () => {
+        turned.current = true
+        turn({ ...without(state), q: back(key, state.q) })
+      },
+    }
+  }
 
   function onToolbarKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement
@@ -173,10 +198,11 @@ export function FilterBar({ state: urlState, onChange: commit, facets, count, pe
           </div>
         </div>
       </div>
-      {chips.length > 0 && (
+      {(chips.length > 0 || favorites) && (
         <div className="filter-chips" role="group" aria-label={t('filters.active')}>
+          {favorites && <Chip label={t('nav.favorites')} onRemove={() => onLeaveFavorites(state)} asText={asText('favorites', onLeaveFavorites)} />}
           {chips.map((chip) => (
-            <Chip key={chip.key} label={chipLabel(chip, t, data.values)} onRemove={() => onChange(chip.remove(state))} />
+            <Chip key={chip.key} label={chipLabel(chip, t, data.values)} onRemove={() => onChange(chip.remove(state))} asText={asText(chip.key, onChange, chip.remove)} />
           ))}
           <Button variant="ghost" className="filter-chips__clear" onClick={() => onChange(clearAll(state))}>
             {t('filters.clearAll')}

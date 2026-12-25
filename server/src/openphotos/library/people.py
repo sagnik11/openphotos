@@ -87,8 +87,7 @@ class Listed:
 # --- Reading ---------------------------------------------------------------------------------
 
 # The cover is the face the user chose, as long as it is there, else the best one.
-_PEOPLE = text(
-    f"""
+PEOPLE_SQL = f"""
 SELECT p.id, p.name, p.hidden, count(DISTINCT l.asset_id) AS photos,
        (array_agg(l.id ORDER BY (l.id IS NOT DISTINCT FROM p.cover_face_id) DESC, l.quality DESC,
                                 l.id) FILTER (WHERE l.crop_object_id IS NOT NULL))[1] AS cover,
@@ -103,7 +102,8 @@ WHERE p.library_id = :library AND (CAST(:hidden AS boolean) IS NULL OR p.hidden 
   AND (CAST(:ids AS uuid[]) IS NULL OR p.id = ANY(:ids))
 GROUP BY p.id
 ORDER BY p.name IS NULL, photos DESC, lower(p.name), p.id"""  # noqa: S608
-).bindparams(bindparam("library", type_=UUID(as_uuid=True)), bindparam("ids", type_=UUIDS))
+PEOPLE_PARAMS = (bindparam("library", type_=UUID(as_uuid=True)), bindparam("ids", type_=UUIDS))
+_PEOPLE = text(PEOPLE_SQL).bindparams(*PEOPLE_PARAMS)
 
 
 async def people(
@@ -125,6 +125,25 @@ async def person(db: AsyncSession, library_id: uuid.UUID, person_id: uuid.UUID) 
     if not found:
         raise Missing
     return found[0]
+
+
+_NAMES = text(
+    """
+SELECT DISTINCT f.asset_id, p.name FROM faces f JOIN people p ON p.id = f.person_id
+WHERE f.asset_id = ANY(:assets) AND f.library_id = :library AND p.library_id = :library
+  AND f.forgotten_at IS NULL AND p.name IS NOT NULL AND NOT p.hidden
+ORDER BY p.name"""
+).bindparams(bindparam("library", type_=UUID(as_uuid=True)), bindparam("assets", type_=UUIDS))
+
+
+async def names_in(
+    db: AsyncSession, library_id: uuid.UUID, assets: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[str]]:
+    """Who is in these photos, for an export: only people the user has named, and has not hidden."""
+    found: dict[uuid.UUID, list[str]] = {}
+    for asset_id, name in await db.execute(_NAMES, {"library": library_id, "assets": list(assets)}):
+        found.setdefault(asset_id, []).append(name)
+    return found
 
 
 async def faces_of(

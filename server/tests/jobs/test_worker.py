@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from openphotos.config import Settings
 from openphotos.jobs import queue
+from openphotos.jobs.limits import QUIET_AT_ONCE
 from openphotos.jobs.registry import (
     JobContext,
     NotWanted,
@@ -443,35 +444,51 @@ async def test_new_files_go_again_when_completing_fails(
     assert (await row(sessionmaker, job.id))["status"] == "running"  # until its lease ends
 
 
-async def test_quiet_stages_run_one_at_a_time_and_after_the_uploads(
+async def test_quiet_stages_compute_one_at_a_time_and_after_the_uploads(
     sessionmaker: SM, library_id: uuid.UUID, registry: dict[str, StageSpec], make_worker: MakeWorker
 ) -> None:
     now_running: set[str] = set()
     ran: list[str] = []
+    waiting = most = 0
+    came = False
+
+    @register("thumb", version="1", concurrency=1, registry=registry)
+    async def thumb(ctx: JobContext) -> None:
+        now_running.add("thumb")
+        await asyncio.sleep(0.05)
+        now_running.discard("thumb")
+        ran.append("thumb")
 
     async def handler(ctx: JobContext) -> None:
-        assert not now_running & {"embed", "faces"}
-        if ctx.job.stage != "thumb":
+        nonlocal waiting, most, came
+        waiting += 1
+        most = max(most, waiting)
+        if len(ran) > 4 and not came:  # an upload, while some of them are under way
+            came = True
+            await enqueue(sessionmaker, library_id, stage="thumb", priority=10)
+        await asyncio.sleep(0.1)  # reads
+        async with ctx.turn():
             assert not now_running
-        now_running.add(ctx.job.stage)
-        await asyncio.sleep(0.05)
-        now_running.discard(ctx.job.stage)
+            now_running.add(ctx.job.stage)
+            await asyncio.sleep(0.02)
+            now_running.discard(ctx.job.stage)
+        waiting -= 1
         ran.append(ctx.job.stage)
 
-    register("thumb", version="1", concurrency=1, registry=registry)(handler)
     for stage in ("embed", "faces"):
-        register(stage, version="1", concurrency=3, quiet=True, registry=registry)(handler)
-        for _ in range(3):
+        register(stage, version="1", concurrency=9, quiet=True, registry=registry)(handler)
+        for _ in range(6):
             await enqueue(sessionmaker, library_id, stage=stage, priority=1)
     for _ in range(3):
         await enqueue(sessionmaker, library_id, stage="thumb", priority=10)
     async with running(make_worker()):
 
         async def all_ran() -> bool:
-            return len(ran) == 9
+            return len(ran) == 3 + 1 + 12
 
         await wait_until(all_ran)
     assert ran[:3] == ["thumb"] * 3
+    assert 2 <= most <= QUIET_AT_ONCE
 
 
 async def test_a_job_nobody_wants_any_more_is_cancelled(

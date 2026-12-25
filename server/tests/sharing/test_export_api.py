@@ -15,7 +15,17 @@ from fastapi import FastAPI
 from sharekit import Who, add_asset, code, data_of, make_album, share
 from sqlalchemy import func, select, update
 
-from openphotos.db.models import Asset, DownloadLink, Job, LibraryKey, StoredObject
+from openphotos.db.models import (
+    Asset,
+    DownloadLink,
+    Face,
+    Job,
+    LibraryKey,
+    Person,
+    StoredObject,
+)
+from openphotos.ids import uuid7
+from openphotos.keys.sql import SqlKeyRepository
 
 T0 = datetime(2024, 5, 1, 9, 0, 0)
 
@@ -177,6 +187,77 @@ async def test_nothing_about_storage_or_keys_is_in_an_export(
             assert str(key.library_id).encode() not in text
     for word in (b"crypto", b"token", b"secret", b"key", b"@example.test", b"bucket"):
         assert word not in text.lower(), word
+
+
+@pytest.mark.anyio
+async def test_names_of_people(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
+    app.state.settings.faces = "on"
+    alice = who.library("alice")
+    jpeg, raw, other = [
+        await add_asset(
+            app, alice, taken=T0, file_name=name, data=data_of(n), is_raw=name == "a.CR3"
+        )
+        for n, name in enumerate(("a.JPG", "a.CR3", "b.JPG"))
+    ]
+    async with app.state.sessionmaker() as db:
+        await db.execute(update(Asset).where(Asset.id == jpeg).values(paired_with=raw))
+        await db.execute(update(Asset).where(Asset.id == raw).values(paired_with=jpeg))
+        ann, hidden, nobody = [
+            Person(id=uuid7(), library_id=alice, name=name, hidden=name == "Hidden Hal")
+            for name in ("Ann Zebra", "Hidden Hal", None)
+        ]
+        db.add_all([ann, hidden, nobody])
+        await db.flush()
+        for asset, person, forgotten in (
+            (jpeg, ann, None),
+            (jpeg, ann, None),  # twice, as in a mirror
+            (jpeg, hidden, None),
+            (jpeg, nobody, None),
+            (other, None, T0.replace(tzinfo=UTC)),
+        ):
+            db.add(
+                Face(
+                    library_id=alice,
+                    asset_id=asset,
+                    person_id=person.id if person else None,
+                    assigned_by="user",
+                    box=[0.111111, 0.222222, 0.333333, 0.444444],
+                    score=0.9,
+                    quality=0.8,
+                    forgotten_at=forgotten,
+                )
+            )
+        await db.commit()
+
+    tagging = {"assetIds": [str(jpeg)], "add": ["Beach"]}
+    assert (await api.post("/api/tags/apply", json=tagging)).status_code == 200
+
+    planned = await plan(api)
+    plain = await fetch(api, planned)
+    assert json.loads(plain["photos/2024-05/a.JPG.json"])["tags"] == ["Beach"]
+    assert not [n for n, data in plain.items() if b"Zebra" in data or b"PersonInImage" in data]
+    assert "people" not in json.loads(plain["photos/2024-05/a.JPG.json"])
+
+    files = await fetch(api, planned, includePeople=True)
+    for name in ("a.JPG", "a.CR3"):  # only the JPEG was looked at, and the RAW shows the same
+        assert json.loads(files[f"photos/2024-05/{name}.json"])["people"] == ["Ann Zebra"]
+        assert files[f"photos/2024-05/{name}.xmp"].count(b"<rdf:li>Ann Zebra</rdf:li>") == 1
+        # Each in its own field, next to the tags.
+        assert json.loads(files[f"photos/2024-05/{name}.json"])["tags"] == ["Beach"]
+        assert files[f"photos/2024-05/{name}.xmp"].count(b"<rdf:li>Beach</rdf:li>") == 1
+    assert json.loads(files["photos/2024-05/b.JPG.json"])["people"] == []
+    text = b"\n".join(d for n, d in files.items() if n.endswith((".json", ".xmp", ".txt")))
+    for never in (b"Hal", b"0.1111", b"0.4444", b"vector", b"quality", str(ann.id).encode()):
+        assert never not in text, never
+    assert b"who is in your photos" in files["README.txt"]
+
+    # Switched off, their names are nowhere, however the link is asked for.
+    made = await link(api, planned, includePeople=True)
+    async with app.state.sessionmaker() as db:
+        await SqlKeyRepository(db).set_setting(f"ml.people.{alice}", False)
+        await db.commit()
+    archive = zipfile.ZipFile(io.BytesIO((await api.get(made["url"])).content))
+    assert not [n for n in archive.namelist() if b"Zebra" in archive.read(n)]
 
 
 @pytest.mark.anyio

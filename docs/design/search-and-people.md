@@ -7,7 +7,7 @@ This is the contract between the server and the client for smart search (OP-048,
 1. **Both features are on by default** (owner, 2026-12-24). This replaces the opt-in of Q4. People stays labelled "Experimental".
 2. Because nobody is asked first, everybody is **told**, and can say no in one step: a notice in the app (section 6), a switch per feature, and "Delete" for everything a feature has stored.
 3. **No pgvector.** Vectors are encrypted in ordinary columns; the server compares them in memory. No extension, no superuser.
-4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), turning a sentence into filters, GPU support, drawing a box around a missed face, matching people between libraries (never).
+4. **Not in this version:** automatic tags (the user's own tags are in `server/README.md`, "Tags"), GPU support, drawing a box around a missed face, matching people between libraries (never).
 5. Nothing is sent to an outside service. The only outside request is the one download of the model files.
 
 ## 2. Switches
@@ -22,7 +22,7 @@ Turning a switch off offers "Turn off and delete" (highlighted) and "Turn off, k
 
 `POST` and `PUT` changes to the server switches are the owner's only and go to the audit log.
 
-**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
+**Spending.** Where the server knows its price (Cloudflare Containers; one file holds the prices and the date they were read), the indexer times the first 20 items of each feature and estimates the rest. The time is what passes from one item to the next, waiting for the database and the bucket included, and the processor time includes that of the decoder, for that is what is paid. If the rest is estimated above **$1.00**, it pauses in the state `needs_ok` and the owner sees the figure with "Continue" and "Turn off". "Continue" allows half as much again as was estimated; above that it asks once more. Below $1.00 it carries on. The owner can pause at any time. On other servers the cost is `null` and nothing pauses.
 
 ## 3. Models
 
@@ -68,7 +68,7 @@ Migration 0028 creates all of it, except the two tables 0029 adds.
 | `people-group` | Gives the faces that have nobody to the people there are, then makes new people of those left (pool only) | 45 seconds after the last `faces` job of the library, 15 minutes after the first at the latest |
 | `ml-backfill` | Queues what is missing, a bounded number at a time | periodic, and when a switch goes on |
 
-* One item at a time, and only while no upload, thumbnail, preview, video or backup job waits. A new upload waits a second at most.
+* Six items are under way at the same time, and one of them computes: the others read what comes next and write what came last, which is most of an item when the database is 235 ms away. None starts while an upload, thumbnail, preview, video or backup job waits, and those under way stop computing while such a job runs (a video being converted does not stop them). A new upload waits for the computing of one item at most.
 * Work already done is not repeated: a job looks for its rows first. A new model version replaces the old rows.
 * The worker that sleeps when idle still sleeps: periodic checks that find nothing are not "work".
 * Few statements per job: the database can be 235 ms away.
@@ -131,7 +131,7 @@ JSON in camelCase as everywhere. Every route needs a session and ready keys. "No
 }
 ```
 
-`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library, with the photos that still wait for their preview in `total` (not those whose preview has failed for good), so the state right after an upload is `waiting` and not `idle`; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
+`state`: `off`, `waiting` (nothing done yet, or the worker sleeps), `preparing` (fetching the models), `indexing`, `idle`, `paused`, `needs_ok`, `failed`. `done` and `total` count the caller's own library, with the photos that still wait for their preview in `total` (not those whose preview has failed for good), so the state right after an upload is `waiting` and not `idle`; cost and the server's `on` are given to the owner only (`null` for others). `costEstimateUsd` is what the rest will cost, for all libraries of the server, or `null` when nothing is left or the price is not known; `costSoFarUsd` is what it has cost since the start. `secondsLeft` is the worker's time until the last photo of the caller is done by this feature, with everybody's photos and with the other feature's turns. `failed` photos are not in `done`, and nothing waits for them. `available` is false when the operator switched the feature off, and in a version of the server that cannot do it yet; the other fields are then empty, and the switches and deletions answer 404.
 
 | Route | Body | Who |
 |---|---|---|
@@ -200,12 +200,25 @@ The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default
 
 ## 8. Client
 
-* **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search`. Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."
+* **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search` (names and dates in the text: 8.1). Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."
 * **Viewer:** "More like this", and a People row with a chip per face; "Show faces" draws the boxes.
 * **People** in the navigation: `/people` (People, Suggestions, Hidden), `/people/:id`. With "Experimental" beside the title.
 * **Filters:** a People facet with "Any of" and "All together".
 * **Account:** the two switches with progress, and the delete buttons. The owner also sees cost, pause and "Continue".
 * All of it hidden when `available` is false, light and dark theme, phone sizes, keyboard and screen reader as in [ui-primitives](./ui-primitives.md).
+
+### 8.1 People, places and dates in the text
+
+"Anna at the beach last summer" becomes the filters Anna and Jun 1 to Aug 31, and "at the beach" for the model, which knows neither names nor dates. This happens in the browser (`src/search`); the server has no part in it.
+
+- **On Enter, never by itself.** While somebody types, a panel under the search box shows which filters Enter will set. They are the ordinary filters in the ordinary address, a new step in the history, and what is left of the text stays in the box. Nothing left: nothing is asked of the model.
+- **Each filter can be words again** ("as text" on its chip). Those words then stay text until the box is emptied. What was typed is kept in memory only; after a reload the filters are there without "as text".
+- **When in doubt it stays text.** A name counts as a whole word, without case and accents. Names that are also words or places (Rose, June, Paris) count only where the text around them says so. A first name that several people have, "in June" without a year and a place with other words around it are offered as a choice in the panel. "May" and "Christmas" are text.
+- **Dates** follow the calendar of the browser. "Last summer" is the last one that is over. Summer is June to August, and December to February where the browser's time zone is in the south. The filter shows its dates, so a wrong guess is seen.
+- What the text names (date, place, album, type) replaces that filter; people and tags are added to those chosen, all together. "Favorites" goes to that page.
+- **The names** come from one `POST /api/facets` without a filter, sent when the search box is first used and never before the first pictures. Enter waits for it 1.5 seconds at most.
+- The parser is a pure function (`parse.ts`) with a table of examples (`parse.test.ts`). Its words are in `src/i18n/locales/words.en.json`. Another kind of name is one more `NameKind`.
+- **Tags** are mostly words that also describe a picture ("beach"). So one word is a filter only after "tagged" or "tag", and is offered as a choice otherwise: as text it finds the tag by its name and the pictures that look like it. A tag of several words counts when it stands by itself. A person, place or album of the same name goes first.
 
 ## 9. How it is tested
 

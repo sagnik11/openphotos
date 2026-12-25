@@ -234,6 +234,7 @@ test.describe('dark screenshots', () => {
     await page.goto('/account')
     await expect(choice(page, 'Same as this device')).toBeVisible()
     await expect(page.locator('.loading')).toHaveCount(0)
-    await expect.soft(page).toHaveScreenshot('dark-account.png', shot)
+    // Beside the sidebar, whose entries are not what this is about.
+    await expect.soft(page).toHaveScreenshot('dark-account.png', { ...shot, clip: { x: 248, y: 0, width: 1032, height: 720 } })
   })
 })

@@ -62,8 +62,9 @@ async def record(
     preparing: tuple[float, float] = (0.0, 0.0),
     timed: bool = True,
 ) -> bool:
-    """One photo is done. Not ``timed``: there was nothing to do for it. ``preparing``: seconds and
-    processor seconds for loading the models, which cost money but say nothing about the next photo.
+    """One photo is done, and took this long (``jobs.limits.Quiet.took``: the time that passed, not
+    that of the model alone). Not ``timed``: there was nothing to do for it. ``preparing``: seconds
+    and processor seconds for loading the models, which cost money but say nothing about the next.
     Returns whether ``ml-backfill`` should look: the queue is empty, or it is time to compare the
     cost again."""
     rate = price(settings.worker_price)
@@ -96,6 +97,11 @@ async def record(
         )
     ).one()
     return bool(row.last) or (timed and row.items_timed % TRIAL == 0)
+
+
+def pace(row: Mapping[str, Any] | None) -> float | None:
+    """Seconds for one photo, going by those timed."""
+    return row["seconds"] / row["items_timed"] if row and row["items_timed"] else None
 
 
 def cost_of(settings: Settings, row: Mapping[str, Any] | None, left: int) -> float | None:

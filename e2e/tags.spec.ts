@@ -123,6 +123,26 @@ test('filters by tags, any of them or all, and finds a tag by its name', async (
   await expect.poll(() => loaded(page)).toBe(2)
 })
 
+test('a tag in the search text: a question, or a filter after "tagged"', async ({ page }) => {
+  await start(page)
+  await page.goto('/')
+  await expect.poll(() => loaded(page)).toBe(6)
+  const box = page.getByRole('textbox', { name: 'Search photos' })
+  await box.fill('beach')
+  await page.getByRole('group', { name: '“beach”: did you mean' }).getByRole('button', { name: 'Tag: Beach' }).click()
+  await expect(page).toHaveURL(`/?tag=${tagId(1)}`)
+  await expect.poll(() => loaded(page)).toBe(3)
+
+  // Together with the one that is chosen.
+  await box.fill('tagged family')
+  await expect(page.getByRole('group', { name: 'What your search means' })).toContainText('Tag: Family')
+  await box.press('Enter')
+  await expect.poll(() => new URL(page.url()).searchParams.get('tm')).toBe('all')
+  await expect.poll(() => loaded(page)).toBe(1)
+  await expect(box).toHaveValue('')
+  await expectNoSeriousViolations(page)
+})
+
 test('a list filtered by a tag follows when the tag is taken off', async ({ page }) => {
   await start(page)
   await page.goto(`/?tag=${tagId(1)}`)

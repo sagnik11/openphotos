@@ -26,6 +26,8 @@ import { Splash } from './pages/auth/StatusPages'
 import { MigrationPrompt } from './migrate/MigrationPrompt'
 import { LateMl } from './ml/LateMl'
 import { searchWorks, useMl } from './ml/state'
+import { parseFilters, writeFilters } from './filters/model'
+import type { Chosen } from './search/understand'
 import { createLibraryApi } from './store/api'
 import { useLibraryStore } from './store/useLibrary'
 import type { Photo, View } from './types'
@@ -172,9 +174,15 @@ function Shell() {
     [uploads.engine],
   )
 
+  // Counts what makes a search that is still waiting for names out of date.
+  const searches = useRef(0)
+  const [waiting, setWaiting] = useState(false)
+  const [applied, setApplied] = useState(0)
   // The search text is URL state (`q`), replaced rather than pushed so typing leaves no history.
   const query = params.get('q') ?? ''
-  const setQuery = (q: string) =>
+  const setQuery = (q: string) => {
+    searches.current++
+    setWaiting(false)
     setParams(
       (p) => {
         const next = new URLSearchParams(p)
@@ -186,15 +194,46 @@ function Shell() {
       },
       { replace: true },
     )
+  }
 
   // Enter in the search box: the text as it was then.
   const [entered, setEntered] = useState<string | null>(null)
   const describes = searchWorks(useMl())
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const search = (text: string) => {
-    setEntered(text)
-    if (describes && text.trim() && !SEARCHED.test(pathname)) void navigate({ pathname: '/', search: `?${new URLSearchParams({ q: text })}` })
+  const elsewhere = !SEARCHED.test(pathname)
+  // Names and dates in the text become filters on Enter (`src/search`), where it searches photos.
+  const understands = store.mode === 'server' && (describes || !elsewhere)
+  const now = useRef({ params, pathname })
+  useEffect(() => {
+    if (now.current.pathname !== pathname) {
+      searches.current++
+      setWaiting(false)
+    }
+    now.current = { params, pathname }
+  }, [params, pathname])
+  const search = (text: string, chosen?: Chosen) => {
+    const mine = ++searches.current
+    const plain = () => {
+      setEntered(text)
+      if (describes && text.trim() && elsewhere) void navigate({ pathname: '/', search: `?${new URLSearchParams({ q: text })}` })
+    }
+    if (!understands || !text.trim()) return plain()
+    setWaiting(true)
+    void import('./search/understand')
+      .then((m) => m.understand(text, pathname, chosen))
+      .catch(() => null)
+      .then((found) => {
+        if (mine !== searches.current) return
+        setWaiting(false)
+        if (!found) return plain()
+        const next = elsewhere ? new URLSearchParams() : new URLSearchParams(now.current.params)
+        next.delete('like')
+        found.keep()
+        setApplied((n) => n + 1)
+        setEntered(found.rest)
+        void navigate({ pathname: found.favorites ? '/favorites' : elsewhere ? '/' : pathname, search: writeFilters(next, found.apply(parseFilters(next).state)).toString() })
+      })
   }
 
   const ctx: LibraryContext = {
@@ -267,6 +306,7 @@ function Shell() {
           searchRef={searchRef}
           onQueryChange={setQuery}
           onSearch={search}
+          help={understands ? { pathname, waiting, applied } : undefined}
           describes={describes}
           onFiles={importFiles}
           uploads={serverUploads ? { onInputs: uploads.addFiles } : undefined}

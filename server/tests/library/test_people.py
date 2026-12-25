@@ -504,6 +504,19 @@ async def test_a_merge_and_its_undo(on: FastAPI, api: httpx.AsyncClient, who: Wh
     await ask(api, "POST", "/people/merge", 422, json={"targetId": ben, "sourceIds": [ben]})
 
 
+async def test_two_jobs_that_find_faces_at_once_queue_one_grouping(on: FastAPI, who: Who) -> None:
+    async with on.state.sessionmaker() as first, on.state.sessionmaker() as second:
+        await grouping.queue_grouping(first, who.library())
+        waits = asyncio.create_task(grouping.queue_grouping(second, who.library()))
+        await asyncio.sleep(0.3)
+        assert not waits.done()
+        await first.commit()
+        await waits
+        await second.commit()
+        rows = await first.scalars(select(Job.status).where(Job.stage == "people-group"))
+        assert list(rows) == ["queued"]
+
+
 async def test_suggestions(on: FastAPI, api: httpx.AsyncClient, who: Who) -> None:
     ids = await kit.photos(on, who.library(), [["ann"]] * 3 + [["like ann"]])
     (ann,) = await people(api)
