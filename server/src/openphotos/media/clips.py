@@ -75,6 +75,7 @@ MAX_COUNT = 64
 MIN_PICTURE_BYTES = 10_000
 DECODE_TIMEOUT = 90.0
 COPY_TIMEOUT = 90.0
+CALL_TIMEOUT = 150.0  # for everything until there is an answer
 TOOL_MEMORY = 2 * 1024**3  # address space of one ffmpeg here; the api has two at most
 MIB = 1024 * 1024
 
@@ -411,7 +412,7 @@ class VideoCuts:
         async def work(opened: _Open) -> Sheet:
             movie = opened.movie
             times, slack = moments(movie.length)
-            shots = self._choose(opened, budget, times, slack)
+            shots = await asyncio.to_thread(self._choose, opened, budget, times, slack)
             pixels, grid = await self._decode(opened, shots, max_edge)
             shots = [s for s in shots if s.sample in pixels]
             if not shots:
@@ -445,7 +446,8 @@ class VideoCuts:
 
         async with AsyncExitStack[bool | None]() as held:
             await held.enter_async_context(self._turn())
-            return await self._opened(store, source, budget, held, work)
+            async with _in_time():
+                return await self._opened(store, source, budget, held, work)
 
     def _choose(
         self,
@@ -465,7 +467,7 @@ class VideoCuts:
             cut, _ = mp4cut.pictures(movie, wanted)
             fetches = ranges.plan(cut.offsets, cut.sizes)
             # Twice: one key picture is read first, and a second try must be possible.
-            if ranges.total_cost(opened.reader, fetches) <= budget.left * 2 // 5:
+            if ranges.affordable(opened.reader, fetches, budget.left * 2 // 5):
                 return shots
         raise TooMuch(
             "This video has too few key pictures to look into it without reading most of it. "
@@ -480,9 +482,10 @@ class VideoCuts:
         ffmpeg, ffprobe = self._tools()
         key = movie.video.samples.key_for(shots[0].sample)
         first, _ = mp4cut.pictures(movie, [mp4cut.Stretch(key, key + 1)])
+        fetches = ranges.plan(first.offsets, first.sizes)
         probed = await self._run(
             [*ff.probe_command(ffprobe, "mov")[:-1], "pipe:0"],
-            _bytes(opened.reader, first),
+            _chain(first.head, ranges.stream(opened.reader, fetches)),
             timeout=self._settings.video_probe_timeout_seconds,
             cap=ff.MAX_PROBE_BYTES,
         )
@@ -497,7 +500,10 @@ class VideoCuts:
         grid = fr.layout(len(shots), probe.width, probe.height, max_edge)
 
         async def attempt(part: Sequence[Shot], tonemap: bool) -> dict[int, bytes]:
-            cut, shown = mp4cut.pictures(movie, fr.stretches(movie.video, part))
+            cut, shown = await asyncio.to_thread(
+                mp4cut.pictures, movie, fr.stretches(movie.video, part)
+            )
+            fetches = await asyncio.to_thread(ranges.plan, cut.offsets, cut.sizes)
             order = sorted(part, key=lambda s: shown[s.sample])
             size = grid.width * grid.height * 3
             result = await self._run(
@@ -508,7 +514,7 @@ class VideoCuts:
                     threads=self._settings.video_threads,
                     tonemap=tonemap,
                 ),
-                _bytes(opened.reader, cut),
+                _chain(cut.head, ranges.stream(opened.reader, fetches)),
                 timeout=DECODE_TIMEOUT,
                 cap=size * len(order),
             )
@@ -578,7 +584,9 @@ class VideoCuts:
                     "This video has its key pictures too far apart to cut it here without "
                     "encoding it again."
                 )
-            fetches = ranges.plan(cut.offsets, cut.sizes, whole=cleaner is not None)
+            fetches = await asyncio.to_thread(
+                ranges.plan, cut.offsets, cut.sizes, whole=cleaner is not None
+            )
             cost = ranges.total_cost(opened.reader, fetches)
             if cost > budget.left:
                 seconds = int(cut.length * budget.left / cost)
@@ -587,18 +595,21 @@ class VideoCuts:
                     f"clip may have. About {seconds} seconds would do.",
                     seconds,
                 )
+            if not ranges.affordable(opened.reader, fetches, cost):
+                raise TooMuch("The pieces of this clip are too far apart in the file.")
             return cut, movie, _clip_bytes(opened.reader, cut, fetches, cleaner)
 
         held = AsyncExitStack[bool | None]()
         await held.__aenter__()
         try:
             await held.enter_async_context(self._turn())
-            cut, movie, pieces = await self._opened(store, source, budget, held, work)
-            try:
-                first = await anext(pieces)  # so that a missing file is an error, not half a clip
-            except BaseException:
-                await _close(pieces)
-                raise
+            async with _in_time():
+                cut, movie, pieces = await self._opened(store, source, budget, held, work)
+                try:
+                    first = await anext(pieces)  # a missing file is an error, not half a clip
+                except BaseException:
+                    await _close(pieces)
+                    raise
         except BaseException:
             with anyio.CancelScope(shield=True):
                 await held.aclose()
@@ -762,6 +773,19 @@ class VideoCuts:
                 await _close(source)
 
 
+@asynccontextmanager
+async def _in_time() -> AsyncIterator[None]:
+    """Whatever takes long, a slow bucket or a file made for it, ends here."""
+    limit = asyncio.timeout(CALL_TIMEOUT)
+    try:
+        async with limit:
+            yield
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        raise TooMuch("This takes too long. Ask for fewer pictures or a shorter part.") from None
+
+
 def _politely(command: list[str]) -> list[str]:
     """Behind whatever else the server does: uploads and playback go first."""
     nice = shutil.which("nice")
@@ -801,10 +825,6 @@ def _cleaner(movie: Movie) -> mp4cut.SeiCleaner | None:
         return mp4cut.SeiCleaner(movie.video.stsd)
     except Unindexed:
         raise refused from None
-
-
-def _bytes(reader: ranges.Reader, cut: mp4cut.Cut) -> AsyncIterator[bytes]:
-    return _chain(cut.head, ranges.stream(reader, ranges.plan(cut.offsets, cut.sizes)))
 
 
 async def _chain(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

@@ -60,7 +60,7 @@ def test_sparse(large: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str])
         if what == "sheet":
             total, bad = 0.0, 0
             for shot in shots:
-                at = float(shot.time) + 0.001
+                at = max(0, float(shot.time) - 0.005)  # the first picture not before this
                 small = [
                     "-frames:v",
                     "1",
@@ -80,7 +80,7 @@ def test_sparse(large: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str])
                 )
                 bad += not same
                 if not same or err:
-                    lines.append(f"  {at:.2f}: same={same} {len(got)} {err!r}")
+                    lines.append(f"  {at:.2f}: same={same} {len(got)} {err[-150:]!r}")
             lines.append(f"  12 seeks took {total:.1f} s, {bad} pictures differ")
         else:
             cut_out = tmp_path / "out.mov"

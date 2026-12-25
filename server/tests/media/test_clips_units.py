@@ -367,6 +367,33 @@ async def test_more_than_a_call_may_read_is_refused_before_reading(
     assert len(await body(clip)) == clip.size
 
 
+async def test_a_clip_in_too_many_pieces_is_refused(
+    bucket: ck.LazyBucket, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ranges, "GAP", 0)
+    monkeypatch.setattr(ranges, "PART", 1000)
+    video = stored(bucket, tmp_path, ck.Handmade().build())
+    with pytest.raises(clips.TooMuch):
+        await VideoCuts(settings).clip(
+            EncryptedStore(bucket), video, 0, 10, quality="original", remove_location=False
+        )
+    assert bucket.requests == 1
+
+
+async def test_a_bucket_that_is_too_slow(
+    bucket: ck.LazyBucket, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clips, "CALL_TIMEOUT", 0.05)
+    video = stored(bucket, tmp_path, ck.Handmade().build())
+    cuts, store = VideoCuts(settings, at_once=1, wait_seconds=0.05), EncryptedStore(bucket)
+    bucket.delay = 5
+    for _ in range(2):
+        with pytest.raises(clips.TooMuch):
+            await cuts.clip(store, video, 0, 5, quality="original", remove_location=False)
+        with pytest.raises(clips.TooMuch):
+            await cuts.contact_sheet(store, video, max_bytes=100_000)
+
+
 async def test_which_file_is_used(bucket: ck.LazyBucket, tmp_path: Path) -> None:
     path = tmp_path / "x.mov"
     path.write_bytes(b"x")

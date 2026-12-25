@@ -28,10 +28,11 @@ PART = 8 * 1024 * 1024
 GAP = 1024 * 1024  # cheaper to read than another request
 AHEAD = 6
 AHEAD_BYTES = 6 * PART
+MAX_REQUESTS = 400  # for one call; an ordinary one needs fewer than 40
 
 
 class OverBudget(Exception):  # noqa: N818
-    """This would read more than one call may."""
+    """This would read more than one call may, or in too many pieces."""
 
     def __init__(self, cost: int, left: int) -> None:
         super().__init__(f"{cost} bytes to read, {left} left")
@@ -49,7 +50,7 @@ class Budget:
         return self.limit - self.spent
 
     def take(self, cost: int) -> None:
-        if cost > self.left:
+        if cost > self.left or self.requests >= MAX_REQUESTS:
             raise OverBudget(cost, self.left)
         self.spent += cost
         self.requests += 1
@@ -153,6 +154,11 @@ def plan(offsets: Ints, sizes: Ints, *, whole: bool = False) -> list[Fetch]:
             last.pieces.append((start - last.start, end - start))
             last.stop = start = end
     return out
+
+
+def affordable(reader: Reader, fetches: Sequence[Fetch], limit: int) -> bool:
+    """At most ``limit`` bytes, and half the requests a call has."""
+    return len(fetches) <= MAX_REQUESTS // 2 and total_cost(reader, fetches) <= limit
 
 
 def total_cost(reader: Reader, fetches: Sequence[Fetch]) -> int:

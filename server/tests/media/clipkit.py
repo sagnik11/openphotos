@@ -193,11 +193,6 @@ class Whole:
     pixels: np.ndarray  # pictures x height x width x 3
     length: float  # of the film
 
-    def at(self, time: float) -> np.ndarray:
-        """The picture on the screen at ``time``."""
-        past = [i for i, t in enumerate(self.times) if t <= time + 0.0006]
-        return self.pixels[past[-1] if past else 0]
-
 
 def whole(path: Path, width: int, height: int, *, chain: str | None = None) -> Whole:
     """Every picture of a file, decoded by ffmpeg from front to back. Times count from the beginning
@@ -237,10 +232,9 @@ def sound(path: Path, rate: int = 48000) -> np.ndarray:
     return np.frombuffer(raw.stdout, dtype="<i2").astype(np.int32)
 
 
-def cells(rows: bytes, width: int, columns: int, count: int) -> list[np.ndarray]:
-    """The pictures on a sheet again, without the corner with the time."""
-    canvas = np.frombuffer(rows, dtype=np.uint8).reshape(-1, width, 3)
-    cell_w = (width + 4) // columns - 4
+def cells(canvas: np.ndarray, columns: int, count: int) -> list[np.ndarray]:
+    """The pictures on a sheet again."""
+    cell_w = (canvas.shape[1] + 4) // columns - 4
     lines = -(-count // columns)
     cell_h = (canvas.shape[0] + 4) // lines - 4
     out: list[np.ndarray] = []
