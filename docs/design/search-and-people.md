@@ -213,7 +213,8 @@ How often two photos of a group of similar shots are really the same scene, meas
 * What goes wrong: another speaker at the same desk, or the next motif of a similar place. What is missed: photos after a pause of more than two minutes, and views of the scene that are less alike than 0.88.
 * The two numbers were chosen with these same pictures, so they are a little flattering. On the holiday photos, 120 seconds with 0.88 is right more often and finds more than 300 seconds with 0.90 (95 %, 63 % found, nearly identical groups included). With 600 seconds and 0.88 only 87 % are right.
 * The hashes alone found 3 % of the holiday pairs of one scene within 120 seconds: they are for copies.
-* The CI job "ML models" repeats a small part, four runs of 60 NASA photos (`tests/ml/nasa_shots.txt`), to notice a change. There 6 of 18 pairs have the same caption, and 23 % of any two photos that close. That is too few to judge by.
+* The CI job "ML models" repeats a small part, four runs of 60 NASA photos (`tests/ml/nasa_shots.txt`), to notice a change. There 6 of 13 or 6 of 18 pairs have the same caption, depending on the processor, and 23 % of any two photos that close. That is too few to judge by.
+* The 8 bit model rounds differently on processors with and without the VNNI instructions. With these 240 photos the likeness of two photos changed by up to 0.028 and by nothing on average, so a photo near the limit can join a series on one machine and not on another. Six runners gave two results, one for each kind. The table is from a processor without VNNI; it was not measured again on one with it.
 
 * Only the caller's own library is compared. Nothing is stored but which photos were kept together, as before.
 * The page keeps both kinds apart. In similar shots nothing is suggested and nothing is chosen beforehand.

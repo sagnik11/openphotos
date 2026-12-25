@@ -412,7 +412,8 @@ async def test_similar_shots_of_an_event(
     print(f"{len(found.shots)} groups, sizes {[len(g) for g in found.shots]}")
     print(f"the same caption: {right} of {len(pairs)} pairs in a group", end=", ")
     print(f"{chance} of {len(near)} pairs that are as close in time")
-    # 11 groups with 18 pairs, 6 of them with one caption, when this was written.
+    # When this was written: 11 groups, and 6 pairs with one caption, of 18 on a processor without
+    # VNNI and of 13 on one with it. The 8 bit model rounds differently there.
     assert 8 <= len(found.shots) <= 14
     assert max(len(g) for g in found.shots) <= 6
     assert right >= 4
