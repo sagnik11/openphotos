@@ -216,10 +216,12 @@ async def ensure(
         select(func.count()).select_from(Tag).where(Tag.library_id == library_id)
     )
     room = max(0, MAX_TAGS - (there or 0))
-    if len(new) > room:
+    different = list(dict.fromkeys(name.lower() for name in new))
+    if len(different) > room:
         if all_or_none:
             raise TooManyTags
-        new = new[:room]
+        fits = set(different[:room])
+        new = [name for name in new if name.lower() in fits]
     if new:
         # In one order, so that two requests with the same names wait for each other.
         rows = [

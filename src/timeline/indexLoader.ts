@@ -233,6 +233,12 @@ export class TimelineIndexLoader {
     return this.loading
   }
 
+  /** As `load`, for a change that the fetch on its way may have missed. */
+  async loadAnew(): Promise<void> {
+    await this.loading?.catch(() => {})
+    await this.load()
+  }
+
   private async fetchNow(): Promise<TimelineIndexStore> {
     const early = this.index ? null : this.onFirstLoad?.(this.filter)
     const ask = () => fetchIndex(this.filter, this.index ? this.etag : null, { fetchImpl: this.fetchImpl })

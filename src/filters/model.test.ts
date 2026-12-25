@@ -214,6 +214,7 @@ describe('tags', () => {
 
   it('takes ids from the address and nothing else, and has a chip for each', () => {
     expect(parse(`tag=${one}`)).toMatchObject({ state: { tagIds: [one], tagsMatch: 'any' }, invalid: false })
+    expect(parse(`tag=${one.toUpperCase()}`).state.tagIds).toEqual([one])
     expect(parse('tag=Beach')).toMatchObject({ state: { tagIds: [] }, invalid: true })
     const [chip] = chipsOf({ ...EMPTY_FILTERS, tagIds: [one] })
     expect(chip).toMatchObject({ key: `tag:${one}`, facet: 'tags' })

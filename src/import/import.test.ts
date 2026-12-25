@@ -91,6 +91,7 @@ describe('sidecars', () => {
   it('takes the tags of a sidecar as the server will', () => {
     const tags = (value: unknown) => photo({ tags: value })!.facts.tags
     expect(tags(['Beach', '  Goa \n 2024 ', 'beach', '', 7, null, 'x'.repeat(201), '\u00fc'.repeat(200)])).toEqual(['Beach', 'Goa 2024', '\u00fc'.repeat(200)])
+    expect(tags(['\ud800', 'a\udc00b', '\u{1f3d6}'])).toEqual(['ab', '\u{1f3d6}'])
     expect(tags('Beach')).toEqual([])
     expect(tags(Array.from({ length: 300 }, (_, i) => `t${i}`))).toHaveLength(200)
     expect(factsFor('a1', { ...NO_FACTS, tags: ['Beach'] })).toEqual({ assetId: 'a1', tags: ['Beach'] })

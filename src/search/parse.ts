@@ -70,8 +70,10 @@ export type Parsed = {
   offers: Offer[]
   /** The text that is left to look for. */
   rest: string
-  /** Several people, or several tags: all of them together, or any ("Anna or Ben"). */
+  /** Several people: all of them together, or any ("Anna or Ben"). */
   match: 'any' | 'all'
+  /** The same for several tags. */
+  tagsMatch: 'any' | 'all'
 }
 
 const MOST_CHOICES = 4
@@ -524,9 +526,10 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
     if (a.chosen) return false
     if (certain.some((b) => a !== b && overlap(a, b))) return true
     // "Anna or a dog": what is on the other side of "or" has to be the same kind of filter.
+    const first = a.meaning.kind === 'tag' && is(a.i - 1, words.tag) ? a.i - 1 : a.i
     const sides = [
-      [a.i - 1, a.i - 2],
-      [a.j, a.j + 1],
+      [first - 1, first - 2],
+      [a.j, a.meaning.kind === 'tag' && is(a.j + 1, words.tag) ? a.j + 2 : a.j + 1],
     ] as const
     return sides.some(([or, other]) => is(or, words.or) && !certain.some((o) => o.i <= other && other < o.j && (o.meaning.kind === a.meaning.kind || (isDate(o) && isDate(a)))))
   }
@@ -583,8 +586,10 @@ export function parse(text: string, ctx: Context, said: Said = {}): Parsed {
     if (offers.length < MOST_OFFERS) offers.push({ ...span(c), choices: [choice(c)] })
   }
 
-  const several = (['person', 'tag'] as const).map((kind) => taken.filter((c) => c.meaning.kind === kind)).filter((list) => list.length > 1)
   const orBefore = (c: Candidate) => is(c.i - (c.meaning.kind === 'tag' && is(c.i - 1, words.tag) ? 2 : 1), words.or)
-  const any = several.length > 0 && several.every((list) => list.slice(1).every(orBefore))
-  return { parts, offers, rest: restOf(text, parts, words), match: any ? 'any' : 'all' }
+  const matchOf = (kind: NameKind) => {
+    const list = taken.filter((c) => c.meaning.kind === kind)
+    return list.length > 1 && list.slice(1).every(orBefore) ? 'any' : 'all'
+  }
+  return { parts, offers, rest: restOf(text, parts, words), match: matchOf('person'), tagsMatch: matchOf('tag') }
 }

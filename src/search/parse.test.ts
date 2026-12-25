@@ -41,10 +41,10 @@ const ctx: Context = {
 
 /** "person:Anna · range:2026-06-01/2026-08-31 | at the beach | ? Clara: person:Clara Berg, person:Clara Holm" */
 function said(text: string, context: Context = ctx, more: Parameters<typeof parse>[2] = {}): string {
-  const { parts, rest, offers, match } = parse(text, context, more)
-  const several = ['person', 'tag'].some((kind) => parts.filter((p) => p.meaning.kind === kind).length > 1)
+  const { parts, rest, offers, match, tagsMatch } = parse(text, context, more)
+  const several = (kind: string) => parts.filter((p) => p.meaning.kind === kind).length > 1
   return [
-    parts.map((p) => p.key).join(' · ') + (several ? ` (${match})` : ''),
+    parts.map((p) => p.key).join(' · ') + (several('person') ? ` (${match})` : '') + (several('tag') ? ` (tags: ${tagsMatch})` : ''),
     rest,
     ...offers.map((o) => `? ${o.words}: ${o.choices.map((c) => c.key).join(', ')}`),
   ].join(' | ')
@@ -145,7 +145,9 @@ describe('parse', () => {
     // Tags. One word is a description first, and the text finds the tag as well.
     ['to print', 'tag:To print | '],
     ['Anna, to print', 'person:Anna · tag:To print | '],
-    ['tagged to print or best of', 'tag:To print · tag:Best of (any) | '],
+    ['tagged to print or best of', 'tag:To print · tag:Best of (tags: any) | '],
+    ['tagged boat or tagged best of', 'tag:Boat · tag:Best of (tags: any) | '],
+    ['Anna and Ben, tagged to print or best of', 'person:Anna · person:Ben · tag:To print · tag:Best of (all) (tags: any) | '],
     ['boat', ' | boat | ? boat: tag:Boat'],
     ['tagged boat', 'tag:Boat | '],
     ['dogs with the tag boat', 'tag:Boat | dogs'],

@@ -41,6 +41,8 @@ def _clean(value: str) -> str:
     name = service.clean(value)
     if not name:
         raise PydanticCustomError("empty_name", "A tag needs a name")
+    if len(name) > MAX_NAME:  # a few signs are longer in the form that is kept
+        raise PydanticCustomError("string_too_long", "The name of a tag is too long")
     return name
 
 

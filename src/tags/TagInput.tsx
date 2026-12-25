@@ -28,7 +28,8 @@ export function TagInput({ without, onAdd, onText }: Props) {
   const [text, setText] = useState('')
   const [asked, setAsked] = useState(false)
   const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
+  /** The option the arrow keys are on. By its name: the list may still change around it. */
+  const [marked, setMarked] = useState<string | null>(null)
   const list = useRef<HTMLUListElement>(null)
   const { tags } = useTags(asked)
 
@@ -41,11 +42,12 @@ export function TagInput({ without, onAdd, onText }: Props) {
     .slice(0, OFFERED)
   const isNew = name !== '' && ![...without, ...(tags ?? []).map((tag) => tag.name)].some((n) => sameName(n, name))
   const options = open ? [...offered.map((tag) => tag.name), ...(isNew ? [name] : [])] : []
+  const active = marked === null ? -1 : options.indexOf(marked)
 
   function type(next: string) {
     setText(next)
     setOpen(next.trim() !== '')
-    setActive(-1)
+    setMarked(null)
     onText?.(next)
   }
   function add(chosen: string) {
@@ -59,13 +61,13 @@ export function TagInput({ without, onAdd, onText }: Props) {
       e.preventDefault()
       e.stopPropagation()
       setOpen(false)
-      setActive(-1)
+      setMarked(null)
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (!open) return setOpen(true)
       if (options.length === 0) return
       const next = e.key === 'ArrowDown' ? (active + 1) % options.length : active <= 0 ? options.length - 1 : active - 1
-      setActive(next)
+      setMarked(options[next]!)
       list.current?.children[next]?.scrollIntoView?.({ block: 'nearest' })
     } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       const chosen = options[active] ?? name

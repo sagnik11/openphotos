@@ -6,7 +6,7 @@ import type { Choice, Meaning, NameKind, Parsed } from './parse'
  * The text has the say about what it names: its dates, places, albums and types take the place of those chosen
  * before. People and tags are added, so that "Ben" after "Anna" finds the two together.
  */
-export function applyParts(state: FilterState, parts: readonly Choice[], match: Parsed['match'] = 'all'): FilterState {
+export function applyParts(state: FilterState, parts: readonly Choice[], { match, tagsMatch }: Pick<Parsed, 'match' | 'tagsMatch'> = { match: 'all', tagsMatch: 'all' }): FilterState {
   const next = { ...state }
   const of = <K extends Meaning['kind']>(kind: K) => parts.map((p) => p.meaning).filter((m): m is Extract<Meaning, { kind: K }> => m.kind === kind)
   const ids = (kind: NameKind) => parts.flatMap(({ meaning: m }) => (m.kind === kind ? [m.id] : []))
@@ -26,7 +26,7 @@ export function applyParts(state: FilterState, parts: readonly Choice[], match: 
   const tags = ids('tag')
   if (tags.length) {
     next.tagIds = [...new Set([...state.tagIds, ...tags])]
-    if (state.tagIds.length < 2 && next.tagIds.length > 1) next.tagsMatch = state.tagIds.length ? 'all' : match
+    if (state.tagIds.length < 2 && next.tagIds.length > 1) next.tagsMatch = state.tagIds.length ? 'all' : tagsMatch
   }
   return next
 }

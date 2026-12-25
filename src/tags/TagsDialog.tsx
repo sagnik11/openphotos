@@ -49,8 +49,10 @@ export default function TagsDialog({ ids, onClose, onSaved }: Props) {
     return () => abort.abort()
   }, [ids, attempt])
 
-  const change = (name: string, now: Row['now']) => setRows((all) => all && all.map((row) => (row.name === name ? { ...row, now } : row)))
+  // While it is being saved, a change would be lost.
+  const change = (name: string, now: Row['now']) => !act.pending && setRows((all) => all && all.map((row) => (row.name === name ? { ...row, now } : row)))
   const add = (name: string) =>
+    !act.pending &&
     setRows((all) => {
       if (!all) return all
       const there = all.find((row) => sameName(row.name, name))

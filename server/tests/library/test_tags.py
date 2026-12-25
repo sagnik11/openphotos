@@ -156,6 +156,7 @@ async def test_add_and_remove(app: FastAPI, api: httpx.AsyncClient, who: Who) ->
         {"assetIds": [], "add": ["a"]},
         {"assetIds": [str(uuid7())], "add": ["  "]},
         {"assetIds": [str(uuid7())], "add": ["x" * 201]},
+        {"assetIds": [str(uuid7())], "add": ["\u0344" * 101]},  # two signs each, as it is kept
         {"assetIds": [str(uuid7())], "add": ["x"] * 101},
         {"assetIds": [str(uuid7())], "tags": ["x"]},
         {"assetIds": ["x"], "add": ["x"]},
@@ -176,6 +177,11 @@ async def test_a_library_has_so_many_tags(
     refused = await ask(api, "POST", "/tags/apply", 409, json=body)
     assert refused["detail"]["code"] == "too_many_tags"
     assert await counts(api) == {"one": 1}
+    # One tag in two spellings needs room for one.
+    body = {"assetIds": [a], "add": ["Beach", "BEACH"]}
+    added = (await ask(api, "POST", "/tags/apply", json=body))["added"]
+    assert len(added) == 1
+    await ask(api, "DELETE", f"/tags/{added[0]['id']}", 204)
     # An import puts back what there is room for.
     fact = {"assetId": a, "tags": ["ONE", "two", "three"]}
     assert (await ask(api, "POST", "/imports/photos", json={"photos": [fact]}))["found"] == 1
@@ -391,6 +397,9 @@ async def test_a_partner_learns_nothing(app: FastAPI, api: httpx.AsyncClient, wh
     # His photo in her album has no tags for her.
     who.be("bob")
     await ask(api, "POST", f"/albums/{trip}/assets", json={"assetIds": [his]})
+    # Nor for himself there: her album is not his library.
+    assert await listed(api, albumIds=[trip], q="surprise") == []
+    assert await listed(api, q="surprise") == [his]
     who.be("alice")
     assert await on(api, his) == [] and "surprise" not in await faceted(api, albumIds=[trip])
     assert await listed(api, albumIds=[trip], q="surprise") == [b, a]

@@ -71,7 +71,7 @@ function tagsOf(values: unknown[]): string[] {
   for (const value of values) {
     if (typeof value !== 'string') continue
     // eslint-disable-next-line no-control-regex
-    const name = value.normalize('NFC').replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()
+    const name = value.normalize('NFC').replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]|\p{Cs}/gu, '').trim()
     const same = name.toLowerCase()
     if (name && [...name].length <= MAX_TAG_NAME && !names.has(same)) names.set(same, name)
   }

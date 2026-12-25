@@ -269,6 +269,8 @@ export class ServerLibraryStore implements LibraryStore {
       document.addEventListener('visibilitychange', this.onWake)
     }
     for (const loader of this.timelines.values()) loader.start()
+    this.leaveTags()
+    this.leaveTags = onTagsChanged(this.onTags)
   }
 
   // --- subscription -------------------------------------------------------------------------------------------
@@ -326,9 +328,10 @@ export class ServerLibraryStore implements LibraryStore {
   })
 
   /** Tags are not part of a photo's row either. The search text finds them by name. */
-  private readonly leaveTags = onTagsChanged(() => {
-    for (const loader of this.timelines.values()) if (loader.filter.tagIds?.length || loader.filter.q?.trim()) void loader.load().catch(() => {})
-  })
+  private readonly onTags = () => {
+    for (const loader of this.timelines.values()) if (loader.filter.tagIds?.length || loader.filter.q?.trim()) void loader.loadAnew().catch(() => {})
+  }
+  private leaveTags = () => {}
 
   // --- timeline -----------------------------------------------------------------------------------------------
 

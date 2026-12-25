@@ -75,7 +75,7 @@ export function TagsPage({ setToast }: Props) {
       ) : (
         <div className="tags-page">
           <p className="field-hint">{t('tags.page.private')}</p>
-          {tags.length >= FIND_FROM && (
+          {(tags.length >= FIND_FROM || text !== '') && (
             <input type="search" className="input" aria-label={t('tags.facet.find')} placeholder={t('tags.facet.find')} value={text} onChange={(e) => setText(e.target.value)} />
           )}
           <ul ref={list} role="list" className="tag-rows">

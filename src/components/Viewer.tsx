@@ -546,7 +546,7 @@ export function Viewer({
                   )}
                   {own && (
                     <Suspense fallback={null}>
-                      <PhotoTags assetId={photo.id} />
+                      <PhotoTags key={photo.id} assetId={photo.id} />
                     </Suspense>
                   )}
                 </>

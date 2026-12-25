@@ -228,7 +228,7 @@ export function parseFilters(params: URLSearchParams): ParseResult {
   state.personIds = keep(commaList('person'), (v) => UUID.test(v))
   if (params.get('pm') === 'all') state.peopleMatch = 'all'
 
-  state.tagIds = keep(commaList('tag'), (v) => UUID.test(v))
+  state.tagIds = keep(commaList('tag').map((v) => v.toLowerCase()), (v) => UUID.test(v))
   if (params.get('tm') === 'all') state.tagsMatch = 'all'
 
   state.places = keep(commaList('place'), isPlaceId)

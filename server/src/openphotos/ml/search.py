@@ -212,9 +212,9 @@ def _done(task: "asyncio.Task[Any]") -> None:
 # --- The answer -------------------------------------------------------------------------------
 
 
-def _named(user_id: uuid.UUID, library_id: uuid.UUID, text: str):  # noqa: ANN202
-    """The text is in the name of the file, of an album that the user can open, or of a tag that the
-    user gave the photo."""
+def _named(user_id: uuid.UUID, library_id: uuid.UUID, text: str, *, tags: bool):  # noqa: ANN202
+    """The text is in the name of the file, of an album that the user can open, or (``tags``) of a
+    tag that the user gave the photo."""
     pattern = name_pattern(text)
     albums = (
         select(AlbumAsset.asset_id)
@@ -227,7 +227,7 @@ def _named(user_id: uuid.UUID, library_id: uuid.UUID, text: str):  # noqa: ANN20
     return or_(
         Asset.file_name.ilike(pattern, escape="\\"),
         Asset.id.in_(albums),
-        has_tag_like(library_id, pattern),
+        has_tag_like(library_id, pattern) if tags else literal(False),
     )
 
 
@@ -245,7 +245,7 @@ async def _rows(
     order = (
         func.unnest(ids).table_valued("id", with_ordinality="place").render_derived(name="ranked")
     )
-    named = _named(user_id, library_id, text) if text else literal(False)
+    named = _named(user_id, library_id, text, tags=flt.tags_here) if text else literal(False)
     statement = (
         row_select()
         .add_columns(named.label("named"))

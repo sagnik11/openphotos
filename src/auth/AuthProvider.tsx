@@ -77,8 +77,11 @@ export function AuthProvider({ children, deps = defaultBootstrap }: ProviderProp
     if (!signedOut) return
     forgetPictures()
     mlState.forget()
-    forgetTags()
   }, [signedOut])
+
+  // Another tab may have signed in as somebody else: no signing out is seen here then.
+  const userId = state.status === 'signed-in' ? state.user.id : null
+  useEffect(() => forgetTags, [userId])
 
   const open = state.status === 'signed-in' && state.keys === 'ready'
   useEffect(() => {

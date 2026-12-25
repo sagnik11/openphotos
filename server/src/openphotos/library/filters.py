@@ -509,7 +509,7 @@ def base_conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElemen
     if flt.q:
         pattern = name_pattern(flt.q)
         named = Asset.file_name.ilike(pattern, escape="\\")
-        where.append(or_(named, has_tag_like(viewer_library, pattern)))
+        where.append(or_(named, has_tag_like(viewer_library, pattern)) if flt.tags_here else named)
     return where
 
 

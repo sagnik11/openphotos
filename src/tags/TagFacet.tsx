@@ -42,7 +42,7 @@ export default function TagFacet({ selected, match, onChange, tags = [], loaded,
           { value: 'all', label: t('tags.facet.all') },
         ]}
       />
-      {all.length >= FIND_FROM && (
+      {(all.length >= FIND_FROM || text !== '') && (
         <input type="search" className="input" aria-label={t('tags.facet.find')} placeholder={t('tags.facet.find')} value={text} onChange={(e) => setText(e.target.value)} />
       )}
       <fieldset className="facet-group">
