@@ -198,6 +198,26 @@ All of it covers the caller's own library only. A person: `{ "id", "name": strin
 
 The shared filter gains `personIds` (list) and `peopleMatch` (`any`, the default, or `all`), in listing, timeline index, facets, search and smart albums; the facets gain `people`: a list of `{ id, name, count, coverFaceId }`. They are ignored by nobody and refused (422 `people_not_here`) inside somebody else's album, where the facet is empty. Hidden people are in no facet. With people switched off, `personIds` matches nothing.
 
+### 7.4 Similar shots
+
+`GET /api/duplicates` (`server/README.md`, "Similar photos") groups nearly identical photos by their hashes. With smart search on, `shots` has groups of photos of one scene (`ml/shots.py`): a photo joins a series when its vector is at least 0.88 like the mean of the series, and the last photo of the series was taken at most 120 seconds before.
+
+How often two photos of a group of similar shots are really the same scene, measured on a CI runner in December 2026 with public pictures and their real capture times:
+
+| Pictures | What counts as the same scene | Two photos of a group are | Any two photos within 120 s are | Groups with one scene only | Of all such pairs within 120 s, found |
+|---|---|---|---|---|---|
+| INRIA Holidays, 1 451 holiday photos | the scene its authors gave each photo | 97 % | 63 % | 98 % | 73 % |
+| NASA Headquarters 2018 and 2019, 4 904 photos of events | word for word the same caption | 64 % | 40 % | 50 % | 32 % |
+
+* The first line is the nearer one to private photos, but its authors kept only photos that fit a scene, so a real library will do worse. The second is hard: speakers follow each other at one desk, and the photographers often write a new caption for the same scene, so 64 % is too low by an unknown amount. When matching image details (SIFT) also count as the same scene, it is 83 % for all groups together. In 40 parts of 120 photos the share went from 0 to 95 %, with 59 % in the middle.
+* What goes wrong: another speaker at the same desk, or the next motif of a similar place. What is missed: photos after a pause of more than two minutes, and views of the scene that are less alike than 0.88.
+* The two numbers were chosen with these same pictures, so they are a little flattering. On the holiday photos, 120 seconds with 0.88 is right more often and finds more than 300 seconds with 0.90 (95 %, 63 % found, nearly identical groups included). With 600 seconds and 0.88 only 87 % are right.
+* The hashes alone found 3 % of the holiday pairs of one scene within 120 seconds: they are for copies.
+* The CI job "ML models" repeats a small part, four runs of 60 NASA photos (`tests/ml/nasa_shots.txt`), to notice a change. There 6 of 18 pairs have the same caption, and 23 % of any two photos that close. That is too few to judge by.
+
+* Only the caller's own library is compared. Nothing is stored but which photos were kept together, as before.
+* The page keeps both kinds apart. In similar shots nothing is suggested and nothing is chosen beforehand.
+
 ## 8. Client
 
 * **Search box:** as today while typing (names and albums); Enter, or a short pause, asks `/api/search` (names and dates in the text: 8.1). Results in the usual grid, best first, with "Weaker matches" under a divider, and the filters still work. While indexing: "Still looking at your photos: 180 of 262."

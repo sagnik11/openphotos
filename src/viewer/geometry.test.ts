@@ -3,7 +3,7 @@ import { dateSourceKind, extensionOf, formatAperture, formatCoordinates, formatO
 import { levelFor, levelGeometry, parseManifest, tileBounds, tileKey, tilesIn, tileUrlOf } from './tiles'
 import { TileLoader } from './tileLoader'
 import { SEEK_SECONDS, videoKey } from './videoKeys'
-import { clampView, fitScale, fitView, isZoomed, limitsFor, panBy, toggleTarget, visibleRect, wheelFactor, wheelPixels, zoomTo } from './zoom'
+import { clampView, fitScale, fitView, isZoomed, limitsFor, panBy, spotOf, toggleTarget, viewAt, visibleRect, wheelFactor, wheelPixels, zoomTo } from './zoom'
 
 const image = { width: 6000, height: 4000 }
 const box = { width: 1200, height: 800 }
@@ -49,6 +49,26 @@ describe('zoom geometry', () => {
 
   it('reports the visible part in image pixels', () => {
     expect(visibleRect({ scale: 1, x: -1000, y: -500 }, image, box)).toEqual({ left: 1000, top: 500, right: 2200, bottom: 1300 })
+  })
+
+  it('shows the same spot of a smaller copy as large as in the original', () => {
+    const small = { width: 1500, height: 1000 }
+    const limits = limitsFor(image, box, true)
+    const reach = 12_000
+    const own = limitsFor(small, box, false, reach)
+    expect(limitsFor(small, box, false).max).toBe(3.2) // without `reach` it could not follow to 200 %
+    expect(own.max).toBe(8)
+    const view = zoomTo(fitView(image, box, limits), 2, { x: 900, y: 300 }, image, box, limits)
+    const spot = spotOf(view, image, box)
+    expect(spot.long).toBe(12_000)
+    const other = viewAt(spot, small, box, own)
+    expect(other.scale).toBe(8)
+    expect(visibleRect(other, small, box).left / small.width).toBeCloseTo(visibleRect(view, image, box).left / image.width)
+    expect(visibleRect(other, small, box).top / small.height).toBeCloseTo(visibleRect(view, image, box).top / image.height)
+    // And back, to where it came from.
+    const again = viewAt(spotOf(other, small, box), image, box, limits)
+    expect(again.x).toBeCloseTo(view.x)
+    expect(again.y).toBeCloseTo(view.y)
   })
 
   it('normalises wheel units and caps a single turn', () => {

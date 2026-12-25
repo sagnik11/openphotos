@@ -349,10 +349,13 @@ If the import is interrupted, choose the same files again: it goes on where it s
 
 ### Similar photos
 
-**Similar photos** in the sidebar (on a phone: **Account → Review similar photos**) shows groups of your own photos that look alike: several shots of the same scene, or copies of the same picture in other sizes.
+**Similar photos** in the sidebar (on a phone: **Account → Review similar photos**) shows groups of your own photos that look alike. There are two kinds:
 
-1. In each group, one photo is marked **Suggested**: a favorite, or else the one with the most detail. It is only a suggestion. OpenPhotos does not look at faces or closed eyes.
-2. Click a photo to compare it side by side with the one you keep. **Zoom in**, or a click on a picture, enlarges the same spot of both.
+- **Nearly identical**: copies of the same picture, also in other sizes, and shots with hardly a difference. One photo is marked **Suggested**: a favorite, or else the one with the most detail. It is only a suggestion. OpenPhotos does not look at faces or closed eyes.
+- **Similar shots**: photos of the same scene, each taken at most two minutes after the one before. They need smart search. Nothing is suggested here, because only you can see which one is best. Now and then a photo of something else is among them.
+
+1. Click a photo to compare two side by side. The arrow keys, **Next** or the small pictures below go through the group. When you find a better one, choose **Compare with this one**: it stays, and you go on with the rest.
+2. **Zoom in**, a double-click or the mouse wheel enlarges the same spot of both, and dragging one moves both. Large photos are shown in full resolution, so you can compare how sharp they are.
 3. Tick **Keep** on every photo you want to keep.
 4. Click **Keep 1, move 4 to Trash** and confirm. **Undo** brings them back, and so does the Trash.
 

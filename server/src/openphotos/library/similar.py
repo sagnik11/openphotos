@@ -17,8 +17,7 @@ takes no extension and one round trip. ``COPY`` = 3 differences in four 16-bit p
 least one piece equal, so only photos that share a piece are compared. ``RECENT`` and ``CROWDED``
 bound the work for every library.
 
-Smart search does not exist yet. When it does, a photo's nearest embeddings are one more source of
-candidates in ``Grouper.add``, beside ``_copies`` and ``_neighbours``.
+``ml.shots`` puts these groups together into series of shots of one scene, when smart search is on.
 """
 
 import uuid
@@ -65,10 +64,10 @@ class Group:
     ids: list[uuid.UUID] = field(default_factory=list)
     reviews: set[uuid.UUID | None] = field(default_factory=set)
 
-    @property
-    def reviewed(self) -> bool:
-        """The user kept exactly these together. A photo that came later has no such mark."""
-        return len(self.reviews) == 1 and None not in self.reviews
+
+def is_reviewed(reviews: set[uuid.UUID | None]) -> bool:
+    """The user kept exactly these together. A photo that came later has no such mark."""
+    return len(reviews) == 1 and None not in reviews
 
 
 class Grouper:
@@ -148,13 +147,19 @@ def _pieces(phash: int) -> tuple[int, int, int, int]:
     )
 
 
-def group_similar(photos: Iterable[Hashed]) -> list[list[uuid.UUID]]:
-    """The groups of two or more that wait for a review, the latest first; each in the order of
-    ``photos``, which is the timeline's, oldest first."""
+def group_all(photos: Iterable[Hashed]) -> list[Group]:
+    """Every photo in its group, also alone; each group in the order of ``photos``, which is the
+    timeline's, oldest first."""
     grouper = Grouper()
     for photo in photos:
         grouper.add(photo)
-    return [g.ids for g in reversed(grouper.groups) if len(g.ids) > 1 and not g.reviewed]
+    return grouper.groups
+
+
+def group_similar(photos: Iterable[Hashed]) -> list[list[uuid.UUID]]:
+    """The groups of two or more that wait for a review, the latest first."""
+    groups = reversed(group_all(photos))
+    return [g.ids for g in groups if len(g.ids) > 1 and not is_reviewed(g.reviews)]
 
 
 # --- Database ---------------------------------------------------------------------------------

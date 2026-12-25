@@ -37,7 +37,7 @@ server/
     api/places.py, library/places.py, places/   place names, offline gazetteer (OP-025, OP-046)
     api/events.py, library/events.py   live updates: SSE fed by LISTEN/NOTIFY (OP-030)
     api/exports.py, export/    exports with JSON and XMP sidecars, in parts (OP-064)
-    api/duplicates.py, library/similar.py   groups of photos that look alike, and the review (OP-066)
+    api/duplicates.py, library/similar.py, ml/shots.py   groups of photos that look alike, and the review (OP-066)
     api/smart_albums.py   saved filters (OP-066)
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
@@ -3232,27 +3232,43 @@ Reviewing photos that look alike (OP-066). Code: `library/similar.py` and `api/d
 
 | Route | What |
 |---|---|
-| `GET /api/duplicates` | `{groups, totalGroups, totalPhotos, compared, waiting}`: up to 500 groups of asset ids, the latest first. The client reads the rows it shows with `POST /api/assets/rows` |
+| `GET /api/duplicates` | `{groups, totalGroups, totalPhotos, compared, waiting, shots}`: up to 500 groups of asset ids, the latest first. The client reads the rows it shows with `POST /api/assets/rows`. `shots` has the similar shots: `{state, groups, totalGroups, totalPhotos, unseen}` |
 | `POST /api/duplicates/resolve` | `{keep, trash}`, up to 200 ids each, at least one to keep. Moves `trash` to the Trash, with the other file of each RAW+JPEG pair, and remembers that `keep` were kept together. Answers `{count}`, the files moved. All or nothing: 409 `keep_gone` when a photo to keep is no longer there, 422 `keep_and_trash` when one is on both lists |
 
 - **Nothing is removed automatically.** Only `resolve` moves files, only to the Trash, and
   `POST /api/assets/restore` undoes it. The rows are locked and the photos to keep checked first, so
   two tabs that keep different photos cannot trash a whole group between them.
-- **What looks alike.** The 64-bit dHash of the thumbnail (`assets.phash`) is compared. Up to 10
+- **Two kinds of groups.** `groups` are nearly identical photos, by their hashes. `shots` are similar
+  shots of one scene, by the vectors of smart search. A photo is in one group only. The client suggests
+  one to keep in the first kind and chooses nothing in the second.
+- **What is nearly identical.** The 64-bit dHash of the thumbnail (`assets.phash`) is compared. Up to 10
   different bits count for photos taken within 2 minutes of the group's last one, if both have a real
   capture time (bursts, brackets). Up to 3 count whenever they were taken (a resized or re-saved copy). A
   picture with almost no structure, such as a black frame, is compared only with its neighbours in
   time. Every photo of a group is within 10 bits of the group's first one.
+- **What is a similar shot** (`ml/shots.py`): the photo's vector is at least `same` like the mean of a series
+  that had a photo at most `window` seconds before. Both numbers are in `ml/manifest.json`; how they
+  were found and how often they are right is in `docs/design/search-and-people.md`, section 7.4. Only real
+  capture times count. Without the time, two sunsets would be one scene. A group of nearly identical
+  photos goes into a series as a whole, with a copy that was saved later, and is then not listed by itself.
+- **`shots.state`** is `off` when the operator or the owner has switched smart search off: the hashes
+  decide alone. `loading`: the vectors are still being read (6 seconds a request at most, as in a search);
+  ask again. Until then some of `groups` can still become part of a series. `unseen` counts photos that
+  have no vector yet.
 - **What is compared:** the caller's own photos outside the Trash. A RAW+JPEG pair is one photo.
   Videos are left out (a phone's motion clip looks like its photo). So is a photo whose thumbnail or
   metadata is not ready (`waiting`): until then a pair is not linked and would look like duplicates.
 - **Kept groups.** Photos kept together share a `review_id` in `similar_reviews` (migration 0026) and are
-  not shown again until another similar photo joins them. A review does not touch the asset's row, so
+  not shown again until another similar photo joins them, in either kind of group and whether smart
+  search is on or off. A review does not touch the asset's row, so
   it moves neither its revision nor the change feed.
 - **Cost.** One query reads the hashes and the API process compares them in a thread, one library at a
   time. Only hashes that share a 16-bit piece are compared, and the number per photo is capped.
   100 000 photos took 2 to 4 s on a busy laptop. No Postgres extension is needed.
-- **Smart search** will add its nearest embeddings as another source of candidates in `Grouper.add`.
+- **Cost of similar shots.** One statement more, and what a search would read when the api has just
+  started (`ml/index.py` holds the vectors, opened, for 15 minutes). A photo is compared with the series of
+  the last `window` seconds, 32 at most. 100 000 photos took 2 to 3 s in CI, without the
+  reading, and 45 MB beside the vectors that are held anyway.
 
 ## Smart albums
 

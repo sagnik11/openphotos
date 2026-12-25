@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AssetRow } from '../store/api'
 import { rowToPhoto } from '../store/rows'
 import { row } from '../test/library'
@@ -31,12 +31,19 @@ describe('the suggestion', () => {
 
 type Resolve = { keep: string[]; trash: string[] }
 
-function serve(rows: AssetRow[], groups: string[][], resolve: () => { status?: number; body?: unknown } = () => ({ body: { count: 1 } })) {
+const totals = (groups: string[][]) => ({ groups, totalGroups: groups.length, totalPhotos: groups.flat().length })
+
+function serve(
+  rows: AssetRow[],
+  groups: string[][],
+  resolve: () => { status?: number; body?: unknown } = () => ({ body: { count: 1 } }),
+  shots?: () => { state: 'off' | 'loading' | 'ready'; groups: string[][]; unseen?: number },
+) {
   let left = groups
   const server = mockServer({
     ...signedInRoutes(),
     'GET /api/duplicates': () => ({
-      body: { groups: left, totalGroups: left.length, totalPhotos: left.flat().length, compared: 40, waiting: 0 },
+      body: { ...totals(left), compared: 40, waiting: 0, ...(shots && { shots: { unseen: 0, ...shots(), ...totals(shots().groups) } }) },
     }),
     'POST /api/assets/rows': ({ body }) => {
       const { ids } = body as { ids: string[] }
@@ -150,10 +157,38 @@ describe('the page', () => {
     await user.click(within(dialog).getByRole('checkbox', { name: 'Keep DSC_3.jpg' }))
     await user.keyboard('{ArrowLeft}')
     expect(names()).toEqual(['Keep DSC_2.jpg', 'Keep DSC_1.jpg'])
-    await user.click(within(dialog).getByRole('button', { name: 'Zoom in' }))
-    expect(within(dialog).getByRole('button', { name: 'Zoom in' })).toHaveAttribute('aria-pressed', 'true')
+    // The row of thumbnails goes straight to one, and says which are kept.
+    const strip = within(dialog).getByRole('list', { name: 'Photos of this group' })
+    expect(within(strip).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Show DSC_1.jpg',
+      'DSC_2.jpg, which the others are compared with(kept)',
+      'Show DSC_3.jpg(kept)',
+    ])
+    await user.click(within(strip).getByRole('button', { name: /DSC_3/ }))
+    expect(names()).toEqual(['Keep DSC_2.jpg', 'Keep DSC_3.jpg'])
     await user.click(within(dialog).getByRole('button', { name: 'Done' }))
     expect(within(g).getByRole('button', { name: 'Keep 2, move 1 to Trash' })).toBeInTheDocument()
+  })
+
+  it('goes through a series of twelve with the better one staying', async () => {
+    const user = userEvent.setup()
+    const ids = Array.from({ length: 12 }, (_, i) => String(i + 1))
+    serve(ids.map((id) => shot(id)), [], undefined, () => ({ state: 'ready', groups: [ids] }))
+    renderApp('/duplicates')
+    const g = await group(/^12 similar shots/)
+    await user.click(within(g).getByRole('button', { name: 'Compare DSC_1.jpg' }))
+    const dialog = screen.getByRole('dialog', { name: 'Compare' })
+    const names = () => within(dialog).getAllByRole('checkbox').map((c) => c.closest('label')!.textContent!.replace(/^Keep DSC_|\.jpg$/g, ''))
+    expect(names()).toEqual(['2', '1'])
+    await user.keyboard('{ArrowRight}{ArrowRight}')
+    expect(names()).toEqual(['2', '4'])
+    // The fourth is better: it stays, and the fifth is next, not the first again.
+    await user.click(within(dialog).getByRole('button', { name: 'Compare with this one' }))
+    expect(names()).toEqual(['4', '5'])
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Comparing with 4 of 11 other photos')
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Keep DSC_4.jpg' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Done' }))
+    expect(within(g).getByRole('button', { name: 'Keep 1, move 11 to Trash' })).toBeInTheDocument()
   })
 
   it('says when it could not load, and tries again', async () => {
@@ -166,5 +201,58 @@ describe('the page', () => {
     server.routes['GET /api/duplicates'] = working
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText(/^40 photos were compared\./)).toBeInTheDocument()
+  })
+})
+
+describe('similar shots', () => {
+  afterEach(() => vi.useRealTimers())
+  const rows = () => ['1', '2', '3', '4', '5'].map((id) => shot(id, id === '4' ? { favorite: true } : {}))
+
+  it('are apart from the nearly identical ones, with nothing chosen and nothing suggested', async () => {
+    const user = userEvent.setup()
+    const server = serve(rows(), [['1', '2']], undefined, () => ({ state: 'ready', groups: [['3', '4', '5']], unseen: 7 }))
+    renderApp('/duplicates')
+    const near = await screen.findByRole('region', { name: 'Nearly identical' })
+    const shots = screen.getByRole('region', { name: 'Similar shots' })
+    expect(await within(near).findAllByText('Suggested')).toHaveLength(1)
+    expect(within(shots).queryByText('Suggested')).toBeNull()
+    for (const box of within(shots).getAllByRole('checkbox')) expect(box).not.toBeChecked()
+    expect(within(shots).queryByRole('button', { name: /to Trash/ })).toBeNull()
+    expect(within(shots).getByText('Tick the photos you want to keep.')).toBeInTheDocument()
+    expect(screen.getByText(/^1 group with 2 photos\. 1 group of similar shots with 3 photos\. Smart search has not looked at 7 photos yet/)).toBeInTheDocument()
+
+    await user.click(within(shots).getByRole('checkbox', { name: 'Keep DSC_4.jpg' }))
+    await user.click(within(shots).getByRole('button', { name: 'Keep 1, move 2 to Trash' }))
+    expect(server.sent()).toEqual([])
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Trash' }))
+    await waitFor(() => expect(server.sent()).toEqual([{ keep: ['4'], trash: ['3', '5'] }]))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Similar shots' })).toBeNull())
+    expect(near).toBeInTheDocument()
+  })
+
+  it('come when the server has read them, but not under the hands of the user', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    let state: 'loading' | 'ready' = 'loading'
+    const server = serve(rows(), [['1', '2']], undefined, () => ({ state, groups: state === 'ready' ? [['3', '4', '5']] : [] }))
+    const { unmount } = renderApp('/duplicates')
+    await group(/^2 similar photos/)
+    expect(screen.getByText('Still looking for similar shots…')).toBeInTheDocument()
+    state = 'ready'
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(await screen.findByRole('region', { name: 'Similar shots' })).toBeInTheDocument()
+    expect(server.find('GET', '/api/duplicates')).toHaveLength(2)
+    unmount()
+
+    state = 'loading'
+    renderApp('/duplicates')
+    await user.click(keepBox(await group(/^2 similar photos/), 'DSC_2.jpg'))
+    state = 'ready'
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(await screen.findByText('Similar shots were found.')).toBeInTheDocument()
+    expect(keepBox(await group(/^2 similar photos/), 'DSC_2.jpg')).toBeChecked()
+    expect(screen.queryByRole('region', { name: 'Similar shots' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Show them' }))
+    expect(await screen.findByRole('region', { name: 'Similar shots' })).toBeInTheDocument()
   })
 })

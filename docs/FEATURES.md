@@ -157,7 +157,7 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Storage meter: space used by originals, previews and trash, plus photo and video counts. Server totals for the owner | Available |
 | Automatic cleanup of leftover files in the bucket | Available |
 | Correct the date and time of one or many photos | Available |
-| **Similar photos**: groups of shots of the same scene and copies of the same picture, with a side-by-side compare and a suggestion which to keep. You choose; the others go to the Trash only after you confirm | Available |
+| **Similar photos**: nearly identical photos, with a suggestion which to keep, and with smart search also similar shots of one scene. A side-by-side compare enlarges the same spot of both to full resolution. You choose; the others go to the Trash only after you confirm | Available |
 | **Smart albums**: save the current filter under a name. New photos that match show up on their own. Only you see them | Available |
 
 ## 8. Sharing

@@ -69,5 +69,6 @@ MODEL = Model(
         "phrases": ["{}"],
         "text": {"weak": 0.3, "strong": 0.9},
         "similar": {"weak": 0.5, "strong": 0.95},
+        "shots": {"same": 0.9, "window": 600},
     },
 )
