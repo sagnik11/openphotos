@@ -952,7 +952,7 @@
       "title": "Change password",
       "current": "Current password",
       "currentRequired": "Enter your current password.",
-      "note": "Changing your password signs you out everywhere else.",
+      "note": "Changing your password signs you out everywhere else and disconnects connected apps.",
       "submit": "Change password",
       "done": "Password changed. Your other sessions were signed out."
     },

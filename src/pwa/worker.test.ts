@@ -77,6 +77,10 @@ describe('the service worker', () => {
       ['/api/downloads/d1', { mode: 'navigate' }],
       ['/API/health', { mode: 'navigate' }],
       ['/api/events', {}],
+      ['/api/agents/files/abc', { mode: 'navigate' }], // a file lent to a connected app
+      ['/api/auth/oauth2/authorize?client_id=x', { mode: 'navigate' }],
+      ['/mcp', { mode: 'navigate' }],
+      ['/.well-known/oauth-protected-resource/mcp', { mode: 'navigate' }],
       ['/api/assets/a1/thumb', { mode: 'no-cors' }],
       ['/assets/index-abc123.js', { mode: 'no-cors' }],
       ['/index.html', {}],

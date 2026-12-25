@@ -1,7 +1,7 @@
 """Suggested tags: what the user has said about them.
 
 Revision ID: 0033
-Revises: 0031
+Revises: 0032
 Create Date: 2027-01-13
 
 docs/design/search-and-people.md, section 11. New tables only; no existing row is read or changed.
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0033"
-down_revision: str | None = "0031"
+down_revision: str | None = "0032"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -1,0 +1,64 @@
+{
+  "agents": {
+    "title": "Connected apps",
+    "lead": "Connect Claude, and ask it for photos in your own words: it finds and shows them. It sees what you see in OpenPhotos, and only while it is connected.",
+    "failed": "The connected apps didn’t load. {reason}",
+    "offByOwner": "The owner of this server has switched connected apps off. They can’t see anything.",
+    "from": "Described at {site}",
+    "connected": "Connected on {date}",
+    "used": "last used on {date}",
+    "neverUsed": "not used yet",
+    "disconnect": "Disconnect",
+    "disconnectNamed": "Disconnect {name}",
+    "disconnecting": "Disconnecting…",
+    "disconnected": "{name} is disconnected.",
+    "switch": "Connected apps on this server",
+    "switchHint": "For everybody here. Switched off, connected apps can’t see or do anything, and no new ones can be connected. They work again when you switch it on.",
+    "permission": {
+      "look": {
+        "name": "Look.",
+        "body": "Find your photos, videos, albums, people and places, look at pictures, read the text found in your photos, such as on documents and screenshots, and get a file you ask for. This includes albums others share with you."
+      },
+      "organise": {
+        "name": "Organise.",
+        "body": "Make albums, put photos into albums and take them out, and change favorites and tags. You can undo all of it here."
+      }
+    },
+    "how": {
+      "title": "How to connect Claude",
+      "address": "Address of this server for Claude",
+      "claude": "In Claude on the web or in the Claude app: open the connectors in the settings, add a custom connector, and paste the address.",
+      "code": "In Claude Code: run this command, then enter /mcp in Claude Code and choose openphotos to sign in.",
+      "then": "Claude then opens a page of this server. There you sign in and choose what it may do.",
+      "sent": "Photos and frames that Claude looks at are sent to Anthropic, the company behind Claude."
+    },
+    "connect": {
+      "title": "Connect an app",
+      "loading": "Looking at who asks…",
+      "ask": "Connect {name} to your photos?",
+      "onlyIfYou": "Only continue if you have just started this yourself. If you came here by a link that somebody sent you, cancel.",
+      "unknown": "This server doesn’t know this app. It calls itself “{name}” and describes itself at {site}. Anybody can choose such a name. Only continue if you trust {site} with your photos.",
+      "may": "What it may do",
+      "never": "It can never delete or share anything, upload, or change accounts and settings.",
+      "know": "Good to know",
+      "anthropic": "Photos and frames that Claude looks at are sent to Anthropic, the company behind Claude.",
+      "elsewhere": "Photos and frames that it looks at are sent to whoever runs {site}.",
+      "sendsTo": "Your answer goes to {site}.",
+      "thisComputer": "Your answer goes to a program on this computer.",
+      "stays": "It stays connected until you disconnect it on your Account page, change your password, or don’t use it for 60 days.",
+      "once": "It stays connected for a quarter of an hour, and has to ask again after that.",
+      "account": "You are signed in as {email}. It sees what this account sees.",
+      "yes": "Connect",
+      "leaving": "Going back to the app…",
+      "toPhotos": "Go to your photos",
+      "refusedTitle": "This app can’t be connected",
+      "refused": {
+        "off": "Connected apps are switched off on this server. The owner can switch them on.",
+        "busy": "Too many tries in a short time. Wait a minute, then start again in the app.",
+        "app": "This server couldn’t read the description of the app, or doesn’t accept it.",
+        "over": "This request is over: it is good for ten minutes. Start again in the app.",
+        "request": "Something is missing in the request of the app. Start again in the app."
+      }
+    }
+  }
+}

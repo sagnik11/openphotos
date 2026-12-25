@@ -6,12 +6,12 @@ Conventions:
 - Columns are the snake_case form of the documented camelCase fields.
 - Every library-scoped table has ``library_id``. Instance-level tables (users and the other
   Better Auth tables, invites, storage_config, settings, audit_log, system_keys, db_backups,
-  download_links, places) do not.
+  download_links, agent_links, places) do not.
 - Closed value sets (roles, states, stages) are ``text`` plus a CHECK constraint, not native
   Postgres enums, so adding a value is a one-line migration.
-- The account tables (users, sessions, accounts, verifications, rate_limits, passkeys) are
-  written by the auth service (Better Auth, ``auth/``). Alembic still owns their schema; the
-  field mapping is ``auth/src/schema.ts``, and the two must change together.
+- The account tables (users, sessions, accounts, verifications, rate_limits, passkeys, jwks and
+  oauth_*) are written by the auth service (Better Auth, ``auth/``). Alembic still owns their
+  schema; the field mapping is ``auth/src/schema.ts``, and the two must change together.
 
 Deliberately not here yet (later issues add them in their own migrations): events, share links and
 graph edges. Vectors are sealed ``bytea`` columns: the ``vector`` extension is not used.
@@ -284,6 +284,225 @@ class Passkey(Base):
     transports: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
     aaguid: Mapped[str | None] = mapped_column(Text)
+
+
+class Jwks(Base):
+    """A key that signs the access tokens of connected apps (Better Auth's jwt plugin). The private
+    half is encrypted with ``BETTER_AUTH_SECRET``; the server only reads ``public_key`` (a JWK)."""
+
+    __tablename__ = "jwks"
+
+    id: Mapped[uuid.UUID] = _pk()
+    public_key: Mapped[str] = mapped_column(Text)
+    private_key: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    alg: Mapped[str | None] = mapped_column(Text)
+    crv: Mapped[str | None] = mapped_column(Text)
+
+
+# --- Connected apps (docs/design/connecting-agents.md) -----------------------------------------
+# The tables of Better Auth's oauth-provider plugin. The auth service writes them; the server reads
+# ``jwks`` and ``oauth_consents``, and removes connections. Lists are JSON, as the plugin has them.
+
+
+def _oauth_client_fk() -> Mapped[str]:
+    return mapped_column(
+        Text, ForeignKey("oauth_clients.client_id", ondelete="CASCADE"), index=True
+    )
+
+
+def _oauth_session_fk() -> Mapped[uuid.UUID | None]:
+    return mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="SET NULL"), index=True
+    )
+
+
+class OauthClient(Base):
+    """An app that a signed-in person was asked about: what it says about itself, from the document
+    at ``client_id``. A row gives the app no access."""
+
+    __tablename__ = "oauth_clients"
+
+    id: Mapped[uuid.UUID] = _pk()
+    client_id: Mapped[str] = mapped_column(Text, unique=True)
+    client_secret: Mapped[str | None] = mapped_column(Text)
+    client_discovery_id: Mapped[str | None] = mapped_column(Text)
+    disabled: Mapped[bool | None] = mapped_column(Boolean)
+    skip_consent: Mapped[bool | None] = mapped_column(Boolean)
+    enable_end_session: Mapped[bool | None] = mapped_column(Boolean)
+    subject_type: Mapped[str | None] = mapped_column(Text)
+    scopes: Mapped[Any | None] = mapped_column(JSONB)
+    client_credentials_scopes: Mapped[Any | None] = mapped_column(JSONB)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    name: Mapped[str | None] = mapped_column(Text)
+    uri: Mapped[str | None] = mapped_column(Text)
+    icon: Mapped[str | None] = mapped_column(Text)
+    contacts: Mapped[Any | None] = mapped_column(JSONB)
+    tos: Mapped[str | None] = mapped_column(Text)
+    policy: Mapped[str | None] = mapped_column(Text)
+    software_id: Mapped[str | None] = mapped_column(Text)
+    software_version: Mapped[str | None] = mapped_column(Text)
+    software_statement: Mapped[str | None] = mapped_column(Text)
+    redirect_uris: Mapped[Any] = mapped_column(JSONB)
+    post_logout_redirect_uris: Mapped[Any | None] = mapped_column(JSONB)
+    backchannel_logout_uri: Mapped[str | None] = mapped_column(Text)
+    backchannel_logout_session_required: Mapped[bool | None] = mapped_column(Boolean)
+    token_endpoint_auth_method: Mapped[str | None] = mapped_column(Text)
+    application_type: Mapped[str | None] = mapped_column(Text)
+    jwks: Mapped[str | None] = mapped_column(Text)
+    jwks_uri: Mapped[str | None] = mapped_column(Text)
+    grant_types: Mapped[Any | None] = mapped_column(JSONB)
+    response_types: Mapped[Any | None] = mapped_column(JSONB)
+    require_pkce: Mapped[bool | None] = mapped_column(Boolean)
+    dpop_bound_access_tokens: Mapped[bool | None] = mapped_column(Boolean)
+    reference_id: Mapped[str | None] = mapped_column(Text)
+    metadata_: Mapped[Any | None] = mapped_column("metadata", JSONB)
+
+
+class OauthResource(Base):
+    """What tokens are for. One row: this server's ``/mcp``."""
+
+    __tablename__ = "oauth_resources"
+
+    id: Mapped[uuid.UUID] = _pk()
+    identifier: Mapped[str] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    access_token_ttl: Mapped[int | None] = mapped_column(Integer)
+    refresh_token_ttl: Mapped[int | None] = mapped_column(Integer)
+    signing_algorithm: Mapped[str | None] = mapped_column(Text)
+    signing_key_id: Mapped[str | None] = mapped_column(Text)
+    allowed_scopes: Mapped[Any | None] = mapped_column(JSONB)
+    custom_claims: Mapped[Any | None] = mapped_column(JSONB)
+    dpop_bound_access_tokens_required: Mapped[bool | None] = mapped_column(Boolean)
+    disabled: Mapped[bool | None] = mapped_column(Boolean)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    policy_version: Mapped[int | None] = mapped_column(Integer)
+    metadata_: Mapped[Any | None] = mapped_column("metadata", JSONB)
+
+
+class OauthClientResource(Base):
+    __tablename__ = "oauth_client_resources"
+    __table_args__ = (UniqueConstraint("client_id", "resource_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    client_id: Mapped[str] = _oauth_client_fk()
+    resource_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("oauth_resources.identifier", ondelete="CASCADE"), index=True
+    )
+    metadata_: Mapped[Any | None] = mapped_column("metadata", JSONB)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OauthRefreshToken(Base):
+    """``token`` is a hash. Every use makes a new row and marks the old one ``rotated_at``."""
+
+    __tablename__ = "oauth_refresh_tokens"
+
+    id: Mapped[uuid.UUID] = _pk()
+    token: Mapped[str] = mapped_column(Text, unique=True)
+    client_id: Mapped[str] = _oauth_client_fk()
+    session_id: Mapped[uuid.UUID | None] = _oauth_session_fk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    reference_id: Mapped[str | None] = mapped_column(Text)
+    authorization_code_id: Mapped[str | None] = mapped_column(Text, index=True)
+    resources: Mapped[Any | None] = mapped_column(JSONB)
+    requested_user_info_claims: Mapped[Any | None] = mapped_column(JSONB)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The answer to the refresh, encrypted, for the same question within half a minute.
+    rotation_replay_response: Mapped[str | None] = mapped_column(Text)
+    rotation_replay_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auth_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmation: Mapped[Any | None] = mapped_column(JSONB)
+    scopes: Mapped[Any] = mapped_column(JSONB)
+
+
+class OauthAccessToken(Base):
+    """Stays empty: the tokens for ``/mcp`` are signed and not stored."""
+
+    __tablename__ = "oauth_access_tokens"
+
+    id: Mapped[uuid.UUID] = _pk()
+    token: Mapped[str | None] = mapped_column(Text, unique=True)
+    client_id: Mapped[str] = _oauth_client_fk()
+    session_id: Mapped[uuid.UUID | None] = _oauth_session_fk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    reference_id: Mapped[str | None] = mapped_column(Text)
+    authorization_code_id: Mapped[str | None] = mapped_column(Text, index=True)
+    resources: Mapped[Any | None] = mapped_column(JSONB)
+    requested_user_info_claims: Mapped[Any | None] = mapped_column(JSONB)
+    refresh_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("oauth_refresh_tokens.id", ondelete="CASCADE"), index=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmation: Mapped[Any | None] = mapped_column(JSONB)
+    scopes: Mapped[Any] = mapped_column(JSONB)
+
+
+class OauthConsent(Base):
+    """A connection: a user, an app and the permissions (``scopes``) given to it. Deleting the row
+    ends the access at once: ``/mcp`` reads it with every request. ``last_used_at`` is the
+    server's own column."""
+
+    __tablename__ = "oauth_consents"
+    __table_args__ = (UniqueConstraint("user_id", "client_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    client_id: Mapped[str] = _oauth_client_fk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    reference_id: Mapped[str | None] = mapped_column(Text)
+    resources: Mapped[Any | None] = mapped_column(JSONB)
+    requested_user_info_claims: Mapped[Any | None] = mapped_column(JSONB)
+    scopes: Mapped[Any] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OauthClientAssertion(Base):
+    """Stays empty: only apps without a secret can connect. The ids are not ours, so text."""
+
+    __tablename__ = "oauth_client_assertions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AgentLink(Base):
+    """A link to one file for a connected app (``GET /api/agents/files/{token}``), for ten minutes.
+    It needs no session, so the token is all there is to guess: 256 random bits, of which only the
+    SHA-256 is stored. It goes with the connection, and access is checked again when it is used."""
+
+    __tablename__ = "agent_links"
+
+    id: Mapped[uuid.UUID] = _pk()
+    token_hash: Mapped[Blob] = mapped_column(LargeBinary, unique=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("oauth_consents.id", ondelete="CASCADE"), index=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(Text)  # of ``agents.links.KINDS``
+    options: Mapped[Any | None] = mapped_column(JSONB)  # of the kind: the second a clip starts at
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Invite(Base):

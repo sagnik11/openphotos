@@ -103,13 +103,15 @@ configure both services.
 | `OPENPHOTOS_RATE_LIMIT_ENABLED` | `true` | Better Auth's rate limiter |
 | `OPENPHOTOS_PASSKEY_RP_ID` | the host of `OPENPHOTOS_PUBLIC_URL` | WebAuthn relying party ID: the domain passkeys are bound to. Changing it later makes every registered passkey unusable |
 | `OPENPHOTOS_PASSKEY_ORIGINS` | `OPENPHOTOS_PUBLIC_URL` | Origins a passkey ceremony may come from, comma-separated. Each host must be the RP ID or a subdomain of it, and https in production |
+| `OPENPHOTOS_AGENTS` | `on` | `off` takes connected apps (Claude) out of the service: no routes, no keys |
 
 ## Routes
 
 All under `/api/auth`. Anything not listed answers 404, including Better Auth routes OpenPhotos
 does not use (sign-up, email verification and reset, social sign-in, account deletion,
 impersonation, admin user creation) and routes a future Better Auth release adds. Errors are
-`{"code": "UPPER_SNAKE", "message": "..."}`. Every `POST` needs `X-OpenPhotos-CSRF: 1`.
+`{"code": "UPPER_SNAKE", "message": "..."}`. Every `POST` needs `X-OpenPhotos-CSRF: 1`, except the token
+endpoint, which other servers call: it takes no cookie.
 
 | Route | Who | Purpose |
 |---|---|---|
@@ -137,6 +139,10 @@ impersonation, admin user creation) and routes a future Better Auth release adds
 | `GET /passkey/list-user-passkeys` | signed in | own passkeys (no public keys) |
 | `POST /passkey/update-passkey` | signed in | `{id, name}`: rename an own passkey |
 | `POST /passkey/delete-passkey` | signed in (fresh) | `{id}`: remove an own passkey |
+| `GET /oauth2/authorize` | an app, in the person's browser | start of connecting an app. Without a session: to the page `/connect` for the sign-in, and nothing about the app is looked at. With one: the app's description is read, then to the page with the signed question |
+| `POST /connect/inspect` | signed in, with the signed question | `{oauth_query}`: who asks, where the answer goes, which permissions (`name, site, known, sendsTo, permissions, stays`) |
+| `POST /oauth2/consent` | signed in, with the signed question | `{accept, scope, oauth_query}`: the answer of the person; `url` is where the browser goes with it |
+| `POST /oauth2/token` | an app a person has seen | form: a code with its PKCE verifier, or a refresh token, for tokens |
 | `GET /health` | anyone | `200 {status: ok}` while the database answers (`SELECT 1`, remembered for a second); `503 {status: unhealthy, database: unreachable}` while it does not |
 
 Roles: **owner** (everything; several are allowed), **admin** (manages member invites; cannot
@@ -170,6 +176,7 @@ voids the unused links they created that they could no longer create.
 | Audit log | The server's `audit_log`: setup (success and failure), sign-in success and failure, logout-all, invite create, revoke and accept, role change, disable, enable, password change (and wrong current password), reset-link create and use. Details hold ids, roles, reasons and the client address; a guard refuses keys that look like passwords, tokens, hashes, emails or cookies |
 | Admin plugin | Roles owner, admin, member with explicit permissions (`src/access.ts`); `adminRoles: ["owner"]`. Impersonation, user creation, deletion and password setting by admins are unreachable |
 | Passkeys | `@better-auth/passkey` (SimpleWebAuthn), configured in `src/passkeys.ts`. RP ID and allowed origins come from configuration and are checked at start-up. Resident keys and user verification are required (a passkey alone is a full sign-in, so it must also prove the user: PIN or biometric); attestation is `none`. Challenges live 5 minutes in `verifications`, bound to a signed cookie, and are deleted on use, so a replayed assertion fails; signature counters are checked when the authenticator keeps one. Registering or deleting a passkey needs a fresh session, so a stolen old cookie cannot add a backdoor credential; registration never creates a session; a user can only list, rename or delete their own passkeys. A disabled user cannot sign in with a passkey (the admin plugin refuses the session). Passkey sign-in is limited to 5 attempts a minute per address, option generation to 10. Added, renamed and removed passkeys and passkey sign-ins (success and failure) are audited without key material |
+| Connected apps | `@better-auth/mcp`, `cimd` and `jwt` with the rules of `src/connect.ts` (whole picture: [connecting-agents.md](../docs/design/connecting-agents.md)). Only public clients with PKCE S256, only authorization code and refresh token, only for `/mcp`; no registration. The person is asked every time. Access tokens are Ed25519-signed JWTs of 15 minutes that only `/mcp` accepts; refresh tokens rotate, are stored hashed and end after 60 days without use. An app's description is fetched only for somebody who is signed in, from a public address over https, without redirects, at most 5 KB in 5 seconds. A new password, a reset link and disabling the account end every connection and every code that was given out |
 | Telemetry | Off (`telemetry.enabled: false`) |
 
 ## Database
@@ -186,8 +193,8 @@ schema, instead of exiting while Postgres is still coming up.
 
 `src/schema.ts` maps Better Auth's models and fields onto the tables Alembic creates:
 `user` → `users` (`name` → `display_name`), `session` → `sessions`, `account` → `accounts`,
-`verification` → `verifications`, `rateLimit` → `rate_limits`, `passkey` → `passkeys`, all with
-snake_case columns. Ids are UUIDv7, like the server's. At startup the service asks Better Auth to
+`verification` → `verifications`, `rateLimit` → `rate_limits`, `passkey` → `passkeys`, `jwks` →
+`jwks`, and the tables of connected apps → `oauth_*`, all with snake_case columns. Ids are UUIDv7, like the server's. At startup the service asks Better Auth to
 compare the tables and columns it needs with the database (read-only) and exits with code 3 if
 they differ; Better Auth also refuses queries against a mismatched schema. Nothing here creates or
 changes tables. When you upgrade Better Auth or add a plugin, run

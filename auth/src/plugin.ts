@@ -25,6 +25,7 @@ import {
 import { audit } from './audit.ts';
 import { clientIp } from './client-ip.ts';
 import type { Config } from './config.ts';
+import { endConnections } from './connect.ts';
 import { withTransaction } from './db.ts';
 import { apiError, errors } from './errors.ts';
 import { hashPassword } from './password.ts';
@@ -338,10 +339,11 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
           await setCredentialPassword(client, target.id, await hashPassword(ctx.body.newPassword));
           await client.query('UPDATE invites SET used_at = now(), used_by = $2 WHERE id = $1', [link.id, target.id]);
           const revoked = await client.query('DELETE FROM sessions WHERE user_id = $1', [target.id]);
+          const apps = await endConnections(client, target.id);
           await audit(client, 'user.password_reset', {
             actorId: target.id,
             target: target.id,
-            detail: { invite_id: link.id, sessions_revoked: revoked.rowCount ?? 0, ip },
+            detail: { invite_id: link.id, sessions_revoked: revoked.rowCount ?? 0, apps_disconnected: apps, ip },
           });
           return target.id;
         });
@@ -490,7 +492,14 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
               }
               return;
             }
-            await audit(pool, 'user.password_change', { actorId: user.id, target: user.id, detail: { other_sessions_revoked: true, ip } });
+            await withTransaction(pool, async (client) => {
+              const apps = await endConnections(client, user.id);
+              await audit(client, 'user.password_change', {
+                actorId: user.id,
+                target: user.id,
+                detail: { other_sessions_revoked: true, apps_disconnected: apps, ip },
+              });
+            });
           }),
         },
         {
@@ -523,7 +532,8 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
               await withTransaction(pool, async (client) => {
                 await deletePendingResets(client, target.id);
                 await voidLinksBeyondRole(client, target.id, 'disabled');
-                await audit(client, 'user.disable', { actorId: actor.id, target: target.id, detail: { ip } });
+                const apps = await endConnections(client, target.id);
+                await audit(client, 'user.disable', { actorId: actor.id, target: target.id, detail: { apps_disconnected: apps, ip } });
               });
             } else {
               await audit(pool, 'user.enable', { actorId: actor.id, target: target.id, detail: { ip } });

@@ -61,6 +61,7 @@ export interface Env {
   OPENPHOTOS_SMART_SEARCH?: string;
   OPENPHOTOS_FACES?: string;
   OPENPHOTOS_TEXT?: string;
+  OPENPHOTOS_AGENTS?: string;
 
   // --- secrets ---
   /** The recovery kit from `openphotos keys init`. api and worker only, never auth. */
@@ -135,6 +136,9 @@ const TILES: readonly (keyof Env)[] = [
 /** The api answers for them and the worker computes for them: both, or they disagree. */
 const ML: readonly (keyof Env)[] = ['OPENPHOTOS_SMART_SEARCH', 'OPENPHOTOS_FACES', 'OPENPHOTOS_TEXT'];
 
+/** Connected apps: the auth service signs people in for them and the api answers them. */
+const AGENTS: readonly (keyof Env)[] = ['OPENPHOTOS_AGENTS'];
+
 /** When the worker sleeps and is woken (server/, "Sleeping when idle"): only the worker decides. */
 const SLEEP: readonly (keyof Env)[] = ['OPENPHOTOS_WORKER_IDLE_MINUTES', 'OPENPHOTOS_WORKER_WAKE_MINUTES'];
 
@@ -170,7 +174,7 @@ export function authEnv(env: Env): ContainerEnv {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
     // The auth service's pool: OPENPHOTOS_AUTH_DB_POOL_MAX (default 5), not the Python settings.
-    ...pick(env, ['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_AUTH_DB_POOL_MAX', 'BETTER_AUTH_SECRET', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_SETUP_TOKEN']),
+    ...pick(env, ['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_AUTH_DB_POOL_MAX', 'BETTER_AUTH_SECRET', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_SETUP_TOKEN', ...AGENTS]),
   };
 }
 
@@ -184,7 +188,7 @@ export function apiEnv(env: Env): ContainerEnv {
     ...TRUST_EDGE_FORWARDED_FOR,
     ...sleepMode(env),
     ...workerPrice(env),
-    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', ...MASTER_KEYS, ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH, ...ML]),
+    ...pick(env, [...DATABASE, 'BETTER_AUTH_SECRET', ...MASTER_KEYS, ...SHARING_AND_MAIL, ...DOWNLOADS, ...TRASH, ...ML, ...AGENTS]),
   };
 }
 

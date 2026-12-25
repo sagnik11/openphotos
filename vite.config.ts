@@ -49,6 +49,8 @@ const sayNoServer: ProxyOptions['configure'] = (proxy) => {
 const apiProxy = {
   '/api/auth': { target: process.env.OPENPHOTOS_AUTH_URL ?? 'http://127.0.0.1:8081' },
   '/api': { target: process.env.OPENPHOTOS_API_URL ?? 'http://127.0.0.1:8080', configure: sayNoServer },
+  // Connected apps (docs/design/connecting-agents.md).
+  '^/(mcp(\\?|$)|\\.well-known/(oauth-|openid-configuration))': { target: process.env.OPENPHOTOS_API_URL ?? 'http://127.0.0.1:8080' },
 }
 
 // https://vite.dev/config/

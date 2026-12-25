@@ -366,6 +366,12 @@ async def check_library(site: Kept, start: str) -> None:
         assert set(await site.index(tagIds=[to_print])) == {BEACH, CLIP, DSC_JPG}
         assert [t["name"] for t in (await site.get("/api/tags", MEMBER))["items"]] == ["to print"]
         assert await site.get(f"/api/assets/{BEACH}/tags", MEMBER) == {"items": []}
+    if start >= "0032":
+        (app,) = (await site.get("/api/agents"))["connections"]
+        assert (app["name"], app["site"], app["known"]) == ("Claude", "claude.ai", True)
+        assert app["lastUsedAt"] is not None
+        (theirs,) = (await site.get("/api/agents", MEMBER))["connections"]
+        assert (theirs["permissions"], theirs["lastUsedAt"]) == (["photos.read"], None)
     if start >= "0031":
         await check_texts(site)
     if start >= "0033":
@@ -491,7 +497,7 @@ REMADE = {
 }
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031", "0033"])
+@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031", "0032", "0033"])
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,

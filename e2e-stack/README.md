@@ -13,6 +13,9 @@ One serial story in `tests/journey.spec.ts`:
 4. download: "Download original" is byte for byte the uploaded file (SHA-256), also for the RAW of the pair
 5. invite: a member joins through the invite link, sees an empty library and gets 404 on the owner's assets
    (then, through the API, an album is shared to the member by email and downloaded as a ZIP whose files match)
+   then connected apps: the official MCP client, in both protocol versions, finds the sign-in from the 401, the
+   owner says yes in the browser, it searches, looks at pictures, fetches an original through a link (SHA-256),
+   refreshes its token, and is refused after Disconnect. The member's app sees only the shared album
 6. sign out and in again; session cookie is `__Host-`, Secure, HttpOnly, SameSite
 7. export, erase, import: favorites, corrected dates and places and albums are set, everything is exported, the
    photos are deleted for good, and importing the ZIP brings the same library back

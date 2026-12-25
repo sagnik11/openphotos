@@ -1,7 +1,7 @@
 # OpenPhotos reverse proxy (compose.yml service `proxy`, image deploy/web/Dockerfile).
 #
 # One origin (03-architecture.md section 12): /api/auth/* goes to the auth service, the rest of
-# /api/* to the API, everything else is the web client (static files, SPA fallback). The browser
+# /api/* to the API, with /mcp and the documents that lead to it (connected apps), everything else is the web client (static files, SPA fallback). The browser
 # only ever talks to this origin. Read docs/self-hosting.md before changing anything here.
 #
 # Environment (set by compose.yml from .env):
@@ -85,6 +85,9 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		output stdout
 		format json
 	}
+	# The address of a file lent to a connected app holds its secret (server: agents/links.py).
+	@lent path /api/agents/files/*
+	log_skip @lent
 
 	# Reserved: anything server-to-server between the auth service and the API must never be
 	# reachable from outside. There is no such route today (FastAPI validates the session cookie
@@ -137,6 +140,21 @@ import /etc/caddy/edge/{$OPENPHOTOS_EDGE:direct}.caddy
 		reverse_proxy api:8080 {
 			import edge-upstream
 			flush_interval -1
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	# Connected apps such as Claude (docs/design/connecting-agents.md): the endpoint, and the
+	# documents that say where to sign in. Never the web client: a 404 stays a 404.
+	@connect path /mcp /.well-known/oauth-* /.well-known/openid-configuration*
+	handle @connect {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy api:8080 {
+			import edge-upstream
 			transport http {
 				dial_timeout 5s
 			}

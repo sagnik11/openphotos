@@ -41,6 +41,7 @@ server/
     api/smart_albums.py   saved filters (OP-066)
     api/tags.py, library/tags.py   the user's own tags
     api/suggested_tags.py, ml/suggest.py, ml/tag_words.py   tags that are suggested for them
+    api/agents.py, agents/     connected apps: the MCP server at /mcp, its tools, links to a file
     api/imports.py, library/restore.py   putting back favorites, dates, places and albums (OP-064)
     cli.py                     `openphotos keys ...`, `backup ...`, `recover`, `storage sweep-orphans`, `worker`
     db/models.py               SQLAlchemy models (schema v1)
@@ -185,7 +186,8 @@ Instance level: `users`, `sessions`, `accounts`, `verifications`, `rate_limits`,
 auth service's Better Auth tables, revision 0009, which also dropped `auth_throttle`), `invites`
 (revision 0002 added the `admin` role and reset links), `storage_config`, `settings`, `audit_log`,
 `library_keys` and `system_keys` (revision 0003), `db_backups` (revision 0004), `places` (revision
-0021: the places photos are in, copied from the gazetteer). A trigger on
+0021: the places photos are in, copied from the gazetteer), `jwks`, `oauth_*` and `agent_links` (revision
+0032: connected apps). A trigger on
 `users` refuses any change that would leave no active owner.
 Library scoped (all carry `library_id`): `libraries` (it is the library), `cameras`, `assets`,
 `asset_metadata`, `stored_objects`, `uploads`, `jobs`, `place_names` and `personal_places` (revision
@@ -3496,6 +3498,30 @@ they are right: [section 11 of the design](../docs/design/search-and-people.md#1
   photo counts as "no"; deleting the tag as a whole does not.
 - Switching smart search off hides all of it. "Delete" for the search removes the vectors and with them every
   suggestion; tags and answers are the user's and stay.
+
+## Connected apps
+
+A person can connect Claude to their own photos. The whole picture, with the security section, is
+[`docs/design/connecting-agents.md`](../docs/design/connecting-agents.md). Code: `openphotos/agents/`,
+`api/agents.py`, the sign-in in `auth/src/connect.ts`; in the client `src/agents/`, page `/connect`.
+
+| Route | What |
+|---|---|
+| `POST /mcp` | The MCP server. Takes an access token of the auth service and nothing else. 401 with `WWW-Authenticate` says where to sign in |
+| `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server/api/auth` | Discovery |
+| `GET`, `HEAD /api/agents/files/{token}` | The file of a link: ten minutes, no session, `Range` works |
+| `GET /api/agents` | With a session: the address for the app, the owner's switch and one's own connections |
+| `DELETE /api/agents/connections/{id}` | Disconnect. The next request of the app is refused |
+| `PUT /api/agents/server` | `{on}`, the owner only |
+
+- **Tools** are registered in `agents/registry.py` (`_MODULES`); `agents/look.py` has those that read. They call
+  the functions behind the ordinary routes. Do not write a query with access rules of its own there.
+- **Links** to something other than the original are a new entry in `agents/links.py` (`KINDS`).
+- **Each request costs one statement** before the tool runs: person, connection, switch and key in one.
+
+| Variable | Default | |
+|---|---|---|
+| `OPENPHOTOS_AGENTS` | `on` | `off`: there is no way in, and `/mcp` answers 404. Set the same for `auth` |
 
 ## Smart search and people
 

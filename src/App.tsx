@@ -18,6 +18,7 @@ import { TrashPage } from './pages/TrashPage'
 import { UsageProvider } from './storage/UsageProvider'
 import { LibraryPage, type LibraryContext } from './pages/LibraryPage'
 import { SharedPage } from './pages/SharedPage'
+import { CONNECT_PATH } from './agents/api'
 import { AuthGate } from './auth/AuthGate'
 import { isPublicAuthPath, isSetupPath } from './auth/guard'
 import { AuthProvider } from './auth/AuthProvider'
@@ -63,6 +64,8 @@ const PersonPage = lazy(() => import('./people/PersonPage').then((m) => ({ defau
 const FacesPage = lazy(() => import('./people/FacesPage').then((m) => ({ default: m.FacesPage })))
 const SuggestedPage = lazy(() => import('./tags/SuggestedPage').then((m) => ({ default: m.SuggestedPage })))
 const TagsPage = lazy(() => import('./tags/TagsPage').then((m) => ({ default: m.TagsPage })))
+// Connected apps: the question an app such as Claude brings along.
+const ConnectPage = lazy(() => import('./agents/ConnectPage').then((m) => ({ default: m.ConnectPage })))
 const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
 /** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
@@ -120,6 +123,16 @@ export default function App({ bootstrap }: { bootstrap?: Bootstrap }) {
 
 function AuthedApp() {
   const { pathname } = useLocation()
+  const { state } = useAuth()
+  if (pathname === CONNECT_PATH && state.status === 'signed-in') {
+    return (
+      <AuthGate>
+        <Suspense fallback={<Splash />}>
+          <ConnectPage />
+        </Suspense>
+      </AuthGate>
+    )
+  }
   return <AuthGate>{isPublicAuthPath(pathname) || isSetupPath(pathname) ? <AuthRoutes /> : <Shell />}</AuthGate>
 }
 
