@@ -31,7 +31,8 @@ export function ForgotPage() {
   const [mail, setMail] = useState<boolean | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [email, setEmail] = useState('')
-  const [sent, setSent] = useState(false)
+  /** The address the link was asked for: the field may have changed while the server answered. */
+  const [sentTo, setSentTo] = useState<string | null>(null)
 
   const load = useCallback(() => {
     setFailed(null)
@@ -64,11 +65,11 @@ export function ForgotPage() {
     )
   }
 
-  if (sent) {
+  if (sentTo !== null) {
     return (
       <AuthLayout key="sent" title={t('forgot.sentTitle')} lead={t('forgot.sent')} focusOnMount>
-        <p>{t('forgot.sentHint', { email: email.trim() })}</p>
-        <Button size="lg" onClick={() => setSent(false)}>
+        <p>{t('forgot.sentHint', { email: sentTo })}</p>
+        <Button size="lg" onClick={() => setSentTo(null)}>
           {t('forgot.again')}
         </Button>
         <ToSignIn />
@@ -81,8 +82,9 @@ export function ForgotPage() {
     void form.submit(
       () => (email.trim() ? [] : [{ fieldId: 'forgot-email', message: t('field.emailRequired') }]),
       async () => {
-        await askForReset(email.trim())
-        setSent(true)
+        const address = email.trim()
+        await askForReset(address)
+        setSentTo(address)
       },
     )
   }

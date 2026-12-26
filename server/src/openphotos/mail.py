@@ -10,6 +10,7 @@ neither into a log nor to the browser.
 import smtplib
 import socket
 import ssl
+from contextlib import suppress
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -69,13 +70,19 @@ def send_message(settings: Settings, msg: EmailMessage) -> None:
         client = smtplib.SMTP_SSL(host, settings.smtp_port, timeout=timeout, context=context)
     else:
         client = smtplib.SMTP(host, settings.smtp_port, timeout=timeout)
-    with client:
+    try:
         if settings.smtp_port != 465 and settings.smtp_starttls:
             client.starttls(context=context)
         if settings.smtp_user:
             password = settings.smtp_password.get_secret_value() if settings.smtp_password else ""
             client.login(settings.smtp_user, password)
         client.send_message(msg)
+    finally:
+        # The mail is taken or refused by now. A server that fails at the goodbye changes neither,
+        # and must not have a mail that was taken sent again.
+        with suppress(smtplib.SMTPException, OSError):
+            client.quit()
+        client.close()
 
 
 def failure(exc: Exception) -> Failure:

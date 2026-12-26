@@ -107,7 +107,8 @@ class _Handler(socketserver.StreamRequestHandler):
                     self.reply("250 kept")
                 to = []
             elif verb == "QUIT":
-                self.reply("221 bye")
+                if not self.refused("QUIT"):
+                    self.reply("221 bye")
                 return
             else:
                 self.reply("250 ok")
@@ -121,7 +122,7 @@ class _Server(socketserver.ThreadingTCPServer):
 
 @dataclass
 class FakeSmtp:
-    """``refuse``: the line to answer to AUTH, MAIL, RCPT or DATA instead of accepting it."""
+    """``refuse``: the line to answer to AUTH, MAIL, RCPT, DATA or QUIT instead of accepting it."""
 
     refuse: dict[str, str] = field(default_factory=dict)
     auth: bool = True

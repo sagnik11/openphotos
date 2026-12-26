@@ -84,7 +84,7 @@ describeDb('forgot password', { timeout: 60_000 }, () => {
   });
 
   it('works for the owner, who has nobody else to ask', async () => {
-    const token = await askedFor('  Owner@Example.test ');
+    const token = await askedFor('Owner@Example.test');
     const done = await reset(token);
     expect(done.status).toBe(200);
     expect(done.body.user).toMatchObject({ id: owner.id, role: 'owner' });

@@ -896,9 +896,10 @@ test('forgot password: the link comes by mail, sets a new password, and ends the
   const ask = async (page: Page, email: string) => {
     await page.goto('/sign-in')
     await page.getByRole('link', { name: 'Forgot password?' }).click()
-    await page.getByLabel('Email').fill(email)
+    // The sign-in page has an email field too: wait for this one.
+    await page.locator('#forgot-email').fill(email)
     await page.getByRole('button', { name: 'Send me a link' }).click()
-    await expect(page.getByText('If there is an account with this address, a link is on its way. It works for one hour.')).toBeVisible()
+    await expect(page.locator('body')).toContainText('If there is an account with this address, a link is on its way. It works for one hour.')
   }
   const old = memberSession.page
   const signInStatus = async (password: string) => {
@@ -952,7 +953,7 @@ test('forgot password: the owner sees that mail works', async () => {
   const { page } = ownerSession
   await page.goto('/admin/users')
   await page.getByRole('button', { name: 'Send a test mail' }).click()
-  await expect(page.getByText(`The mail server took the mail for ${owner.email}.`, { exact: false })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('main')).toContainText(`The mail server took the mail for ${owner.email}.`, { timeout: 60_000 })
   expect(await nextMail(owner.email, 'Test mail from OpenPhotos')).toContain(ORIGIN)
 })
 

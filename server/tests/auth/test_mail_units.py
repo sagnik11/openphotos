@@ -90,6 +90,12 @@ def test_plain_delivery() -> None:
     assert got.login == ("api_token", PASSWORD) and not got.encrypted
 
 
+def test_a_mail_that_was_taken_is_sent_whatever_the_server_says_at_the_end() -> None:
+    with FakeSmtp(refuse={"QUIT": "421 going away"}) as smtp:
+        assert deliver(settings(smtp.port)) is None
+    assert len(smtp.messages) == 1
+
+
 def test_starttls_comes_before_the_password(
     tls: tuple[ssl.SSLContext, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

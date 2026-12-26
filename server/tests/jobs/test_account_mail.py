@@ -19,6 +19,7 @@ from test_worker import running
 
 from openphotos.auth.mail import STAGE
 from openphotos.config import Settings
+from openphotos.db.models import User
 from openphotos.jobs import queue
 from openphotos.jobs.registry import load_handlers
 from openphotos.jobs.runner import Worker
@@ -103,7 +104,7 @@ async def test_the_link_is_sent_and_the_token_forgotten(
 @pytest.mark.parametrize(
     "why",
     [
-        "UPDATE users SET banned = true",
+        "UPDATE users SET banned = true WHERE email = 'owner@example.test'",
         "UPDATE invites SET used_at = now()",
         "UPDATE invites SET expires_at = now()",
         "DELETE FROM invites",
@@ -113,6 +114,9 @@ async def test_a_link_that_does_not_work_any_more_is_not_sent(
     sessionmaker: SM, library_id: uuid.UUID, work: Work, why: str
 ) -> None:
     job = await reset_job(sessionmaker, library_id)
+    async with sessionmaker() as db:  # the database wants an owner who is not disabled
+        db.add(User(email="other@example.test", display_name="Other", role="owner"))
+        await db.commit()
     await run_sql(sessionmaker, why)
     with FakeSmtp() as smtp:
         async with work(smtp):
