@@ -7,7 +7,6 @@
 * a 100 000-asset library: the figures are in the CI log's warnings summary.
 """
 
-import gc
 import random
 import time
 import uuid
@@ -20,6 +19,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from librarykit import Who, add_asset
+from speedkit import Yardstick, no_collecting, too_slow
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 from timelinekit import decode
@@ -1046,6 +1046,18 @@ def p95(samples: list[float]) -> float:
     return ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
 
 
+# What each takes on a CI runner, in yardsticks (speedkit).
+USUAL = {
+    "facets": 2.6,
+    "year": 0.45,
+    "camera+year": 0.4,
+    "video": 0.4,
+    "location": 1.0,
+    "uploaded-desc": 0.3,
+    "album": 0.2,
+}
+
+
 @pytest.mark.anyio
 async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
     n = 100_000
@@ -1082,13 +1094,19 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     facet_rounds: list[float] = []
     facet_all: list[float] = []
     index_rounds: dict[str, list[float]] = {name: [] for name in index_filters}
+    relative: dict[str, list[float]] = {name: [] for name in USUAL}
+    yardstick = Yardstick(app)
     for round_no in range(3):
+        before = await yardstick.measure()
         samples: list[float] = []
         for body_filter in filters_:
             samples += await timed(api, "/api/facets", body_filter, warm=round_no == 0, runs=15)
         facet_rounds.append(p95(samples))
         facet_all += samples
+        after = await yardstick.measure()
+        relative["facets"].append(facet_rounds[-1] / ((before + after) / 2))
         for name, body_filter in index_filters.items():
+            before = after
             index_rounds[name].append(
                 p95(
                     await timed(
@@ -1100,6 +1118,9 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
                     )
                 )
             )
+            after = await yardstick.measure()
+            if name != "all":
+                relative[name].append(index_rounds[name][-1] / ((before + after) / 2))
 
     explain = await explain_facets(app, who.library("alice"))
     plans = await explain_indexes(app, who.library("alice"))
@@ -1111,7 +1132,7 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
             f"100k facets ({mode}, insert {insert_s:.1f} s): p95 by round "
             f"{'/'.join(f'{x:.0f}' for x in facet_rounds)} ms, max {max(facet_all):.0f} ms over "
             f"{len(facet_all)} calls; filtered timeline index p95, best round (all rounds), ms: "
-            f"{figures}. Facets plan (jit off): "
+            f"{figures}; {yardstick.report(relative)}. Facets plan (jit off): "
             + " | ".join(explain)
             + " ## Index plans: "
             + " ## ".join(plans)
@@ -1124,34 +1145,31 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     # the millisecond: the shared CI runner changes speed by a factor of two between runs (the
     # same plan: 234 ms in one run, 415 ms in another), so a hard 300 would fail runs for the
     # runner's sake. This guards against a regression to something clearly slower (a missing
-    # index, a plan that goes wrong) and the figures are in the report above and in the README.
-    assert min(facet_rounds) < 600, facet_rounds
-    # The filtered timeline index (the unfiltered one, 100 000 rows, is OP-034's figure).
-    for name, rounds in index_rounds.items():
-        if name != "all":
-            assert min(rounds) < 300, (name, rounds)
+    # index, a plan that goes wrong), against fixed work that is timed in between (speedkit); the
+    # figures are in the report above and in the README.
+    assert too_slow(relative, USUAL) == {}
+    # The unfiltered timeline index, 100 000 rows, is OP-034's figure.
     assert min(index_rounds["all"]) < 4000
 
 
 async def timed(
-    api: httpx.AsyncClient, path: str, body: dict[str, Any], *, warm: bool, runs: int = 30
+    api: httpx.AsyncClient, path: str, body: dict[str, Any] | None, *, warm: bool, runs: int = 30
 ) -> list[float]:
+    """Milliseconds of each call: a POST, or a GET without a ``body``."""
+
+    async def call() -> httpx.Response:
+        return await (api.get(path) if body is None else post(api, path, **body))
+
     if warm:  # the first calls warm the caches and the plans
         for _ in range(3):
-            assert (await post(api, path, **body)).status_code == 200
-    gc.collect()
+            assert (await call()).status_code == 200
     out: list[float] = []
-    # The garbage collector would otherwise run a full pass inside the timed calls, over the
-    # heap left by the big unfiltered index just before; a server pays that cost in idle time.
-    gc.disable()
-    try:
+    with no_collecting():
         for _ in range(runs):
             started = time.perf_counter()
-            r = await post(api, path, **body)
+            r = await call()
             out.append((time.perf_counter() - started) * 1000)
             assert r.status_code == 200, r.text
-    finally:
-        gc.enable()
     return out
 
 

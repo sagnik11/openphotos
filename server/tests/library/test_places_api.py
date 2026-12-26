@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from librarykit import Who, add_asset, run_stage
+from speedkit import Yardstick, too_slow
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_facets_api import (
@@ -709,6 +710,21 @@ WHERE assets.id = numbered.id
 """
 
 
+# What each takes on a CI runner, in yardsticks (speedkit).
+USUAL = {
+    "facets": 2.9,
+    "facets, a country": 2.6,
+    "facets, a city + year": 2.1,
+    "index, a country": 0.9,
+    "index, a city": 0.15,
+    "listing, a city": 0.15,
+    "places": 1.45,
+    "a country": 1.4,
+    "a city": 0.9,
+    "search": 0.17,
+}
+
+
 async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
     """80 000 photos with a location, in 500 cities."""
     alice = who.library("alice")
@@ -761,44 +777,41 @@ async def test_a_100k_library(app: FastAPI, who: Who, api: httpx.AsyncClient) ->
     body = await facets(api, placeIds=[biggest["id"]])
     assert body["total"] == biggest["count"]
 
-    requests: dict[str, tuple[str, dict[str, Any]]] = {
+    calls: dict[str, tuple[str, dict[str, Any] | None]] = {
         "facets": ("/api/facets", {}),
         "facets, a country": ("/api/facets", {"placeIds": [biggest["id"]]}),
         "facets, a city + year": ("/api/facets", {"placeIds": [str(places[0])], "years": [2025]}),
         "index, a country": ("/api/timeline/index", {"placeIds": [biggest["id"]]}),
         "index, a city": ("/api/timeline/index", {"placeIds": [str(places[0])]}),
         "listing, a city": ("/api/assets/query", {"placeIds": [str(places[0])]}),
-    }
-    reads = {
-        "places": "/api/places",
-        "a country": f"/api/places/{biggest['id']}",
-        "a city": f"/api/places/{places[0]}",
-        "search": "/api/places/search?q=zzzz",
+        "places": ("/api/places", None),
+        "a country": (f"/api/places/{biggest['id']}", None),
+        "a city": (f"/api/places/{places[0]}", None),
+        "search": ("/api/places/search?q=zzzz", None),
     }
     # As in test_facets_api: rounds of calls, the best round's p95 is asserted.
-    rounds: dict[str, list[float]] = {name: [] for name in (*requests, *reads)}
+    rounds: dict[str, list[float]] = {name: [] for name in calls}
+    relative: dict[str, list[float]] = {name: [] for name in calls}
+    yardstick = Yardstick(app)
     for round_no in range(3):
-        for name, (path, body) in requests.items():
-            rounds[name].append(p95(await timed(api, path, body, warm=round_no == 0, runs=15)))
-        for name, path in reads.items():
-            samples = []
-            for _ in range(8):
-                started = time.perf_counter()
-                assert (await api.get(path)).status_code == 200
-                samples.append((time.perf_counter() - started) * 1000)
-            rounds[name].append(p95(samples))
+        before = await yardstick.measure()
+        for name, (path, body) in calls.items():
+            took = p95(await timed(api, path, body, warm=round_no == 0, runs=15))
+            after = await yardstick.measure()
+            rounds[name].append(took)
+            relative[name].append(took / ((before + after) / 2))
+            before = after
     figures = ", ".join(
         f"{k} {min(v):.0f} ({'/'.join(f'{x:.0f}' for x in v)})" for k, v in rounds.items()
     )
     warnings.warn(
         TimingReport(
             f"100k places: backfill {BACKFILL_LIMIT / backfill_s:.0f} photos/s, idle run "
-            f"{idle_ms:.0f} ms; p95 of the best round (all rounds), ms: {figures}"
+            f"{idle_ms:.0f} ms; p95 of the best round (all rounds), ms: {figures}; "
+            f"{yardstick.report(relative)}"
         ),
         stacklevel=1,
     )
     # Guards against a plan that goes wrong, not targets (see test_facets_api).
     assert backfill_s < 120
-    for name, values in rounds.items():
-        limit = 600 if name.startswith("facets") else 1000 if name in reads else 300
-        assert min(values) < limit, (name, values)
+    assert too_slow(relative, USUAL) == {}

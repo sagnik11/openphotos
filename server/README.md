@@ -2856,8 +2856,9 @@ the CI log ("TimingReport: 100k facets") on every run.
 The filtered index meets its target. Facets meet it when the runner is fast and miss it when
 the runner is slow: the shared CI machine changes speed by a factor of two between runs, and the
 statement is one sequential pass over the library (about 55 to 100 ms of it for the scan and the
-per-row flags) plus the aggregates. The test therefore asserts a regression guard (facets under
-600 ms, each filtered index under 300 ms) and the figures are reported, not hidden. Getting
+per-row flags) plus the aggregates. The test therefore asserts no milliseconds: it times a fixed
+piece of work in between (`tests/library/speedkit.py`) and fails when a call takes more than
+about twice its usual number of those. The figures are reported, not hidden. Getting
 facets under 300 ms on a slow runner needs the per-row facet values kept in a summary table or
 a materialised view; that is a later step if a library of this size turns out to need it.
 

@@ -53,7 +53,12 @@ export function Dialog({
       dialog.removeEventListener('close', sync)
       dialog.removeEventListener('cancel', sync)
       if (dialog.open) dialog.close()
-      if (opener?.isConnected) opener.focus()
+      if (opener?.isConnected) {
+        // Not useless: reading a size updates the style. Until then WebKit still treats the page behind the closed
+        // dialog as inert and now and then refuses the focus, which is then lost to the body.
+        void document.body.offsetHeight
+        opener.focus()
+      }
       // The opener may be gone with what the dialog did. After the effects of this update, which may have their own say.
       queueMicrotask(returnFocus)
     }
