@@ -236,6 +236,19 @@ async def test_a_clip_is_a_file_of_its_own_with_the_same_bytes() -> None:
     assert again.audio.length == 2
 
 
+async def test_a_clip_of_an_iphone_video_has_the_sound_that_every_player_can_play() -> None:
+    data = ck.Handmade(spatial=True).build()
+    movie = await index(data)
+    assert movie.audio is not None and movie.audio.codec == b"twos" and not movie.audio.enabled
+    cut = mp4cut.clip(movie, F(2), F(4), clean=False)
+    assert b"apac" not in cut.head
+    file = cut.head + b"".join(
+        data[o : o + n] for o, n in zip(cut.offsets.tolist(), cut.sizes.tolist(), strict=True)
+    )
+    again = (await index(file)).audio
+    assert again is not None and again.enabled  # or players would leave it silent
+
+
 async def test_the_index_in_front_and_the_files_order_keep_requests_few(
     bucket: ck.LazyBucket, settings: Settings, tmp_path: Path
 ) -> None:

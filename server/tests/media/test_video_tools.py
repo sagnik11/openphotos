@@ -7,6 +7,7 @@ import shutil
 import socket
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -207,6 +208,29 @@ async def test_the_proxy_of_a_rotated_clip_is_turned_upright_with_no_rotation_fl
     v = vk.stream(vk.ffprobe(out), "video")
     assert v and (v["width"], v["height"]) == (240, 320)
     assert not v.get("side_data_list") and "rotate" not in v.get("tags", {})
+
+
+async def test_the_proxy_of_an_iphone_clip_with_spatial_sound_has_the_ordinary_sound(
+    tmp_path: Path,
+) -> None:
+    vk.require_ffmpeg()
+    work = workdir_with(tmp_path, vk.spatial(tmp_path))
+    p = await probe(work)
+    assert (p.audio_index, p.audio_codec) == (2, "aac")
+    a = vk.stream(vk.ffprobe(await make_proxy(work, p)), "audio")
+    assert a and (a["codec_name"], a["channels"]) == ("aac", 2)
+
+    # With the first sound track ffmpeg gives up on the whole file.
+    assert vk.FFMPEG
+    result = await ff.run_tool(
+        ff.proxy_command(vk.FFMPEG, "mov", replace(p, audio_index=1), SETTINGS, tonemap=False),
+        cwd=work,
+        timeout=60,
+        memory_bytes=MEMORY,
+        max_file_bytes=2**28,
+    )
+    assert result.returncode != 0
+    assert ff.failure(result, "ffmpeg").code == "undecodable", result.stderr
 
 
 async def test_the_proxy_is_scaled_to_720_on_the_short_edge(

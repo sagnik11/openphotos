@@ -258,6 +258,7 @@ class Handmade:
     key_every: int = 30
     codec: bytes = b"avc1"
     sound: bool = True
+    spatial: bool = False  # like an iPhone: spatial sound first and switched on, the other one off
     brand: bytes = b"qt  "
     # The body of an elst after its version. This one: all of it, from the first picture on.
     edits: bytes = struct.pack(">IIiI", 1, 10_000, 1000, 0x10000)
@@ -311,8 +312,19 @@ class Handmade:
             full(b"stco", table(self.count, *offsets)),
         ]
         traks = [self._trak(1, b"vide", self.timescale, length, stbl, self.edits)]
+        shape = struct.pack(">HHHHI", 2, 16, 0, 0, 8000 << 16)
+        if self.spatial:
+            apac = box(b"apac", bytes(6) + b"\x00\x01" + bytes(8) + shape)
+            traks.append(
+                self._trak(3, b"soun", 8000, len(tones) * 4000, [
+                    full(b"stsd", table(1), apac),
+                    full(b"stts", table(1, len(tones) * 1000, 4)),
+                    full(b"stsc", table(1, 1, 1000, 1)),
+                    full(b"stsz", table(16, len(tones) * 1000)),
+                    full(b"stco", table(len(tones), *tones)),
+                ])
+            )  # fmt: skip
         if self.sound:
-            shape = struct.pack(">HHHHI", 2, 16, 0, 0, 8000 << 16)
             pcm = box(b"twos", bytes(6) + b"\x00\x01" + bytes(8) + shape)
             traks.append(
                 self._trak(2, b"soun", 8000, len(tones) * 4000, [
@@ -321,7 +333,7 @@ class Handmade:
                     full(b"stsc", table(1, 1, 4000, 1)),
                     full(b"stsz", table(1, len(tones) * 4000)),
                     full(b"stco", table(len(tones), *tones)),
-                ])
+                ], on=not self.spatial)
             )  # fmt: skip
         mvhd = full(b"mvhd", table(0, 0, 1000, length * 1000 // self.timescale), bytes(80))
         moov = box(b"moov", mvhd + b"".join(traks) + self.extra)
@@ -335,13 +347,15 @@ class Handmade:
         length: int,
         stbl: list[bytes],
         edits: bytes = b"",
+        *,
+        on: bool = True,
     ) -> bytes:
         dinf = box(b"dinf", full(b"dref", table(1), full(b"url ", flags=1)))
         size = struct.pack(">II", 320 << 16, 240 << 16)
         unity = struct.pack(">9I", 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
         return box(
             b"trak",
-            full(b"tkhd", table(0, 0, number, 0, 0), bytes(16), unity, size, flags=3)
+            full(b"tkhd", table(0, 0, number, 0, 0), bytes(16), unity, size, flags=2 + on)
             + (box(b"edts", full(b"elst", edits)) if edits else b"")
             + box(b"udta", box(b"\xa9xyz", b"\x00\x12\x15\xc7+12.3456+078.9012/"))
             + box(

@@ -424,6 +424,20 @@ async def test_no_audio_matroska_and_variable_frame_rate(
     assert (await world.facts(vfr)).fps_variable is True
 
 
+async def test_an_iphone_video_with_spatial_sound_can_be_played(
+    world: World, tmp_path: Path
+) -> None:
+    (tmp_path / "src").mkdir()
+    asset_id = await world.add(vk.spatial(tmp_path / "src").read_bytes())
+    await world.run(asset_id)
+    facts = await world.facts(asset_id)
+    assert (facts.proxy_status, facts.audio_codec) == ("ready", "aac")
+    assert (await world.asset(asset_id)).has_audio is True
+    out = tmp_path / "out.mp4"
+    out.write_bytes(await world.read((await world.derivatives(asset_id))["video720"]))
+    assert vk.stream(vk.ffprobe(out), "audio")
+
+
 async def test_hevc_is_transcoded_to_h264(world: World, tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     hevc = vk.hevc(tmp_path / "src")
