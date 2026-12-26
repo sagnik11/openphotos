@@ -14,7 +14,8 @@ export const fetchMe = () => apiRequest<Me>('/api/me', { emit: false }).then((r)
 
 // --- Auth service plugin -------------------------------------------------------------------------------------
 
-export type SetupStatus = { needsSetup: boolean; setupTokenRequired: boolean }
+/** `mail`: the server sends mail, so a forgotten password can be reset by it. */
+export type SetupStatus = { needsSetup: boolean; setupTokenRequired: boolean; mail?: boolean }
 export const fetchSetupStatus = () => getJson<SetupStatus>('/api/auth/setup/status', { emit: false })
 
 /** Lets the session live another `OPENPHOTOS_SESSION_IDLE_DAYS`, up to its absolute end (auth/README.md). */
@@ -28,6 +29,9 @@ export const inspectLink = (token: string) => postJson<LinkInfo>('/api/auth/link
 
 export const acceptInvite = (body: { token: string; email: string; name: string; password: string; acknowledgeOperatorAccess: boolean }) =>
   postJson<{ user: unknown }>('/api/auth/invite/accept', body, { emit: false })
+
+/** Asks for a reset link by mail. The answer is the same whether or not the address has an account. */
+export const askForReset = (email: string) => postJson<{ status: boolean }>('/api/auth/forgot-password', { email }, { emit: false })
 
 export const resetPassword = (body: { token: string; newPassword: string }) =>
   postJson<{ user: unknown }>('/api/auth/link/reset-password', body, { emit: false })
@@ -46,6 +50,25 @@ export const createResetLink = (userId: string) => postJson<CreatedLink>('/api/a
 export type PendingLink = { id: string; purpose: 'invite' | 'reset'; role: Role; userId: string | null; createdAt: string; expiresAt: string }
 export const listInvites = () => getJson<PendingLink[]>('/api/auth/invite/list')
 export const revokeInvite = (id: string) => postJson<{ status: boolean }>('/api/auth/invite/revoke', { id })
+
+// --- FastAPI: mail (owner only) ------------------------------------------------------------------------------
+
+export type MailStatus = { configured: boolean; host: string | null; port: number | null; sender: string | null; testTo: string }
+export type MailReason =
+  | 'host_not_found'
+  | 'unreachable'
+  | 'encryption_failed'
+  | 'not_supported'
+  | 'login_refused'
+  | 'sender_refused'
+  | 'recipient_refused'
+  | 'try_later'
+  | 'rejected'
+  | 'failed'
+export type MailTest = { id: string; status: 'waiting' | 'sending' | 'sent' | 'failed'; reason: MailReason | null; code: number | null }
+export const fetchMailStatus = () => getJson<MailStatus>('/api/admin/mail')
+export const sendTestMail = () => postJson<MailTest>('/api/admin/mail/test')
+export const fetchMailTest = (id: string) => getJson<MailTest>(`/api/admin/mail/test/${id}`)
 
 // --- FastAPI: keys (owner only) ------------------------------------------------------------------------------
 

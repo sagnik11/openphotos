@@ -25,6 +25,7 @@ export type AuditAction =
   | 'user.password_change.failure'
   | 'user.reset_link.create'
   | 'user.password_reset'
+  | 'user.forgot_password' // written by the statement in src/forgot.ts
   | 'passkey.add'
   | 'passkey.rename'
   | 'passkey.remove'

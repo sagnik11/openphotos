@@ -94,6 +94,9 @@ services:
       # Connected apps such as Claude (docs/self-hosting.md, "Connected apps"): on or off, the same
       # for auth and api.
       OPENPHOTOS_AGENTS: ${OPENPHOTOS_AGENTS:-on}
+      # Whether the server sends mail: "on" when OPENPHOTOS_SMTP_HOST and OPENPHOTOS_SMTP_FROM are
+      # set. This service only queues the mail for a forgotten password; it does not get the rest.
+      OPENPHOTOS_MAIL: ${OPENPHOTOS_SMTP_HOST:+${OPENPHOTOS_SMTP_FROM:+on}}
       # Only the proxy's X-Forwarded-For is trusted for the client address (rate limits, audit).
       OPENPHOTOS_FORWARDED_ALLOW_IPS: ${OPENPHOTOS_PROXY_IP:-172.31.253.10}
       OPENPHOTOS_LOG_FORMAT: json
@@ -125,7 +128,7 @@ services:
       OPENPHOTOS_LOG_FORMAT: json
       # Album sharing (server/README.md, "Album sharing"): links in invites and mails, whether
       # members may invite new people through a share, and the optional notification mail
-      # (docs/self-hosting.md, "Sharing albums and email"). The api and the worker need the same.
+      # (docs/self-hosting.md, "Email"). The api and the worker need the same.
       OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
       OPENPHOTOS_MEMBERS_CAN_INVITE: ${OPENPHOTOS_MEMBERS_CAN_INVITE:-false}
       OPENPHOTOS_SMTP_HOST: ${OPENPHOTOS_SMTP_HOST:-}
@@ -184,7 +187,7 @@ services:
       OPENPHOTOS_LOG_FORMAT: json
       # Album sharing (server/README.md, "Album sharing"): links in invites and mails, whether
       # members may invite new people through a share, and the optional notification mail
-      # (docs/self-hosting.md, "Sharing albums and email"). The api and the worker need the same.
+      # (docs/self-hosting.md, "Email"). The api and the worker need the same.
       OPENPHOTOS_PUBLIC_URL: https://${OPENPHOTOS_DOMAIN:?set OPENPHOTOS_DOMAIN in .env}
       OPENPHOTOS_MEMBERS_CAN_INVITE: ${OPENPHOTOS_MEMBERS_CAN_INVITE:-false}
       OPENPHOTOS_SMTP_HOST: ${OPENPHOTOS_SMTP_HOST:-}

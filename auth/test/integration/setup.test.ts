@@ -41,9 +41,9 @@ describeDb('first-run setup', () => {
   });
 
   it('is open until the owner exists', async () => {
-    expect((await h.send('GET', '/setup/status')).body).toEqual({ needsSetup: true, setupTokenRequired: true });
+    expect((await h.send('GET', '/setup/status')).body).toEqual({ needsSetup: true, setupTokenRequired: true, mail: false });
     await h.setup();
-    expect((await h.send('GET', '/setup/status')).body).toEqual({ needsSetup: false, setupTokenRequired: true });
+    expect((await h.send('GET', '/setup/status')).body).toEqual({ needsSetup: false, setupTokenRequired: true, mail: false });
   });
 
   it('creates the owner and a credential account in one go, and signs in', async () => {

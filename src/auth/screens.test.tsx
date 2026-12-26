@@ -105,6 +105,49 @@ describe('sign-in', () => {
   })
 })
 
+describe('forgot password', () => {
+  const mail = { 'GET /api/auth/setup/status': { body: { needsSetup: false, setupTokenRequired: true, mail: true } } }
+
+  it('is one click from sign-in, sends the address and says the same whatever it is', async () => {
+    const server = mockServer({ ...signedOut(mail), 'POST /api/auth/forgot-password': { body: { status: true } } })
+    renderApp('/sign-in')
+    await userEvent.click(await screen.findByRole('link', { name: 'Forgot password?' }))
+    expect(await screen.findByRole('heading', { name: 'Forgot your password?' })).toBeInTheDocument()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Send me a link' }))
+    expect(await screen.findByRole('alert')).toHaveFocus()
+    expect(server.find('POST', '/api/auth/forgot-password')).toHaveLength(0)
+
+    await userEvent.type(screen.getByLabelText('Email'), ' nobody@example.com ')
+    await userEvent.click(screen.getByRole('button', { name: 'Send me a link' }))
+    expect(await screen.findByRole('heading', { name: 'Look at your mail' })).toHaveFocus()
+    expect(screen.getByText('If there is an account with this address, a link is on its way. It works for one hour.')).toBeInTheDocument()
+    const [post] = server.find('POST', '/api/auth/forgot-password')
+    expect(post!.body).toEqual({ email: 'nobody@example.com' })
+    expect(post!.headers['x-openphotos-csrf']).toBe('1')
+  })
+
+  it('without mail, says who can help, and has the docs for that person', async () => {
+    mockServer(signedOut())
+    renderApp('/forgot-password')
+    expect(await screen.findByText(/This server sends no mail/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Email')).toBeNull()
+    const docs = screen.getByRole('link', { name: 'How to set up mail' })
+    expect(docs).toHaveAttribute('href', expect.stringContaining('docs/self-hosting.md'))
+    expect(docs).toHaveAttribute('rel', 'noreferrer')
+  })
+
+  it('tells other sites nothing of the address of these pages', async () => {
+    mockServer({
+      ...signedOut(),
+      'POST /api/auth/link/inspect': { body: { purpose: 'reset', role: 'member', expiresAt: '2027-01-01T00:00:00Z', email: 'm@example.com', name: 'Max' } },
+    })
+    renderApp('/reset/some-token')
+    await screen.findByRole('heading', { name: 'Choose a new password' })
+    expect(document.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'same-origin')
+  })
+})
+
 describe('guards', () => {
   it('shows "cannot reach your server" with retry', async () => {
     mockServer({ 'GET /api/health': { body: { status: 'ok' } } })
@@ -314,6 +357,44 @@ describe('admin users', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
     expect(await screen.findByDisplayValue('http://localhost:5173/invite#abc')).toBeInTheDocument()
     expect(server.find('POST', '/api/auth/invite/create')[0]!.body).toEqual({ role: 'admin' })
+  })
+
+  const configured = { configured: true, host: 'smtp.example.com', port: 465, sender: 'photos@example.com', testTo: 'owner@example.com' }
+
+  it.each([
+    [{ status: 'sent', reason: null, code: null }, 'The mail server took the mail for owner@example.com. If it does not arrive, look in the spam folder.'],
+    [
+      { status: 'failed', reason: 'login_refused', code: 535 },
+      'The test mail was not sent. The mail server did not accept the user name or the password. Check OPENPHOTOS_SMTP_USER and OPENPHOTOS_SMTP_PASSWORD. (Code 535)',
+    ],
+  ])('sends the owner a test mail and shows what came of it: %o', async (result, text) => {
+    const server = mockServer(
+      routes({
+        'GET /api/admin/mail': { body: configured },
+        'POST /api/admin/mail/test': { status: 202, body: { id: 'mt1', status: 'waiting', reason: null, code: null } },
+        'GET /api/admin/mail/test/mt1': { body: { id: 'mt1', ...result } },
+      }),
+    )
+    renderApp('/admin/users')
+    await userEvent.click(await screen.findByRole('button', { name: 'Send a test mail' }))
+    expect(await screen.findByText(/Waiting for the server’s worker/)).toBeInTheDocument()
+    expect(await screen.findByText(text, {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(server.find('POST', '/api/admin/mail/test')).toHaveLength(1)
+  })
+
+  it('says when there is no mail, and to the owner only', async () => {
+    const off = { 'GET /api/admin/mail': { body: { ...configured, configured: false, host: null, port: null, sender: null } } }
+    mockServer(routes(off))
+    const { unmount } = renderApp('/admin/users')
+    expect(await screen.findByText(/This server sends no mail/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send a test mail' })).toBeNull()
+    unmount()
+    const admin = { ...member, role: 'admin' }
+    const server = mockServer({ ...routes(off), ...signedInRoutes(admin) })
+    renderApp('/admin/users')
+    await screen.findByText('m@example.com')
+    expect(screen.queryByRole('heading', { name: 'Email' })).toBeNull()
+    expect(server.find('GET', '/api/admin/mail')).toHaveLength(0)
   })
 
   it('shows server errors and offers a new sign-in when the session is not fresh', async () => {

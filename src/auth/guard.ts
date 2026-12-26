@@ -6,11 +6,12 @@ import type { AuthState } from './session'
 
 export const SIGN_IN_PATH = '/sign-in'
 export const SETUP_PATH = '/setup'
+export const FORGOT_PATH = '/forgot-password'
 
 export const isSetupPath = (pathname: string) => pathname === SETUP_PATH || pathname.startsWith(`${SETUP_PATH}/`)
-/** Routes reachable without a session: sign-in and the link pages (invite, reset). */
+/** Routes reachable without a session: sign-in, asking for a new password and the link pages (invite, reset). */
 export const isPublicAuthPath = (pathname: string) =>
-  pathname === SIGN_IN_PATH || pathname === '/invite' || pathname.startsWith('/invite/') || pathname === '/reset' || pathname.startsWith('/reset/')
+  pathname === SIGN_IN_PATH || pathname === FORGOT_PATH || pathname === '/invite' || pathname.startsWith('/invite/') || pathname === '/reset' || pathname.startsWith('/reset/')
 
 /** A return URL is accepted only when it is a path in this app (no scheme, no `//host`, not an auth page). */
 export function safeNext(value: string | null | undefined): string | null {

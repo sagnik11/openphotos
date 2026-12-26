@@ -288,6 +288,50 @@ test.describe('invites and resets', () => {
   })
 })
 
+test.describe('forgot password', () => {
+  test('asks for a link and says no more than that', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ mail: { test: { status: 'sent' } } }))
+    await page.goto('/sign-in')
+    await page.getByRole('link', { name: 'Forgot password?' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Forgot your password?' })).toBeVisible()
+    await expect(page.getByLabel('Email')).toBeVisible()
+    await expectNoSeriousViolations(page)
+    await page.getByLabel('Email').fill('nobody@example.com')
+    await page.getByRole('button', { name: 'Send me a link' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Look at your mail' })).toBeFocused()
+    await expect(page.getByText('If there is an account with this address, a link is on its way. It works for one hour.')).toBeVisible()
+    await expectNoSeriousViolations(page)
+    expect(world.requests.find((r) => r.path === '/api/auth/forgot-password')).toMatchObject({ body: { email: 'nobody@example.com' } })
+  })
+
+  test('without mail, says who can help', async ({ page }) => {
+    await mockServer(page, newWorld())
+    await page.goto('/forgot-password')
+    await expect(page.getByText('This server sends no mail.', { exact: false })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'How to set up mail' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+  })
+
+  test('a page with a token in its address sends no referrer to another site', async ({ page }) => {
+    await mockServer(page, newWorld())
+    let referrer: string | undefined = 'not asked'
+    await page.route('https://elsewhere.example/**', (route) => {
+      referrer = route.request().headers().referer
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Elsewhere</title>' })
+    })
+    await page.goto('/reset/reset-tok')
+    await expect(page.getByRole('heading', { level: 1, name: 'Choose a new password' })).toBeVisible()
+    await page.evaluate(() => {
+      const link = document.createElement('a')
+      link.href = 'https://elsewhere.example/'
+      document.body.append(link)
+      link.click()
+    })
+    await expect(page).toHaveTitle('Elsewhere')
+    expect(referrer).toBeUndefined()
+  })
+})
+
 test.describe('account', () => {
   test('changes the name and password, lists and revokes sessions', async ({ page }) => {
     const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner' }))
@@ -456,6 +500,19 @@ test.describe('administration', () => {
     world.fresh = false
     await page.getByRole('button', { name: 'Disable Max' }).click()
     await expect(page.getByRole('button', { name: 'Sign in again' }).first()).toBeVisible()
+  })
+
+  test('the owner tries the mail settings', async ({ page }) => {
+    const world = await mockServer(page, newWorld({ sessionUserId: 'u-owner', mail: { test: { status: 'failed', reason: 'sender_refused', code: 550 } } }))
+    await page.goto('/admin/users')
+    await expect(page.getByText('smtp.example.com:465')).toBeVisible()
+    await expectNoSeriousViolations(page)
+    await page.getByRole('button', { name: 'Send a test mail' }).click()
+    await expect(page.getByText('The mail server does not accept the sender.', { exact: false })).toBeVisible()
+    await expectNoSeriousViolations(page)
+    world.mail = { test: { status: 'sent' } }
+    await page.getByRole('button', { name: 'Send a test mail' }).click()
+    await expect(page.getByText('The mail server took the mail for olive@example.com.', { exact: false })).toBeVisible()
   })
 
   test('members cannot open the admin pages', async ({ page }) => {

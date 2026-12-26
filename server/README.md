@@ -3143,11 +3143,25 @@ Changing a contributor to a viewer keeps what they added. Each change writes an 
 with you: <link>". The link is the invite link for a new person, else
 `<OPENPHOTOS_PUBLIC_URL>/albums/<id>`, which still needs signing in. The job tries 3 times. Mail
 errors are logged and never fail the share. A share revoked before the job runs sends nothing.
-The invite token sits in the job's payload until the job finishes, then it is removed. Without
+The invite token sits in the job's payload until the job ends, however it ends (`jobs/queue.py`). Without
 SMTP nothing is sent and the API returns the link for the sharer to pass on. Settings:
 `OPENPHOTOS_SMTP_HOST`, `_PORT` (587; 465 means implicit TLS), `_USER`, `_PASSWORD`, `_FROM`,
 `_STARTTLS` (true), `_TIMEOUT_SECONDS` (30). Set them on the api and the worker, with
-`OPENPHOTOS_PUBLIC_URL`.
+`OPENPHOTOS_PUBLIC_URL`; the auth service gets only `OPENPHOTOS_MAIL=on`.
+
+**Mails about an account** are `account-email` jobs (`auth/mail.py`): the link for a forgotten password and
+the note that a password was changed, both queued by the auth service (`auth/src/forgot.ts`), and the owner's
+test mail. A job without a payload does nothing, on purpose: see
+[security.md](../docs/design/security.md#forgotten-passwords). Finished jobs of this stage are deleted after 7 days. All
+mail goes through `openphotos/mail.py`, which turns an SMTP error into one of a few fixed words and the
+three-digit code; the server's own text is not kept.
+
+Owner only, with a session of the last 12 hours:
+
+* `GET /api/admin/mail`: whether mail is on, with the host, the port and the sender. Never the user or the password.
+* `POST /api/admin/mail/test`: 202 with the `id` of a test mail to the owner's own address; 409 `mail_off`, 429 after
+  3 in a minute.
+* `GET /api/admin/mail/test/{id}`: what came of it, with the reason if it was not sent.
 
 ### Location in shared albums
 

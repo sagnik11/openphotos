@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
 import { isApiError } from '../../api/http'
 import { authClient, callAuth } from '../../auth/client'
 import { errorText } from '../../auth/errors'
@@ -119,6 +120,11 @@ export function SignInPage() {
           {t('signIn.submit')}
         </Button>
       </form>
+      <p className="auth-foot">
+        <Link className="auth-link" to="/forgot-password">
+          {t('signIn.forgot')}
+        </Link>
+      </p>
       {webAuthnSupported() && (
         <div className="auth-alt">
           <p>{t('signIn.or')}</p>

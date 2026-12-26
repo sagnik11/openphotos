@@ -60,7 +60,7 @@ describeDb('the start of the app', () => {
   it('looks for the owner until there is one, and never again', async () => {
     expect((await cost('GET', '/setup/status'))[0]).toBeLessThanOrEqual(1);
     const [asked, reply] = await cost('GET', '/setup/status');
-    expect(reply.body).toEqual({ needsSetup: false, setupTokenRequired: true });
+    expect(reply.body).toEqual({ needsSetup: false, setupTokenRequired: true, mail: false });
     expect(asked).toBe(0);
   });
 

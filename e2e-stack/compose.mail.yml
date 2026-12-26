@@ -1,0 +1,15 @@
+# A mail server for the browser test: it takes every mail and shows them at
+# http://127.0.0.1:8025/messages. e2e-stack/stack.py adds it to compose.yml, whose own SMTP settings
+# point here (stack.py, MAIL). Paths are relative to compose.yml.
+services:
+  mail:
+    image: openphotos-server:local # for its Python; the script needs nothing else
+    pull_policy: never
+    command: ["python", "/fakesmtp.py"]
+    volumes:
+      - ./server/tests/auth/fakesmtp.py:/fakesmtp.py:ro
+    # The worker's way out, as to any mail server. The auth service is not on it.
+    networks: [egress]
+    ports: ["127.0.0.1:8025:8025"]
+    healthcheck:
+      disable: true

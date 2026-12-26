@@ -28,6 +28,8 @@ export type World = {
   invites: { id: string; role: string; expiresAt: string }[]
   /** Fail the next sign-in with this status (401 default behaviour is by password). */
   rateLimitSignIn: boolean
+  /** The mail server, if there is one, and what becomes of a test mail. */
+  mail: null | { test: { status: 'sent' } | { status: 'failed'; reason: string; code: number | null } }
   requests: Request[]
 }
 
@@ -42,6 +44,7 @@ export function newWorld(overrides: Partial<World> = {}): World {
     keys: 'ready',
     challenge: [3, 8],
     storage: null,
+    mail: null,
     passkeys: [],
     invites: [],
     rateLimitSignIn: false,
@@ -123,7 +126,7 @@ export async function mockServer(page: Page, world: World): Promise<World> {
     }
 
     // ---- auth service ----
-    if (path === '/api/auth/setup/status') return json(route, 200, { needsSetup: world.needsSetup, setupTokenRequired: true })
+    if (path === '/api/auth/setup/status') return json(route, 200, { needsSetup: world.needsSetup, setupTokenRequired: true, mail: world.mail !== null })
     if (path === '/api/auth/setup' && method === 'POST') {
       if (!world.needsSetup) return authError(route, 409, 'SETUP_COMPLETE', 'This server is already set up.')
       if (b.setupToken !== world.setupToken) return authError(route, 403, 'INVALID_SETUP_TOKEN', 'The setup token is not correct.')
@@ -177,6 +180,10 @@ export async function mockServer(page: Page, world: World): Promise<World> {
       world.users.push(created)
       world.sessionUserId = created.id
       return json(route, 201, { user: meBody(created) })
+    }
+    if (path === '/api/auth/forgot-password') {
+      if (!world.mail) return authError(route, 409, 'MAIL_OFF', 'This server sends no mail.')
+      return json(route, 200, { status: true })
     }
     if (path === '/api/auth/link/reset-password') {
       const target = world.users.find((u) => u.email === 'max@example.com')
@@ -283,6 +290,9 @@ export async function mockServer(page: Page, world: World): Promise<World> {
         world.keys = 'ready'
         return json(route, 200, keyStatus())
       }
+      if (path === '/api/admin/mail') return json(route, 200, { configured: world.mail !== null, host: world.mail && 'smtp.example.com', port: world.mail && 465, sender: world.mail && 'photos@example.com', testTo: user.email })
+      if (path === '/api/admin/mail/test') return json(route, 202, { id: 'mt-1', status: 'waiting', reason: null, code: null })
+      if (path === '/api/admin/mail/test/mt-1') return json(route, 200, { id: 'mt-1', reason: null, code: null, ...world.mail!.test })
       if (path === '/api/admin/storage/test') return json(route, 200, checkReport((body as { bucket: string }).bucket))
       if (path === '/api/admin/storage' && method === 'PUT') {
         const settings = body as { bucket: string; provider: string }

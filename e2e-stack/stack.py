@@ -39,6 +39,16 @@ import deploy_smoke as ds  # noqa: E402
 ds.PROJECT = "openphotos-e2e"
 STATE_DIR = HERE / ".stack"
 STATE_FILE = STATE_DIR / "stack.json"
+OVERLAYS = [HERE / "compose.mail.yml"]
+# The settings of compose.yml for the mail server in that file.
+MAIL = {
+    "OPENPHOTOS_SMTP_HOST": "mail",
+    "OPENPHOTOS_SMTP_PORT": "2525",
+    "OPENPHOTOS_SMTP_USER": "api_token",
+    "OPENPHOTOS_SMTP_PASSWORD": "any",
+    "OPENPHOTOS_SMTP_FROM": "OpenPhotos <photos@example.com>",
+    "OPENPHOTOS_SMTP_STARTTLS": "false",
+}
 
 
 def log(message: str) -> None:
@@ -47,7 +57,7 @@ def log(message: str) -> None:
 
 def load() -> tuple[dict, ds.Stack]:
     state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    return state, ds.Stack(Path(state["envFile"]))
+    return state, ds.Stack(Path(state["envFile"]), OVERLAYS)
 
 
 def make_clips(stack: ds.Stack) -> None:
@@ -87,6 +97,8 @@ def up(args: argparse.Namespace) -> int:
     STATE_DIR.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="openphotos-e2e-"))
     env_file, values = ds.write_env(work)
+    with env_file.open("a", encoding="utf-8") as env:
+        env.writelines(f"{name}={value}\n" for name, value in MAIL.items())
     if args.search_and_people:
         default_features(env_file)
     # Written first, so `down` can clean up even when a later step fails.
@@ -94,6 +106,7 @@ def up(args: argparse.Namespace) -> int:
         "work": str(work),
         "envFile": str(env_file),
         "baseURL": ds.BASE,
+        "mailURL": "http://127.0.0.1:8025/messages",
         "setupToken": values["OPENPHOTOS_SETUP_TOKEN"],
         "bucket": ds.BUCKET,
         "s3Key": values["S3_KEY"],
@@ -104,7 +117,7 @@ def up(args: argparse.Namespace) -> int:
     }
     STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
     STATE_FILE.chmod(0o600)
-    stack = ds.Stack(env_file)
+    stack = ds.Stack(env_file, OVERLAYS)
     ds.run(stack.compose("config", "--quiet"))
     if not args.no_build:
         log("building images")

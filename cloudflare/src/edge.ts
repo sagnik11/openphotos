@@ -34,7 +34,7 @@ export interface Upstreams {
   api(): Upstream;
   /** What the worker container is doing. Must not start it. */
   workerStatus(): Promise<WorkerStatus>;
-  /** Starts the worker container if it sleeps: the api queued a job. Returns at once. */
+  /** Starts the worker container if it sleeps: the api or the auth service queued a job. Returns at once. */
   wakeWorker(): void;
 }
 
@@ -200,7 +200,7 @@ async function forward(
   const upstream = route.kind === 'auth' ? upstreams.auth() : upstreams.api();
   try {
     const response = await upstream.fetch(upstreamRequest);
-    if (route.kind === 'api' && response.headers.has(WAKE_HEADER)) upstreams.wakeWorker();
+    if (response.headers.has(WAKE_HEADER)) upstreams.wakeWorker();
     return response;
   } catch (error) {
     if (exceeded.value) return empty(413);

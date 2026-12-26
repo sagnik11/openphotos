@@ -77,7 +77,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Invite people by link. Invites are single use and expire after 7 days by default | Available |
 | Roles: **owner**, **admin** and **member**. Each member has a private library | Available |
 | Sessions with idle and absolute lifetimes. Sensitive actions require a sign-in less than 12 hours old | Available |
-| Password reset links created by an admin | Available |
+| **Forgot password?** on the sign-in page: a link by mail that works once, for one hour. Needs a mail server | Available |
+| Password reset links created by the owner, for servers without mail | Available |
 | Rate limits on sign-in and sharing | Available |
 | Users list with paging for large teams | Planned |
 
@@ -173,7 +174,7 @@ Everyone needs an account to see anything. There are no public links.
 | Two roles: **Can view** (see and download) and **Can add photos** (also upload into the album and arrange its order, ideal for colleagues and events) | Available |
 | See who has access, change roles, remove people. Removal takes effect immediately | Available |
 | People you share with see only that album, never the rest of your library | Available |
-| Optional email notifications through your own SMTP server | Available |
+| Optional email notifications through your own SMTP server or Cloudflare's, with a test mail for the owner | Available |
 | Share a single photo to another app with the system share sheet | Available |
 | Where a photo was taken is hidden from the other people in a shared album: photo info, map, filters and counts | Available |
 | The location is removed from files other people download from a shared album, without touching the picture or your original. Each person chooses to include it for their own photos; files it can't be removed from are held back unless they allow it | Available |

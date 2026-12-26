@@ -28,6 +28,7 @@ import type { Config } from './config.ts';
 import { endConnections } from './connect.ts';
 import { withTransaction } from './db.ts';
 import { apiError, errors } from './errors.ts';
+import { FORGOT_SECONDS, REQUESTS_PER_ADDRESS, WAKE_HEADER, askForLink, evenly, queueChangedMail } from './forgot.ts';
 import { hashPassword } from './password.ts';
 import { PasswordPolicyError, checkPolicy } from './policy.ts';
 import { tokensEqual } from './tokens.ts';
@@ -130,7 +131,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
     setupStatus: createAuthEndpoint('/setup/status', { method: 'GET' }, async (ctx) => {
       ctx.setHeader('cache-control', 'no-store');
       ownerExists ||= await usersExist(pool);
-      return ctx.json({ needsSetup: !ownerExists, setupTokenRequired: config.setupTokenRequired });
+      return ctx.json({ needsSetup: !ownerExists, setupTokenRequired: config.setupTokenRequired, mail: config.mail });
     }),
 
     /**
@@ -326,7 +327,23 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
       },
     ),
 
-    /** Sets a new password with an owner-issued reset link; ends all the user's sessions. */
+    /**
+     * Sends a single-use reset link to the address, if it has an account. The answer is the same
+     * either way, and so is the time it takes (src/forgot.ts).
+     */
+    forgotPassword: createAuthEndpoint('/forgot-password', { method: 'POST', body: z.object({ email: emailSchema }) }, async (ctx) => {
+      if (!config.mail) throw apiError('CONFLICT', 'MAIL_OFF', 'This server sends no mail. Its owner can make a reset link.');
+      const startedAt = performance.now();
+      await askForLink(pool, { email: ctx.body.email, ip: clientIp(ctx.request?.headers ?? ctx.headers), secret: config.secret });
+      await evenly(startedAt);
+      if (config.workerSleeps) ctx.setHeader(WAKE_HEADER, '1');
+      return ctx.json({ status: true });
+    }),
+
+    /**
+     * Sets a new password with a reset link (the owner's, or one sent by mail). Ends all the user's
+     * sessions, connected apps and other reset links.
+     */
     resetPassword: createAuthEndpoint(
       '/link/reset-password',
       { method: 'POST', body: z.object({ token: tokenSchema, newPassword: passwordSchema }) },
@@ -338,8 +355,10 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
           enforcePolicy(ctx.body.newPassword, target.email, target.display_name);
           await setCredentialPassword(client, target.id, await hashPassword(ctx.body.newPassword));
           await client.query('UPDATE invites SET used_at = now(), used_by = $2 WHERE id = $1', [link.id, target.id]);
+          await deletePendingResets(client, target.id);
           const revoked = await client.query('DELETE FROM sessions WHERE user_id = $1', [target.id]);
           const apps = await endConnections(client, target.id);
+          if (config.mail) await queueChangedMail(client, target.id);
           await audit(client, 'user.password_reset', {
             actorId: target.id,
             target: target.id,
@@ -347,6 +366,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
           });
           return target.id;
         });
+        if (config.mail && config.workerSleeps) ctx.setHeader(WAKE_HEADER, '1');
         await startSession(ctx, userId);
         return ctx.json(await me(userId));
       },
@@ -406,6 +426,8 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
         window: 60,
         max: 10,
       },
+      // Mails cost something, and a mailbox can be flooded: 10 an hour per address, whatever is typed in.
+      { pathMatcher: (path: string) => path === '/forgot-password', window: FORGOT_SECONDS, max: REQUESTS_PER_ADDRESS },
     ],
     hooks: {
       before: [
@@ -493,6 +515,8 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
               return;
             }
             await withTransaction(pool, async (client) => {
+              // A link that was made for the old password must not undo the new one.
+              await deletePendingResets(client, user.id);
               const apps = await endConnections(client, user.id);
               await audit(client, 'user.password_change', {
                 actorId: user.id,

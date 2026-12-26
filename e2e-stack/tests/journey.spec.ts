@@ -878,7 +878,86 @@ test('camera formats: MXF and MPEG get a poster and play, and what ffmpeg cannot
   }
 })
 
-// --- 9. no external requests ------------------------------------------------------------------------
+// --- 9. forgot password --------------------------------------------------------------------------------
+
+type Mail = { to: string[]; subject: string; text: string }
+
+async function mails(to: string, subject: string): Promise<Mail[]> {
+  const all = (await (await fetch(state.mailURL)).json()) as Mail[]
+  return all.filter((mail) => mail.to.includes(to) && mail.subject === subject)
+}
+
+async function nextMail(to: string, subject: string): Promise<string> {
+  await expect.poll(async () => (await mails(to, subject)).length, { message: `"${subject}" for ${to}`, timeout: 60_000 }).toBe(1)
+  return (await mails(to, subject))[0]!.text
+}
+
+test('forgot password: the link comes by mail, sets a new password, and ends the old sessions', async ({ browser }) => {
+  const ask = async (page: Page, email: string) => {
+    await page.goto('/sign-in')
+    await page.getByRole('link', { name: 'Forgot password?' }).click()
+    // The sign-in page has an email field too: wait for this one.
+    await page.locator('#forgot-email').fill(email)
+    await page.getByRole('button', { name: 'Send me a link' }).click()
+    await expect(page.locator('body')).toContainText('If there is an account with this address, a link is on its way. It works for one hour.')
+  }
+  const old = memberSession.page
+  const signInStatus = async (password: string) => {
+    const anonymous = await apiRequest.newContext({ baseURL: state.baseURL, ignoreHTTPSErrors: true })
+    const response = await anonymous.post('/api/auth/sign-in/email', {
+      headers: { 'X-OpenPhotos-CSRF': '1', Origin: ORIGIN },
+      data: { email: member.email, password },
+    })
+    await anonymous.dispose()
+    return response.status()
+  }
+  expect((await old.request.get('/api/me')).status()).toBe(200)
+
+  const { context, page } = await open(browser)
+  await ask(page, 'nobody@example.com')
+  await ask(page, member.email)
+  const text = await nextMail(member.email, 'Choose a new password for OpenPhotos')
+  const link = /^https:\/\/\S+$/m.exec(text.slice(text.indexOf('open this link')))![0]
+  expect(new URL(link).origin).toBe(ORIGIN)
+  expect(new URL(link).pathname).toBe('/reset')
+  expect(await mails('nobody@example.com', 'Choose a new password for OpenPhotos')).toEqual([])
+
+  // Asking has changed nothing, and looking at the link does not either.
+  await page.goto(link)
+  await expect(page.getByRole('heading', { level: 1, name: 'Choose a new password' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(`Set a new password for ${member.email}.`, { exact: false })).toBeVisible()
+  expect((await old.request.get('/api/me')).status()).toBe(200)
+
+  const before = member.password
+  member.password = `member-${unique()}`
+  await page.locator('#reset-password').fill(member.password)
+  await page.locator('#reset-confirm').fill(member.password)
+  await page.getByRole('button', { name: 'Set password and sign in' }).click()
+  await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible()
+  expect(((await (await page.request.get('/api/me')).json()) as { email: string }).email).toBe(member.email)
+
+  expect((await old.request.get('/api/me')).status(), 'the session from before').toBe(401)
+  expect(await signInStatus(before), 'the old password').toBe(401)
+  expect(await signInStatus(member.password), 'the new password').toBe(200)
+  await context.close()
+
+  const again = await open(browser)
+  await again.page.goto(link)
+  await expect(again.page.getByText('This link has already been used.')).toBeVisible()
+  await again.context.close()
+  expect(await nextMail(member.email, 'Your OpenPhotos password was changed')).not.toContain('/reset')
+})
+
+test('forgot password: the owner sees that mail works', async () => {
+  const { page } = ownerSession
+  await page.goto('/admin/users')
+  await page.getByRole('button', { name: 'Send a test mail' }).click()
+  await expect(page.getByRole('main')).toContainText(`The mail server took the mail for ${owner.email}.`, { timeout: 60_000 })
+  expect(await nextMail(owner.email, 'Test mail from OpenPhotos')).toContain(ORIGIN)
+})
+
+// --- 10. no external requests -----------------------------------------------------------------------
 
 test('nothing left the stack: no request to any other origin', () => {
   expect(foreignRequests).toEqual([])

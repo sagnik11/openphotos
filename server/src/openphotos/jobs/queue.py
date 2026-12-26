@@ -21,6 +21,8 @@ Semantics, in short:
 * ``fail`` re-queues with exponential backoff until ``attempts`` reaches ``max_attempts``, then
   the job is ``dead`` (the dead-letter state) and keeps its last error.
 * ``reclaim_expired`` returns ``running`` jobs whose lease ran out to ``queued`` (or ``dead``).
+* However a job ends (succeeded, dead or cancelled), the tokens of links that a mail has to contain
+  (``invite_token``, ``reset_token``: ``sharing.mail``, ``auth.mail``) leave its payload.
 * ``defer`` puts a running job back with a short delay and refunds the attempt: for a failure that
   is the instance's setup, not the job's (keys not ready, no bucket connected yet).
 * ``revive_setup_dead`` re-queues dead jobs whose recorded error is such a setup failure (from
@@ -509,6 +511,7 @@ async def complete(
         text(
             "UPDATE jobs SET status = 'succeeded', error = NULL, locked_by = NULL, "
             "lease_expires_at = NULL, model_version = COALESCE(:version, model_version), "
+            "payload = payload - 'invite_token' - 'reset_token', "
             "updated_at = :now WHERE id = :id AND locked_by = :worker AND status = 'running'"
         ),
         {"id": job_id, "worker": worker_id, "version": version, "now": now or utcnow()},
@@ -539,6 +542,8 @@ UPDATE jobs SET
                      THEN :now + make_interval(
                          secs => LEAST(:base * power(2, GREATEST(attempts - 1, 0)), :cap))
                      ELSE run_after END,
+    payload = CASE WHEN :retryable AND attempts < max_attempts THEN payload
+                   ELSE payload - 'invite_token' - 'reset_token' END,
     error = :error, locked_by = NULL, lease_expires_at = NULL, updated_at = :now
 WHERE id = :id AND locked_by = :worker AND status = 'running'
 RETURNING status
@@ -646,6 +651,8 @@ async def reclaim_expired(db: AsyncSession, *, now: datetime | None = None) -> R
                 """
 UPDATE jobs SET
     status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
+    payload = CASE WHEN attempts < max_attempts THEN payload
+                   ELSE payload - 'invite_token' - 'reset_token' END,
     error = 'lease expired: the worker (' || COALESCE(locked_by, '?') || ') stopped responding',
     locked_by = NULL, lease_expires_at = NULL, updated_at = :now
 WHERE id IN (
@@ -678,6 +685,7 @@ async def cancel(
     result = await db.execute(
         text(
             "UPDATE jobs SET status = 'cancelled', locked_by = NULL, lease_expires_at = NULL, "
+            "payload = payload - 'invite_token' - 'reset_token', "
             "updated_at = :now WHERE id = :id AND status IN ('queued', 'running') "
             "AND (CAST(:worker AS text) IS NULL OR locked_by = :worker)"
         ),
