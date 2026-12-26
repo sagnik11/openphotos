@@ -432,6 +432,7 @@
       "link_invalid": "This link is not valid.",
       "link_used": "This link has already been used.",
       "link_expired": "This link has expired. Ask for a new one.",
+      "mail_off": "This server sends no mail.",
       "email_taken": "An account with this email already exists.",
       "user_not_found": "No such user.",
       "invalid_password": "The current password is not correct.",
@@ -825,7 +826,22 @@
     "noticeExpired": "Your session ended. Sign in again to continue.",
     "noticeUploads": "Keep this tab open: your uploads go on after that.",
     "noticeReauth": "For your security, sign in again to continue.",
-    "passkeyWaiting": "Waiting for your passkey…"
+    "passkeyWaiting": "Waiting for your passkey…",
+    "forgot": "Forgot password?"
+  },
+  "forgot": {
+    "title": "Forgot your password?",
+    "lead": "Enter the email address of your account, and choose a new password with the link we send there.",
+    "submit": "Send me a link",
+    "submitting": "Sending…",
+    "sentTitle": "Look at your mail",
+    "sent": "If there is an account with this address, a link is on its way. It works for one hour.",
+    "sentHint": "Nothing there after a few minutes? Look in the spam folder, and check the address: {email}",
+    "again": "Try again",
+    "off": "This server sends no mail. Ask the person who runs it: under Users they can make a link for you to choose a new password.",
+    "offOwner": "Is that you? Once the server can send mail, you can get a link here too.",
+    "offDocs": "How to set up mail",
+    "checking": "Asking the server…"
   },
   "link": {
     "invalidTitle": "This link does not work",
@@ -1007,7 +1023,7 @@
     "users": {
       "title": "Users",
       "inviteTitle": "Invite someone",
-      "inviteLead": "OpenPhotos does not send email. Create a link and send it to them yourself.",
+      "inviteLead": "Create a link and send it to them yourself.",
       "inviteRole": "Role",
       "membersOnly": "Admins can invite members.",
       "createInvite": "Create invite link",
@@ -1035,6 +1051,34 @@
       "resetNamed": "Reset password for {name}",
       "loading": "Loading users…",
       "loadFailed": "The users could not be loaded. {reason}"
+    },
+    "mail": {
+      "title": "Email",
+      "loading": "Loading the mail settings…",
+      "on": "This server is set up to send mail. Whoever forgets their password can have a link sent to them.",
+      "off": "This server sends no mail. Whoever forgets their password needs a reset link from you, and nobody can make one for you.",
+      "server": "Mail server",
+      "sender": "Sender",
+      "test": "Send a test mail",
+      "testing": "Sending…",
+      "testHint": "The test goes to your own address, {email}.",
+      "waiting": "Waiting for the server’s worker. If it was asleep, this can take a minute or two.",
+      "sending": "Handing it to the mail server…",
+      "sent": "The mail server took the mail for {email}. If it does not arrive, look in the spam folder.",
+      "failed": "The test mail was not sent. {reason}",
+      "code": "(Code {code})",
+      "reason": {
+        "host_not_found": "There is no mail server with this name. Check OPENPHOTOS_SMTP_HOST.",
+        "unreachable": "The mail server does not answer. Check OPENPHOTOS_SMTP_HOST and OPENPHOTOS_SMTP_PORT.",
+        "encryption_failed": "There is no secure connection to the mail server. Check OPENPHOTOS_SMTP_PORT: it is usually 465 or 587.",
+        "not_supported": "The mail server offers no encryption or no sign-in on this port. Check OPENPHOTOS_SMTP_PORT.",
+        "login_refused": "The mail server did not accept the user name or the password. Check OPENPHOTOS_SMTP_USER and OPENPHOTOS_SMTP_PASSWORD.",
+        "sender_refused": "The mail server does not accept the sender. Check OPENPHOTOS_SMTP_FROM, and that its domain is set up with your mail provider.",
+        "recipient_refused": "The mail server does not send to your address. Some plans send only to addresses that were confirmed first.",
+        "try_later": "The mail server asks to try again later. The limit for today may be used up.",
+        "rejected": "The mail server refused the mail. Check the sender and its domain with your mail provider.",
+        "failed": "Something went wrong. Check the mail settings, then try again."
+      }
     },
     "storage": {
       "title": "Storage",

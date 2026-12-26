@@ -247,7 +247,7 @@ class Settings(BaseSettings):
     # from POST /api/downloads/links stays valid.
     download_max_files: int = Field(default=10_000, ge=1)
     download_link_seconds: int = Field(default=300, ge=10, le=3600)
-    # Optional mail on share. Unset host: nothing is sent and the API returns the link instead.
+    # Optional mail (openphotos.mail): shares, forgotten passwords. Unset host: nothing is sent.
     # Port 465 uses implicit TLS; otherwise STARTTLS is used unless smtp_starttls is false.
     smtp_host: str | None = None
     smtp_port: int = Field(default=587, ge=1, le=65535)

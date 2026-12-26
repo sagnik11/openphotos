@@ -256,7 +256,8 @@ class Verification(Base):
 
 
 class RateLimit(Base):
-    """Better Auth rate-limit counters. ``key`` is the client address and the route."""
+    """Better Auth rate-limit counters. ``key`` is the client address and the route, or for the
+    mails of one account a keyed hash of its address (``auth/src/forgot.ts``)."""
 
     __tablename__ = "rate_limits"
 
@@ -509,7 +510,8 @@ class Invite(Base):
     """Single-use link; only the hash of the 256-bit token is stored.
 
     ``purpose='invite'`` creates a new user with ``role`` (7-day expiry by default).
-    ``purpose='reset'`` is an owner-issued password reset for ``user_id`` (24 hours by default).
+    ``purpose='reset'`` is a password reset for ``user_id``: made by the owner (24 hours by
+    default), or asked for on the sign-in page (one hour, ``created_by`` is the user).
     Expiry and single use are enforced by the auth service (``auth/src/accounts.ts``).
     """
 

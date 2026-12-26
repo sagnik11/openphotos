@@ -41,9 +41,9 @@ export const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
 export const REMOVED_RESPONSE_HEADERS: readonly string[] = ['server'];
 
 /**
- * On an api response: the request queued a job, so the worker container has to run (server/
- * src/openphotos/jobs/wake.py). For this Worker only; it is removed from the response. The api
- * sends it only here (OPENPHOTOS_WORKER_SLEEP), so Caddy has nothing to remove.
+ * On a response of the api or the auth service: the request queued a job, so the worker container has
+ * to run (server/src/openphotos/jobs/wake.py, auth/src/forgot.ts). For this Worker only; it is removed
+ * from the response. They send it only here (OPENPHOTOS_WORKER_SLEEP), so Caddy has nothing to remove.
  */
 export const WAKE_HEADER = 'x-openphotos-wake-worker';
 

@@ -150,8 +150,9 @@ export function workerSleeps(env: Env): boolean {
 }
 
 /**
- * The api marks responses to requests that queued a job, the worker agrees to stop when idle. Off is
- * the server's default and left out, so the containers then start exactly as they did before.
+ * The api and the auth service mark responses to requests that queued a job, the worker agrees to
+ * stop when idle. Off is the server's default and left out, so the containers then start exactly as
+ * they did before.
  */
 const sleepMode = (env: Env): ContainerEnv => (workerSleeps(env) ? { OPENPHOTOS_WORKER_SLEEP: 'on' } : {});
 
@@ -163,6 +164,13 @@ const sleepMode = (env: Env): ContainerEnv => (workerSleeps(env) ? { OPENPHOTOS_
  */
 const TRUST_EDGE_FORWARDED_FOR = { OPENPHOTOS_FORWARDED_ALLOW_IPS: '*' };
 
+/**
+ * All the auth service learns of the mail settings: that the server sends mail (server/, `smtp_enabled`).
+ * It queues the mail for a forgotten password; only the worker needs the SMTP password.
+ */
+const mailMode = (env: Env): ContainerEnv =>
+  nonEmpty(env.OPENPHOTOS_SMTP_HOST) && nonEmpty(env.OPENPHOTOS_SMTP_FROM) ? { OPENPHOTOS_MAIL: 'on' } : {};
+
 /** Never for the auth service. */
 const MASTER_KEYS = ['OPENPHOTOS_MASTER_KEY', 'OPENPHOTOS_MASTER_KEY_NEXT'] as const;
 
@@ -173,6 +181,8 @@ export function authEnv(env: Env): ContainerEnv {
   return {
     ...COMMON,
     ...TRUST_EDGE_FORWARDED_FOR,
+    ...sleepMode(env),
+    ...mailMode(env),
     // The auth service's pool: OPENPHOTOS_AUTH_DB_POOL_MAX (default 5), not the Python settings.
     ...pick(env, ['OPENPHOTOS_DATABASE_URL', 'OPENPHOTOS_AUTH_DB_POOL_MAX', 'BETTER_AUTH_SECRET', 'OPENPHOTOS_PUBLIC_URL', 'OPENPHOTOS_SETUP_TOKEN', ...AGENTS]),
   };

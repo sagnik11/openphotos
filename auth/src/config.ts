@@ -36,6 +36,10 @@ export interface Config {
   passkeyOrigins: string[];
   /** Whether apps such as Claude may be connected (`OPENPHOTOS_AGENTS`; src/connect.ts). */
   agents: boolean;
+  /** Whether the server sends mail (`OPENPHOTOS_MAIL`). All this service knows of the mail settings. */
+  mail: boolean;
+  /** Whether the worker may be asleep and has to be woken for a job (`OPENPHOTOS_WORKER_SLEEP`, on Cloudflare). */
+  workerSleeps: boolean;
 }
 
 export class ConfigError extends Error {}
@@ -149,5 +153,7 @@ export function loadConfig(env: Env = process.env): Config {
     passkeyRpId,
     passkeyOrigins,
     agents: bool(env, 'OPENPHOTOS_AGENTS', true) && secureOrLocal,
+    mail: bool(env, 'OPENPHOTOS_MAIL', false),
+    workerSleeps: bool(env, 'OPENPHOTOS_WORKER_SLEEP', false),
   };
 }

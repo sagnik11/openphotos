@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 /** What e2e-stack/stack.py up wrote: where the stack is and the secrets it was started with. */
 export type StackState = {
   baseURL: string
+  /** Every mail the stack has sent, as JSON (compose.mail.yml). */
+  mailURL: string
   setupToken: string
   bucket: string
   s3Key: string

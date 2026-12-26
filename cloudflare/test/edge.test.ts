@@ -494,22 +494,23 @@ describe('/api/health/worker', () => {
 describe('waking the worker', () => {
   const marked = (service: string) => new Response(service, { headers: { 'x-openphotos-wake-worker': '1' } });
 
-  it('follows an api response that says a job was queued, and hides that from the browser', async () => {
-    const fake = fakeUpstreams((_request, service) => marked(service));
-    const response = await send('/api/uploads/1/complete', { method: 'POST' }, fake);
-    expect(await response.text()).toBe('api');
+  it.each([
+    ['api', '/api/uploads/1/complete'],
+    ['auth', '/api/auth/forgot-password'], // the auth service queues the mail
+  ])('follows a response of the %s that says a job was queued, and hides that from the browser', async (service, path) => {
+    const fake = fakeUpstreams((_request, name) => marked(name));
+    const response = await send(path, { method: 'POST' }, fake);
+    expect(await response.text()).toBe(service);
     expect(response.headers.has('x-openphotos-wake-worker')).toBe(false);
-    expect(fake.wakes).toEqual([1]); // after the api answered: the job is committed
+    expect(fake.wakes).toEqual([1]); // after the answer: the job is committed
   });
 
-  it('does not follow other responses, the auth service or a header of the client', async () => {
+  it('does not follow other responses or a header of the client', async () => {
     const quiet = fakeUpstreams();
-    await send('/api/library', { headers: { 'x-openphotos-wake-worker': '1' } }, quiet);
+    for (const path of ['/api/library', '/api/auth/get-session']) {
+      await send(path, { headers: { 'x-openphotos-wake-worker': '1' } }, quiet);
+    }
     expect(quiet.wakes).toEqual([]);
-    const auth = fakeUpstreams((_request, service) => marked(service));
-    const response = await send('/api/auth/get-session', undefined, auth);
-    expect(auth.wakes).toEqual([]);
-    expect(response.headers.has('x-openphotos-wake-worker')).toBe(false);
   });
 });
 

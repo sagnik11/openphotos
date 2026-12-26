@@ -43,6 +43,7 @@ import type { UploadInput } from './upload/engine'
 
 // Account, admin and auth screens (and the Better Auth client they use) load on demand, so local mode downloads none of it.
 const SignInPage = lazy(() => import('./pages/auth/SignInPage').then((m) => ({ default: m.SignInPage })))
+const ForgotPage = lazy(() => import('./pages/auth/ForgotPage').then((m) => ({ default: m.ForgotPage })))
 const SetupWizard = lazy(() => import('./pages/auth/SetupWizard').then((m) => ({ default: m.SetupWizard })))
 const InvitePage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.InvitePage })))
 const ResetPage = lazy(() => import('./pages/auth/LinkPages').then((m) => ({ default: m.ResetPage })))
@@ -68,12 +69,15 @@ const TagsPage = lazy(() => import('./tags/TagsPage').then((m) => ({ default: m.
 const ConnectPage = lazy(() => import('./agents/ConnectPage').then((m) => ({ default: m.ConnectPage })))
 const SmartAlbumPage = lazy(() => import('./smart/SmartAlbumPage').then((m) => ({ default: m.SmartAlbumPage })))
 
-/** Screens outside the app shell: sign-in, the setup wizard and the invite and reset pages. */
+/** Screens outside the app shell: sign-in, a forgotten password, the setup wizard and the invite and reset pages. */
 function AuthRoutes() {
   return (
     <Suspense fallback={<Splash />}>
+    {/* The address of these pages can hold a token: nothing of it goes to another site, not even the origin. */}
+    <meta name="referrer" content="same-origin" />
     <Routes>
       <Route path="/sign-in" element={<SignInPage />} />
+      <Route path="/forgot-password" element={<ForgotPage />} />
       <Route path="/setup/*" element={<SetupWizard />} />
       <Route path="/invite" element={<InvitePage />} />
       <Route path="/invite/:token" element={<InvitePage />} />

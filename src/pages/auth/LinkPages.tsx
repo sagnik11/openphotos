@@ -148,7 +148,7 @@ export function InvitePage() {
   )
 }
 
-/** `/reset/:token` (and `/reset#token`): set a new password with a link from the owner. */
+/** `/reset/:token` (and `/reset#token`): set a new password with a link from the owner or from a mail. */
 export function ResetPage() {
   const { t } = useTranslation()
   const token = useLinkToken()

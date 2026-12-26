@@ -58,6 +58,8 @@ When the wizard finishes you land in your empty library, ready to upload.
 ## 3. Signing in
 
 - Sign in with your email and password, or with a **passkey** if you added one (see [Your account](#14-your-account)).
+- **Forgot your password?** Click **Forgot password?** under the sign-in form and enter your email address. If there is an account with it, you get a mail with a link that works once, for one hour; choose a new password there. That signs you out on all devices and disconnects [connected apps](#connect-claude); your passkeys stay. The page says the same thing for every address, so check the spelling and the spam folder if nothing comes. After three mails in an hour no more are sent, but the links you have still work.
+- If your server sends no mail, the page says so: ask the person who runs it for a reset link.
 - Sessions stay signed in on your device for a while, and you can look at your photos all that time. The **Admin** pages and some actions, such as inviting a new person, ask you to sign in again if your last sign-in was more than 12 hours ago, and then bring you back to where you were.
 
 ### Installing the app
@@ -424,6 +426,10 @@ Roles:
 - **Admin**: invite members and manage users.
 - **Member**: their own library, plus what is shared with them.
 
+**Somebody forgot their password?** If the server sends mail, they can help themselves with **Forgot password?** on the sign-in page. Otherwise the owner makes a reset link for them under **Users** and sends it to them; it works once, for 24 hours.
+
+**For the owner: Email.** On the same page, **Email** says whether the server is set up to send mail. **Send a test mail** sends one to your own address and tells you whether the mail server took it, or what to change. Set mail up before you need it: without it, nobody can make a reset link for you. [How to set up mail](./self-hosting.md#email).
+
 Usually you don't need this step at all: sharing an album with a new email address sends them an invite automatically.
 
 ## 14. Your account
@@ -491,6 +497,8 @@ Then click **Connect**. Only do that if you have just started it yourself.
 | A video says it is being prepared | The playable version is still being made. Long or 4K videos take a few minutes. |
 | "Sign in again to continue" when sharing | Inviting a new person needs a recent sign-in. Sign in again and the share continues. |
 | An invite link says it has expired | Ask the person who invited you to share again or send a new invite. Links last 7 days by default. |
+| I asked for a new password and no mail came | Look in the spam folder, and check that you typed the address of your account. Then ask the owner, who can test the mail settings or make a link for you. |
+| I got a mail about a new password and did not ask for one | Somebody typed your address on the sign-in page. Ignore the mail: nothing has changed. |
 | Someone can't see an album I shared | Check the email address in the **Share** dialog. A pending badge means they haven't created their account yet; use **Copy link again** to send a fresh link. |
 | The browser asks to allow multiple downloads | Allow it, or download several photos as a ZIP using **Download** on a selection. |
 | A file is listed as "not being uploaded" | The upload panel names each such file and says why. Files a camera writes next to its videos (XML, THM, LRF, SRT) are not needed. For a video with 0 bytes, see [Uploading photos](#4-uploading-photos). |

@@ -23,7 +23,10 @@ One serial story in `tests/journey.spec.ts`:
    photos are deleted for good, and importing the ZIP brings the same library back
 8. camera formats: an MXF and an MPEG clip get a poster and a proxy; a MOV with an unknown codec and an R3D are
    stored, say that there is no preview and download byte for byte
-9. no request goes to any origin other than the stack (checked after every step)
+9. forgot password: the member asks for a link, gets it by mail (from a small mail server of the test's own,
+   `compose.mail.yml`), sets a new password with it; the old session and the old password no longer work, the
+   link works once, and a second mail says that the password was changed. The owner sends a test mail
+10. no request goes to any origin other than the stack (checked after every step)
 
 There is no HEIC: the repository has no HEIC and encoding one needs an HEVC encoder. The media is generated
 in the test (`lib/media.ts`); nothing binary is committed, and the 61 MiB file is made at run time.

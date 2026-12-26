@@ -314,7 +314,7 @@ them encrypted and passes them to the containers; nobody can read them back, not
 | `OPENPHOTOS_MASTER_KEY` | the recovery kit from step 6 (`OPK1-...`, the part after `OPENPHOTOS_MASTER_KEY=`), exactly as printed. Only the api and worker containers get it, never auth | yes |
 | `BETTER_AUTH_SECRET` | at least 32 random characters (a password manager's generator, or `openssl rand -base64 32`). It signs the session cookie: changing it signs everyone out | yes |
 | `OPENPHOTOS_SETUP_TOKEN` | 16 to 256 random characters (`openssl rand -hex 24`). The first visitor needs it to create the owner account. Set it: otherwise a token is generated and printed in the auth container's log, which is harder to find | recommended |
-| `OPENPHOTOS_SMTP_HOST`, `OPENPHOTOS_SMTP_PORT`, `OPENPHOTOS_SMTP_USER`, `OPENPHOTOS_SMTP_PASSWORD`, `OPENPHOTOS_SMTP_FROM`, `OPENPHOTOS_SMTP_STARTTLS` | your mail provider's SMTP settings, for invite and sharing emails (as in [`.env.example`](../.env.example)). Without them OpenPhotos sends no mail and shows the links to pass on yourself | optional |
+| `OPENPHOTOS_SMTP_HOST`, `OPENPHOTOS_SMTP_PORT`, `OPENPHOTOS_SMTP_USER`, `OPENPHOTOS_SMTP_PASSWORD`, `OPENPHOTOS_SMTP_FROM`, `OPENPHOTOS_SMTP_STARTTLS` | for mail: a link for a forgotten password, invites and shares. Cloudflare's own mail service or any other: see [Send mail with Cloudflare](#send-mail-with-cloudflare), which you can do at any time later. Without them OpenPhotos sends no mail and shows the links to pass on yourself | optional |
 
 **In the dashboard:** **Workers & Pages > openphotos > Settings > Variables and Secrets > Add**.
 Choose **Type: Secret**, enter the name and the value, repeat for each, then **Deploy** (**verify
@@ -395,8 +395,8 @@ Then you land in your empty library. Day-to-day use is in the [user guide](./USE
 
 As on any OpenPhotos server ([user guide, section 13](./USER_GUIDE.md#13-inviting-people-to-the-server)):
 **Users** in the admin area, **Invite someone**, choose a role, **Create invite link**, and send
-the link. It works once, for 7 days by default. With SMTP set (step 10), sharing an album with a
-new email address sends the invite by mail.
+the link. It works once, for 7 days by default. With [mail set up](#send-mail-with-cloudflare), sharing
+an album with a new email address sends the invite by mail.
 
 Everyone you invite should know that the person who runs the server, and on this deployment
 Cloudflare too, could technically see their photos ([section 17](#17-trust-what-cloudflare-can-see)).
@@ -469,6 +469,58 @@ in the worker's log. Instance types:
 
 Worker **secrets** (step 10) are changed on the Worker, not here.
 
+### Send mail with Cloudflare
+
+With mail set up, whoever forgets their password (you too) gets a link from **Forgot password?** on the
+sign-in page, and shares and invites go out by mail. Without it only you can make reset links, under
+**Users**, and nobody can make one for you.
+
+Cloudflare has a mail service, and the plan OpenPhotos runs on (Workers Paid) includes 3,000 mails a
+month. You need a domain whose DNS is at Cloudflare; the one from step 11 will do.
+
+1. **Set up the domain for sending.** In the dashboard open **Compute > Email Service > Email Sending**,
+   press **Onboard Domain**, choose the domain and press **Done**. Cloudflare adds the DNS records
+   itself. They usually work after 5 to 15 minutes, at most after a day.
+
+   > **If you already send mail from this domain** (Google Workspace, Microsoft 365, a newsletter):
+   > Cloudflare also adds a DMARC record if the domain has none, and it tells other mail servers to
+   > refuse mail from the domain that is not signed properly. Check first that your other mail is set up
+   > with SPF or DKIM, or use a domain that sends nothing else.
+2. **Make a password for it.** Under **Manage Account > Account API Tokens** press **Create Token**,
+   then **Create Custom Token**. Name it `openphotos-mail`, choose the one permission **Email Sending:
+   Edit**, and create it. Copy the token: it is shown once. Do not use the token from step 7, which may do
+   far more.
+3. **Give OpenPhotos the settings**, as in [step 10](#10-set-the-workers-secrets): **Workers & Pages >
+   openphotos > Settings > Variables and Secrets > Add**, type **Secret**, for each of these, then
+   **Deploy**.
+
+   | Name | Value |
+   |---|---|
+   | `OPENPHOTOS_SMTP_HOST` | `smtp.mx.cloudflare.net` |
+   | `OPENPHOTOS_SMTP_PORT` | `465` |
+   | `OPENPHOTOS_SMTP_USER` | `api_token` (exactly this word) |
+   | `OPENPHOTOS_SMTP_PASSWORD` | the token from 2 |
+   | `OPENPHOTOS_SMTP_FROM` | `OpenPhotos <photos@example.com>`, with your domain. The address need not have a mailbox |
+
+   The containers restart by themselves within a few minutes.
+4. **Try it.** Open OpenPhotos, go to **Users**, and press **Send a test mail** under **Email**. It goes
+   to your own address, and the page says whether the mail was taken or why not. If the worker was asleep
+   it takes a minute or two.
+
+| The test says | What to do |
+|---|---|
+| This server sends no mail | The host or the sender is missing, or the containers have not restarted yet: wait five minutes |
+| The mail server does not answer, or no secure connection | The port must be `465`; Cloudflare has no other |
+| The user name or the password was not accepted (535) | The user is the word `api_token`. The token must have **Email Sending: Edit** and belong to the account that has the domain |
+| The sender is not accepted (550) | The domain after the `@` in `OPENPHOTOS_SMTP_FROM` is not the one from 1, or its DNS records do not work yet |
+| It does not send to your address (550) | On the free Workers plan it sends only to addresses you confirmed. OpenPhotos needs Workers Paid anyway: check that this is the account with the plan |
+| Try again later (451 or 421) | New accounts may send only a few mails a day at first. Wait a day, or look under **Email Service** in the dashboard for the limit |
+| The mail was taken but does not arrive | Look in the spam folder, then at the sending logs under **Email Service** |
+
+Cloudflare's own pages: [SMTP](https://developers.cloudflare.com/email-service/api/send-emails/smtp/) and
+[prices](https://developers.cloudflare.com/email-service/platform/pricing/). Any other mail provider's SMTP
+settings work in the same five secrets.
+
 ### Where the server runs
 
 Cloudflare starts the containers near whoever opened the site first. The server asks the database
@@ -507,6 +559,7 @@ parts, and where to read the current prices:
 | Durable Objects | Requests and duration of the objects in front of the containers | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) |
 | PlanetScale Postgres | The database size you chose, and storage | [PlanetScale pricing](https://planetscale.com/pricing) |
 | R2 | Storage per GB-month and operations; **no egress fees** | [R2 pricing](https://developers.cloudflare.com/r2/pricing/) |
+| Email Service, if you [set it up](#send-mail-with-cloudflare) | 3,000 mails a month are included in Workers Paid, then a price per 1,000. Every request on the "Forgot password?" page also wakes the worker for a moment | [Email Service pricing](https://developers.cloudflare.com/email-service/platform/pricing/) |
 | Workers Logs | Log events beyond the plan's allowance | [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) |
 
 GitHub Actions minutes for the deploys are free for public repositories; private ones use the
@@ -635,7 +688,9 @@ differs.
 15. **The first database backup**: a few minutes after a deploy (or within about an hour of connecting
     the bucket in the wizard), **Admin > Storage** shows a last good backup, and the bucket has an object under
     `backups/`. Then try a restore once ([section 22](#22-backups-and-restore)).
-16. The dashboard labels in steps 2 to 7 and 10.
+16. **Mail**, if you set it up: the test mail arrives, and so does the one from **Forgot password?** while
+    `/api/health/worker` says `asleep`. CI sends to a mail server of its own, never to Cloudflare's.
+17. The dashboard labels in steps 2 to 7 and 10, and under "Send mail with Cloudflare".
 
 **The smoke test's test account.** The smoke checks in items 7 and 9 need an account: invite a
 **member** made only for this (never the owner), sign up with it, then add the repository secrets
@@ -668,6 +723,7 @@ and worker containers (**verify on first deploy**).
 | New photos show "Processing" for a minute or two | The worker was asleep and its container is starting. If that bothers you, raise `OPENPHOTOS_WORKER_IDLE_MINUTES` or set `OPENPHOTOS_WORKER_SLEEP=off` ([section 16](#16-costs)) |
 | `/api/health` answers 503 `key_error` | `OPENPHOTOS_MASTER_KEY` is not the kit this server was set up with, or was mistyped: check it with `openphotos keys check --stdin` (step 6) and set it again exactly as printed (`OPK1-` and 12 groups of 5). If PlanetScale restored an older copy of the database after you replaced the master key, use **Repair from the bucket** on that page ([section 24](#24-replace-the-master-key)) |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Open the app at `https://<OPENPHOTOS_DOMAIN>` exactly. If you changed the domain, run the workflow again so the Worker gets the new address |
+| A reset link, an invite or a share does not arrive by mail | **Users > Send a test mail** says why; the table under [Send mail with Cloudflare](#send-mail-with-cloudflare) says what to do |
 | Everyone was signed out after a change | `BETTER_AUTH_SECRET` changed. Expected; sign in again |
 | The page loads without styles or scripts and the console shows CSP errors | A zone feature injects scripts: turn off Rocket Loader, Email Address Obfuscation and automatic Web Analytics for the host (step 11) |
 | Uploads fail with 413 | An upload part over 16 MiB (the server's default part size is 8 MiB) |

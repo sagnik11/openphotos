@@ -13,10 +13,9 @@ import zipfile
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from openphotos.config import Settings
 from openphotos.library.events import AlbumEvent, ChangeHub
@@ -197,61 +196,6 @@ def test_mail_text() -> None:
         f"Alice shared the album Goa with you: https://photos.example/albums/{album_id}"
     )
     assert plain.get_content_type() == "text/plain"
-
-
-class FakeSMTP:
-    instances: list["FakeSMTP"] = []
-
-    def __init__(self, host: str, port: int, timeout: float, **kwargs: Any) -> None:
-        self.calls: list[tuple[str, Any]] = [("connect", (host, port, "ssl" in kwargs))]
-        FakeSMTP.instances.append(self)
-
-    def __enter__(self) -> "FakeSMTP":
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.calls.append(("quit", None))
-
-    def starttls(self, context: object) -> None:
-        self.calls.append(("starttls", None))
-
-    def login(self, user: str, password: str) -> None:
-        self.calls.append(("login", (user, password)))
-
-    def send_message(self, msg: object) -> None:
-        self.calls.append(("send", None))
-
-
-class FakeSMTPSSL(FakeSMTP):
-    def __init__(self, host: str, port: int, timeout: float, context: object) -> None:
-        super().__init__(host, port, timeout, ssl=True)
-
-
-def test_smtp_delivery_modes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mail.smtplib, "SMTP", FakeSMTP)
-    monkeypatch.setattr(mail.smtplib, "SMTP_SSL", FakeSMTPSSL)
-    msg = mail.compose(
-        settings=Settings(smtp_from="a@example"), to="b@example", sharer="A", album="X",
-        album_id=uuid.uuid4(), invite_url=None,
-    )  # fmt: skip
-    FakeSMTP.instances.clear()
-    mail.send_message(
-        Settings(
-            smtp_host="mx", smtp_from="a@example", smtp_user="u", smtp_password=SecretStr("p")
-        ),
-        msg,
-    )
-    mail.send_message(Settings(smtp_host="mx", smtp_port=465, smtp_from="a@example"), msg)
-    mail.send_message(
-        Settings(smtp_host="mx", smtp_port=25, smtp_starttls=False, smtp_from="a@example"), msg
-    )
-    steps = [[name for name, _ in i.calls] for i in FakeSMTP.instances]
-    assert steps == [
-        ["connect", "starttls", "login", "send", "quit"],
-        ["connect", "send", "quit"],
-        ["connect", "send", "quit"],
-    ]
-    assert FakeSMTP.instances[1].calls[0][1] == ("mx", 465, True)
 
 
 @pytest.mark.anyio

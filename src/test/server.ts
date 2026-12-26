@@ -42,7 +42,7 @@ export const member = { ...owner, id: 'u2', email: 'm@example.com', displayName:
 export function signedInRoutes(user: typeof owner = owner): Record<string, Handler> {
   return {
     'GET /api/health': { body: { status: 'ok', version: 'test' } },
-    'GET /api/auth/setup/status': { body: { needsSetup: false, setupTokenRequired: true } },
+    'GET /api/auth/setup/status': { body: { needsSetup: false, setupTokenRequired: true, mail: false } },
     'GET /api/auth/get-session': {
       body: { session: { id: 's1', token: 't1', userId: user.id, createdAt: new Date().toISOString() }, user: { id: user.id, email: user.email, name: user.displayName, role: user.role } },
     },

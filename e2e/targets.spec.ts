@@ -154,3 +154,21 @@ test('every control has a 44px target: the account page', async ({ page }) => {
   await expect(page.getByText('This device', { exact: true })).toBeVisible()
   expect(await tooSmall(page)).toEqual([])
 })
+
+test('every control has a 44px target: a forgotten password, and mail for the owner', async ({ page }) => {
+  const world = await mockServer(page, newWorld())
+  await page.goto('/sign-in')
+  await expect(page.getByRole('link', { name: 'Forgot password?' })).toBeVisible()
+  expect(await tooSmall(page)).toEqual([])
+  await page.goto('/forgot-password')
+  await expect(page.getByRole('link', { name: 'How to set up mail' })).toBeVisible()
+  expect(await tooSmall(page)).toEqual([])
+  world.mail = { test: { status: 'sent' } }
+  await page.reload()
+  await expect(page.getByLabel('Email')).toBeVisible()
+  expect(await tooSmall(page)).toEqual([])
+  world.sessionUserId = 'u-owner'
+  await page.goto('/admin/users')
+  await expect(page.getByRole('button', { name: 'Send a test mail' })).toBeVisible()
+  expect(await tooSmall(page)).toEqual([])
+})

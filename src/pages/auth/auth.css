@@ -102,6 +102,10 @@
   color: var(--color-ink);
 }
 
+.auth-foot {
+  margin: var(--space-4) 0 0;
+}
+
 .auth-skip {
   margin: var(--space-5) 0 0;
   padding-block-start: var(--space-4);
@@ -634,7 +638,8 @@
 
 /* A link on its own line is a 44px target on a touch screen (OP-040). */
 @media (pointer: coarse) {
-  .link-list a {
+  .link-list a,
+  .auth-foot a {
     display: inline-flex;
     align-items: center;
     min-width: var(--target-min);

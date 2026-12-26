@@ -17,6 +17,7 @@ from openphotos.agents.pictures import AT_ONCE as AGENT_PICTURES_AT_ONCE
 from openphotos.api import (
     admin,
     admin_jobs,
+    admin_mail,
     admin_storage,
     agents,
     assets,
@@ -151,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.uploads = UploadRuntime(settings)
     # Per-process limit on share creation (SHR-5), per user.
     app.state.share_limiter = RateLimiter()
+    app.state.mail_limiter = RateLimiter()  # the owner's test mails
     # The vectors and texts of the libraries that were searched lately, and the limit on searches,
     # per user.
     app.state.vector_index = VectorIndex()
@@ -189,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(keys.router, prefix="/api")
     app.include_router(keys_repair.router, prefix="/api")
     app.include_router(admin_jobs.router, prefix="/api")
+    app.include_router(admin_mail.router, prefix="/api")
     app.include_router(admin_storage.router, prefix="/api")
     app.include_router(maps.router, prefix="/api")
     app.include_router(maps.admin_router, prefix="/api")

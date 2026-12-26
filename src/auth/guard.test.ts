@@ -36,6 +36,7 @@ describe('resolveGuard', () => {
     expect(resolveGuard(state, at('/sign-in'))).toBeNull()
     expect(resolveGuard(state, at('/invite/abc'))).toBeNull()
     expect(resolveGuard(state, at('/reset'))).toBeNull()
+    expect(resolveGuard(state, at('/forgot-password'))).toBeNull()
     expect(resolveGuard(state, at('/setup/account'))).toBe('/sign-in')
   })
 
@@ -68,6 +69,7 @@ describe('safeNext', () => {
     expect(safeNext('/\\evil.example')).toBeNull()
     expect(safeNext('https://evil.example')).toBeNull()
     expect(safeNext('/sign-in')).toBeNull()
+    expect(safeNext('/forgot-password')).toBeNull()
     expect(safeNext('/setup/kit')).toBeNull()
     expect(safeNext(null)).toBeNull()
     expect(signInUrl('//evil')).toBe('/sign-in')

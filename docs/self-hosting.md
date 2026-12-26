@@ -221,7 +221,7 @@ alias op='curl -fsS -b jar.txt -c jar.txt -H "X-OpenPhotos-CSRF: 1" -H "Origin: 
 `scripts/deploy_smoke.py` runs exactly these steps in CI, plus an upload, so it is a working
 reference if a step fails.
 
-### Sharing albums and email
+### Sharing albums
 
 Members can share an album with other people by email; recipients view and download it, and
 contributors can add their own photos. Everyone needs an account: nothing in a shared album can be
@@ -237,18 +237,47 @@ seen without signing in as the person it was shared with. The details are in
 * **Links** use `OPENPHOTOS_PUBLIC_URL`, which `compose.yml` sets to `https://${OPENPHOTOS_DOMAIN}`
   for the auth service, the api and the worker. If you run the server yourself, set it on the api
   and the worker to the address people open.
-* **Email (optional).** With `OPENPHOTOS_SMTP_HOST` and `OPENPHOTOS_SMTP_FROM` set (and usually
-  `OPENPHOTOS_SMTP_USER` and `OPENPHOTOS_SMTP_PASSWORD`), each share sends one plain-text mail
-  from the worker: "<name> shared the album <title> with you: <link>", with the invite link for a
-  new person. Port 587 uses STARTTLS and 465 implicit TLS (`OPENPHOTOS_SMTP_PORT`,
-  `OPENPHOTOS_SMTP_STARTTLS`). A mail error never fails the share: it is retried twice, then
-  logged as `share mail for share ... not sent` in `docker compose logs worker`. Without SMTP nothing is sent
-  and the sharer passes the link on. Any SMTP relay works (your mail provider's, or a
-  transactional service); the worker needs outbound access to it.
+* **Mail.** If the server can send [email](#email), each share sends one plain-text mail: "<name>
+  shared the album <title> with you: <link>", with the invite link for a new person. A mail error
+  never fails the share: it is tried three times, then logged as `share mail for share ... not sent` in
+  `docker compose logs worker`. Without mail the sharer passes the link on.
 * **Downloads.** A whole album or a selection downloads as one ZIP, up to
   `OPENPHOTOS_DOWNLOAD_MAX_FILES` files (default 10,000). Files are not recompressed, so the
   archive is as large as the originals and streams as it is read from the bucket.
 * **Revoking** a share stops access at once, but a recipient keeps what they already downloaded.
+
+### Email
+
+Optional. With it, whoever forgets their password (the owner too) can have a link sent to them from
+the sign-in page, and shares and their invites go out by mail. Without it you make reset links
+yourself under **Users**, and nobody can make one for you: keep a passkey or a password manager.
+
+**On Cloudflare** (Workers and Containers) follow
+[Send mail with Cloudflare](./deploy-cloudflare.md#send-mail-with-cloudflare) instead. The rest of
+this section is for `docker compose`.
+
+Any SMTP server works: your mail provider's, or a service for sending mail. Put its settings into
+`.env`, then run `docker compose up -d`:
+
+```sh
+OPENPHOTOS_SMTP_HOST=smtp.example.com
+OPENPHOTOS_SMTP_PORT=587
+OPENPHOTOS_SMTP_USER=...
+OPENPHOTOS_SMTP_PASSWORD=...
+OPENPHOTOS_SMTP_FROM=OpenPhotos <photos@example.com>
+```
+
+* Mail is on when the host and the sender are both set. Port 465 is encrypted from the start; any other
+  port uses STARTTLS, unless `OPENPHOTOS_SMTP_STARTTLS=false` (only for a mail server on the same
+  machine: the password and the links would cross the network unencrypted).
+* **Try it:** sign in as the owner, open **Users**, and press **Send a test mail** under **Email**. It
+  goes to your own address, and the page says whether the mail server took it, or why not. Do this once:
+  the "Forgot password?" page never says that something went wrong, because it must not tell strangers
+  who has an account here.
+* The worker sends the mails, so it needs outbound access to the mail server. The auth service only
+  learns that mail is on, never the settings.
+* A link works once, for one hour, and one account gets at most three mails an hour. The rules are in
+  [docs/design/security.md, section 5](./design/security.md#forgotten-passwords).
 
 ## 6. Secrets and the master key
 
@@ -573,6 +602,7 @@ covered; both policies apply and they agree. `scripts/check-csp.mjs` fails CI if
 | `/api/health` answers 503 `key_error` | The `code` names the problem: `master_key_missing` (file gone: restore it from the kit), `master_key_permissions` (`chmod 600`, owner 10001), `master_key_mismatch` (wrong kit). See `server/README.md`, "Startup checks" |
 | Key setup fails with a permission error | The key directory is not owned by uid 10001, or `OPENPHOTOS_KEY_DIR_READ_ONLY=true` during setup |
 | Sign-in answers 403 `INVALID_ORIGIN` or similar | Requests must come from `https://<OPENPHOTOS_DOMAIN>`. A different host name or port in the browser is a different origin |
+| Somebody asked for a reset link and no mail came | Look in the spam folder first. Then **Users > Send a test mail**: it says what is wrong. If the test arrives, the address has no account here or is disabled, or had three mails within the hour; the audit log has the reason under `user.forgot_password` |
 | Everyone shares one rate limit; the audit log shows one address | Another proxy is in front of Caddy: see [3.3](#33-another-proxy-in-front) |
 | Uploads fail with 413 | A part larger than 16 MiB: raise `max_size` in the upload-part block of `deploy/Caddyfile` if you raised `OPENPHOTOS_UPLOAD_PART_SIZE_BYTES` |
 | The worker keeps restarting | `docker compose logs worker`: exit code 3 is a key error (as for `/api/health`); an out-of-memory kill means `OPENPHOTOS_WORKER_MEMORY` is too low for your largest images plus a full video scratch tmpfs ([Video scratch space](#video-scratch-space)) |

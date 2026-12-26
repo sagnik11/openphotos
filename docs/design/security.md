@@ -137,12 +137,46 @@ link-only access, and no media URL works with a token alone.
   decide who gets an account.
 * **Mail.** The optional notification mail carries the invite link for new people. With SMTP
   configured, the invite token sits in the `share-email` job's payload in Postgres until the job
-  finishes, then it is removed. The mail itself crosses your SMTP provider. As with any invite
+  ends, also when it fails for good, then it is removed. The mail itself crosses your SMTP provider. As with any invite
   link, whoever holds it can create the account; signing up with the invited email (which is in
   the mail) also attaches the album. Use STARTTLS or port 465, and revoke the share if a link
   went astray (that deletes the invite).
 * **Audit.** Shares, role changes, revokes, leaves and share invites are written to the audit
   log, without tokens.
+
+### Forgotten passwords
+
+With SMTP configured, anybody can ask for a reset link on the sign-in page (`POST
+/api/auth/forgot-password`, `auth/src/forgot.ts`; the mail: `openphotos/auth/mail.py`).
+
+* **A mailbox is as good as the account.** Whoever reads a person's mail can set a new password, the
+  owner's too, and so reach the server's admin pages. Without SMTP that way does not exist. A
+  second mail says that the password was changed.
+* **The answer never tells whether there is an account.** One SQL statement does the same for every
+  address and queues exactly one job, an empty one if there is nothing to send: on Cloudflare
+  anybody can see at `/api/health/worker` whether the worker runs. Status, body and headers are equal,
+  and the answer goes out at the next whole second after the request, so the few milliseconds of the
+  extra row do not show. What is left: sending a mail keeps the worker busy a second or two longer
+  than an empty job, and longer while the mail server fails and it tries again. Somebody who watches the
+  worker of an otherwise idle server closely could tell. That the server sends no mail at all is said openly.
+* **Limits.** 10 requests an hour per client address (429), and 3 mails an hour per account. The
+  second one is not visible from outside; the audit log has it (`user.forgot_password`: `mail_queued`,
+  `no_account`, `account_disabled`, `too_many`, without the address that was typed in). Many client addresses
+  can still keep the worker awake, which costs money on Cloudflare.
+* **Asking changes nothing.** Sessions, the password and the owner's links stay. Links asked for
+  earlier stay valid too, for their hour: if a new request ended them, anybody could keep a
+  person from ever using one. There are at most three, because the limit and the links last equally long, so
+  whoever has used up the limit has a link that works.
+* **Using a link** sets the password and, in the same transaction, ends all sessions, all connected
+  apps and all other reset links. Opening it uses nothing up, so mail scanners do no harm. Passkeys stay, as with
+  every password change: the mail about the change asks to look at them.
+* **The token** is random (256 bits), stored as a hash, and in the link's fragment, which browsers send to
+  no server; the sign-in pages send no referrer to other sites either. The worker needs it for the mail, so it is in the
+  job's payload until the job ends, however it ends. The link is built from `OPENPHOTOS_PUBLIC_URL`,
+  never from the request.
+* **The auth service does not have the SMTP password.** It learns only that mail is on (`OPENPHOTOS_MAIL`,
+  derived from the settings). The owner's test mail says what is wrong in fixed words and the
+  server's three-digit code; the mail server's own text is neither shown nor logged.
 
 ## 6. Known gaps
 

@@ -32,6 +32,23 @@ describe('container environments (compose.yml, per service)', () => {
     expect(env).not.toHaveProperty('OPENPHOTOS_SMTP_PASSWORD');
   });
 
+  it('auth: learns that there is mail, and nothing else about it', () => {
+    const mail = {
+      ...settings,
+      OPENPHOTOS_SMTP_PORT: '465',
+      OPENPHOTOS_SMTP_USER: 'api_token',
+      OPENPHOTOS_SMTP_FROM: 'photos@example.com',
+    } as Env;
+    const { OPENPHOTOS_MAIL, ...rest } = authEnv(mail);
+    expect(OPENPHOTOS_MAIL).toBe('on');
+    expect(rest).toEqual(authEnv(settings)); // a server without a sender sends none
+    expect(JSON.stringify(rest)).not.toMatch(/smtp|mail-secret|api_token/i);
+    // As the server decides it (config.py, smtp_enabled): the host and the sender.
+    for (const name of ['OPENPHOTOS_SMTP_HOST', 'OPENPHOTOS_SMTP_FROM']) {
+      expect(authEnv({ ...mail, [name]: ' ' } as Env)).not.toHaveProperty('OPENPHOTOS_MAIL');
+    }
+  });
+
   it('api: master key, mail; no ciphertext cache (no persistent disk)', () => {
     const env = apiEnv(settings);
     expect(env).toMatchObject({
@@ -70,18 +87,19 @@ describe('container environments (compose.yml, per service)', () => {
     expect(auth).not.toHaveProperty('OPENPHOTOS_DB_POOL_SIZE');
   });
 
-  it('let the worker sleep unless it is switched off, and tell the api and the worker', () => {
+  it('let the worker sleep unless it is switched off, and tell all three', () => {
     const on = (value?: string) => ({ ...settings, OPENPHOTOS_WORKER_SLEEP: value }) as Env;
     for (const value of [undefined, '', 'on', 'nonsense']) {
       expect(workerSleeps(on(value))).toBe(true);
       expect(apiEnv(on(value))).toMatchObject({ OPENPHOTOS_WORKER_SLEEP: 'on' });
       expect(workerEnv(on(value))).toMatchObject({ OPENPHOTOS_WORKER_SLEEP: 'on' });
-      expect(authEnv(on(value))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
+      expect(authEnv(on(value))).toMatchObject({ OPENPHOTOS_WORKER_SLEEP: 'on' });
     }
     // Off is the server's default: the containers start as they did before there was a setting.
     expect(workerSleeps(on(' off '))).toBe(false);
     expect(apiEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
     expect(workerEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
+    expect(authEnv(on('off'))).not.toHaveProperty('OPENPHOTOS_WORKER_SLEEP');
   });
 
   it('pass the next master key to the api and the worker while it is set, never to auth', async () => {

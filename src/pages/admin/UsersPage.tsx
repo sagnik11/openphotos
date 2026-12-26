@@ -10,6 +10,7 @@ import { SelectField } from '../../ui/Form'
 import { Loading, LoadFailed } from '../../ui/Loading'
 import { CopyLink, Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
+import { MailPanel } from './MailPanel'
 
 type UserRow = { id: string; name: string; email: string; role?: string | null; banned?: boolean | null }
 
@@ -49,6 +50,8 @@ export function UsersPage() {
   useEffect(() => {
     void load()
   }, [load])
+
+  const onReauth = useCallback(() => setReauth(true), [])
 
   const onInvite = async () => {
     let link: CreatedLink | null = null
@@ -199,6 +202,8 @@ export function UsersPage() {
           {status}
         </p>
       </Panel>
+
+      {isOwner && !reauth && <MailPanel onReauth={onReauth} />}
     </section>
   )
 }

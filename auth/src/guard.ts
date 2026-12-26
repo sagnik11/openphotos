@@ -46,6 +46,7 @@ export const BASE_ROUTES: Record<string, string[]> = {
   '/invite/list': ['GET'],
   '/invite/revoke': ['POST'],
   '/invite/accept': ['POST'],
+  '/forgot-password': ['POST'],
   '/link/inspect': ['POST'],
   '/link/reset-password': ['POST'],
   '/admin/create-reset-link': ['POST'],
