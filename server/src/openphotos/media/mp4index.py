@@ -50,6 +50,11 @@ PCM_BITS = {
 }  # fmt: skip
 
 
+# Spatial sound, which hardly anything but Apple's own players can play. Newer iPhones write it
+# first, often as the track that is switched on, and the same sound as ordinary stereo behind it.
+SPATIAL_SOUND = b"apac"
+
+
 class Unindexed(Exception):  # noqa: N818
     """This file has no index that can be used. ``str()`` is a short reason for logs."""
 
@@ -417,8 +422,13 @@ def _track(data: bytes, trak: Box, handler: bytes, film_scale: int) -> Track:
     )
 
 
+def _rank(track: Track) -> tuple[bool, bool]:
+    return track.codec != SPATIAL_SOUND, track.enabled
+
+
 def parse_movie(data: bytes, moov: Box, *, quicktime: bool, size: int) -> Movie:
-    """The first picture track and the first sound track, those that are switched on first."""
+    """The first picture track and the first sound track, those that are switched on first.
+    Spatial sound is taken only when there is no other."""
     boxes = list(iter_boxes(data, moov.body, moov.end))
     kinds = {b.type for b in boxes}
     if b"cmov" in kinds or b"mvex" in kinds:
@@ -444,7 +454,7 @@ def parse_movie(data: bytes, moov: Box, *, quicktime: bool, size: int) -> Movie:
             problems.setdefault(handler, "a track is cut short")
             continue
         known = found.get(handler)
-        if known is None or (track.enabled and not known.enabled):
+        if known is None or _rank(track) > _rank(known):
             found[handler] = track
     if b"vide" not in found:
         raise Unindexed(problems.get(b"vide", "no picture track"))

@@ -60,6 +60,8 @@ BROWSER_H264_PROFILES = frozenset({"baseline", "constrained baseline", "main", "
 HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 HDR_SIDE_DATA = ("mastering display", "content light level", "dovi", "dolby vision")
 
+# Sound for which ffmpeg has a name at most, but no decoder. None: not even a name.
+NO_SOUND_DECODER = frozenset({None, "none", "unknown", "apac", "ac4", "mpegh_3d_audio"})
 TONEMAP = (
     "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
     "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
@@ -318,7 +320,7 @@ class Probe:
     fps: float | None
     fps_variable: bool
     hdr: bool
-    audio_index: int | None
+    audio_index: int | None  # the first sound track that ffmpeg can decode
     audio_codec: str | None
 
     @property
@@ -348,6 +350,18 @@ def _rotation(stream: dict[str, Any]) -> int:
         return 0
     quarter = round(degrees / 90) % 4
     return quarter * 90
+
+
+def _is_sound(stream: dict[str, Any]) -> bool:
+    """A sound track that ffmpeg can decode. Newer iPhones write two: spatial sound (``apac``)
+    first, for which ffmpeg has no decoder, then the same as ordinary stereo. ffprobe leaves out
+    the name of a codec it does not know."""
+    return (
+        _str(stream, "codec_type") == "audio"
+        and _int(stream, "index") is not None
+        and _str(stream, "codec_name") not in NO_SOUND_DECODER
+        and _str(stream, "codec_tag_string") != "apac"
+    )
 
 
 def _is_hdr(stream: dict[str, Any]) -> bool:
@@ -383,10 +397,7 @@ def parse_probe(stdout: bytes) -> Probe:
     coded_w, coded_h = _int(video, "width") or 0, _int(video, "height") or 0
     if not (0 < coded_w <= MAX_DIMENSION and 0 < coded_h <= MAX_DIMENSION):
         raise ToolError("corrupt", f"implausible video size {coded_w}x{coded_h}")
-    audio = next(
-        (s for s in streams if _str(s, "codec_type") == "audio" and _int(s, "index") is not None),
-        None,
-    )
+    audio = next((s for s in streams if _is_sound(s)), None)
     avg, real = _rate(video, "avg_frame_rate"), _rate(video, "r_frame_rate")
     fps = avg or real
     duration = _num(fmt, "duration")

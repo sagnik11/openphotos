@@ -152,6 +152,18 @@ def without_decoder(clip: Path) -> bytes:
     return data.replace(b"avc1", b"brxq")
 
 
+def spatial(directory: Path) -> Path:
+    """What newer iPhones write: first a sound track in a format that ffmpeg has no decoder for
+    (here uncompressed sound with its name changed), then the same sound as AAC."""
+    maps = ["-map", "0:v", "-map", "1:a", "-map", "1:a"]
+    sound = ["-c:a:0", "pcm_s16le", "-c:a:1", "aac"]
+    out = make(directory, "spatial.mov", *VIDEO_SRC, *AUDIO_SRC, *maps, *H264, *sound, "-shortest")
+    data = out.read_bytes()
+    assert b"sowt" in data
+    out.write_bytes(data.replace(b"sowt", b"apac"))
+    return out
+
+
 def hevc(directory: Path) -> Path | None:
     if "libx265" not in encoders():
         return None

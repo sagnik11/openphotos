@@ -116,6 +116,23 @@ def test_probe_skips_cover_art_and_takes_the_first_real_video_stream() -> None:
     assert (p.video_index, p.video_codec, p.audio_index) == (1, "h264", 2)
 
 
+@pytest.mark.parametrize(
+    "spatial",
+    [
+        {"codec_tag_string": "apac"},  # an ffprobe that does not know it gives no name
+        {"codec_name": "apac"},
+        {"codec_name": "unknown"},
+        {"codec_name": "none"},
+    ],
+)
+def test_sound_that_nothing_here_can_decode_is_passed_over(spatial: dict[str, Any]) -> None:
+    first = {"index": 1, "codec_type": "audio", **spatial}
+    p = ff.parse_probe(doc(video_stream(), first, {**AUDIO, "index": 2}))
+    assert (p.audio_index, p.audio_codec) == (2, "aac")
+    alone = ff.parse_probe(doc(video_stream(), first))
+    assert alone.audio_index is None and alone.audio_codec is None
+
+
 def test_no_audio_and_missing_fields() -> None:
     p = ff.parse_probe(doc(video_stream(), duration=None, bit_rate=None))
     assert p.audio_index is None and p.duration_s is None and p.bit_rate is None
