@@ -222,13 +222,28 @@ async def test_a_child_error_response_is_reported() -> None:
 # --- Memory ------------------------------------------------------------------------------------
 
 
-def children_peak_rss() -> int:
-    """Peak resident bytes of any finished child (Linux reports KiB); 0 off POSIX."""
+# The real decoder child, which leaves its own peak resident size in a file (Linux). Not
+# ``ru_maxrss``: a child starts with the peak of the process that started it, so that reported the
+# size of the whole test run. ``VmHWM`` belongs to the program itself and starts afresh.
+MEASURED_CHILD = """
+import sys
+from openphotos.media._decode_child import main
+
+code = main(sys.argv)
+if sys.platform.startswith("linux"):
+    with open("/proc/self/status") as status, open({report!r}, "w") as report:
+        report.write(next(line.split()[1] for line in status if line.startswith("VmHWM:")))
+sys.exit(code)
+"""
+
+
+def own_peak_rss() -> int:
+    """Peak resident bytes of this test run (Linux reports KiB); 0 off POSIX."""
     if sys.platform == "win32":
         return 0
     import resource
 
-    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
 def wave(width: int, height: int) -> pyvips.Image:
@@ -249,18 +264,21 @@ async def test_a_96_megapixel_photo_tiles_within_the_worker_limit(tmp_path: Path
     limits = SandboxLimits(timeout=600, memory_bytes=3 * GIB + size, max_pixels=500_000_000)
     params = TileParams(memory_budget=2 * GIB)
     started = time.monotonic()
-    before = children_peak_rss()
-    header, pack = await make_tiles(None, limits, params, collect, path=str(path))
+    report = tmp_path / "peak-kib"
+    child = fake(MEASURED_CHILD.format(report=str(report)))
+    command = [*child, str(limits.memory_bytes), str(limits.cpu_seconds)]
+    header, pack = await make_tiles(None, limits, params, collect, path=str(path), command=command)
     elapsed = time.monotonic() - started
     assert (header.width, header.height) == (12000, 8000)
     assert len(header.lengths) == Pyramid(12000, 8000).count
-    peak = children_peak_rss()
+    linux = sys.platform.startswith("linux")
+    peak = int(report.read_text()) * 1024 if linux else 0
     # A warning, so the numbers show in the CI log's summary (output is captured).
     warnings.warn(
         f"deep-zoom measurement, 96 MP: {len(header.lengths)} tiles, {len(pack) / 1e6:.1f} MB, "
-        f"{elapsed:.1f} s, peak RSS of any child so far {peak / 2**20:.0f} MiB "
-        f"(before {before / 2**20:.0f} MiB)",
+        f"{elapsed:.1f} s, peak RSS of the child {peak / 2**20:.0f} MiB "
+        f"(of the test run {own_peak_rss() / 2**20:.0f} MiB)",
         stacklevel=1,
     )
-    if sys.platform.startswith("linux"):
-        assert peak < 3 * GIB
+    if linux:
+        assert 0 < peak < 3 * GIB
