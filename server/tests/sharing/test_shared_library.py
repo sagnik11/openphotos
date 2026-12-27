@@ -6,6 +6,7 @@ albums. Needs Postgres."""
 
 import io
 import json
+import re
 import uuid
 import zipfile
 from collections.abc import AsyncIterator
@@ -92,8 +93,8 @@ class Seen:
     text: str  # every answer as text
 
     @property
-    def everywhere(self) -> bool:
-        return all(self.ways.values())
+    def hidden(self) -> list[str]:
+        return [way for way, seen in self.ways.items() if not seen]
 
     @property
     def anywhere(self) -> bool:
@@ -115,7 +116,7 @@ async def look(
             said.append(r.text)
         return r
 
-    for variant in ("original", "thumb256"):
+    for variant in ("original", "thumb"):
         ways[variant] = (await ask("GET", f"/api/assets/{one}/{variant}")).status_code == 200
         head = await ask("HEAD", f"/api/assets/{one}/{variant}")
         assert (head.status_code == 200) is ways[variant]
@@ -184,7 +185,7 @@ async def test_the_switch_and_the_access_decide_on_every_way(
 
     await switch(api, who, on=True)
     for name in ("alice", "bob", "dave"):  # an admin whatever their column says
-        assert (await seen_by(name)).everywhere, (name, (await seen_by(name)).ways)
+        assert (await seen_by(name)).hidden == [], name
     carol = await seen_by("carol")
     assert not carol.anywhere, carol.ways
 
@@ -192,7 +193,7 @@ async def test_the_switch_and_the_access_decide_on_every_way(
     await allow(api, who, "bob", "albums")
     assert not (await seen_by("bob")).anywhere
     await allow(api, who, "bob", "all")
-    assert (await seen_by("bob")).everywhere
+    assert (await seen_by("bob")).hidden == []
 
     await switch(api, who, on=False)
     for name in ("bob", "dave"):
@@ -218,7 +219,7 @@ async def test_what_is_in_the_trash_or_failed_is_never_shown(
         assert "wanted.jpg" not in seen.text
         assert (await api.get("/api/trash")).json()["items"] == []
         await run(app, update(Asset).where(Asset.id == photo).values(**before))
-        assert (await look(app, who, api, http, photo)).everywhere
+        assert (await look(app, who, api, http, photo)).hidden == []
 
 
 async def test_uploads_of_somebody_who_only_has_albums_are_seen_by_nobody(
@@ -230,7 +231,7 @@ async def test_uploads_of_somebody_who_only_has_albums_are_seen_by_nobody(
         who.be(name)
         assert not (await look(app, who, api, http, private)).anywhere, name
     who.be("carol")
-    assert (await look(app, who, api, http, private)).everywhere
+    assert (await look(app, who, api, http, private)).hidden == []
 
 
 async def test_an_album_shows_just_the_album(
@@ -277,7 +278,7 @@ async def test_a_disabled_account_sees_nothing_and_its_photos_stay(
     r = await mcp.post("tools/call", {"name": "search_photos", "arguments": {}})
     assert r.status_code == 401
     who.be("alice")
-    assert (await look(app, who, api, http, photo)).everywhere
+    assert (await look(app, who, api, http, photo)).hidden == []
 
 
 async def test_signed_out_nothing_answers(app: FastAPI, who: Who, api: httpx.AsyncClient) -> None:
@@ -287,7 +288,7 @@ async def test_signed_out_nothing_answers(app: FastAPI, who: Who, api: httpx.Asy
     for method, url, body in (
         ("GET", f"/api/assets/{photo}", None),
         ("GET", f"/api/assets/{photo}/original", None),
-        ("GET", f"/api/assets/{photo}/thumb256", None),
+        ("GET", f"/api/assets/{photo}/thumb", None),
         ("GET", "/api/assets", None),
         ("GET", "/api/shared-library", None),
         ("GET", "/api/admin/shared-library", None),
@@ -345,8 +346,9 @@ async def test_photos_of_others_can_be_looked_at_and_nothing_else(
         r = await api.request(method, url, json=body)
         assert await state() == before, (method, url, r.status_code, r.text)
         assert r.status_code != 500, (method, url, r.text)
+    # Ids that are not one's own are skipped, and the answer says that nothing moved.
     r = await api.post("/api/assets/trash", json=some)
-    assert r.status_code == 404 and code(r) == "not_found"
+    assert r.status_code == 200 and r.json() == {"count": 0}
 
     # An app that may organise: the same.
     mcp = await app_of(app, who, http, LOOK, ORGANISE)
@@ -425,7 +427,7 @@ async def test_locations_are_a_switch_of_their_own(
     await with_bob(api, who)
     who.be("bob")
     seen = await look(app, who, api, http, photo)
-    assert seen.everywhere, seen.ways
+    assert seen.hidden == []
     assert "48.512" not in seen.text and "2.256" not in seen.text
     assert not await has_position(await file()) and await located() == 0
     places = (await api.get("/api/places")).json()
@@ -490,8 +492,8 @@ async def test_the_index_follows_everybody_and_every_switch(
 
     times = [T0 + timedelta(days=n) for n in range(6)]
     photos = [
-        await add_asset(app, who.library("alice" if n % 2 else "bob"), taken=t, **GPS)
-        for n, t in enumerate(times)
+        await add_asset(app, who.library(name), taken=t, uploaded_by=who.user(name), **GPS)
+        for name, t in zip(("bob", "alice") * 3, times, strict=True)
     ]
     own = await index("bob")
     assert set(decode(own.content).ids) == set(photos[::2])
@@ -702,7 +704,9 @@ async def test_a_page_of_several_libraries_comes_from_their_indexes(
         )
         found = await conn.exec_driver_sql("EXPLAIN " + str(compiled), compiled.params)
         plan = "\n".join(str(line) for line in found.scalars())
-    assert "Seq Scan on assets" not in plan, plan
+    # The other file of a RAW+JPEG pair is looked up as in one library: it may read ``partner``.
+    assert not re.search(r"Seq Scan on assets(?! partner)", plan), plan
+    assert plan.count("Index Scan using ix_assets_timeline") >= 2, plan
 
 
 async def test_previews_of_others_are_served(
@@ -712,7 +716,7 @@ async def test_previews_of_others_are_served(
     await add_object(app, who.library("alice"), photo, "preview2048", b"large")
     await with_bob(api, who)
     who.be("bob")
-    r = await api.get(f"/api/assets/{photo}/preview2048")
+    r = await api.get(f"/api/assets/{photo}/preview")
     assert r.status_code == 200 and r.content == b"large"
     who.be("carol")
-    assert (await api.get(f"/api/assets/{photo}/preview2048")).status_code == 404
+    assert (await api.get(f"/api/assets/{photo}/preview")).status_code == 404
