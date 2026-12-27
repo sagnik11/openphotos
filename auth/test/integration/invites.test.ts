@@ -122,4 +122,23 @@ describeDb('invites', () => {
     expect(reply.status).toBe(403);
     expect(reply.body.code).toBe('SESSION_NOT_FRESH');
   });
+
+  it('an invite to the server makes an account that may see the shared library, and says so while it is on', async () => {
+    const { body } = await h.send('POST', '/invite/create', { cookie: owner.cookie, body: { role: 'member' } });
+    const sees = async () => (await h.send('POST', '/link/inspect', { body: { token: body.token } })).body;
+    expect(await sees()).toMatchObject({ sees: 'own', locations: false });
+    const set = (key: string) => h.pool.query("INSERT INTO settings (key, value) VALUES ($1, 'true'::jsonb)", [key]);
+    await set('library.shared');
+    expect(await sees()).toMatchObject({ sees: 'everyone', locations: false });
+    await set('library.shared_locations');
+    expect(await sees()).toMatchObject({ sees: 'everyone', locations: true });
+    const reply = await accept(body.token);
+    expect(reply.status).toBe(201);
+    const row = await h.pool.query('SELECT library_access FROM users WHERE id = $1', [reply.body.user.id]);
+    expect(row.rows[0].library_access).toBe('all');
+    // Only people with a link get in: there is no sign-up beside it.
+    const signUp = await h.send('POST', '/sign-up/email', { body: { email: 'stranger@example.test', name: 'S', password: PASSWORD } });
+    expect(signUp.status).toBeGreaterThanOrEqual(400);
+    expect((await h.pool.query("SELECT count(*)::int AS n FROM users WHERE email = 'stranger@example.test'")).rows[0].n).toBe(0);
+  });
 });
