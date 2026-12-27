@@ -64,7 +64,7 @@ MAGIC = b"OPTL"
 VERSION = 1
 # Which photos the location filters may match (``filters.location_visible``). Part of the ETag: a
 # client that holds an index made under an older rule must not be told it is still current.
-LOCATION_RULE = 3
+LOCATION_RULE = 4
 MEDIA_TYPE = "application/vnd.openphotos.timeline-index"
 # magic, version, header flags (0), item count, video count, sync token, 8 reserved bytes
 HEADER = struct.Struct("<4sHHIId8x")  # 32 bytes
@@ -322,11 +322,17 @@ async def index_rows_and_seq(
 
 
 async def scope_libraries(
-    db: AsyncSession, viewer_library: uuid.UUID, album_ids: Sequence[uuid.UUID]
+    db: AsyncSession,
+    viewer_library: uuid.UUID,
+    album_ids: Sequence[uuid.UUID],
+    others: Sequence[uuid.UUID] = (),
 ) -> list[uuid.UUID]:
-    """The libraries whose changes can alter the result: the viewer's, and for albums their
-    owners' and every recipient's (contributors add assets of their own library)."""
+    """The libraries whose changes can alter the result: the viewer's, for albums their owners'
+    and every recipient's (contributors add assets of their own library), and else ``others``,
+    those of the shared library."""
     libraries = {viewer_library}
+    if not album_ids:
+        libraries.update(others)
     if album_ids:
         owners = await db.scalars(select(Album.library_id).where(Album.id.in_(list(album_ids))))
         libraries.update(owners)

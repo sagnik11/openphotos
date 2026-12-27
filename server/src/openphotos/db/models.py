@@ -96,6 +96,8 @@ def _key_checks() -> tuple[CheckConstraint, ...]:
 
 
 ROLES = ("owner", "admin", "member")
+# ``all``: invited to the server; ``albums``: by sharing an album (``sharing.library``).
+LIBRARY_ACCESS = ("all", "albums")
 INVITE_PURPOSES = ("invite", "reset")
 ASSET_KINDS = ("photo", "video")
 # Mirrors ``openphotos.media.dates.DateSource`` (0007 widened the set from OP-025's chain).
@@ -174,6 +176,7 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         _in("role", ROLES, "role"),
+        _in("library_access", LIBRARY_ACCESS, "library_access"),
         CheckConstraint("email = lower(email)", name="email_lowercase"),
         Index("uq_users_email_lower", text("lower(email)"), unique=True),
     )
@@ -182,6 +185,11 @@ class User(Base):
     email: Mapped[str] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(Text, default="member", server_default="member")
+    # Whether a member belongs to the shared library. Owners and admins always do: ask
+    # ``openphotos.sharing.library.has_whole_library``, never this column alone.
+    library_access: Mapped[str] = mapped_column(
+        Text, default="albums", server_default=text("'albums'")
+    )
     email_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
     )
@@ -519,6 +527,7 @@ class Invite(Base):
     __table_args__ = (
         _in("role", ROLES, "role"),
         _in("purpose", INVITE_PURPOSES, "purpose"),
+        _in("library_access", LIBRARY_ACCESS, "library_access"),
         CheckConstraint("(purpose = 'reset') = (user_id IS NOT NULL)", name="reset_target"),
     )
 
@@ -535,6 +544,10 @@ class Invite(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     purpose: Mapped[str] = mapped_column(Text, default="invite", server_default="invite")
+    # What the new account gets (``User.library_access``). The auth service copies it.
+    library_access: Mapped[str] = mapped_column(
+        Text, default="albums", server_default=text("'albums'")
+    )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )

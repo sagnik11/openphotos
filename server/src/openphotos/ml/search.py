@@ -49,6 +49,7 @@ from openphotos.ml.manifest import Model
 from openphotos.ml.photo_text import TextIndex
 from openphotos.ml.sessions import SESSIONS, Sessions, from_bucket
 from openphotos.sharing.access import visible_album_ids
+from openphotos.sharing.library import shared_libraries
 from openphotos.storage.protocol import ObjectStore
 
 if TYPE_CHECKING:
@@ -97,7 +98,9 @@ async def look(
     texts: bool = False,
 ) -> Scope:
     """``model`` None: this server has no search by description. ``texts``: it reads text."""
-    whole = Filter(albums=flt.albums, include_raw_pairs=flt.include_raw_pairs)
+    whole = Filter(
+        albums=flt.albums, include_raw_pairs=flt.include_raw_pairs, libraries=flt.libraries
+    )
     shown = (
         scope_condition(library_id, whole),
         *base_conditions(library_id, whole),
@@ -121,6 +124,14 @@ async def look(
     if flt.albums:
         members = select(Asset.library_id).where(scope_condition(library_id, whole))
         libraries = AssetVector.library_id.in_(members)
+    elif flt.libraries:
+        libraries = or_(
+            libraries,
+            and_(
+                AssetVector.library_id.in_(flt.libraries),
+                AssetVector.library_id.in_(shared_libraries(viewer_library=library_id)),
+            ),
+        )
     each = (
         select(
             AssetVector.library_id.label("id"),
@@ -378,7 +389,7 @@ async def search(
     task: asyncio.Task[Any] | None = None
     if text and scope.indexed and store is not None:
         task = _start(store, model, text)
-    compared = set(scope.stamps) if flt.albums else {library_id}
+    compared = set(scope.stamps) if flt.albums or flt.libraries else {library_id}
     index.forget(compared - set(scope.stamps))
     complete = True
     for one, stamp in scope.stamps.items():
@@ -420,8 +431,8 @@ async def search(
                 among=among,
                 apart_from=similar_to,
                 less=None if similar_to is not None else lambda scores: less(scores, limits),
-                # In an album: nothing about the photos of others that are not in it.
-                less_from_all=not flt.albums,
+                # Nothing about the photos of others that this person does not see.
+                less_from_all=not flt.albums and not flt.libraries,
             )
         hits: list[Hit] = []
         if ranked or text:  # which finds names and what is written, too

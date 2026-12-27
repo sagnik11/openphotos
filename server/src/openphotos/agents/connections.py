@@ -28,6 +28,7 @@ from openphotos.agents.tokens import BadToken, Claims
 from openphotos.auth.session import is_disabled, library_id_of
 from openphotos.config import Settings
 from openphotos.db.models import Jwks, OauthClient, OauthConsent, Setting, User
+from openphotos.sharing.library import others_of
 
 #: The owner's switch in ``settings``. No row means on. The auth service reads the same key.
 SETTING = "agents"
@@ -73,6 +74,7 @@ class Caller:
     client_id: str
     scopes: frozenset[str]
     last_used_at: datetime | None
+    others: tuple[uuid.UUID, ...] = ()  # ``LibraryRef.others``
 
 
 class KeyCache:
@@ -126,6 +128,7 @@ async def caller_of(db: AsyncSession, claims: Claims, keys: KeyCache, *, now: da
                 used_at().label("used_at"),
                 User,
                 library_id_of(User.id).scalar_subquery().label("library_id"),
+                others_of(User.id).label("others"),
                 select(Jwks.public_key)
                 .where(Jwks.id == claims.key_id)
                 .scalar_subquery()
@@ -162,6 +165,7 @@ async def caller_of(db: AsyncSession, claims: Claims, keys: KeyCache, *, now: da
         client_id=claims.client_id,
         scopes=claims.scopes & scopes_of(row.scopes),
         last_used_at=row.last_used_at,
+        others=tuple(sorted(set(row.others or ()))),
     )
 
 

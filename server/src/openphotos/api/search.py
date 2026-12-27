@@ -72,7 +72,7 @@ class SearchHit(ApiModel):
 
 class SearchOut(ApiModel):
     items: list[SearchHit]  # matches of the name, strong ones, text in the photo, weak ones
-    indexed: int  # of the library, or of the albums in the filter
+    indexed: int  # of what a listing without the filter shows, or of its albums
     total: int
     ready: bool = Field(description="False: only names were compared, or not all photos yet")
 
@@ -87,7 +87,12 @@ async def search(
     if features.SEARCH not in here and features.TEXT not in here:
         raise api_error(404, "search_off", "This server does not have this feature.")
     flt = await prepare_filter(
-        db, lib.user_id, lib.library_id, body.filter.to_filter(), people=lib.people
+        db,
+        lib.user_id,
+        lib.library_id,
+        body.filter.to_filter(),
+        others=lib.others,
+        people=lib.people,
     )
     answer = await service.search(
         db,

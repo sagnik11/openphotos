@@ -1,6 +1,6 @@
 """Live updates: Postgres ``LISTEN`` fanned out to Server-Sent Event streams.
 
-Three channels, one LISTEN connection per API process (``ChangeHub``, started with the first
+Four channels, one LISTEN connection per API process (``ChangeHub``, started with the first
 stream):
 
 * ``openphotos_library`` (migration 0013): ``{library, seq, entity, id, op}`` for the user's own
@@ -21,6 +21,13 @@ stream):
   Album events have no sequence number: they are hints to reload the album
   (``GET /api/albums/{id}`` and ``GET /api/assets?album=``), and ``shared-reset`` tells
   the client to reload every shared album after events may have been missed.
+
+* ``openphotos_sharing`` (migration 0034), without content: the shared library was switched, or
+  who belongs to it changed (``openphotos.sharing.library``). Every stream then reads again whose
+  photos its user sees, and watches those libraries on the first channel. A change to a photo in
+  one of them, or to whose photos they are, becomes an ``others`` event: it says that something is
+  different and nothing about what, at most once in ``OTHERS_SECONDS``. The client then asks for its
+  lists again. Somebody who sees no photos of others never gets one.
 
 * ``openphotos_keys``: the key state changed in some process. Not sent to any stream: ``on_keys``
   is called, also when the connection comes up, since a change may have been missed until then.
@@ -43,11 +50,14 @@ The stream format (server/README.md, "Live updates")::
     event: shared-reset
     data: {}
 
+    event: others
+    data: {}
+
     : ping
 
 ``reset`` (with the current number as its id) replaces a replay that would be too long: the
-client then syncs with ``GET /api/changes`` from its own cursor, or reloads. ``album`` and
-``shared-reset`` carry no ``id``, so ``Last-Event-ID`` stays the library's number.
+client then syncs with ``GET /api/changes`` from its own cursor, or reloads. ``album``,
+``shared-reset`` and ``others`` carry no ``id``, so ``Last-Event-ID`` stays the library's number.
 """
 
 import asyncio
@@ -67,14 +77,17 @@ from openphotos.db.models import AlbumShare
 from openphotos.keys.repo import KEYS_NOTIFY_CHANNEL
 from openphotos.library.changes import ChangeRecord, records_after
 from openphotos.library.listing import last_seq
+from openphotos.sharing.library import read_others, switches
 
 log = logging.getLogger("openphotos.events")
 
 CHANNEL = "openphotos_library"
 ALBUM_CHANNEL = "openphotos_album"
+SHARING_CHANNEL = "openphotos_sharing"
 QUEUE_SIZE = 1000
 REPLAY_LIMIT = 500  # longer backlogs get a ``reset`` instead
 RETRY_MS = 3000
+OTHERS_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -98,6 +111,18 @@ CLOSED = Closed()
 
 
 @dataclass(frozen=True)
+class Others:
+    """Queue marker: a photo changed in a library of somebody else that is watched, or (``who``)
+    whose photos this user sees may have."""
+
+    who: bool = False
+
+
+OTHERS = Others()
+WHO = Others(who=True)
+
+
+@dataclass(frozen=True)
 class AlbumEvent:
     album_id: uuid.UUID
     library_id: uuid.UUID  # the album's library (its owner's)
@@ -110,7 +135,7 @@ class AlbumEvent:
     foreign: bool  # asset events: the asset lives in another library than the album
 
 
-QueueItem = ChangeRecord | CatchUp | AlbumEvent | Closed
+QueueItem = ChangeRecord | CatchUp | AlbumEvent | Others | Closed
 
 
 @dataclass(eq=False)
@@ -118,6 +143,8 @@ class Subscription:
     library_id: uuid.UUID
     user_id: uuid.UUID | None = None
     albums: set[uuid.UUID] = field(default_factory=set)  # shared albums being watched
+    others: set[uuid.UUID] = field(default_factory=set)  # libraries of the shared library
+    others_queued: bool = False  # an ``OTHERS`` is in the queue: one is enough
     queue: asyncio.Queue[QueueItem] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
     closed: bool = False
 
@@ -194,6 +221,7 @@ class ChangeHub:
         self._subs: dict[uuid.UUID, set[Subscription]] = {}
         self._user_subs: dict[uuid.UUID, set[Subscription]] = {}
         self._album_subs: dict[uuid.UUID, set[Subscription]] = {}
+        self._other_subs: dict[uuid.UUID, set[Subscription]] = {}
         self._task: asyncio.Task[None] | None = None
         self.listening = asyncio.Event()
 
@@ -223,6 +251,7 @@ class ChangeHub:
             if user_id is not None:
                 _discard(self._user_subs, user_id, sub)
             self.set_albums(sub, ())
+            self.set_others(sub, ())
 
     def watch(self, sub: Subscription, album_id: uuid.UUID) -> None:
         sub.albums.add(album_id)
@@ -239,6 +268,19 @@ class ChangeHub:
         for album_id in wanted - sub.albums:
             self.watch(sub, album_id)
 
+    def set_others(self, sub: Subscription, libraries: Iterable[uuid.UUID]) -> None:
+        wanted = set(libraries)
+        for library_id in sub.others - wanted:
+            _discard(self._other_subs, library_id, sub)
+        for library_id in wanted - sub.others:
+            self._other_subs.setdefault(library_id, set()).add(sub)
+        sub.others = wanted
+
+    def dispatch_sharing(self) -> None:
+        for subs in list(self._subs.values()):
+            for sub in list(subs):
+                sub.offer(WHO)
+
     def dispatch(self, payload: str) -> None:
         parsed = parse_notification(payload)
         if parsed is None:
@@ -246,6 +288,11 @@ class ChangeHub:
         library_id, record = parsed
         for sub in list(self._subs.get(library_id, ())):
             sub.offer(record)
+        if record.entity == "asset":
+            for sub in list(self._other_subs.get(library_id, ())):
+                if not sub.others_queued:
+                    sub.others_queued = True
+                    sub.offer(OTHERS)
 
     def dispatch_album(self, payload: str) -> None:
         event = parse_album_notification(payload)
@@ -297,6 +344,8 @@ class ChangeHub:
                 self._on_keys()
             elif notify.channel == ALBUM_CHANNEL:
                 self.dispatch_album(notify.payload)
+            elif notify.channel == SHARING_CHANNEL:
+                self.dispatch_sharing()
             else:
                 self.dispatch(notify.payload)
         await conn.execute("SELECT 1")
@@ -319,6 +368,7 @@ class ChangeHub:
                 ) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
                     await conn.execute(f"LISTEN {ALBUM_CHANNEL}")
+                    await conn.execute(f"LISTEN {SHARING_CHANNEL}")
                     await conn.execute(f"LISTEN {KEYS_NOTIFY_CHANNEL}")
                     if failures:
                         log.info("change listener reconnected after %d failed attempts", failures)
@@ -416,6 +466,17 @@ async def shared_albums_of(
         return set(rows)
 
 
+async def others_seen(
+    sessionmaker: async_sessionmaker[AsyncSession], user_id: uuid.UUID | None
+) -> tuple[frozenset[uuid.UUID], bool]:
+    """Whose photos this user sees in the shared library, and whether with their locations."""
+    if user_id is None:
+        return frozenset(), False
+    async with sessionmaker() as db:
+        others = frozenset(await read_others(db, user_id))
+        return others, bool(others) and (await switches(db)).locations
+
+
 async def event_stream(
     sessionmaker: async_sessionmaker[AsyncSession],
     hub: ChangeHub,
@@ -433,6 +494,11 @@ async def event_stream(
         # only refreshes what is watched and is not announced as a ``shared-reset``.
         quiet_resync = not hub.listening.is_set()
         hub.set_albums(sub, await shared_albums_of(sessionmaker, user_id))
+        seen = await others_seen(sessionmaker, user_id)
+        hub.set_others(sub, seen[0])
+        tell_at: float | None = None  # when the next ``others`` event is due
+        told_at = -OTHERS_SECONDS
+        clock = asyncio.get_running_loop().time
         yield f"retry: {RETRY_MS}\n\n"
         async with sessionmaker() as db:
             current = await last_seq(db, library_id)
@@ -446,15 +512,32 @@ async def event_stream(
                 sent = upto
                 yield chunk
         while True:
+            if tell_at is not None and clock() >= tell_at:
+                tell_at, told_at = None, clock()
+                yield format_event("others", {})
+            wait = heartbeat if tell_at is None else min(heartbeat, max(0.0, tell_at - clock()))
             try:
-                item = await asyncio.wait_for(sub.queue.get(), timeout=heartbeat)
+                item = await asyncio.wait_for(sub.queue.get(), timeout=wait)
             except TimeoutError:
-                yield ": ping\n\n"
+                if tell_at is None:
+                    yield ": ping\n\n"
                 continue
             if isinstance(item, Closed):
                 return
             if isinstance(item, AlbumEvent):
                 yield album_event(item)
+                continue
+            if isinstance(item, Others) or item == RESYNC:
+                sub.others_queued = False
+                changed = item == OTHERS
+                if not changed:
+                    before, seen = seen, await others_seen(sessionmaker, user_id)
+                    hub.set_others(sub, seen[0])
+                    # After a gap also when nothing about who is different: photos may be.
+                    changed = seen != before or (item == RESYNC and bool(seen[0]))
+                if changed and tell_at is None:
+                    tell_at = max(clock(), told_at + OTHERS_SECONDS)
+            if isinstance(item, Others):
                 continue
             if isinstance(item, CatchUp) and item.resync:
                 hub.set_albums(sub, await shared_albums_of(sessionmaker, user_id))

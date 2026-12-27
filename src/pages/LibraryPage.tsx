@@ -350,16 +350,27 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
     return reorder(order.filter((id) => wanted.has(id)), before)
   }
   const barActions: BarAction[] = []
-  // A contributor's photo in the user's own album lives in their library: not the user's to favorite or trash.
-  const foreignSelected =
-    timelineOn &&
-    selected.some((id) => {
-      const at = snapshot.positionOf(id)
-      return at >= 0 && snapshot.isForeign(at)
-    })
-  const mine = owned && !foreignSelected
+  /** Lives in somebody else's library: not the user's to favorite, file in an album, change or trash. */
+  const isForeign = (id: string) => {
+    if (!timelineOn) return false
+    const at = snapshot.positionOf(id)
+    return at >= 0 ? snapshot.isForeign(at) : (store.photo(id)?.server?.ownerName ?? null) !== null
+  }
+  /**
+   * What the actions for one's own photos act on, of these. In an album: all of them, or nothing when one is somebody
+   * else's. Everywhere else the photos of others are the shared library's, and are left out.
+   */
+  const actOn = (ids: string[]) => {
+    const own = ids.filter((id) => !isForeign(id))
+    if (own.length === ids.length) return ids
+    return album === null ? own : []
+  }
+  const own = actOn(selected)
+  const foreignSelected = own.length < selected.length
+  const leftOut = album === null ? selected.length - own.length : 0
+  const mine = owned && own.length > 0
   if (selected.length > 0) {
-    const allFavorite = photoActions.allFavorite(selected)
+    const allFavorite = photoActions.allFavorite(own)
     // Someone else's photos cannot be favorited, filed in the user's albums or moved to the trash.
     if (mine) {
       barActions.push({
@@ -367,11 +378,11 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
         label: allFavorite ? t('selection.unfavorite') : t('action.favorite'),
         icon: 'heart',
         busy: photoActions.busy('favorite'),
-        onSelect: () => void photoActions.favorite(selected),
+        onSelect: () => void photoActions.favorite(own),
       })
     }
-    if (editAlbums) {
-      barActions.push({ id: 'album', label: t('selection.addToAlbum'), icon: 'album', onSelect: () => photoActions.addToAlbum(selected, clear) })
+    if (editAlbums && (album !== null || own.length > 0)) {
+      barActions.push({ id: 'album', label: t('selection.addToAlbum'), icon: 'album', onSelect: () => photoActions.addToAlbum(album === null ? own : selected, clear) })
     }
     if (contributor && album !== null) {
       // A contributor takes out only what they added: enabled when every selected photo is theirs.
@@ -402,19 +413,19 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
       barActions.push({ id: 'move', label: t('albums.order.move'), icon: 'move', onSelect: () => setDialog('move') })
     }
     if (mine && store.canEditDates) {
-      barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', busy: photoActions.busy('date'), onSelect: () => photoActions.editDate(selected, clear) })
+      barActions.push({ id: 'edit-date', label: t('selection.editDate'), icon: 'calendar', busy: photoActions.busy('date'), onSelect: () => photoActions.editDate(own, clear) })
     }
     if (mine && store.canEditDates) {
-      barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', busy: photoActions.busy('location'), onSelect: () => photoActions.setLocation(selected, clear) })
+      barActions.push({ id: 'set-location', label: t('locations.action'), icon: 'place', busy: photoActions.busy('location'), onSelect: () => photoActions.setLocation(own, clear) })
     }
     if (server && mine) {
-      barActions.push({ id: 'tags', label: t('selection.tags'), icon: 'tag', onSelect: () => photoActions.editTags(selected, clear) })
+      barActions.push({ id: 'tags', label: t('selection.tags'), icon: 'tag', onSelect: () => photoActions.editTags(own, clear) })
     }
     if (server) {
       barActions.push({ id: 'download', label: t('action.download'), icon: 'download', busy: photoActions.busy('download'), onSelect: () => void photoActions.download(selected) })
     }
     if (server && mine) {
-      barActions.push({ id: 'export', label: t('export.action'), icon: 'export', onSelect: () => void navigate('/export', { state: { assetIds: [...selected] } }) })
+      barActions.push({ id: 'export', label: t('export.action'), icon: 'export', onSelect: () => void navigate('/export', { state: { assetIds: [...own] } }) })
     }
     if (mine) {
       barActions.push({
@@ -422,7 +433,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
         label: server ? t('trash.move') : t('action.remove'),
         icon: 'trash',
         danger: true,
-        onSelect: () => photoActions.moveToTrash(selected, clear),
+        onSelect: () => photoActions.moveToTrash(own, clear),
       })
     }
   }
@@ -436,13 +447,8 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
     const focused = focusedId()
     const ids = selected.length ? selected : focused ? [focused] : []
     if (!ids.length) return null
-    const foreign =
-      timelineOn &&
-      ids.some((id) => {
-        const at = snapshot.positionOf(id)
-        return at >= 0 && snapshot.isForeign(at)
-      })
-    return { ids, mine: owned && !foreign, done: selected.length ? clear : undefined }
+    const own = actOn(ids)
+    return { ids: album === null ? own : ids, mine: owned && own.length > 0, done: selected.length ? clear : undefined }
   }
   /** Focus goes to the first item on or past the day, going the way the list is ordered. */
   const jump = (day: number) => {
@@ -463,7 +469,7 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
       },
       addToAlbum: () => {
         const target = targets()
-        if (!target || !editAlbums) return false
+        if (!target?.ids.length || !editAlbums) return false
         photoActions.addToAlbum(target.ids, target.done)
       },
       trash: () => {
@@ -658,16 +664,19 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
           uploaded={loader?.keyKind === 'uploaded'}
           groupAction={
             placeDays
-              ? ({ key, label, count: inDay, ids }) => (
-                  <DayLocation
-                    day={isoDay(key)}
-                    label={label}
-                    count={inDay}
-                    suggestions={daySuggestions}
-                    onApply={(s) => photoActions.placeAt(ids(), s, spotName(s))}
-                    onChoose={() => photoActions.setLocation(ids())}
-                  />
-                )
+              ? ({ key, label, ids }) => {
+                  const mineOfDay = actOn(ids())
+                  return mineOfDay.length > 0 && (
+                    <DayLocation
+                      day={isoDay(key)}
+                      label={label}
+                      count={mineOfDay.length}
+                      suggestions={daySuggestions}
+                      onApply={(s) => photoActions.placeAt(mineOfDay, s, spotName(s))}
+                      onChoose={() => photoActions.setLocation(mineOfDay)}
+                    />
+                  )
+                }
               : undefined
           }
           groups={groups}
@@ -906,6 +915,11 @@ export function LibraryPage({ view, store, query, entered = false, banner, album
         </p>
       )}
       {!albumList && <SelectionBar count={selected.length} actions={barActions} onClear={clear} />}
+      {leftOut > 0 && (
+        <p className="filter-bar__note" role="status">
+          {own.length > 0 ? t('selection.someForeign', { others: leftOut, own: own.length }) : t('selection.allForeign')}
+        </p>
+      )}
       {body}
       {photoActions.dialogs}
       <SelectAllConfirm selection={selection} />

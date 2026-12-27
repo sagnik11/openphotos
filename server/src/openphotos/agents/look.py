@@ -375,7 +375,8 @@ async def _filter(ctx: Context, args: SearchPhotos) -> tuple[Filter, dict[str, A
     permission=LOOK,
     args=SearchPhotos,
     description="""Finds photos and videos in the person's library, and in albums shared with them
-    when an album is named. Combines a description of what is to be seen with people, albums,
+    when an album is named. If the server has a shared library, the photos of its other members are
+    found too, with an owner. Combines a description of what is to be seen with people, albums,
     places, tags, dates and kinds. Returns for each its id, file name, date, place, albums, people
     and tags, and a link that opens it in OpenPhotos; not the picture itself. 20 at a time. With a
     text, match says why a photo was found: name (of the file or an album), text (the words are
@@ -391,7 +392,9 @@ async def search_photos(ctx: Context, args: SearchPhotos) -> Result:
         flt = replace(flt, q=args.text)
     if args.cursor and args.cursor.startswith("m"):
         raise _bad_cursor()
-    flt = await prepare_filter(ctx.db, lib.user_id, lib.library_id, flt, people=lib.people)
+    flt = await prepare_filter(
+        ctx.db, lib.user_id, lib.library_id, flt, others=lib.others, people=lib.people
+    )
     try:
         page = await list_assets(
             ctx.db,
@@ -446,7 +449,9 @@ async def _by_content(ctx: Context, flt: Filter, args: SearchPhotos) -> _Found |
         ours = args.cursor.startswith("m") and args.cursor[1:].isdecimal()
         start = min(int(args.cursor[1:6]), MAX_FOUND) if ours else None
     lib, state = ctx.lib, ctx.state
-    flt = await prepare_filter(ctx.db, lib.user_id, lib.library_id, flt, people=lib.people)
+    flt = await prepare_filter(
+        ctx.db, lib.user_id, lib.library_id, flt, others=lib.others, people=lib.people
+    )
     answer = await smart.search(
         ctx.db,
         index=state.vector_index,
@@ -594,15 +599,19 @@ MAX_CITIES = 8
     title="Library overview",
     permission=LOOK,
     args=LibraryOverview,
-    description="""Counts the person's own photos and videos by year, kind, country and city, tag
-    and album, and says how far the server is with finding things and people in them.""",
+    description="""Counts the photos and videos that the person sees in their library by year,
+    kind, country and city, tag and album. If the server has a shared library, those of its other
+    members count too, and by_owner says how many are whose. Tags and favorites are the person's
+    own. Also says how far the server is with finding things and people in them.""",
 )
 async def library_overview(ctx: Context, args: LibraryOverview) -> Result:
     lib = ctx.lib
     available = features.available(ctx.settings)
 
     async def counted(db: AsyncSession) -> Any:
-        flt = await prepare_filter(db, lib.user_id, lib.library_id, Filter(), people=lib.people)
+        flt = await prepare_filter(
+            db, lib.user_id, lib.library_id, Filter(), others=lib.others, people=lib.people
+        )
         gazetteer = get_gazetteer(ctx.settings)
         return await facets.facet_counts(db, lib.library_id, lib.user_id, flt, gazetteer)
 
@@ -613,6 +622,11 @@ async def library_overview(ctx: Context, args: LibraryOverview) -> Result:
     counts: facets.FacetCounts = found.counts
     data: dict[str, Any] = {
         "total": found.total,
+        **(
+            {"by_owner": [{"name": u.name, "photos": u.count} for u in counts.uploaded_by]}
+            if lib.others
+            else {}
+        ),
         "kinds": {k.value: k.count for k in counts.kind},
         "favorites": counts.favorite,
         "years": [{"year": y.year, "photos": y.count} for y in counts.date.years],

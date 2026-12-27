@@ -74,10 +74,10 @@ export function InfoPanel({ photo, detail, failed, headingId, onClose, lead, dat
   const foreign = media?.ownerName !== null && media?.ownerName !== undefined
   const at = meta && meta.latitude !== null && meta.longitude !== null && meta.latitude !== undefined ? { lat: meta.latitude, lon: meta.longitude } : null
   const edit = detail?.locationEdit
-  // The map draws the user's own photos outside the trash, and on the map itself there is nowhere to go. Another
-  // person's photo that comes with its location (OP-063) is on the map of the album it is seen in.
+  // The map draws the user's photos outside the trash, with those of the shared library, and on the map itself there
+  // is nowhere to go. Another person's photo in an album (OP-063) is on the map of that album.
   const albumPath = /^\/(?:albums|shared)\/[^/]+/.exec(pathname)?.[0]
-  const mapPath = pathname === '/trash' || pathname.endsWith('/map') ? null : foreign ? (albumPath ? `${albumPath}/map` : null) : '/map'
+  const mapPath = pathname === '/trash' || pathname.endsWith('/map') ? null : foreign && albumPath ? `${albumPath}/map` : '/map'
 
   return (
     <section className="lightbox-panel" aria-labelledby={headingId}>

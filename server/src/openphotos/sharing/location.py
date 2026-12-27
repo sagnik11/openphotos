@@ -10,20 +10,30 @@ A photo's location is its owner's to give, album by album, and off until they do
 Both choices have a second part, ``send_uncleaned`` and ``own_uncleaned``: files whose location
 cannot be taken out may be sent as they are. Without it they are not sent at all.
 
-``granted_assets`` turns the choices into asset ids. ``filters.location_visible`` (rows, filters,
-counts) and ``openphotos.sharing.cleaning`` (files) both build on it, so what a person sees and
-what they download never disagree.
+In the shared library (``openphotos.sharing.library``) it is the server's owner who decides, for
+all photos in it. The two add up: a photo that is in such an album too shows its location if either
+says so. Files whose location cannot be taken out are only ever sent by the choices above.
+
+``granted_assets`` turns the choices into asset ids and ``location_granted`` puts both together.
+``filters.location_visible`` (rows, filters, counts) and ``openphotos.sharing.cleaning`` (files)
+both build on it, so what a person sees and what they download never disagree.
 """
 
 import uuid
 from collections.abc import Collection
 from typing import Literal
 
-from sqlalchemy import CompoundSelect, or_, select, union
+from sqlalchemy import ColumnElement, CompoundSelect, Text, cast, literal, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from openphotos.db.models import AlbumAsset, AlbumShare, Asset, Library
+from openphotos.sharing.library import (
+    S_LOCATIONS,
+    is_on,
+    located_in_shared_library,
+    shared_libraries,
+)
 
 Grant = Literal["location", "uncleaned"]
 
@@ -71,6 +81,14 @@ def granted_assets(viewer_library: uuid.UUID, what: Grant = "location") -> Compo
     return union(direct, pair)
 
 
+def location_granted(viewer_library: uuid.UUID, what: Grant = "location") -> ColumnElement[bool]:
+    """Condition on ``assets``, for the photos of others."""
+    by_album = Asset.id.in_(granted_assets(viewer_library, what))
+    if what != "location":
+        return by_album
+    return or_(by_album, located_in_shared_library(viewer_library))
+
+
 async def granted_among(
     db: AsyncSession,
     viewer_library: uuid.UUID,
@@ -80,15 +98,19 @@ async def granted_among(
     """Which of these photos of other people are covered."""
     if not asset_ids:
         return set()
-    granted = granted_assets(viewer_library, what)
-    return set(
-        await db.scalars(
-            select(Asset.id).where(Asset.id.in_(list(asset_ids)), Asset.id.in_(granted))
-        )
-    )
+    granted = location_granted(viewer_library, what)
+    return set(await db.scalars(select(Asset.id).where(Asset.id.in_(list(asset_ids)), granted)))
 
 
 async def grants_of(db: AsyncSession, viewer_library: uuid.UUID) -> list[tuple[str, str]]:
     """The choices in force for the viewer, for the ETag of what depends on them."""
-    rows = await db.execute(_grants(viewer_library, "location"))
-    return sorted((str(album), str(library)) for album, library in rows.tuples())
+    by_album = _grants(viewer_library, "location").subquery()
+    everywhere = shared_libraries(viewer_library=viewer_library).where(is_on(S_LOCATIONS))
+    library = everywhere.subquery()
+    rows = await db.execute(
+        union(
+            select(cast(by_album.c[0], Text), cast(by_album.c[1], Text)),
+            select(literal("library"), cast(library.c[0], Text)),
+        )
+    )
+    return sorted((where, whose) for where, whose in rows.tuples())

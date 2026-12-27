@@ -17,6 +17,8 @@
  *    changed or revoked, an album renamed, photos added) refetch that list and reload the album's open list;
  *    `shared-reset` refetches everything shared. The owner's streams get `share` events for their own albums, which
  *    bump `shareRevision` so the people list fetches again.
+ *  - Shared library: `others` says that the photos other people have in it changed, or whose they are. The change
+ *    feed is the user's own, so the lists, the counts and the rows of others that are in memory are asked for again.
  *  - Writes are optimistic: a favorite shows at once and is sent with `If-Match` on the row's revision. A conflict
  *    takes the server's row and says so; any other failure puts the old state back and says so.
  *  - The timeline (OP-035): `timeline(query)` hands out one `TimelineIndexLoader` per list (Photos, Favorites, an
@@ -67,6 +69,8 @@ export type EventsHandlers = {
   onAlbum?: (event: AlbumEvent) => void
   /** The stream lost track of shared albums: fetch them all again. */
   onSharedReset?: () => void
+  /** Something about the photos of others in the shared library is different: whose there are, or one of them. */
+  onOthers?: () => void
   /** The server's change log was reset (a restore): lists fetch again from scratch. */
   onReset?: () => void
 }
@@ -92,7 +96,7 @@ const helloSeq = (data: unknown): number | null => {
   }
 }
 
-export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail, onHello, onAlbum, onSharedReset, onReset }) => {
+export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail, onHello, onAlbum, onSharedReset, onOthers, onReset }) => {
   if (typeof EventSource === 'undefined') {
     onFail()
     return () => {}
@@ -114,6 +118,7 @@ export const eventSourceConnector: EventsConnector = ({ onChange, onOpen, onFail
     if (event) onAlbum?.(event)
   })
   source.addEventListener('shared-reset', () => onSharedReset?.())
+  source.addEventListener('others', () => onOthers?.())
   source.addEventListener('open', () => onOpen())
   source.addEventListener('error', () => {
     // CONNECTING: the browser retries by itself (with Last-Event-ID). CLOSED: an HTTP error, so poll instead.
@@ -243,6 +248,7 @@ export class ServerLibraryStore implements LibraryStore {
           this.scheduleAlbumWork()
           for (const handlers of [...this.timelineHandlers]) handlers.onReset()
         },
+        onOthers: () => void this.refreshOthers(),
         onReset: () => {
           for (const handlers of [...this.timelineHandlers]) handlers.onReset()
         },
@@ -673,6 +679,8 @@ export class ServerLibraryStore implements LibraryStore {
           q: entry.filter.q,
           cursor,
           limit: PAGE_SIZE,
+          // Paged is "Add photos" of an album: only one's own can be added.
+          ...(entry.filter.albumId === null && { mine: true }),
         }
         const answer = await this.api.page(query)
         if (generation === entry.generation && !this.disposed) this.takeToken(answer.syncToken)
@@ -918,6 +926,35 @@ export class ServerLibraryStore implements LibraryStore {
     } catch {
       // Counts catch up on the next change.
     }
+  }
+
+  /** The rows of others that were used last are replaced where they are; those that are gone, and older ones, go. */
+  private async refreshOthers() {
+    this.missingRows.clear()
+    for (const loader of this.timelines.values()) if (!loader.filter.albumId) loader.schedule('refetch')
+    void this.refreshTotals()
+    const foreign = [...this.fetchedRows.keys()].filter((id) => (this.rows.get(id)?.server?.ownerName ?? null) !== null)
+    const latest = foreign.slice(-500)
+    const drop = (ids: Iterable<string>) => {
+      for (const id of ids) {
+        this.rows.delete(id)
+        this.fetchedRows.delete(id)
+      }
+    }
+    drop(foreign.slice(0, -500))
+    if (latest.length) {
+      try {
+        const { items, missing } = await this.api.rows(latest)
+        if (this.disposed) return
+        for (const row of items) this.put(row)
+        drop(missing)
+      } catch {
+        // Not known any more whether they may be seen: tiles ask for them again.
+        drop(latest)
+      }
+    }
+    clearDetailCache()
+    this.emit()
   }
 
   /** The server says our token is no good (a restore): start over. */

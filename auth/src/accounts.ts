@@ -27,6 +27,14 @@ export function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === UNIQUE_VIOLATION;
 }
 
+/**
+ * What an account sees when the server has a shared library (server: openphotos.sharing.library):
+ * `all`, everyone's photos, for an invite to the server; `albums`, only the albums shared with it, for
+ * an invite that the server made for an album share. It is written when the invite is made and
+ * copied from there; nothing in the request to accept one has a say in it.
+ */
+export type LibraryAccess = 'all' | 'albums';
+
 export interface CreatedUser {
   userId: string;
 }
@@ -38,13 +46,13 @@ export async function usersExist(db: Pick<pg.PoolClient, 'query'>): Promise<bool
 
 export async function createUser(
   client: pg.PoolClient,
-  { email, name, role, passwordHash }: { email: string; name: string; role: Role; passwordHash: string },
+  { email, name, role, libraryAccess, passwordHash }: { email: string; name: string; role: Role; libraryAccess: LibraryAccess; passwordHash: string },
 ): Promise<CreatedUser> {
   const userId = uuidv7();
   await client.query(
-    `INSERT INTO users (id, email, display_name, role, email_verified, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, false, now(), now())`,
-    [userId, email.toLowerCase(), name, role],
+    `INSERT INTO users (id, email, display_name, role, library_access, email_verified, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, false, now(), now())`,
+    [userId, email.toLowerCase(), name, role, libraryAccess],
   );
   // account_id (text) and user_id (uuid) get separate parameters: Postgres cannot give one
   // parameter two types.
@@ -74,6 +82,7 @@ export interface LinkRow {
   id: string;
   purpose: Purpose;
   role: Role;
+  library_access: LibraryAccess;
   created_by: string;
   user_id: string | null;
   created_at: Date;
@@ -97,14 +106,21 @@ export function linkUrl(publicUrl: string, purpose: Purpose, token: string): str
 
 export async function insertLink(
   db: Pick<pg.PoolClient, 'query'>,
-  { purpose, role, createdBy, ttlSeconds, userId = null }: { purpose: Purpose; role: Role; createdBy: string; ttlSeconds: number; userId?: string | null },
+  {
+    purpose,
+    role,
+    libraryAccess = 'albums',
+    createdBy,
+    ttlSeconds,
+    userId = null,
+  }: { purpose: Purpose; role: Role; libraryAccess?: LibraryAccess; createdBy: string; ttlSeconds: number; userId?: string | null },
 ): Promise<{ token: string; row: LinkRow }> {
   const token = newToken();
   const result = await db.query<LinkRow>(
-    `INSERT INTO invites (id, token_hash, created_by, role, purpose, user_id, created_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7))
-     RETURNING id, purpose, role, created_by, user_id, created_at, expires_at, used_at`,
-    [uuidv7(), hashToken(token), createdBy, role, purpose, userId, ttlSeconds],
+    `INSERT INTO invites (id, token_hash, created_by, role, purpose, user_id, library_access, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now() + make_interval(secs => $8))
+     RETURNING id, purpose, role, library_access, created_by, user_id, created_at, expires_at, used_at`,
+    [uuidv7(), hashToken(token), createdBy, role, purpose, userId, libraryAccess, ttlSeconds],
   );
   return { token, row: result.rows[0]! };
 }
@@ -121,7 +137,7 @@ export async function resolveLink(
 ): Promise<{ link: LinkRow; target: LinkTarget | null; inviter: string | null }> {
   if (!plausibleToken(token)) throw errors.linkInvalid();
   const found = await db.query<LinkRow>(
-    `SELECT id, purpose, role, created_by, user_id, created_at, expires_at, used_at
+    `SELECT id, purpose, role, library_access, created_by, user_id, created_at, expires_at, used_at
      FROM invites WHERE token_hash = $1 ${forUpdate ? 'FOR UPDATE' : ''}`,
     [hashToken(token)],
   );
@@ -143,6 +159,27 @@ export async function resolveLink(
     inviter = made.rows[0]?.display_name ?? null;
   }
   return { link, target, inviter };
+}
+
+/**
+ * What the page of an invite says before the account is made. `everyone`: they will see everyone's
+ * photos and the others theirs. `shared`: only what is shared with them, since the invite came with
+ * an album; that there is more on this server is not said. `own`: neither.
+ */
+export async function invitedTo(
+  db: Pick<pg.PoolClient, 'query'>,
+  link: Pick<LinkRow, 'id' | 'role' | 'library_access'>,
+): Promise<{ sees: 'everyone' | 'shared' | 'own'; locations: boolean }> {
+  if (link.role === 'member' && link.library_access !== 'all') {
+    const album = await db.query('SELECT 1 FROM album_shares WHERE invite_id = $1 LIMIT 1', [link.id]);
+    return { sees: (album.rowCount ?? 0) > 0 ? 'shared' : 'own', locations: false };
+  }
+  const found = await db.query<{ key: string }>(
+    `SELECT key FROM settings WHERE key IN ('library.shared', 'library.shared_locations') AND value = 'true'::jsonb`,
+  );
+  const on = new Set(found.rows.map((row) => row.key));
+  const shared = on.has('library.shared');
+  return { sees: shared ? 'everyone' : 'own', locations: shared && on.has('library.shared_locations') };
 }
 
 /** Unused links a user created stop working when they lose the right to create them. */

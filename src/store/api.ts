@@ -91,7 +91,7 @@ export type LibrarySummary = {
   storage?: StorageState
 }
 
-export type PageQuery = { favorite?: boolean; albumId?: string | null; q?: string; cursor?: string | null; limit?: number }
+export type PageQuery = { favorite?: boolean; albumId?: string | null; q?: string; cursor?: string | null; limit?: number; /** Without the photos of others in the shared library. */ mine?: boolean }
 
 export interface LibraryApi {
   summary(): Promise<LibrarySummary>
@@ -152,15 +152,16 @@ const enc = encodeURIComponent
 export function createLibraryApi(): LibraryApi {
   return {
     summary: () => getJson<LibrarySummary>('/api/library'),
-    page({ favorite = false, albumId = null, q = '', cursor = null, limit = PAGE_SIZE }) {
+    page({ favorite = false, albumId = null, q = '', cursor = null, limit = PAGE_SIZE, mine = false }) {
       if (q) {
         // Search text travels in the body, not the URL (it would end up in proxy logs).
-        return postJson<AssetPage>('/api/assets/query', { favorite, albumId, q, cursor, limit })
+        return postJson<AssetPage>('/api/assets/query', { favorite, albumId, q, cursor, limit, ...(mine && { mine }) })
       }
       const params = new URLSearchParams({ limit: String(limit) })
       if (favorite) params.set('favorite', 'true')
       if (albumId) params.set('album', albumId)
       if (cursor) params.set('cursor', cursor)
+      if (mine) params.set('mine', 'true')
       return getJson<AssetPage>(`/api/assets?${params}`)
     },
     changes: (since) => getJson<Changes>(`/api/changes?since=${enc(since)}`),

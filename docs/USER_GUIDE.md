@@ -134,7 +134,7 @@ On iPhone and iPad, keep the screen on and the browser in front while uploading.
   - **Open a place** for its photos, with the usual views and filters, a small map, your visits (click one to see only those days) and the places in it or near it. In the viewer, the info panel (press `i`) names the place of a photo and links to it.
   - **Rename** gives a place a name of your own, such as "Grandma's town". Only you see it, and you can go back to the original name.
   - **New place** adds a spot of your own, such as home: give it a name, find it by name, with a pin on the map or by its coordinates, and set a radius. Every photo taken within the radius belongs to it. Deleting it leaves the photos and their locations as they are.
-  - Places come from the location your camera or phone saved in the photo, or from the one you set yourself (see below). They are looked up on your own server, and only your own photos are counted here. People you share an album with see where a photo was taken only if you include the location ([section 8](#8-sharing-an-album)), and never the names or places you made yourself.
+  - Places come from the location your camera or phone saved in the photo, or from the one you set yourself (see below). They are looked up on your own server, and your own photos are counted here, with everyone's if your server has a [shared library](#shared-library). People you share an album with see where a photo was taken only if you include the location ([section 8](#8-sharing-an-album)), and never the names or places you made yourself.
 - **Set location** says where a photo was taken when the camera did not, or corrects it. Open the info panel (press `i`) and click **Set location**, or select photos and choose it in the bar; `l` does the same.
   - Pick a suggestion under **Same as…** (where your own photos from within two hours were taken), search for a place, click the map to put the pin there, or enter coordinates.
   - **Remove location** takes it away, and **Reset to original** brings back what the file says. Your files are never changed, so the originals you download keep the location the camera saved in them. People you share an album with never get that one for a photo you changed: where you include the location they see the one you set, and the files they download come without any.
@@ -307,8 +307,8 @@ You share **whole albums**, with people, **by email address**. Everyone needs an
 
 **What shared people can and cannot see:**
 
-- They see only the albums you share with them, never the rest of your library.
-- They don't get to know where your photos were taken, unless you say so (below).
+- Sharing shows them this album, never the rest of your library. (People who see all photos of a [shared library](#shared-library) see them anyway.)
+- They don't get to know where your photos were taken, unless you say so (below) or they see it in the shared library.
 - They never see your tags or the names of the people in your photos.
 - Photos added by someone with **Can add photos** stay in their own library and count towards their storage. If you remove them, their photos leave your album but stay in their library.
 
@@ -418,13 +418,27 @@ Owners and admins can add people from **Users** in the admin area.
 
 1. Under **Invite someone**, choose a role and click **Create invite link**. Admins can invite members; only the owner can invite admins.
 2. Send the link to the person. It works once, for 7 days by default.
-3. They open it, choose a password or passkey, and confirm that they understand the person who runs the server can access their photos. Then they sign in to their own private library.
+3. They open it, choose a password or passkey, and confirm that they understand the person who runs the server can access their photos. Then they sign in to a library of their own. The page also says whose photos they will see.
 
 Roles:
 
 - **Owner**: everything, including server settings, storage and keys.
 - **Admin**: invite members and manage users.
 - **Member**: their own library, plus what is shared with them.
+
+### Shared library
+
+Usually everybody sees only their own photos and the albums shared with them. The owner can change that under **Users**, **Shared library**: then everyone with access to all photos sees and can download everyone else's photos and videos, originals included, those added before and those added later.
+
+- **How you invite somebody decides what they see.** An invite made under **Users** gives access to all photos. Somebody you only shared an album with sees just that album, and nobody sees their other photos.
+- **People who were here before** are listed when the owner switches it on, each with **All photos** or **Only shared albums**. Nobody gets more than the owner chooses there. The owner can change it for each person later, in the list of people. Whoever sees all photos is also seen by the others. The owner and admins always see all photos.
+- **Where photos were taken** is a switch of its own and off at first. Switched on, everyone with access to all photos sees the places on the map, and downloaded files keep them. This can show home addresses. Switched off, the location is removed from the files, and the few files it can't be removed from can't be downloaded.
+- **Everyone is told** the next time they open OpenPhotos, and again when places are switched on. The page of an invite says it before the account is made.
+- **Your photos stay yours.** Nobody else can change, delete or restore them, or put them in an album. When you select photos and some are other people's, a line says so, and only your own are changed.
+- **Private in any case:** the trash, your favorites, tags, the names of people, your names for places, smart albums, the text in your photos, and how much space you use. Photos the server could not process are not shown either.
+- The **Added by** filter shows one person's photos.
+- **Switching it off** ends it at once, and albums stay shared. Files that people have downloaded stay with them.
+- **Connected apps** such as Claude see what you see, so everyone's photos too. They change only yours.
 
 **Somebody forgot their password?** If the server sends mail, they can help themselves with **Forgot password?** on the sign-in page. Otherwise the owner makes a reset link for them under **Users** and sends it to them; it works once, for 24 hours.
 

@@ -5,8 +5,9 @@
   strong ETag. ``If-None-Match`` with the current ETag answers 304. gzip when the client accepts it.
 * ``POST /api/assets/rows``: full rows for up to 500 ids, for the items near the viewport.
 
-Access is the listing's: the user's own library (not in the trash), or an album they own or that
-is shared with them (an album nobody shared with them answers 404, as for one that does not exist).
+Access is the listing's: the user's own library (not in the trash), the shared library if they
+belong to it (``openphotos.sharing.library``), or an album they own or that is shared with them (an
+album nobody shared with them answers 404, as for one that does not exist).
 """
 
 import uuid
@@ -85,21 +86,23 @@ async def timeline_index(
     if_none_match: Annotated[str | None, Header()] = None,
     accept_encoding: Annotated[str | None, Header()] = None,
 ) -> Response:
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, body.to_filter(), people=lib.people)
+    flt = await prepare_filter(
+        db, lib.user_id, lib.library_id, body.to_filter(), others=lib.others, people=lib.people
+    )
     if body.sort == ALBUM_SORT and flt.album_id is None:
         raise api_error(422, "album_sort_needs_album", "Album order needs exactly one album.")
     rows = None
-    if if_none_match is None and not flt.albums:
+    if if_none_match is None and not flt.albums and not flt.libraries:
         # The app opens: nothing to compare with, and one library in scope. One statement less.
         rows, seq = await timeline.index_rows_and_seq(db, lib.library_id, flt, body.sort)
         seqs = {lib.library_id: seq}
     else:
         # Read before the rows: a change after it may already be in the payload, none before it
         # is missing.
-        libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums)
+        libraries = await timeline.scope_libraries(db, lib.library_id, flt.albums, flt.libraries)
         seqs = await timeline.sequences(db, libraries)
-    # Without albums the scope is the viewer's own library, where the choices change nothing.
-    grants = await grants_of(db, lib.library_id) if flt.albums else []
+    # In the viewer's own library the choices change nothing.
+    grants = await grants_of(db, lib.library_id) if flt.albums or flt.libraries else []
     tag = timeline.index_etag(lib.library_id, flt, seqs, body.sort, grants)
     headers = {
         "Cache-Control": "private, no-cache",
@@ -141,7 +144,7 @@ class RowsOut(ApiModel):
 @compressed
 async def asset_rows(body: RowsQuery, lib: Lib, db: Db) -> RowsOut:
     """Rows (the listing's fields) for up to 500 ids: assets of the user's library that are not
-    in the trash, and assets of albums shared with them. Anything else is in ``missing``, the
+    in the trash, and others that they may see. Anything else is in ``missing``, the
     same as an id that does not exist."""
     wanted = list(dict.fromkeys(body.ids))
     found, token = await rows_and_seq(

@@ -91,7 +91,7 @@
   "library": {
     "processingAll": "{total, plural, one {Processing # photo on the server} other {Processing # photos on the server}}",
     "processingSome": "Processing on the server: {done, number} of {total, number} photos done",
-    "eyebrow": "Your private library",
+    "eyebrow": "Your photo library",
     "backToAlbums": "← All albums",
     "photoCount": "{count, plural, one {# photo} other {# photos}}",
     "albumCount": "{count, plural, one {# album} other {# albums}}",
@@ -122,7 +122,9 @@
     "allBody": "What you do next applies to all {count, number} of them, including the ones not on screen.",
     "allConfirm": "Select {count, number}",
     "removeTitle": "Remove {count, plural, one {# photo} other {# photos}}?",
-    "removeBody": "This library is kept only in this browser. Removed photos can’t be brought back."
+    "removeBody": "This library is kept only in this browser. Removed photos can’t be brought back.",
+    "someForeign": "{others, plural, one {# of these is another person’s photo} other {# of these are other people’s photos}}. You can download {others, plural, one {it} other {them}}; everything else is done with your own {own, number} only.",
+    "allForeign": "These are other people’s photos. You can only download them."
   },
   "photo": {
     "open": "Open {name}",
@@ -816,7 +818,7 @@
   },
   "signIn": {
     "title": "Sign in",
-    "lead": "Welcome back to your private library.",
+    "lead": "Welcome back to your photos.",
     "submit": "Sign in",
     "submitting": "Signing in…",
     "or": "or",
@@ -856,7 +858,10 @@
     "leadBy": "You’ve been invited to OpenPhotos by {name}, as {role}. Choose how you will sign in.",
     "ack": "I understand that the person who runs this server can access my photos.",
     "ackRequired": "Confirm that you understand this to continue.",
-    "submit": "Create my account"
+    "submit": "Create my account",
+    "seesEveryone": "You will see everyone’s photos on this server, and they will see yours, with the originals. Where photos were taken is not shown.",
+    "seesEveryoneLocated": "You will see everyone’s photos on this server and where they were taken, and they will see yours, with the originals.",
+    "seesAlbums": "You will see the albums shared with you. Nobody else sees the photos you add, unless you put them in an album you share or one shared with you."
   },
   "reset": {
     "title": "Choose a new password",
@@ -1051,6 +1056,43 @@
       "resetNamed": "Reset password for {name}",
       "loading": "Loading users…",
       "loadFailed": "The users could not be loaded. {reason}"
+    },
+    "shared": {
+      "title": "Shared library",
+      "off": "Everybody sees only their own photos and the albums shared with them. You can let the people you invite see everyone’s photos.",
+      "on": "Everyone with access to all photos sees and can download everyone else’s, those added later too. People you only shared an album with see just that album.",
+      "start": "Share everyone’s photos…",
+      "stop": "Stop sharing everyone’s photos",
+      "started": "Everyone’s photos are shared now.",
+      "stopped": "Everyone’s photos are private again. Albums stay shared.",
+      "locations": "Show where photos were taken",
+      "locationsHint": "This can show home addresses, on the map and inside the files people download.",
+      "locationsOn": "People now see where photos were taken.",
+      "locationsOff": "Where photos were taken is no longer shown.",
+      "ask": {
+        "title": "Share everyone’s photos?",
+        "body": "Everyone with access to all photos will see and can download the photos and videos of everyone else who has it, you included. This counts for everything uploaded so far, everything added later, and everybody you invite to this server from now on.",
+        "not": "Nobody can change or delete other people’s photos. The trash, favorites, tags and people’s names stay private. Each person is told when they next open OpenPhotos.",
+        "members": "Who sees all photos",
+        "membersHint": "Whoever sees all photos is also seen by the others. You can change this later in the list of people. Admins always see all photos.",
+        "member": "{name} ({email})",
+        "disabled": "This account is disabled: it sees nothing, but its photos are shown if you choose all photos.",
+        "yes": "Share everyone’s photos"
+      },
+      "access": {
+        "all": "All photos",
+        "albums": "Only shared albums"
+      },
+      "accessOf": "What {name} sees",
+      "accessHint": {
+        "all": "Sees everyone’s photos, and the others see theirs.",
+        "albums": "Sees only the albums shared with them. Nobody sees their other photos."
+      },
+      "accessChanged": "What {name} sees was changed.",
+      "invite": "They will see everyone’s photos on this server, and everyone will see theirs. To show somebody just one album, share the album with their email address instead.",
+      "inviteLocated": "They will see everyone’s photos on this server and where they were taken, and everyone will see theirs. To show somebody just one album, share the album with their email address instead.",
+      "inviteExisting": "Somebody who has an account already can’t use an invite: change what they see in the list below.",
+      "inviteExistingAdmin": "Somebody who has an account already can’t use an invite: ask the owner to change what they see."
     },
     "mail": {
       "title": "Email",
@@ -1472,7 +1514,7 @@
   "share": {
     "button": "Share",
     "title": "Share “{name}”",
-    "lead": "People you share with need an account on this server to see the album. There are no public links.",
+    "lead": "People you share with need an account on this server to see the album. Sharing shows them this album and nothing else. There are no public links.",
     "email": "Email address",
     "emailRequired": "Enter the email address of the person to share with.",
     "emailInvalid": "Enter an email address like name@example.com.",
@@ -1499,7 +1541,8 @@
       "stuck": "{count, plural, one {The location can’t be removed from # of your files here because of its type, so it can’t be downloaded.} other {The location can’t be removed from # of your files here because of their type, so they can’t be downloaded.}}",
       "uncleaned": "Allow those downloads anyway, location included",
       "uncleanedFor": "Allow those downloads anyway, location included, for {who}",
-      "changed": "Location setting changed for {who}."
+      "changed": "Location setting changed for {who}.",
+      "library": "Whoever sees everyone’s photos on this server also sees where these were taken, whatever you choose here."
     },
     "submit": "Share",
     "submitting": "Sharing…",

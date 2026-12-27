@@ -39,6 +39,7 @@ from openphotos.api import (
     people,
     places,
     search,
+    shared_library,
     shares,
     smart_albums,
     suggested_tags,
@@ -206,6 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(trash.router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
+    app.include_router(shared_library.router, prefix="/api")
     app.include_router(downloads.router, prefix="/api")
     app.include_router(exports.router, prefix="/api")
     app.include_router(imports.router, prefix="/api")

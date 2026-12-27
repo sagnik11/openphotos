@@ -16,11 +16,12 @@ Routes (the client contract is in server/README.md, "Library API"):
   change the manual order.
 
 Every route needs a signed-in user and finished key setup, like the media routes. Everything is
-scoped to the user's library: an asset or album of another library answers 404, the same as one
-that does not exist. The exception is an album shared with the user (SHR-5, server/README.md
-"Album sharing"): ``GET /api/albums/{id}`` and the listing with ``album`` work for its recipients,
-and a ``contributor`` may add and remove assets of their own library and change the album's
-manual order. Changing the album itself
+scoped to the user's library, and what only reads also to the shared library if they belong to it
+(``openphotos.sharing.library``; ``LibraryRef.others``): any other asset or album of another library
+answers 404, the same as one that does not exist. The exception is an album shared with the user
+(SHR-5, server/README.md "Album sharing"): ``GET /api/albums/{id}`` and the listing with ``album``
+work for its recipients, and a ``contributor`` may add and remove assets of their own library and
+change the album's manual order. Changing the album itself
 stays with its owner (403 ``owner_only``); a ``viewer`` adding or removing gets 403 ``read_only``.
 """
 
@@ -62,6 +63,7 @@ from openphotos.library.rows import AssetRow, load_rows
 from openphotos.ml.features import PEOPLE
 from openphotos.sharing.access import AlbumAccess, album_access
 from openphotos.sharing.cleaning import enqueue_album_check
+from openphotos.sharing.library import read_others
 from openphotos.sharing.views import album_view
 
 router = APIRouter(
@@ -79,6 +81,9 @@ class LibraryRef:
     user_id: uuid.UUID
     library_id: uuid.UUID
     people: bool = True  # False: the operator has switched them off (``OPENPHOTOS_FACES``)
+    # The libraries of the others in the shared library, for listings. Not a permission: that is
+    # asked in every statement (``openphotos.sharing.library``).
+    others: tuple[uuid.UUID, ...] = ()
 
 
 async def current_library(
@@ -87,7 +92,10 @@ async def current_library(
     library_id = principal.library_id or await library_of(db, user_id)
     if library_id is None:  # current_user_id has just made sure it exists
         raise api_error(404, "not_found", "No library.")
-    return LibraryRef(user_id, library_id, people=PEOPLE.allowed(settings))
+    others = principal.others
+    if others is None:
+        others = await read_others(db, user_id)
+    return LibraryRef(user_id, library_id, people=PEOPLE.allowed(settings), others=others)
 
 
 Lib = Annotated[LibraryRef, Depends(current_library)]
@@ -127,7 +135,7 @@ class AssetPage(ApiModel):
 
 
 class LibrarySummary(ApiModel):
-    assets: int  # not in the trash
+    assets: int  # not in the trash; in the shared library also those of the others
     favorites: int
     albums: int
     sync_token: str
@@ -142,9 +150,19 @@ Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT, description="Rows per page")]
 
 
 async def _page(
-    db: AsyncSession, lib: LibraryRef, flt: Filter, limit: int, cursor: str | None, sort: str
+    db: AsyncSession,
+    lib: LibraryRef,
+    flt: Filter,
+    limit: int,
+    cursor: str | None,
+    sort: str,
+    *,
+    mine: bool,
 ):
-    flt = await prepare_filter(db, lib.user_id, lib.library_id, flt, people=lib.people)
+    others = () if mine else lib.others
+    flt = await prepare_filter(
+        db, lib.user_id, lib.library_id, flt, others=others, people=lib.people
+    )
     try:
         page = await list_assets(db, lib.library_id, flt, limit=limit, cursor=cursor, sort=sort)
     except BadCursor:
@@ -164,7 +182,7 @@ async def library_summary(lib: Lib, db: Db, request: Request) -> LibrarySummary:
             .select_from(Album)
             .where(Album.library_id == lib.library_id)
             .scalar_subquery(),
-            count_of(lib.library_id, Filter()),
+            count_of(lib.library_id, Filter(libraries=lib.others)),
             count_of(lib.library_id, Filter(favorite=True)),
         )
     )
@@ -184,6 +202,7 @@ class AssetListParams(FilterParams):
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="Rows per page")
     cursor: Annotated[str, StringConstraints(max_length=512)] | None = None
     sort: Sort = DEFAULT_SORT
+    mine: bool = Field(default=False, description="Without other people's photos")
 
 
 @router.get("/assets", response_model=AssetPage, responses=error_responses(400))
@@ -192,20 +211,25 @@ class AssetListParams(FilterParams):
 async def list_library(lib: Lib, db: Db, params: Annotated[AssetListParams, Query()]) -> AssetPage:
     """The listing, newest capture first by default: (takenAt desc, id desc), 100 rows a page.
     The filter and `sort` are documented in server/README.md, "Filters and facets"."""
-    return await _page(db, lib, params.to_filter(), params.limit, params.cursor, params.sort)
+    return await _page(
+        db, lib, params.to_filter(), params.limit, params.cursor, params.sort, mine=params.mine
+    )
 
 
 class AssetQuery(FilterBody):
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     cursor: Annotated[str, StringConstraints(max_length=512)] | None = None
     sort: Sort = DEFAULT_SORT
+    mine: bool = False  # without the photos of others in the shared library
 
 
 @router.post("/assets/query", response_model=AssetPage, responses=error_responses(400))
 @reads_only
 @compressed
 async def query_library(body: AssetQuery, lib: Lib, db: Db) -> AssetPage:
-    return await _page(db, lib, body.to_filter(), body.limit, body.cursor, body.sort)
+    return await _page(
+        db, lib, body.to_filter(), body.limit, body.cursor, body.sort, mine=body.mine
+    )
 
 
 class ChangesOut(ApiModel):

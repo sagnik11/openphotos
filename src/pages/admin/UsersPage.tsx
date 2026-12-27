@@ -5,18 +5,24 @@ import { authClient, callAuth } from '../../auth/client'
 import { errorText, needsReauth } from '../../auth/errors'
 import { useUser } from '../../auth/session'
 import { useAction } from '../../auth/useAction'
+import { changeAccess, fetchSharedAdmin, fetchSharedLibrary, type LibraryAccess, type SharedLibrary, type SharedLibraryAdmin } from '../../sharing/library'
 import { Button } from '../../ui/Button'
 import { SelectField } from '../../ui/Form'
 import { Loading, LoadFailed } from '../../ui/Loading'
 import { CopyLink, Panel, ReauthPrompt } from '../account/shared'
 import { formatDate } from '../account/format'
 import { MailPanel } from './MailPanel'
+import { SharedLibraryPanel } from './SharedLibraryPanel'
+import { useAccessOptions } from './useAccessOptions'
 
 type UserRow = { id: string; name: string; email: string; role?: string | null; banned?: boolean | null }
 
 const asRole = (value: string | null | undefined): Role => (ROLES.includes(value as Role) ? (value as Role) : 'member')
 
-/** Users of the server: invite with a role, copy the link, change roles, disable and enable (owners). */
+/**
+ * Users of the server: invite with a role, copy the link, change roles, disable and enable (owners). The owner also
+ * decides here whether everyone sees everyone's photos, and who does (`SharedLibraryPanel`).
+ */
 export function UsersPage() {
   const { t } = useTranslation()
   const me = useUser()
@@ -28,6 +34,9 @@ export function UsersPage() {
   const [role, setRole] = useState<Role>('member')
   const [created, setCreated] = useState<{ link: CreatedLink; label: string } | null>(null)
   const [status, setStatus] = useState('')
+  const [library, setLibrary] = useState<Pick<SharedLibrary, 'on' | 'locations'> | null>(null)
+  const [shared, setShared] = useState<SharedLibraryAdmin | null>(null)
+  const accessOptions = useAccessOptions()
   const invite = useAction()
   const act = useAction()
 
@@ -51,6 +60,25 @@ export function UsersPage() {
     void load()
   }, [load])
 
+  // Apart from the list: a server that is still starting without it shows the page as before.
+  const loadShared = useCallback(async () => {
+    try {
+      if (!isOwner) return setLibrary(await fetchSharedLibrary())
+      const next = await fetchSharedAdmin()
+      setShared(next)
+      setLibrary(next)
+    } catch (error) {
+      if (needsReauth(error)) setReauth(true)
+    }
+  }, [isOwner])
+  useEffect(() => {
+    void loadShared()
+  }, [loadShared])
+  const onShared = useCallback((next: SharedLibraryAdmin) => {
+    setShared(next)
+    setLibrary(next)
+  }, [])
+
   const onReauth = useCallback(() => setReauth(true), [])
 
   const onInvite = async () => {
@@ -67,7 +95,7 @@ export function UsersPage() {
   const change = async (key: string, message: string, action: () => Promise<unknown>) => {
     if (await act.run(async () => void (await action()), key)) {
       setStatus(message)
-      await load()
+      await Promise.all([load(), loadShared()])
     }
   }
 
@@ -102,6 +130,11 @@ export function UsersPage() {
 
       <Panel id="admin-invite" title={t('admin.users.inviteTitle')}>
         <p className="panel-lead">{t('admin.users.inviteLead')}</p>
+        {library?.on && (
+          <p className="field-hint">
+            {library.locations ? t('admin.shared.inviteLocated') : t('admin.shared.invite')} {isOwner ? t('admin.shared.inviteExisting') : t('admin.shared.inviteExistingAdmin')}
+          </p>
+        )}
         <div className="row-form row-form--add">
           {isOwner ? (
             <SelectField id="invite-role" label={t('admin.users.inviteRole')} value={role} onChange={(v) => setRole(v as Role)} options={roleOptions} />
@@ -139,6 +172,8 @@ export function UsersPage() {
         )}
       </Panel>
 
+      {isOwner && shared && !reauth && <SharedLibraryPanel shared={shared} onChanged={onShared} />}
+
       <Panel id="admin-users" title={t('admin.users.listTitle')}>
         {act.error && <p className="field-error" role="alert">{act.error}</p>}
         {!users && !loadError && !reauth && <Loading shape="rows" label={t('admin.users.loading')} />}
@@ -147,6 +182,7 @@ export function UsersPage() {
             {users.map((user) => {
               const self = user.id === me.id
               const disabled = user.banned === true
+              const access = shared?.on ? shared.members.find((m) => m.id === user.id) : undefined
               return (
                 <li key={user.id}>
                   <div className="row-main">
@@ -167,6 +203,19 @@ export function UsersPage() {
                         hint={self ? t('admin.users.selfRole') : undefined}
                         disabled={self || act.pending}
                       />
+                      {access && !access.fixed && (
+                        <SelectField
+                          id={`access-${user.id}`}
+                          label={t('admin.shared.accessOf', { name: user.name })}
+                          value={access.access}
+                          onChange={(next) =>
+                            void change(`access-${user.id}`, t('admin.shared.accessChanged', { name: user.name }), () => changeAccess(user.id, next as LibraryAccess))
+                          }
+                          options={accessOptions}
+                          hint={access.access === 'all' ? t('admin.shared.accessHint.all') : t('admin.shared.accessHint.albums')}
+                          disabled={act.pending}
+                        />
+                      )}
                       {!self && (
                         <>
                           <Button

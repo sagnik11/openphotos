@@ -246,6 +246,12 @@ seen without signing in as the person it was shared with. The details are in
   archive is as large as the originals and streams as it is read from the bucket.
 * **Revoking** a share stops access at once, but a recipient keeps what they already downloaded.
 
+### Shared library
+
+Off by default. The owner can let the people they invite see everyone's photos, under **Users** in the
+app (there is no variable for it). Accounts from an invite made there are included; accounts from an
+album share are not. See the [user guide](./USER_GUIDE.md#shared-library).
+
 ### Email
 
 Optional. With it, whoever forgets their password (the owner too) can have a link sent to them from

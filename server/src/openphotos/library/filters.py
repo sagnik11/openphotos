@@ -6,7 +6,8 @@ facet. A facet is one filter control; the ``FACETS`` below name them, and ``face
 returns one condition per facet that has a selection, so ``POST /api/facets`` can leave out the
 facet it is counting (disjunctive faceting) while every other consumer ANDs them all.
 
-Scope is not a facet: without albums the scope is the viewer's own library; with albums (the
+Scope is not a facet: without albums the scope is the viewer's own library, with the photos of
+the others while there is a shared library (``openphotos.sharing.library``); with albums (the
 album facet) it is the members of those albums, wherever they live (a shared album's owner and
 contributors). The caller has checked that the viewer may read each album.
 """
@@ -51,7 +52,8 @@ from openphotos.db.session import SCAN_SETTINGS, SCANS_READY
 from openphotos.library.pairs import displayed
 from openphotos.library.tags import has_tag_like, tagged
 from openphotos.places.gazetteer import EARTH_KM, KM_PER_DEGREE, lon_ranges, lon_reach
-from openphotos.sharing.location import granted_assets
+from openphotos.sharing.library import in_shared_library
+from openphotos.sharing.location import location_granted
 
 Sort = Literal[
     "taken-desc",
@@ -167,6 +169,10 @@ class Filter:
     tags_all: bool = False
     tags_here: bool = True
     tags_state: str | None = None
+    # The libraries of others in the shared library, for a scope without albums. Filled in by
+    # ``prepare_filter``; without it only the viewer's own library is listed. It is there for the
+    # planner and the ETag: what may be seen is asked again in the statement (``scope_condition``).
+    libraries: tuple[uuid.UUID, ...] = ()
 
     @property
     def album_id(self) -> uuid.UUID | None:
@@ -204,6 +210,7 @@ class Filter:
                 [self.people_all, self.people_here, self.people_state],
                 sorted(str(t) for t in self.tags),
                 [self.tags_all, self.tags_here, self.tags_state],
+                sorted(str(i) for i in self.libraries),
             ],
             separators=(",", ":"),
         )
@@ -302,12 +309,12 @@ def orientation_test(name: str) -> ColumnElement[bool]:
 
 def location_visible(viewer_library: uuid.UUID) -> ColumnElement[bool]:
     """May the viewer know where this photo was taken (07-map-and-places.md section 8)? Their own
-    photo, or one whose owner chose to include locations (``sharing.location``). The one rule for
+    photo, or one of somebody else that comes with it (``sharing.location``). The one rule for
     every filter, facet and count that reads a place: coordinates, and anything derived
     from them. A photo it does not hold for is treated as one with no location, whether it has one
     or not, so no combination of filters tells the two apart. Changing the rule needs a new
     ``timeline.LOCATION_RULE``."""
-    return or_(Asset.library_id == viewer_library, Asset.id.in_(granted_assets(viewer_library)))
+    return or_(Asset.library_id == viewer_library, location_granted(viewer_library))
 
 
 def has_gps(viewer_library: uuid.UUID) -> ColumnElement[bool]:
@@ -490,10 +497,17 @@ def album_members(album_id: uuid.UUID) -> ColumnElement[bool]:
 
 
 def scope_condition(viewer_library: uuid.UUID, flt: Filter) -> ColumnElement[bool]:
-    """The viewer's library, or the members of the selected albums (one of them: OR)."""
+    """The viewer's library and what they see of the shared one, or the members of the selected
+    albums (one of them: OR)."""
     if flt.albums:
         return or_(*(album_members(a) for a in dict.fromkeys(flt.albums)))
-    return Asset.library_id == viewer_library
+    own = Asset.library_id == viewer_library
+    if not flt.libraries:
+        return own
+    return and_(
+        Asset.library_id.in_([viewer_library, *flt.libraries]),
+        or_(own, in_shared_library(viewer_library=viewer_library)),
+    )
 
 
 def base_conditions(viewer_library: uuid.UUID, flt: Filter) -> list[ColumnElement[bool]]:

@@ -8,6 +8,8 @@ link contract of the auth service exactly (``auth/src/tokens.ts`` and ``auth/src
 * only SHA-256 of the UTF-8 token is stored (``invites.token_hash``);
 * the link is ``{OPENPHOTOS_PUBLIC_URL}/invite#{token}``: the token is in the fragment, so it never
   reaches server or proxy logs or ``Referer``;
+* ``library_access='albums'``: the account sees the albums shared with it and nothing else, also
+  when the server has a shared library (``openphotos.sharing.library``);
 * ``purpose='invite'``, ``role='member'``, ``expires_at`` = now + ``OPENPHOTOS_INVITE_TTL_DAYS``.
 
 The auth service does everything else unchanged: inspecting the link, single use, expiry, and
@@ -56,6 +58,7 @@ async def create_member_invite(
         created_by=created_by,
         role="member",
         purpose="invite",
+        library_access="albums",
         expires_at=datetime.now(UTC) + timedelta(days=ttl_days),
     )
     db.add(invite)

@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ScalarSelect, and_, func, select, tuple_
+from sqlalchemy import ScalarSelect, and_, func, select, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.db.models import Asset, LibrarySequence
@@ -191,6 +191,20 @@ async def list_assets(
     where = conditions(library_id, flt)
     if cursor:
         where.append(_after(sort, cursor))
+    if flt.libraries and not flt.albums:
+        # The first ones of each library, which an index has in this order, then the first of
+        # those: no index has the order of several libraries together.
+        first = (
+            select(Asset.id.label("id"))
+            .where(Asset.library_id == one, *where)
+            .order_by(*sort_spec(sort).order_by())
+            .limit(limit + 1)
+            .correlate(None)
+            .subquery()
+            for one in (library_id, *flt.libraries)
+        )
+        ids = union_all(*(select(f.c.id) for f in first)).subquery("page")
+        where = [Asset.id.in_(select(ids.c.id))]
     found, token = await rows_and_seq(
         db,
         library_id,
