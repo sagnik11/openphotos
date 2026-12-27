@@ -22,7 +22,7 @@
       },
       "organise": {
         "name": "Organise.",
-        "body": "Make albums, put photos into albums and take them out, and change favorites and tags. In an album you share, others see the photos that are put there. You can undo all of it here."
+        "body": "Make albums, put your photos into albums and take them out, and change favorites and tags. In an album you share, others see the photos that are put there. You can undo all of it here."
       }
     },
     "how": {
@@ -60,7 +60,10 @@
         "app": "This server couldn’t read the description of the app, or doesn’t accept it.",
         "over": "This request is over: it is good for ten minutes. Start again in the app.",
         "request": "Something is missing in the request of the app. Start again in the app."
-      }
+      },
+      "everyone": "The photos on this server are shared: it also sees those of the others, not only yours.",
+      "everyoneLocated": "The photos on this server are shared: it also sees those of the others and where they were taken, not only yours.",
+      "maybeEveryone": "If others on this server share their photos with you, it sees those too."
     }
   }
 }

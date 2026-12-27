@@ -24,7 +24,7 @@ export const extendSession = () => postJson('/api/auth/get-session', undefined, 
 export const setupOwner = (body: { setupToken?: string; email: string; name: string; password: string }) =>
   postJson<{ user: unknown }>('/api/auth/setup', body, { emit: false })
 
-export type LinkInfo = { purpose: 'invite' | 'reset'; role: Role; expiresAt: string; email: string | null; name: string | null; invitedBy?: string | null }
+export type LinkInfo = { purpose: 'invite' | 'reset'; role: Role; expiresAt: string; email: string | null; name: string | null; invitedBy?: string | null; /** Of an invite: whose photos the new account sees. */ sees?: 'everyone' | 'shared' | 'own' | null; locations?: boolean }
 export const inspectLink = (token: string) => postJson<LinkInfo>('/api/auth/link/inspect', { token }, { emit: false })
 
 export const acceptInvite = (body: { token: string; email: string; name: string; password: string; acknowledgeOperatorAccess: boolean }) =>

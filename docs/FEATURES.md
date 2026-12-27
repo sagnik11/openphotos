@@ -75,7 +75,8 @@ This is encryption at rest with server-held keys. It protects your files from th
 | Owner setup on first run, protected by a one-time setup token | Available |
 | Sign in with email and password, or with a **passkey** (Face ID, Touch ID, Windows Hello, security keys) | Available |
 | Invite people by link. Invites are single use and expire after 7 days by default | Available |
-| Roles: **owner**, **admin** and **member**. Each member has a private library | Available |
+| Roles: **owner**, **admin** and **member**. Each has a library of their own, which only they see unless they share an album or the owner switches the shared library on | Available |
+| **Shared library**, off by default: everyone the owner lets in sees and downloads everyone's photos, with or without where they were taken. People invited by sharing an album see only that album. Nobody can change or delete other people's photos | Available |
 | Sessions with idle and absolute lifetimes. Sensitive actions require a sign-in less than 12 hours old | Available |
 | **Forgot password?** on the sign-in page: a link by mail that works once, for one hour. Needs a mail server | Available |
 | Password reset links created by the owner, for servers without mail | Available |

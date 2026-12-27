@@ -228,17 +228,19 @@ def build_tree(infos: dict[int, PlaceInfo], stats: dict[int, Stats]) -> dict[int
     return nodes
 
 
-def _own_photos(library_id: uuid.UUID) -> list[ColumnElement[bool]]:
+def _photos(library_id: uuid.UUID, others: Sequence[uuid.UUID]) -> list[ColumnElement[bool]]:
     return [
-        Asset.library_id == library_id,
+        filters.scope_condition(library_id, Filter(libraries=tuple(others))),
         filters.location_visible(library_id),
         *filters.base_conditions(library_id, Filter()),
     ]
 
 
-async def place_stats(db: AsyncSession, library_id: uuid.UUID) -> dict[int, Stats]:
+async def place_stats(
+    db: AsyncSession, library_id: uuid.UUID, others: Sequence[uuid.UUID] = ()
+) -> dict[int, Stats]:
     """For each place that is the most specific one of a photo: those photos."""
-    where = (*_own_photos(library_id), Asset.place_id.is_not(None))
+    where = (*_photos(library_id, others), Asset.place_id.is_not(None))
     counted = await db.execute(
         select(
             Asset.place_id,
@@ -272,7 +274,9 @@ class Unplaced:
     unnamed: int
 
 
-async def unplaced(db: AsyncSession, library_id: uuid.UUID) -> Unplaced:
+async def unplaced(
+    db: AsyncSession, library_id: uuid.UUID, others: Sequence[uuid.UUID] = ()
+) -> Unplaced:
     row = (
         await db.execute(
             select(
@@ -280,14 +284,17 @@ async def unplaced(db: AsyncSession, library_id: uuid.UUID) -> Unplaced:
                 func.count().filter(filters.unnamed_place(library_id)),
             )
             .select_from(Asset)
-            .where(*_own_photos(library_id))
+            .where(*_photos(library_id, others))
         )
     ).one()
     return Unplaced(int(row[0]), int(row[1]))
 
 
 async def personal_stats(
-    db: AsyncSession, library_id: uuid.UUID, places: Sequence[PersonalPlace]
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    places: Sequence[PersonalPlace],
+    others: Sequence[uuid.UUID] = (),
 ) -> dict[uuid.UUID, Stats]:
     if not places:
         return {}
@@ -299,7 +306,7 @@ async def personal_stats(
             func.min(Asset.taken_at_sort),
             func.max(Asset.taken_at_sort),
             func.array_agg(newest)[1],
-        ).where(*_own_photos(library_id), filters.in_circle(circle_of(p)))
+        ).where(*_photos(library_id, others), filters.in_circle(circle_of(p)))
         for i, p in enumerate(places)
     ]
     rows = await db.execute(union_all(*branches))
@@ -359,9 +366,14 @@ class PlacePhotos:
     visit_count: int
 
 
-async def place_photos(db: AsyncSession, library_id: uuid.UUID, place: int | Circle) -> PlacePhotos:
+async def place_photos(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    place: int | Circle,
+    others: Sequence[uuid.UUID] = (),
+) -> PlacePhotos:
     here = filters.in_circle(place) if isinstance(place, Circle) else filters.in_places([place])
-    where = (*_own_photos(library_id), filters.has_gps(library_id), here)
+    where = (*_photos(library_id, others), filters.has_gps(library_id), here)
     lat, lon = Asset.gps_lat, Asset.gps_lon
     south, north, west, east, east_side, west_side = (
         await db.execute(

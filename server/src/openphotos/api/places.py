@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openphotos.api.errors import api_error, error_responses
 from openphotos.api.keys import require_keys_ready
-from openphotos.api.library import Lib
+from openphotos.api.library import Lib, LibraryRef
 from openphotos.api.schemas import ApiModel, RequestModel
 from openphotos.auth.deps import AppSettings, Db
 from openphotos.db.models import Asset, Library, PersonalPlace, PlaceName
@@ -312,9 +312,9 @@ def _sorted(entries: Iterable[Entry], sort: PlaceSort) -> list[Entry]:
 
 
 async def _tree(
-    db: AsyncSession, library_id: uuid.UUID, gazetteer: Gazetteer | None
+    db: AsyncSession, lib: LibraryRef, gazetteer: Gazetteer | None
 ) -> dict[int, PlaceNode]:
-    stats = await service.place_stats(db, library_id)
+    stats = await service.place_stats(db, lib.library_id, lib.others)
     infos = await service.known_places(db, gazetteer, (), own=stats)
     return service.build_tree(infos, stats)
 
@@ -375,11 +375,11 @@ async def list_places(lib: Lib, db: Db, gazetteer: Places, sort: PlaceSort = "co
     first), ``name``, or ``recent`` (last photographed first)."""
     token = await last_seq(db, lib.library_id)
     await no_jit(db)
-    nodes = await _tree(db, lib.library_id, gazetteer)
+    nodes = await _tree(db, lib, gazetteer)
     names = await service.custom_names(db, lib.library_id)
     mine = await service.personal_places(db, lib.library_id)
-    mine_stats = await service.personal_stats(db, lib.library_id, mine)
-    rest = await service.unplaced(db, lib.library_id)
+    mine_stats = await service.personal_stats(db, lib.library_id, mine, lib.others)
+    rest = await service.unplaced(db, lib.library_id, lib.others)
     covers = await _Covers.load(
         db, [s.cover for s in (*(n.stats for n in nodes.values()), *mine_stats.values())]
     )
@@ -531,14 +531,16 @@ async def place_detail(place_id: str, lib: Lib, db: Db, gazetteer: Places) -> Pl
     token = await last_seq(db, lib.library_id)
     await no_jit(db)
     names = await service.custom_names(db, lib.library_id)
-    nodes = await _tree(db, lib.library_id, gazetteer)
+    nodes = await _tree(db, lib, gazetteer)
     node: PlaceNode | None = None
     if isinstance(parsed, uuid.UUID):
         personal = await service.personal_place(db, lib.library_id, parsed)
         if personal is None:
             raise _not_found()
         place = _personal_out(personal)
-        photos = await service.place_photos(db, lib.library_id, service.circle_of(personal))
+        photos = await service.place_photos(
+            db, lib.library_id, service.circle_of(personal), lib.others
+        )
     else:
         node = nodes.get(parsed)
         infos = {i: n.info for i, n in nodes.items()}
@@ -547,7 +549,7 @@ async def place_detail(place_id: str, lib: Lib, db: Db, gazetteer: Places) -> Pl
         if parsed not in infos:
             raise _not_found()
         place = _place_out(infos[parsed], infos, names)
-        photos = await service.place_photos(db, lib.library_id, parsed)
+        photos = await service.place_photos(db, lib.library_id, parsed, lib.others)
     near = (
         service.nearby(nodes, place.lat, place.lon, node.info.id if node else None)
         if place.kind in ("city", "personal")

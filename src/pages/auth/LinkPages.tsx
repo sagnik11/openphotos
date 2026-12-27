@@ -85,9 +85,9 @@ const validatePasswords = (t: (key: 'field.passwordRequired' | 'field.passwordMi
 }
 
 /**
- * `/invite/:token` (and `/invite#token`): choose a name and password and join. The page shows nothing about why the
- * invite was made: an invite from an album share (SHR-5) looks like any other, and `/link/inspect` tells nothing of
- * the album. Once the account exists, albums already shared with that email are attached to it, so a new account
+ * `/invite/:token` (and `/invite#token`): choose a name and password and join. The page says whose photos the account
+ * will see, before it is made. An invite from an album share (SHR-5) says that it is for shared albums, and nothing
+ * of the album or of the other photos on the server. Once the account exists, albums already shared with that email are attached to it, so a new account
  * with shared albums lands on Shared with me.
  */
 export function InvitePage() {
@@ -135,6 +135,8 @@ export function InvitePage() {
       }>
       <form onSubmit={onSubmit} noValidate>
         <ErrorSummary problems={form.problems} attempt={form.attempt} />
+        {inspect.info.sees === 'everyone' && <p>{inspect.info.locations ? t('invite.seesEveryoneLocated') : t('invite.seesEveryone')}</p>}
+        {inspect.info.sees === 'shared' && <p>{t('invite.seesAlbums')}</p>}
         <TextField id="invite-email" name="username" type="email" label={t('field.email')} autoComplete="username" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} error={form.fieldErrors['invite-email']} />
         <TextField id="invite-name" name="name" label={t('field.name')} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} error={form.fieldErrors['invite-name']} />
         <TextField id="invite-password" name="new-password" type="password" label={t('field.newPassword')} hint={t('field.passwordHint')} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={form.fieldErrors['invite-password']} />

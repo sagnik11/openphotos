@@ -144,6 +144,7 @@ async def test_a_key_that_another_request_found_does_not_vouch_for_a_token() -> 
         used_at=now,
         User=User(id=USER, email="a@example.test", display_name="Alice", banned=False),
         library_id=uuid.uuid4(),
+        others=None,
         public_key=jwk(),
     )
 

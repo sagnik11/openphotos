@@ -57,6 +57,7 @@ export const eventSourceTimelineEvents: TimelineEventsConnector = ({ onChange, o
   source.addEventListener('hello', () => onChange())
   source.addEventListener('reset', () => onReset())
   source.addEventListener('shared-reset', () => onReset())
+  source.addEventListener('others', () => onReset())
   source.addEventListener('album', (event) => {
     try {
       const data = JSON.parse((event as MessageEvent<string>).data) as { album?: unknown }

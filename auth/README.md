@@ -127,7 +127,7 @@ endpoint, which other servers call: it takes no cookie.
 | `GET /list-sessions`, `POST /revoke-session`, `/revoke-sessions`, `/revoke-other-sessions` | signed in | own sessions (listing needs a fresh session) |
 | `POST /change-password` | signed in | `{currentPassword, newPassword}`; always ends the other sessions |
 | `POST /update-user` | signed in | `{name}` only |
-| `POST /link/inspect` | link holder | `{token}`: what an invite or reset link is for (`purpose, role, expiresAt, email, name, invitedBy`) |
+| `POST /link/inspect` | link holder | `{token}`: what an invite or reset link is for (`purpose, role, expiresAt, email, name, invitedBy, sees, locations`) |
 | `POST /invite/accept` | link holder | `{token, email, name, password, acknowledgeOperatorAccess: true}`: create the account, sign in |
 | `POST /forgot-password` | anyone | `{email}`: mail a reset link to the address if it has an account. Always `{status: true}`; 409 `MAIL_OFF` when the server sends no mail |
 | `POST /link/reset-password` | link holder | `{token, newPassword}`: set the password, end all sessions, connected apps and other reset links, sign in |
@@ -221,7 +221,16 @@ whose email equals the new account's (lowercased and trimmed) does it set `user_
 unused invites made for those shares and records `album_shares_attached` in the `invite.accept`
 audit entry. Acceptance shows nothing of the album: `/link/inspect` answers only the invite's
 purpose, role and expiry, plus `invitedBy` (the display name of whoever made the invite, `null`
-for a reset link).
+for a reset link) and `sees`: `everyone` for an invite to a server with a shared library
+(`locations`: with where photos were taken), `shared` for one that came with an album, else `own`.
+
+### Library access
+
+`invites.library_access` and `users.library_access` (migration 0034) say what an account sees when the
+server has a shared library (server/README.md, "Shared library"). `/invite/create` writes `all`; the
+server's invites for album shares are `albums`, which is also the database default.
+`/invite/accept` copies the invite's value to the new user in its transaction, and setup writes
+`all` for the owner. No request names the value.
 
 ### Libraries
 

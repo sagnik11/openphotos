@@ -6,7 +6,9 @@ A user may read:
 * every asset of their own library (the trash included, until it is purged), and
 * any asset that is not in the trash and is in an album they own or that is shared with them
   (an active share; ``openphotos.sharing.access``), or is the other file of a RAW+JPEG pair that
-  is in such an album. That covers a contributor's assets in someone else's album too.
+  is in such an album. That covers a contributor's assets in someone else's album too, and
+* while the server has a shared library and they belong to it, the photos of the others who do
+  (``openphotos.sharing.library`` has the rule).
 
 Nothing else: not the rest of the album owner's library, not a trashed asset of a shared album,
 and nothing once the share is revoked (the row is deleted, so the next request no longer
@@ -28,6 +30,7 @@ from sqlalchemy.orm import load_only
 
 from openphotos.db.models import AlbumAsset, Asset, AssetTile, AssetVideo, Library, StoredObject
 from openphotos.sharing.access import visible_album_ids
+from openphotos.sharing.library import in_shared_library
 
 # ``asset_videos.proxy_status`` values for which the ``video`` variant is the original itself.
 ORIGINAL_PLAYS = ("direct", "off", "skipped")
@@ -44,7 +47,11 @@ def can_read_filter(user_id: uuid.UUID) -> ColumnElement[bool]:
         .correlate_except(AlbumAsset)
         .exists()
     )
-    return or_(Library.owner_id == user_id, and_(Asset.trashed_at.is_(None), in_visible_album))
+    return or_(
+        Library.owner_id == user_id,
+        and_(Asset.trashed_at.is_(None), in_visible_album),
+        in_shared_library(viewer=user_id),
+    )
 
 
 def _readable(statement: Any, user_id: uuid.UUID, asset_id: uuid.UUID) -> Any:

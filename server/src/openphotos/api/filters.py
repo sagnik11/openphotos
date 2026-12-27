@@ -8,6 +8,7 @@ server/README.md, "Filters and facets".
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 
@@ -250,12 +251,16 @@ async def prepare_filter(
     library_id: uuid.UUID,
     flt: Filter,
     *,
+    others: Sequence[uuid.UUID] = (),
     people: bool = True,
 ) -> Filter:
     """What every route does between the request and the query: checks the albums, looks up where
     the viewer's personal places are, and what is known about the people and the tags. ``people``:
-    the operator has not switched them off."""
+    the operator has not switched them off. ``others``: the libraries that the viewer sees in the
+    shared library (``LibraryRef.others``). People and tags find the viewer's own photos in it."""
     own = await check_albums(db, user_id, library_id, flt)
+    if not flt.albums:
+        flt = replace(flt, libraries=tuple(others))
     if flt.people and not own:
         raise people_not_here()
     if flt.tags and not own:

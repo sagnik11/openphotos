@@ -12,6 +12,7 @@ import {
   createUser,
   deletePendingResets,
   insertLink,
+  invitedTo,
   isRole,
   isUniqueViolation,
   linkUrl,
@@ -158,7 +159,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
             await audit(client, 'setup.failure', { detail: { reason: 'invalid_setup_token', ip } });
             return { kind: 'bad-token' as const };
           }
-          const created = await createUser(client, { email, name, role: 'owner', passwordHash });
+          const created = await createUser(client, { email, name, role: 'owner', libraryAccess: 'all', passwordHash });
           await audit(client, 'setup.complete', { actorId: created.userId, target: created.userId });
           await audit(client, 'auth.login.success', { actorId: created.userId, target: created.userId, detail: { ip, method: 'setup' } });
           return { kind: 'created' as const, ...created };
@@ -187,6 +188,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
           const created = await insertLink(client, {
             purpose: 'invite',
             role: ctx.body.role,
+            libraryAccess: 'all', // an invite to the server; the server itself makes those for albums
             createdBy: session.user.id,
             ttlSeconds: config.inviteTtlDays * 86400,
           });
@@ -262,6 +264,7 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
     /** Describes an invite or reset link before it is used. Needs no session. */
     inspectLink: createAuthEndpoint('/link/inspect', { method: 'POST', body: z.object({ token: tokenSchema }) }, async (ctx) => {
       const { link, target, inviter } = await resolveLink(pool, ctx.body.token, null);
+      const invited = link.purpose === 'invite' ? await invitedTo(pool, link) : null;
       ctx.setHeader('cache-control', 'no-store');
       return ctx.json({
         purpose: link.purpose,
@@ -271,6 +274,8 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
         name: target?.display_name ?? null,
         // Display name of whoever made an invite (null for a reset link); nothing else about why it was made.
         invitedBy: inviter,
+        sees: invited?.sees ?? null,
+        locations: invited?.locations ?? false,
       });
     }),
 
@@ -305,14 +310,14 @@ export function openphotos({ config, pool, setupToken }: OpenPhotosPluginOptions
             const { link } = await resolveLink(client, token, 'invite', { forUpdate: true });
             const taken = await client.query('SELECT 1 FROM users WHERE email = $1', [email.toLowerCase()]);
             if ((taken.rowCount ?? 0) > 0) throw errors.emailTaken();
-            const user = await createUser(client, { email, name, role: link.role, passwordHash });
+            const user = await createUser(client, { email, name, role: link.role, libraryAccess: link.library_access, passwordHash });
             await client.query('UPDATE invites SET used_at = now(), used_by = $2 WHERE id = $1', [link.id, user.userId]);
             // Albums shared with this email before the account existed (server: album sharing).
             const sharesAttached = await attachPendingShares(client, { inviteId: link.id, userId: user.userId, email });
             await audit(client, 'invite.accept', {
               actorId: user.userId,
               target: user.userId,
-              detail: { invite_id: link.id, role: link.role, ip, ...(sharesAttached > 0 ? { album_shares_attached: sharesAttached } : {}) },
+              detail: { invite_id: link.id, role: link.role, library_access: link.library_access, ip, ...(sharesAttached > 0 ? { album_shares_attached: sharesAttached } : {}) },
             });
             return user;
           });

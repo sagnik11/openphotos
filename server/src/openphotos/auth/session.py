@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from openphotos.db.models import Library, Session, User
+from openphotos.sharing.library import others_of
 
 SECURE_COOKIE_NAME = "__Host-openphotos.session_token"
 INSECURE_COOKIE_NAME = "openphotos.session_token"
@@ -83,6 +84,9 @@ class Principal:
     session: Session
     #: Their library, read along; ``None`` until it exists (``auth.library.ensure_library``).
     library_id: uuid.UUID | None = None
+    #: The libraries of the others that they see in the shared library, read along too; ``None``:
+    #: not read (``sharing.library.read_others``).
+    others: tuple[uuid.UUID, ...] | None = None
 
 
 def utcnow() -> datetime:
@@ -107,14 +111,19 @@ async def load_principal(
     now = now or utcnow()
     row = (
         await db.execute(
-            select(Session, User, library_id_of(Session.user_id).scalar_subquery())
+            select(
+                Session,
+                User,
+                library_id_of(Session.user_id).scalar_subquery(),
+                others_of(Session.user_id),
+            )
             .join(User, User.id == Session.user_id)
             .where(Session.token == token)
         )
     ).first()
     if row is None:
         return None
-    session, user, library_id = row
+    session, user, library_id, others = row
     if (
         session.expires_at <= now
         or session.created_at + max_age <= now
@@ -122,4 +131,6 @@ async def load_principal(
         or is_disabled(user, now)
     ):
         return None
-    return Principal(user=user, session=session, library_id=library_id)
+    return Principal(
+        user=user, session=session, library_id=library_id, others=tuple(sorted(set(others or ())))
+    )

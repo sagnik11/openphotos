@@ -16,8 +16,9 @@ original is decrypted and streamed. No second copy is stored and the original is
 * not looked at yet: up to ``ON_DEMAND`` files are checked now; with more, the job is queued and
   ``ChecksPending`` is raised. A file is never sent on the assumption that it is clean.
 
-The ``location-check`` job (one per library) checks the photos that are in shared albums. It is
-queued when an album is shared and when photos are added to a shared one, and runs every hour for
+The ``location-check`` job (one per library) checks the photos that are in shared albums, and those
+that others get from the shared library without their location (``openphotos.sharing.library``). It
+is queued when an album is shared and when photos are added to a shared one, and runs every hour for
 whatever is left, such as after ``scrub.SCRUB_VERSION`` was raised.
 """
 
@@ -43,6 +44,7 @@ from openphotos.media import scrub
 from openphotos.media.delivery import Target
 from openphotos.media.extract import extract_metadata
 from openphotos.media.rawscan import AsyncRangeSource
+from openphotos.sharing.library import to_be_cleaned
 from openphotos.sharing.location import granted_among
 from openphotos.storage.types import ByteRange
 from openphotos.uploads.media import NO_DECODER
@@ -239,8 +241,8 @@ def _checked() -> ColumnElement[bool]:
 async def unchecked(
     db: AsyncSession, library_id: uuid.UUID, *, limit: int, skip: Sequence[uuid.UUID] = ()
 ) -> list[uuid.UUID]:
-    """Photos of the library in a shared album (themselves or the other file of their pair) that
-    have no current plan."""
+    """Photos of the library in a shared album (themselves or the other file of their pair), or in
+    the shared library when they need cleaning there, that have no current plan."""
     in_shared_album = (
         select(AlbumAsset.album_id)
         .join(AlbumShare, AlbumShare.album_id == AlbumAsset.album_id)
@@ -252,7 +254,7 @@ async def unchecked(
         Asset.library_id == library_id,
         Asset.trashed_at.is_(None),
         Asset.purge_requested_at.is_(None),
-        in_shared_album,
+        or_(in_shared_album, to_be_cleaned(library_id)),
         ~_checked(),
     ]
     if skip:

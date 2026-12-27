@@ -127,6 +127,15 @@
         "texts": "{count, plural, one {the text of # photo} other {the text of # photos}}"
       },
       "close": "Done"
+    },
+    "sharedLibrary": {
+      "title": "Everyone here now sees everyone’s photos",
+      "body": "The owner of this server has shared the photos of everyone who belongs to it. The others can see and download all your photos and videos, those you added before too, and you can see theirs.",
+      "located": "They also see where your photos were taken, on the map and in the files they download.",
+      "unlocated": "Where your photos were taken is not shown to them.",
+      "own": "Nobody else can change or delete your photos. Your trash, favorites, tags and people’s names stay private. To keep a photo from the others, move it to the trash or ask the owner to change this.",
+      "apps": "Apps you have connected, such as Claude, now see everyone’s photos too. You can disconnect them in Account.",
+      "ok": "OK"
     }
   },
   "people": {

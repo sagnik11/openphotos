@@ -126,7 +126,7 @@ Whoever is given a link within its ten minutes has the file. That is what a link
 
 ### Another member of the same server
 
-They connect their own account and get their own view. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location unless its owner chose to include it, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
+They connect their own account and get their own view: while the server has a shared library and they belong to it, that is everyone's photos to look at, and still only their own to organise. The question before connecting says so. Ids of other people's photos answer as if they did not exist. In a shared album they get what the app gives them: no location unless its owner chose to include it, no tags, no names of people, no text that was read in the photo. A token names one person, and a connection belongs to one person: disconnecting somebody else's answers 404.
 
 ### A browser session that was left open, or stolen
 

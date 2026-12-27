@@ -1,4 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { useSharedLibrary } from '../sharing/library'
+import { SharedNotice } from '../sharing/SharedNotice'
 import { refreshMl } from './api'
 import { MlNotice } from './MlNotice'
 import { mlState } from './state'
@@ -6,8 +8,13 @@ import { mlState } from './state'
 /** Without an answer it is asked for again after these, and when the connection is back. */
 const RETRY_MS = [15_000, 60_000, 300_000]
 
-/** Asks once what the server can do, and tells the user what it does with their photos (`MlNotice`). */
+/**
+ * Asks once what the server can do, and tells the user what it does with their photos (`MlNotice`), and before that who
+ * else sees them (`SharedNotice`).
+ */
 export function MlRoot() {
+  const shared = useSharedLibrary()
+  const [told, setTold] = useState(false)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     let tries = 0
@@ -34,5 +41,6 @@ export function MlRoot() {
       window.removeEventListener('online', ask)
     }
   }, [])
+  if (shared?.on && shared.notice && !told) return <SharedNotice library={shared} onAnswered={() => setTold(true)} />
   return <MlNotice />
 }

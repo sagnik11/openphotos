@@ -185,7 +185,12 @@ async def _library(request: Request, db: AsyncSession, caller: Caller) -> Librar
                 )
         except KeyLifecycleError as exc:
             raise api_error(503, exc.code, exc.message) from None
-    return LibraryRef(caller.user_id, library_id, people=PEOPLE.allowed(state.settings))
+    return LibraryRef(
+        caller.user_id,
+        library_id,
+        people=PEOPLE.allowed(state.settings),
+        others=caller.others,
+    )
 
 
 @root.api_route(MCP, methods=["GET", "POST", "DELETE"])

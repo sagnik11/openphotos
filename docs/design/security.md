@@ -82,7 +82,8 @@ link-only access, and no media URL works with a token alone.
 * **Invite links create an account and nothing else.** The link (`/invite#<token>`, the auth
   service's normal member invite) can only be used to create an account. The acceptance page
   learns nothing about the album from it: `POST /link/inspect` returns the invite's purpose,
-  role and expiry, and no album title, cover or id. Server routes never accept an invite token.
+  role, expiry and whose photos the account will see (everyone's, or those of shared albums), and no
+  album title, cover or id. Server routes never accept an invite token.
 * **Pending shares attach only to the same email.** A pending share becomes active only when
   someone signs up through a link made for a share with that email, using that email.
   The auth service does this in the sign-up transaction. Until then the share grants nothing
@@ -97,7 +98,7 @@ link-only access, and no media URL works with a token alone.
   and the encryption does not protect a shared album from the operator.
 * **Recipients see only what is shared with them.** They can read the shared album's assets that
   are not in the trash, and their RAW+JPEG partners: rows, thumbnails, previews, video,
-  originals and ZIP downloads. They cannot read or list anything else of the owner's library:
+  originals and ZIP downloads. Through the album they cannot read or list anything else of the owner's library:
   timeline, other albums, favorites, trash or change feed. The rule is one SQL predicate
   (`media/access.py::can_read_filter`), and the listing and download code reuses it. Favorites
   are per user, and the owner's favorite flags are not shown to recipients.
@@ -105,6 +106,15 @@ link-only access, and no media URL works with a token alone.
   files they download, unless the person whose photo it is included it (OP-063). A file it cannot be
   removed from is refused, not sent with its location. What this does not find is listed in
   server/README.md, "Location in shared albums"; the date's UTC offset stays visible.
+* **The shared library** (off by default; `sharing/library.py`, server/README.md "Shared library")
+  is the one other way. While the owner has it on, accounts with access to all photos read each other's
+  assets that are not in the trash and did not fail, never write them. The rule is one SQL
+  subquery on the setting and both accounts, evaluated by every statement, so switching it off or
+  taking access away counts from the next request. The default of the column is the narrow one: an
+  account made by anything that does not know it sees only albums. What an account gets is
+  written with its invite and copied when that is accepted; nothing in that request can change it.
+  Only the owner can switch it or change somebody's access, and both are audited. Somebody
+  who has only albums is not told that it exists.
 * **Contributors** add assets of their own library. Those stay in the contributor's library and
   become readable to the album's owner and other recipients while they are in the album.
 

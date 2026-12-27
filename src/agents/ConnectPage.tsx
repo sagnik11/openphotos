@@ -8,6 +8,7 @@ import { useUser } from '../auth/session'
 import { useAction } from '../auth/useAction'
 import { ReauthPrompt } from '../pages/account/shared'
 import { AuthLayout } from '../pages/auth/AuthLayout'
+import { useSharedLibrary } from '../sharing/library'
 import { Button } from '../ui/Button'
 import { CheckField } from '../ui/Form'
 import { Loading, LoadFailed } from '../ui/Loading'
@@ -127,6 +128,7 @@ function Ask({ asking, offered, query, onRefused }: Asked & { query: string; onR
   // Changing things is never ticked for anybody.
   const [chosen, setChosen] = useState<Permission[]>(() => (offered.length === 1 ? offered : offered.filter((p) => p === 'photos.read')))
   const name = asking.name ?? asking.site
+  const library = useSharedLibrary()
 
   const answer = (permissions: Permission[] | null) =>
     act.run(
@@ -179,6 +181,8 @@ function Ask({ asking, offered, query, onRefused }: Asked & { query: string; onR
       <p>{t('agents.connect.never')}</p>
       <h2>{t('agents.connect.know')}</h2>
       <ul className="connect-facts">
+        {library?.on && <li>{library.locations ? t('agents.connect.everyoneLocated') : t('agents.connect.everyone')}</li>}
+        {library === null && <li>{t('agents.connect.maybeEveryone')}</li>}
         <li>{asking.known ? t('agents.connect.anthropic') : t('agents.connect.elsewhere', { site: asking.site })}</li>
         <li>
           <SendsTo to={asking.sendsTo} />
@@ -194,7 +198,7 @@ function Ask({ asking, offered, query, onRefused }: Asked & { query: string; onR
       {/* Signed in long ago. The sign-in comes back to this very question. */}
       {act.reauth && <ReauthPrompt />}
       <div className="connect-actions">
-        <Button variant="primary" size="lg" onClick={() => void answer(chosen)} {...act.button('yes')} disabled={!chosen.length || leaving || act.pending}>
+        <Button variant="primary" size="lg" onClick={() => void answer(chosen)} {...act.button('yes')} disabled={!chosen.length || leaving || act.pending || library === undefined}>
           {t('agents.connect.yes')}
         </Button>
         <Button size="lg" onClick={() => void answer(null)} {...act.button('no')} disabled={leaving || act.pending}>

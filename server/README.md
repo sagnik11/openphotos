@@ -201,8 +201,8 @@ Sign-in, sessions, first-run setup, invites, roles and password resets live in t
 service** (`auth/`, [Better Auth](https://better-auth.com/) on Node), which shares this server's
 Postgres. Its routes are `/api/auth/*`; see [`auth/README.md`](../auth/README.md) for the routes,
 configuration and security design. Decision: `docs/product-plan/11-decisions.md` Q19b. Design:
-`docs/product-plan/03-architecture.md` section 7. Each user has one private library (09 Q19
-default). The auth service creates users only; this server creates the library on the user's
+`docs/product-plan/03-architecture.md` section 7. Each user has one library of their own (09 Q19
+default), which others see only through albums and the shared library ("Shared library"). The auth service creates users only; this server creates the library on the user's
 first request that needs it (`GET /api/me` and every `/api/uploads` route), in one transaction
 with its library key once keys are set up, because only this server holds the master key
 (`src/openphotos/auth/library.py`).
@@ -2677,7 +2677,8 @@ comma) and `bbox` is `west,south,east,north`.
 into `albumIds` and `kinds`; `GET /api/assets` still accepts `album`. New clients should use the
 lists.
 
-**Scope.** Without `albumIds` the scope is the user's own library. With them it is the members of
+**Scope.** Without `albumIds` the scope is the user's own library, and what they see of the others' in the
+shared library ("Shared library"; the listing takes `mine: true` to leave that out). With them it is the members of
 those albums (several: OR), wherever they live: the owner's assets and every contributor's, as in
 "Album sharing". Access is unchanged: the owner's library or an album the user can read. An asset
 in the trash or marked for purge is never listed or counted, and a RAW whose JPEG is live is left
@@ -3238,6 +3239,46 @@ fragmented MP4 with a data track (action cameras, drones).
 - Unknown data after a JPEG's picture is blanked rather than guessed at.
 - Someone who inspects a cleaned file can tell that something was blanked, though not what.
 - Files a person already downloaded keep what they had when the choice changes.
+
+## Shared library
+
+Off unless the owner switches it on. Then accounts with access to the whole library see each other's
+photos. One module has the rule, `openphotos.sharing.library`; everything that reads photos builds
+on its SQL, so each statement decides anew.
+
+- **Who.** Owners and admins always; a member when `users.library_access` is `all`. `albums` (the
+  database default) is somebody invited by sharing an album: they see the albums shared with them
+  and nothing else, and their own uploads are seen by nobody except through an album. Both people need
+  access: one to see, the other to be seen. A disabled account sees nothing; its photos stay.
+- **What.** Everything not in the trash, not marked for purge, and not failed: timeline, listings,
+  filters, facets, map, places, search by description and name, media, originals, clips, ZIP and `/mcp`. Rows
+  of others say `mine: false` and `ownerName`. Read only: whatever writes compares the library and
+  answers 404 for the rest, as before.
+- **Never.** Favorites, tags, people and faces, the names of places, text in photos, suggestions,
+  duplicates, smart albums, exports, uploads and usage stay each person's own.
+- **Locations** are a second switch. Without it a photo of somebody else has no location in any row,
+  filter or count, and files are cleaned as in "Location in shared albums". With it they are sent as
+  they are, except where the owner of a photo set or removed its location: that one is cleaned. An album
+  share that includes locations still does; the more generous of the two counts.
+
+| Route | Who | |
+|---|---|---|
+| `GET /api/shared-library` | signed in | `{on, locations, notice}`. For an account with only albums always as if it were off |
+| `POST /api/shared-library/notice` | signed in | they have read the notice |
+| `GET /api/admin/shared-library` | owner (fresh) | `{on, locations, members}`, each member with `access`, and `fixed` when the role decides |
+| `PUT /api/admin/shared-library` | owner (fresh) | `{on?, locations?, access?: [{userId, access}]}` in one transaction. Whoever is not named keeps what they have |
+| `PUT /api/admin/users/{id}/library-access` | owner (fresh) | `{access}`; 409 `access_fixed` for the owner and admins |
+
+The switches are `library.shared` and `library.shared_locations` in `settings`; changes are audited as
+`library.shared`, `library.shared_locations` and `user.library_access`.
+
+`Filter.libraries` holds the ids of the other libraries for a request. They are there for the planner (each
+library's first rows come from its own index) and the ETag, never as permission.
+
+**Live.** Triggers of migration 0034 `NOTIFY openphotos_sharing` when a switch, somebody's access or role,
+or the set of libraries changes. A stream then reads again whose photos its user sees. It sends
+`event: others` with `data: {}` when that is different, or when a photo in one of those libraries
+changed, at most every three seconds: ask for the lists again. `GET /api/changes` stays the user's own library.
 
 ## Downloads
 

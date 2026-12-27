@@ -24,6 +24,7 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { TextField } from '../ui/Form'
 import { Loading, LoadFailed } from '../ui/Loading'
+import { useSharedLibrary } from '../sharing/library'
 import { LocationChoice } from './LocationChoice'
 
 const ROLES: ShareRole[] = ['viewer', 'contributor']
@@ -246,6 +247,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
     requireReauth()
   }
 
+  const library = useSharedLibrary()
   const resultLink = result?.status === 'invited' ? links[result.share.id] : undefined
 
   return (
@@ -293,6 +295,7 @@ export function ShareDialog({ album, onClose, onChange, retry = null, revision =
             explain="person"
             disabled={busy}
           />
+          {library?.on && library.locations && <p className="field-hint">{t('share.location.library')}</p>}
           <Button type="submit" variant="primary" busy={busy} busyText={t('share.submitting')}>
             {t('share.submit')}
           </Button>
