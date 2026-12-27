@@ -453,6 +453,12 @@ async def check_sharing(site: Kept, start: str) -> None:
         ("member@example.test", "active"),
         ("friend@example.test", "pending"),
     ]
+    # The shared library is off, and nobody who was a member before it may see it unasked.
+    library = await site.get("/api/admin/shared-library")
+    assert (library["on"], library["locations"]) == (False, False)
+    access = {m["email"]: m["access"] for m in library["members"]}
+    assert access["owner@example.test"] == "all"
+    assert access["member@example.test"] == ("all" if start >= "0034" else "albums")
 
 
 async def check_changes(site: Kept) -> None:
@@ -497,7 +503,9 @@ REMADE = {
 }
 
 
-@pytest.mark.parametrize("start", ["0015", "0027", "0028", "0029", "0030", "0031", "0032", "0033"])
+@pytest.mark.parametrize(
+    "start", ["0015", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034"]
+)
 async def test_a_backup_of_an_older_version_is_upgraded_after_the_restore(
     start: str,
     libraries: Libraries,

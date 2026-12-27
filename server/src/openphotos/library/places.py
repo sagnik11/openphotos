@@ -229,9 +229,13 @@ def build_tree(infos: dict[int, PlaceInfo], stats: dict[int, Stats]) -> dict[int
 
 
 def _photos(library_id: uuid.UUID, others: Sequence[uuid.UUID]) -> list[ColumnElement[bool]]:
+    """The photos whose place the person may know."""
+    return [*_in_scope(library_id, others), filters.location_visible(library_id)]
+
+
+def _in_scope(library_id: uuid.UUID, others: Sequence[uuid.UUID]) -> list[ColumnElement[bool]]:
     return [
         filters.scope_condition(library_id, Filter(libraries=tuple(others))),
-        filters.location_visible(library_id),
         *filters.base_conditions(library_id, Filter()),
     ]
 
@@ -277,6 +281,7 @@ class Unplaced:
 async def unplaced(
     db: AsyncSession, library_id: uuid.UUID, others: Sequence[uuid.UUID] = ()
 ) -> Unplaced:
+    """As the filters count them: a photo whose location is kept from the person has none."""
     row = (
         await db.execute(
             select(
@@ -284,7 +289,7 @@ async def unplaced(
                 func.count().filter(filters.unnamed_place(library_id)),
             )
             .select_from(Asset)
-            .where(*_photos(library_id, others))
+            .where(*_in_scope(library_id, others))
         )
     ).one()
     return Unplaced(int(row[0]), int(row[1]))

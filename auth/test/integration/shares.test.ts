@@ -112,4 +112,25 @@ describeDb('pending album shares', () => {
     const row = (await h.pool.query('SELECT user_id FROM album_shares WHERE id = $1', [share.shareId])).rows[0];
     expect(row.user_id).toBeNull();
   });
+
+  it('an album invite makes an account that sees only albums, whatever the request asks for', async () => {
+    const share = await shareWithInvite(await album('Goa'), 'maya@example.test');
+    await h.send('POST', '/invite/accept', {
+      body: {
+        token: share.token,
+        email: 'maya@example.test',
+        name: 'Maya',
+        password: PASSWORD,
+        acknowledgeOperatorAccess: true,
+        libraryAccess: 'all',
+        library_access: 'all',
+        sees: 'everyone',
+        role: 'admin',
+      },
+    });
+    // Refused for what it does not know, or accepted without it: then this one finds the link used.
+    await accept(share.token, 'maya@example.test');
+    const people = await h.pool.query('SELECT email, role, library_access FROM users WHERE id <> $1', [owner.id]);
+    expect(people.rows).toEqual([{ email: 'maya@example.test', role: 'member', library_access: 'albums' }]);
+  });
 });
